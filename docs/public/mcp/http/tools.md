@@ -106,8 +106,8 @@ node on the connected engine are listed.
   `credentials` block (the converted LLM providers, Qdrant and others) takes
   its key from an Agent Connections connection, not a variable. Its row adds
   `connection` (the credential type), and its status is `connected` (you have
-  at least one usable connection of the type: your own, a team's or the
-  workspace's), `available` (none), `unconfirmed` (your connections could not
+  at least one usable connection of the type that serves your own runs: your
+  own, your home team's or the workspace's), `available` (none), `unconfirmed` (your connections could not
   be read) or `unavailable here` (this server does not serve the type). It is
   never `configured` and has no `wiring`: the connection is chosen per
   pipeline. With `name`, it returns `{ok, name, title, fields, caller_variables,
@@ -527,7 +527,7 @@ does.
 
 | Tool | `readOnlyHint` | `destructiveHint` | `openWorldHint` | Reason |
 | --- | --- | --- | --- | --- |
-| `list_components` | true | false | false | Reads the engine catalog and the caller's variable names; writes nothing; bounded to this engine and account. |
+| `list_components` | true | false | false | Reads the engine catalog, the caller's variable names and their keyring connections (types, list and context); writes nothing; bounded to this engine and account. |
 | `describe_component` | true | false | false | Reads one service definition and its credential readiness; writes nothing. |
 | `resolve_config` | true | false | false | Computes the merged config the engine would load for a component; nothing is saved. |
 | `validate_pipeline` | false | true | true | Whole-pipeline validation is a static engine check, but the accepted single-component form `{version, component}` runs that provider's own configuration probe inside the engine: LLM nodes send a small completion request to the configured endpoint, a charge that cannot be undone, and store nodes connect to the configured database with the supplied credentials. Destinations are caller-configured, so the tool is open-world. No run is started and nothing is saved. |

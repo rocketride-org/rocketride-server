@@ -311,7 +311,7 @@ def _connection_engine(records):
         services=_services_with_connection_node(),
         env_keys=[],
         credential_types=[{'type': 'openai', 'label': 'OpenAI'}],
-        credential_records={'openai': records},
+        credential_records=records,
     )
 
 

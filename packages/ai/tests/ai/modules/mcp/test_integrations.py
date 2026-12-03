@@ -421,7 +421,9 @@ def _connection_engine(**overrides):
         'env_keys': [],
         # xai is not served here; anthropic is served but nobody has one
         'credential_types': [{'type': 'openai', 'label': 'OpenAI'}, {'type': 'anthropic', 'label': 'Anthropic'}],
-        'credential_records': {'openai': [_openai_record()], 'anthropic': []},
+        # The record is the caller's home team's, so it serves their own runs
+        'credential_records': [_openai_record()],
+        'credential_context': {'homeTeam': {'id': 'team-secret-id', 'name': 'Research'}},
     }
     kwargs.update(overrides)
     return FakeEngineClient(**kwargs)
@@ -448,9 +450,40 @@ async def test_list_integrations_lists_connection_nodes_with_their_readiness():
     # The env nodes keep their own readiness and carry no connection
     assert by_name['store_pinecone']['status'] == 'available'
     assert 'connection' not in by_name['store_pinecone']
-    # One types read, one list per served type, never one for xai
+    # Three round trips whatever the number of types: types, one unfiltered
+    # list and the context
     assert engine.credential_types_calls == 1
-    assert sorted(engine.credential_list_calls) == ['anthropic', 'openai']
+    assert engine.credential_list_calls == 1
+    assert engine.credential_context_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_does_not_count_a_team_the_caller_only_administers():
+    # The caller administers 'team-secret-id' but their home team is another:
+    # the ladder never resolves their runs to the administered team
+    engine = _connection_engine(credential_context={'homeTeam': {'id': 'team-other', 'name': 'Other'}})
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {'name': 'llm_openai'})
+
+    assert result['status'] == 'available'
+    assert result['setup']['connections'] == []
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_a_failed_context_read_is_unconfirmed():
+    engine = _connection_engine(credential_context=RuntimeError('no session'))
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {})
+
+    by_name = {row['name']: row for row in result['integrations']}
+    assert by_name['llm_openai']['status'] == 'unconfirmed'
+    assert by_name['llm_anthropic']['status'] == 'unconfirmed'
+    # A type this server does not serve is still known to be unserved
+    assert by_name['llm_xai']['status'] == 'unavailable here'
 
 
 @pytest.mark.asyncio

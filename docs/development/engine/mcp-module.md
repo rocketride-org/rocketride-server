@@ -95,14 +95,20 @@ carries a `credentials` block naming its credential type, and its key lives
 in a keyring connection that the person, a team or the workspace chooses for
 the node per pipeline. The catalog lists such a node too, with `connection`
 (the type) and `scopes` (as the block declares them). Its readiness comes from
-`client.credentials.list(type)`:
+the caller's keyring: one `client.credentials.types()`, then, when a needed type
+is served, one unfiltered `client.credentials.list()` grouped by type and one
+`client.credentials.context()` for the home team, three round trips at most:
 
 | Status | When |
 |---|---|
-| `connected` | the caller sees at least one usable (active, servable) connection of the type: own, team or org |
-| `available` | they see none |
-| `unconfirmed` | a read failed; a failure is never read as none |
+| `connected` | the caller has at least one usable (active, servable) connection of the type that serves their own runs: own, home team or org |
+| `available` | they have none |
+| `unconfirmed` | a read failed, or `types()` served no type at all; a failure is never read as none |
 | `unavailable here` | `credentials.types()` does not serve the type |
+
+A team the caller administers without it being their home team is listed by
+`list()` too, but the ladder (own, home team, workspace) never resolves their
+runs to it, so its connections are not counted.
 
 It is never `configured`, since which connection a node runs on is chosen per
 pipeline, and it never has a `wiring`. Its `setup` says to add a connection of

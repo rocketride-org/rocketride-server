@@ -20,11 +20,17 @@ workspace) chooses for the node per pipeline. Such a node is listed by that
 block, and its readiness comes from the caller's connections of the type
 (`client.credentials.list`), never from variables:
 
-    connected         the caller sees at least one usable connection of the
-                      type: their own, a team's or the workspace's
-    available         they see none
+    connected         the caller has at least one usable connection of the
+                      type that can serve their own runs: their own, their
+                      home team's or the workspace's
+    available         they have none
     unconfirmed       a read failed; a failure is never read as "none"
     unavailable here  this server does not serve the type (`credentials.types`)
+
+A team the caller administers but does not belong to as their home team is
+listed by `credentials.list` too, but a run resolves by the ladder (own,
+home team, workspace), so its connections never serve the caller's runs and
+are not counted. The home team comes from `credentials.context`.
 
 It is never 'configured' (which connection a node runs on is chosen per
 pipeline, and checking that choice is not this catalog's job) and never has
@@ -268,51 +274,69 @@ class Connections:
     Attributes:
         served: The types this server serves (``credentials.types``); None
             when that read failed, so no type can be called unavailable.
-        usable: Per type read, the caller's usable connections of it, each
-            ``{id, name, level}`` only; None for a type whose read failed.
-            A type the server does not serve is never read.
+        usable: Per served type the call needs, the caller's usable
+            connections of it that serve their own runs, each
+            ``{id, name, level}`` only; None for every such type when the
+            connections or the caller's context could not be read.
     """
 
     served: Optional[frozenset]
     usable: Mapping[str, Optional[tuple]]
 
 
-def _usable_rows(records: Any) -> tuple:
-    """The usable connections of a ``credentials.list`` answer, each reduced to ``{id, name, level}``.
+def _home_team(context: Any) -> Optional[str]:
+    """The caller's home team id from a ``credentials.context`` answer; None when they have none.
+
+    Raises:
+        TypeError: The answer is not an object, so it says nothing about the
+            home team; reading it as "none" would drop every team connection.
+    """
+    if not isinstance(context, Mapping):
+        raise TypeError(f'credentials.context answered {type(context).__name__}, not an object')
+    home = context.get('homeTeam')
+    if isinstance(home, Mapping) and isinstance(home.get('id'), str) and home['id']:
+        return home['id']
+    return None
+
+
+def _usable_by_type(records: Any, kinds: Iterable[str], home_team: Optional[str]) -> Dict[str, tuple]:
+    """The usable connections of one unfiltered ``credentials.list`` answer, grouped by type.
 
     Usable is active with no ``problem`` (a record the proxy will not serve
-    as saved is still listed, but a node cannot run on it). Only the three
-    keys are copied, never the record: its fields, scopes and origin stay
-    out of a reply that goes to a third-party model.
+    as saved is still listed, but a node cannot run on it), and at a level
+    that serves the caller's own runs: their own (``user``), the workspace's
+    (``org``), or a team's only when that team is their home team. A team
+    they administer without belonging to it as home team is listed too,
+    but the ladder never resolves their runs to it. Only ``{id, name,
+    level}`` is copied, never the record: its fields, scopes and origin
+    stay out of a reply that goes to a third-party model.
 
     Raises:
         TypeError: The answer is not a list, so it says nothing either way.
     """
     if not isinstance(records, list):
         raise TypeError(f'credentials.list answered {type(records).__name__}, not a list')
-    rows = []
+    grouped: Dict[str, List[dict]] = {kind: [] for kind in kinds}
     for record in records:
-        if not isinstance(record, Mapping) or record.get('status') != 'active' or record.get('problem'):
+        if not isinstance(record, Mapping) or record.get('type') not in grouped:
             continue
-        rows.append({'id': record.get('id'), 'name': record.get('name'), 'level': record.get('scope')})
-    return tuple(rows)
-
-
-async def _read_usable(client, kind: str) -> Optional[tuple]:
-    """The caller's usable connections of ``kind``; None on any failure."""
-    try:
-        return _usable_rows(await client.credential_list(kind))
-    except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "empty"
-        logger.warning('credentials.list(%s) failed; its readiness degrades to unconfirmed: %s', kind, exc)
-        return None
+        if record.get('status') != 'active' or record.get('problem'):
+            continue
+        level = record.get('scope')
+        if level not in ('user', 'org') and not (level == 'team' and home_team and record.get('scopeId') == home_team):
+            continue
+        grouped[record['type']].append({'id': record.get('id'), 'name': record.get('name'), 'level': level})
+    return {kind: tuple(rows) for kind, rows in grouped.items()}
 
 
 async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
     """Read which of ``kinds`` this server serves and the caller's usable connections of each.
 
-    One ``credentials.types`` read, then one ``credentials.list(type)`` per
-    served type, concurrently. Any failure is recorded as unknown (None),
-    never as "none": a read error must not look like "nothing is set up".
+    One ``credentials.types`` read, then, when a type the call needs is
+    served, one unfiltered ``credentials.list`` and one ``credentials.context``
+    (for the home team), concurrently: three round trips at most, whatever
+    the number of types. Any failure is recorded as unknown (None), never as
+    "none": a read error must not look like "nothing is set up".
     """
     try:
         types = await client.credential_types()
@@ -323,13 +347,25 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
         served = frozenset(
             entry['type'] for entry in types if isinstance(entry, Mapping) and isinstance(entry.get('type'), str)
         )
+        if not served:
+            # Only called for a catalog the engine built with connection
+            # nodes in it, so a server serving no type at all contradicts the
+            # engine: that is a broken read, not "unavailable here"
+            raise ValueError('credentials.types served no type, though the engine defines connection nodes')
     except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "unserved"
         logger.warning('credentials.types failed; connection readiness degrades to unconfirmed: %s', exc)
         return Connections(served=None, usable={})
 
     wanted = sorted({kind for kind in kinds if kind in served})
-    answers = await asyncio.gather(*(_read_usable(client, kind) for kind in wanted))
-    return Connections(served=served, usable=dict(zip(wanted, answers)))
+    if not wanted:
+        return Connections(served=served, usable={})
+    try:
+        records, context = await asyncio.gather(client.credential_list(), client.credential_context())
+        usable: Dict[str, Optional[tuple]] = dict(_usable_by_type(records, wanted, _home_team(context)))
+    except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "empty"
+        logger.warning('credentials.list or context failed; connection readiness degrades to unconfirmed: %s', exc)
+        usable = {kind: None for kind in wanted}
+    return Connections(served=served, usable=usable)
 
 
 def _evaluate_connection(spec: Integration, connections: Optional[Connections]) -> dict:
@@ -455,7 +491,7 @@ def _connection_setup_block(spec: Integration, state: dict) -> dict:
     else:
         how = (
             f'Add a new {label} connection in RocketRide: Settings > Agent Connections (your own, '
-            "your team's or the workspace's), then choose it for this node in each agent (pipeline) "
+            "your home team's or the workspace's), then choose it for this node in each agent (pipeline) "
             'that uses it. The pipeline names no connection and the node takes no key in its config.'
         )
         if spec.scopes:

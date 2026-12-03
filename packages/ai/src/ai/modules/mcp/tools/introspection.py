@@ -223,8 +223,8 @@ def register(registry: ToolRegistry) -> None:
         'Call describe_component for a config schema, list_integrations for integrations needing setup.',
         {'type': 'object', 'properties': {}},
         hints=ToolHints.reads(
-            "Reads the engine catalog and the caller's variable names; writes nothing; bounded to this engine "
-            'and account.'
+            "Reads the engine catalog, the caller's variable names and their keyring connections (types, "
+            'list and context); writes nothing; bounded to this engine and account.'
         ),
         always_load=True,
     )(_list_components)

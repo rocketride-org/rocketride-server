@@ -366,16 +366,22 @@ CONNECTION_DEFINITIONS = {
 }
 
 #: Values that must never reach a reply: a connection record's own fields.
-SECRET_SENTINELS = ('sk-never-sent', 'https://private.example', 'internal-collection', 'org-owner-id')
+SECRET_SENTINELS = ('sk-never-sent', 'https://private.example', 'internal-collection', 'org-owner-id', 'team-home-id')
+
+#: The caller's home team, as credentials.context answers it.
+HOME_TEAM = 'team-home-id'
 
 
 def _record(id_, name, scope, status='active', **extra):
-    """A credentials.list record, its non-secret fields carrying values a reply must not repeat."""
+    """A credentials.list record, its non-secret fields carrying values a reply must not repeat.
+
+    A team record is the caller's home team's unless ``scopeId`` says otherwise.
+    """
     return {
         'id': id_,
         'name': name,
         'scope': scope,
-        'scopeId': 'org-owner-id',
+        'scopeId': HOME_TEAM if scope == 'team' else 'org-owner-id',
         'scopeName': 'Acme',
         'type': 'openai',
         'origin': 'https://private.example',
@@ -388,24 +394,39 @@ def _record(id_, name, scope, status='active', **extra):
 
 
 class _Keyring:
-    """A seam client answering credential_types / credential_list from fixed data."""
+    """A seam client answering credential_types / credential_list / credential_context from fixed data.
 
-    def __init__(self, types=('openai', 'qdrant'), records=None):
+    ``types`` is a tuple or list of type names to serve, an exception to
+    raise, or any other value, answered as given (a malformed answer).
+    ``records`` is every record the unfiltered list answers, or an exception
+    to raise; ``context`` likewise for credentials.context.
+    """
+
+    def __init__(self, types=('openai', 'qdrant'), records=None, context=None):
         self.types = types
-        self.records = records or {}
-        self.list_calls = []
+        self.records = records if records is not None else []
+        self.context = context if context is not None else {'homeTeam': {'id': HOME_TEAM, 'name': 'Home'}}
+        self.list_calls = 0
+        self.context_calls = 0
 
     async def credential_types(self):
         if isinstance(self.types, Exception):
             raise self.types
+        if not isinstance(self.types, (tuple, list)):
+            return self.types
         return [{'type': kind, 'label': kind.title()} for kind in self.types]
 
-    async def credential_list(self, credential_type):
-        self.list_calls.append(credential_type)
-        answer = self.records.get(credential_type, [])
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+    async def credential_list(self):
+        self.list_calls += 1
+        if isinstance(self.records, Exception):
+            raise self.records
+        return self.records
+
+    async def credential_context(self):
+        self.context_calls += 1
+        if isinstance(self.context, Exception):
+            raise self.context
+        return self.context
 
 
 def _connection_spec(name='llm_openai'):
@@ -437,9 +458,9 @@ def test_a_block_naming_no_type_is_not_a_connection(block):
     assert catalog == {}
 
 
-async def test_one_own_team_or_org_connection_is_connected():
+async def test_one_own_home_team_or_org_connection_is_connected():
     for scope in ('user', 'team', 'org'):
-        keyring = _Keyring(records={'openai': [_record('c1', 'Shared key', scope)]})
+        keyring = _Keyring(records=[_record('c1', 'Shared key', scope)])
         connections = await creds.fetch_connections(keyring, ['openai'])
 
         state = creds.evaluate(_connection_spec(), None, connections)
@@ -451,7 +472,7 @@ async def test_one_own_team_or_org_connection_is_connected():
 async def test_no_usable_connection_is_available():
     # A disabled connection and one the proxy will not serve cannot run the node
     records = [_record('c1', 'Off', 'user', status='disabled'), _record('c2', 'Broken', 'org', problem='bad origin')]
-    keyring = _Keyring(records={'openai': records})
+    keyring = _Keyring(records=records)
     connections = await creds.fetch_connections(keyring, ['openai'])
 
     state = creds.evaluate(_connection_spec(), None, connections)
@@ -460,55 +481,120 @@ async def test_no_usable_connection_is_available():
     assert state['connections'] == []
 
 
-async def test_a_failed_list_is_unconfirmed_never_available():
-    keyring = _Keyring(records={'openai': RuntimeError('keyring down')})
+async def test_a_team_the_caller_only_administers_is_not_counted():
+    # credentials.list also returns the connections of a team the caller
+    # administers without it being their home team; the ladder (own, home
+    # team, workspace) never resolves their runs to it
+    records = [_record('c1', 'Other team key', 'team', scopeId='team-administered')]
+    keyring = _Keyring(records=records)
+    connections = await creds.fetch_connections(keyring, ['openai'])
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.AVAILABLE
+
+
+async def test_without_a_home_team_no_team_connection_is_counted():
+    records = [_record('c1', 'Team key', 'team'), _record('c2', 'Org key', 'org')]
+    keyring = _Keyring(records=records, context={'homeTeam': None})
     connections = await creds.fetch_connections(keyring, ['openai'])
 
     state = creds.evaluate(_connection_spec(), None, connections)
 
-    assert state['status'] == creds.UNCONFIRMED
+    assert state['status'] == creds.CONNECTED
+    assert state['connections'] == [{'id': 'c2', 'name': 'Org key', 'level': 'org'}]
 
 
-async def test_a_list_answer_that_is_not_a_list_is_unconfirmed():
-    keyring = _Keyring(records={'openai': {'credentials': []}})
+@pytest.mark.parametrize('context', [RuntimeError('no session'), ['not', 'an', 'object']])
+async def test_a_failed_context_read_is_unconfirmed_never_available(context):
+    keyring = _Keyring(records=[_record('c1', 'Mine', 'user')], context=context)
     connections = await creds.fetch_connections(keyring, ['openai'])
 
     assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
 
 
-@pytest.mark.parametrize('failure', [RuntimeError('no rrext_credentials'), None])
-async def test_a_failed_types_read_is_unconfirmed_and_lists_nothing(failure):
-    # None stands for an answer that is not a list: it says nothing about
-    # what is served, so it must not make every type unavailable here
-    keyring = _Keyring(types=failure, records={'openai': [_record('c1', 'Mine', 'user')]})
+async def test_a_failed_list_is_unconfirmed_never_available():
+    keyring = _Keyring(records=RuntimeError('keyring down'))
+    connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
+
+    for name in ('llm_openai', 'store_qdrant'):
+        assert creds.evaluate(_connection_spec(name), None, connections)['status'] == creds.UNCONFIRMED, name
+
+
+async def test_a_list_answer_that_is_not_a_list_is_unconfirmed_for_every_type():
+    keyring = _Keyring(records={'credentials': []})
+    connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
+
+    for name in ('llm_openai', 'store_qdrant'):
+        assert creds.evaluate(_connection_spec(name), None, connections)['status'] == creds.UNCONFIRMED, name
+
+
+@pytest.mark.parametrize(
+    ('failure', 'reason'),
+    [
+        (RuntimeError('no rrext_credentials'), 'no rrext_credentials'),
+        (None, 'answered NoneType, not a list'),
+        ({'types': [{'type': 'openai', 'label': 'OpenAI'}]}, 'answered dict, not a list'),
+    ],
+)
+async def test_a_failed_types_read_is_unconfirmed_and_lists_nothing(failure, reason, caplog):
+    # None and a dict stand for answers that are not a list: they say nothing
+    # about what is served, so they must not make every type unavailable here.
+    # The logged reason shows each is refused as malformed, not read as a
+    # server that serves nothing.
+    keyring = _Keyring(types=failure, records=[_record('c1', 'Mine', 'user')])
+    with caplog.at_level('WARNING', logger=creds.__name__):
+        connections = await creds.fetch_connections(keyring, ['openai'])
+
+    assert connections.served is None
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert keyring.list_calls == 0
+    assert reason in caplog.text
+
+
+async def test_an_empty_types_answer_is_unconfirmed_not_unavailable_here():
+    # The catalog came from the engine with connection nodes in it, so a
+    # server serving no type at all contradicts it
+    keyring = _Keyring(types=(), records=[_record('c1', 'Mine', 'user')])
     connections = await creds.fetch_connections(keyring, ['openai'])
 
     assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
-    assert keyring.list_calls == []
+    assert keyring.list_calls == 0
 
 
-async def test_a_type_the_server_does_not_serve_is_unavailable_here_and_never_read():
-    keyring = _Keyring(types=('qdrant',), records={'openai': [_record('c1', 'Mine', 'user')]})
+async def test_a_type_the_server_does_not_serve_is_unavailable_here():
+    keyring = _Keyring(types=('qdrant',), records=[_record('c1', 'Mine', 'user')])
     connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
 
     assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNAVAILABLE_HERE
-    assert keyring.list_calls == ['qdrant']
+    assert creds.evaluate(_connection_spec('store_qdrant'), None, connections)['status'] == creds.AVAILABLE
+
+
+async def test_no_served_type_needed_reads_no_connections():
+    keyring = _Keyring(types=('qdrant',))
+
+    await creds.fetch_connections(keyring, ['openai'])
+
+    assert (keyring.list_calls, keyring.context_calls) == (0, 0)
 
 
 def test_connections_never_read_are_unconfirmed():
     assert creds.evaluate(_connection_spec(), ['ROCKETRIDE_OPENAI_KEY'])['status'] == creds.UNCONFIRMED
 
 
-async def test_each_type_is_read_once():
-    keyring = _Keyring()
+async def test_one_list_and_one_context_read_serve_every_type():
+    qdrant = _record('c2', 'Vectors', 'org', type='qdrant')
+    keyring = _Keyring(records=[_record('c1', 'Mine', 'user'), qdrant])
 
-    await creds.fetch_connections(keyring, ['openai', 'qdrant', 'openai'])
+    connections = await creds.fetch_connections(keyring, ['openai', 'qdrant', 'openai'])
 
-    assert sorted(keyring.list_calls) == ['openai', 'qdrant']
+    assert (keyring.list_calls, keyring.context_calls) == (1, 1)
+    assert connections.usable == {
+        'openai': ({'id': 'c1', 'name': 'Mine', 'level': 'user'},),
+        'qdrant': ({'id': 'c2', 'name': 'Vectors', 'level': 'org'},),
+    }
 
 
 async def test_a_connection_node_is_never_configured_and_never_has_a_wiring():
-    keyring = _Keyring(records={'openai': [_record('c1', 'Mine', 'user')]})
+    keyring = _Keyring(records=[_record('c1', 'Mine', 'user')])
     connections = await creds.fetch_connections(keyring, ['openai'])
     spec = _connection_spec()
 
@@ -526,7 +612,7 @@ async def test_the_setup_block_lists_connections_by_id_name_and_level_only():
     # The reply goes to a third-party model: no field value, origin, owner or
     # allowed scope of a connection may ride in it, and no secret ever
     records = [_record('c1', 'Mine', 'user'), _record('c2', 'Team key', 'team'), _record('c3', 'Org key', 'org')]
-    keyring = _Keyring(records={'openai': records})
+    keyring = _Keyring(records=records)
     connections = await creds.fetch_connections(keyring, ['openai'])
     spec = _connection_spec()
 
@@ -560,7 +646,7 @@ async def test_the_setup_block_of_a_scoped_node_says_what_the_connection_must_al
 
 
 async def test_an_unavailable_type_says_this_server_cannot_run_the_node():
-    keyring = _Keyring(types=())
+    keyring = _Keyring(types=('qdrant',))
     connections = await creds.fetch_connections(keyring, ['openai'])
     spec = _connection_spec()
 

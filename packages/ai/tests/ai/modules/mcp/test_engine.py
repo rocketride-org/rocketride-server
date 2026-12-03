@@ -173,6 +173,7 @@ class _FakeCredentialsApi:
     def __init__(self) -> None:
         self.types_calls = 0
         self.list_calls = []
+        self.context_calls = 0
 
     async def types(self) -> list:
         self.types_calls += 1
@@ -180,7 +181,11 @@ class _FakeCredentialsApi:
 
     async def list(self, *, type=None, scope=None, status=None) -> list:
         self.list_calls.append({'type': type, 'scope': scope, 'status': status})
-        return [{'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': type, 'status': 'active'}]
+        return [{'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': 'openai', 'status': 'active'}]
+
+    async def context(self) -> dict:
+        self.context_calls += 1
+        return {'user': {'id': 'u1', 'name': 'User'}, 'homeTeam': {'id': 't1', 'name': 'Home'}}
 
 
 class _FakeUnderlyingClient:
@@ -401,15 +406,24 @@ async def test_credential_types_calls_sdk():
     assert [entry['type'] for entry in result] == ['openai']
 
 
-async def test_credential_list_calls_sdk_with_the_type_only():
-    # credentials.list(type=...): every status comes back, and the catalog
-    # decides what is usable; scope is left open so own, team and org all count
+async def test_credential_list_calls_sdk_once_with_no_filter():
+    # One unfiltered credentials.list serves every type a call needs; the
+    # catalog groups by type and decides what is usable and whose
     client, fake = _make_client_with_fake()
 
-    result = await client.credential_list('openai')
+    result = await client.credential_list()
 
-    assert fake.credentials.list_calls == [{'type': 'openai', 'scope': None, 'status': None}]
+    assert fake.credentials.list_calls == [{'type': None, 'scope': None, 'status': None}]
     assert [record['id'] for record in result] == ['c1']
+
+
+async def test_credential_context_calls_sdk():
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_context()
+
+    assert fake.credentials.context_calls == 1
+    assert result['homeTeam'] == {'id': 't1', 'name': 'Home'}
 
 
 async def test_get_service_calls_sdk_with_name():
