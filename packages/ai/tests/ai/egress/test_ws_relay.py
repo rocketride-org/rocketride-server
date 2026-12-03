@@ -116,16 +116,16 @@ def _serve(core, name, app, parser):
     """
     Serve an app on the core's loop as the proxy does, its HTTP read by one named uvicorn parser.
 
-    The proxy runs uvicorn with ``http='auto'``: httptools where it is
-    installed, h11 otherwise. What a raw "#" in a request target becomes is
-    the parser's choice, so a test names the parser it runs under.
+    The proxy runs uvicorn with ``http='h11'`` (R310). What a raw "#" in a
+    request target becomes is the parser's choice, so a test names the parser
+    it runs under, httptools included should the pin ever go.
     """
     config = core_module._ServerLoggingConfig
     built = []
 
     def build(app, **kw):
-        """The core's uvicorn config, with the parser named."""
-        built.append(config(app, http=parser, **kw))
+        """The core's uvicorn config, with the parser named in place of the core's own."""
+        built.append(config(app, **{**kw, 'http': parser}))
         return built[-1]
 
     with mock.patch.object(core_module, '_ServerLoggingConfig', build):
