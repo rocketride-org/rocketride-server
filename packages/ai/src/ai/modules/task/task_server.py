@@ -131,6 +131,7 @@ from .task_control import (
     RESOLVE_READ,
     RESOLVE_START,
     RUNGS,
+    AppPipeRef,
     CallerConfigError,
     DeploymentRef,
     Drain,
@@ -4072,6 +4073,7 @@ class TaskServer(DAPBase):
         listing: Optional[Listing] = None,
         apply_env: bool = False,
         app_id: str = '',
+        by_reference: Optional[AppPipeRef] = None,
     ) -> Dict[str, Any]:
         """
         Resolve a spec to a control and acquire its hold on an engine, starting one if needed.
@@ -4149,6 +4151,14 @@ class TaskServer(DAPBase):
                 it to its usage rows, its index key holds it (the same spec
                 for another app, or for none, is another control) and so
                 does its engine's key. Only a dev run takes one.
+            by_reference: The app pipe the request's ``pipeline`` was loaded
+                from by the server's own resolver (``app_pipe``, R252), for
+                ``app_id``'s by-reference run; None for a pipeline the call
+                sent. Passed by ``TaskCommands.on_execute`` only, never
+                taken from arguments: the control carries it, its index key
+                ends in ``#ref.<version>`` (each version of the app's pipe a
+                control of its own) and its connection choices are the app's.
+                A ``token`` override is refused with it.
 
         Returns:
             Dict[str, Any]: The task's identity; ``token`` carries the CONTROL
@@ -4280,7 +4290,20 @@ class TaskServer(DAPBase):
         # mistake in the trusted dispatch, refused rather than dropped
         if app_id and run_kind != 'dev':
             raise ValueError('only a spec run is started for an app')
+        # A by-reference run is the app's own pipe exactly as its version
+        # shipped it (R252): it is the run's app's, and nothing of the call
+        # renames it, so a token override is refused rather than applied
+        if by_reference is not None:
+            if by_reference.app_id != app_id:
+                raise ValueError("a by-reference run is started for its pipe's app")
+            if token_override is not None:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "A run of an app's own pipe takes no token override: it runs as the app's version shipped it",
+                    field='token',
+                )
         control.app_id = app_id
+        control.by_reference = by_reference
         control.pipeline = args.get('pipeline', None)
         control.source = args.get('source', None)
 
@@ -6064,7 +6087,9 @@ class TaskServer(DAPBase):
             SubscriptionRequiredError: The control serves a paid publication
                 the caller's org holds no subscription to.
             TaskError: The spec cannot be keyed (engine_start_failed), breaks
-                a door check (invalid_argument), or the deployment the control
+                a door check (invalid_argument), the control runs an app's
+                own pipe by reference (invalid_argument, ``field='token'``:
+                its body is the app's version's, R252), or the deployment the control
                 resolved through was revoked (engine_unavailable,
                 ``reason='unpublished'``).
         """
@@ -6088,6 +6113,18 @@ class TaskServer(DAPBase):
             account_info = getattr(conn, '_account_info', None) if conn else None
             control = self.control_by_id(control_id, account_info, 'task.control')
             self.debug_message(f'Restart requested for task "{control.id}"')
+
+            # A run of an app's own pipe (R252) runs the bytes the server
+            # loaded from the app's version, and its connection choices are
+            # the app's: a restart would put the caller's body on it, so it
+            # is refused. A new use() of the app's pipe starts it again
+            if control.by_reference is not None:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    f'Task "{control.id}" runs the app\'s own pipe as its version shipped it and cannot be '
+                    "restarted with another pipeline: terminate it and run the app's pipe again",
+                    field='token',
+                )
 
             # The store gate (plan 0 S9/S10, 8.4): a restart is a use of the
             # publication the control serves through, so it stands here as it

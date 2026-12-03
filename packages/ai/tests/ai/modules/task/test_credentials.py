@@ -675,6 +675,81 @@ async def test_a_key_longer_than_a_keyring_keeps_is_refused_before_any_keyring_r
 
 
 @pytest.mark.asyncio
+async def test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_token(catalog, engines, stores):
+    """The token overrides the spec's project_id (start_task), so the key is dev:<token>, never dev:<the pipe's project_id>.
+
+    What the live SDK chat tests rely on (R272): their helper chooses the LLM
+    node's connection under dev:<token>, the token their use() passes.
+    """
+    ring = _Keyring(ROW)
+    set_keyring_backend(ring)
+    try:
+        # Chosen under the pipeline's own project id only: the run with a token finds nothing there
+        ring.choose('user', 'user-a', 'store_1', ROW.row_id, key=DEV_KEY)
+        request = {'command': 'execute', 'arguments': {'pipeline': _stored(), 'token': 'chat-1234'}}
+        start = dict(client_id='user-a', user_id='user-a', team_id='team-1', org_id='org-1', developer_id='acme')
+        with pytest.raises(TaskError) as refused:
+            await _proxied().start_task(copy.deepcopy(request), MagicMock(), **start)
+        assert refused.value.code == TaskError.AUTH_REQUIRED and refused.value.pipelineKey == 'dev:chat-1234'
+
+        # Chosen under dev:<token>, as the chat helpers choose it: the run resolves
+        ring.choose('user', 'user-a', 'store_1', ROW.row_id, key='dev:chat-1234')
+        ts = _proxied()
+        result = await ts.start_task(copy.deepcopy(request), MagicMock(), **start)
+        assert ts._task_control[result['token']].credentials['store_1'].account == ROW
+        assert {call['pipeline_key'] for call in ring.named('choice')} == {'dev:chat-1234'}
+    finally:
+        set_keyring_backend(None)
+
+
+async def _start_by_reference(ts, app_id: str) -> Dict[str, Any]:
+    """Start the store pipeline as ``app_id``'s own pipe, marked by-reference as the resolver marks it (R252)."""
+    from ai.modules.task.task_control import AppPipeRef
+
+    return await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': _stored()}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id=app_id.split('.')[0],
+        app_id=app_id,
+        by_reference=AppPipeRef(app_id=app_id, version=3, path='pipelines/doc.pipe', project_id='docBrain'),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_by_reference_run_reads_the_apps_choices_and_records_its_requirements_for_the_org(
+    catalog, engines, stores, keyring
+):
+    """R252: the server's own load of an app's pipe keys as app:<appId>/<project_id>, recorded for nobody."""
+    ts = _proxied()
+    result = await _start_by_reference(ts, 'store.viewer')
+
+    control = ts._task_control[result['token']]
+    assert control.credentials['store_1'].account == ROW
+    assert {call['pipeline_key'] for call in keyring.named('choice')} == {'app:store.viewer/docBrain'}
+    # (org, key) with no person: recorded for nobody, the org's
+    assert set(keyring.needs) == {('org-1', 'app:store.viewer/docBrain')}
+
+
+@pytest.mark.asyncio
+async def test_a_by_reference_run_whose_app_key_is_too_long_is_refused_before_any_keyring_read(
+    catalog, engines, stores, keyring
+):
+    """app: + appId + / + project id over the keyring's 255: the run's own refusal, no keyring read, no control."""
+    ts = _proxied()
+    long_app = 'store.' + 'v' * 250
+    with pytest.raises(TaskError) as refused:
+        await _start_by_reference(ts, long_app)
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'project_id'
+    assert f'longer than the {MAX_PIPELINE_KEY}' in str(refused.value)
+    assert keyring.calls == [] and len(ts._task_control) == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'origin, usable',
     [('https://elsewhere.example.com', False), ('https://api.openai.com', True), ('', True)],

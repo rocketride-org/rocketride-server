@@ -321,6 +321,24 @@ Start a RocketRide pipeline for processing data.
 - `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`) is used.
 - `env` (Dict[str, str], optional): Extra `ROCKETRIDE_*` values for placeholder substitution, merged over the client's `.env` values for this run.
 - `app_id` (str, optional): The app this pipeline is run for: its registry name `developerId.slug` (sent as `appId`; see "Running a pipeline for an app" below). Omit it outside an app.
+- `app` (AppPipeRef, optional): An app's OWN pipe, by reference, in place of `pipeline`/`filepath`: `{'appId', 'pipe', 'version'}` (see "Running an app's own pipe by reference" below). No `token` or `app_id` with it.
+
+#### Running an app's own pipe by reference (`app`)
+
+`use(app=...)`, `submit(app=...)` and `validate(app=...)` name one of the app's deployed `.pipe` files instead of sending a pipeline. The server loads it itself, so the run is verifiably the app's: it uses the connections your organization chose for the app (Agent Connections lists it under the agent key `app:<appId>/<project_id>`, the same on every version of the app), and a body-sent run of the same app never shares its control. The Python client fills nothing: pass all three members.
+
+```python
+app = {'appId': 'acme.brandy', 'pipe': 'pipelines/summarize.pipe', 'version': 7}
+started = await client.use(app=app, use_existing=True)
+answer = await client.submit(app=app, data='Summarize this')
+```
+
+- `pipe` is the file's path in the app's deployed source: from the app's own folder (`pipelines/summarize.pipe`), or, for a file an `appManifest.include` brings in from outside it, its path from the workspace root the app was packed from.
+- `version` must be a version the server serves you right now (the same check that decides whether the app's bundle loads for you; a subscription app's version needs the subscription). Anything else is refused with one message for a version that is not served to you and one that does not exist.
+- The server runs the pipe only when it is one the version recorded at deploy and its bytes are unchanged; otherwise the call is refused (`TASK_INVALID_ARGUMENT`, `field: 'app'`, for a pipe the version did not ship). A version deployed before apps recorded their pipes is refused by reference until it is redeployed; a run that sends its pipeline (`use(pipeline=..., app_id=...)`) keeps working.
+- The run is a spec run for the app (`address` in the app's namespace, `appId` in the result), with its own control: `use_existing` attaches only to a by-reference control of that app, never to a body-sent one. `restart()` refuses it (its pipeline is the app's version's): terminate it and `use(app=...)` again.
+- `source`, `use_existing`, `ttl`, `threads`, `args`, `env` and `pipelineTraceLevel` apply as on any spec call; `token` and `app_id` are refused beside `app`.
+- On an OSS server every deployed, built version of the app is servable to every caller (open serving on a single-organization server), so the version check there passes for any built version.
 
 #### Running a pipeline for an app (`app_id`)
 
@@ -386,7 +404,7 @@ result = await client.use(pipeline=pipeline, args=['--trace=debugOut'])
 
 ### `async submit(*, name=None, pipeline=None, filepath=None, source=None, params=None, data=None, objinfo=None, mimetype=None, on_sse=None, threads=None, args=None, ttl=None, env=None, pipeline_trace_level=None) -> SUBMIT_RESULT`
 
-One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline` or `filepath`. `app_id` names the app a spec is run for, as on `use()` (spec calls only; a name call lists `appId` in `ignored`).
+One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline`, `filepath` or `app` (an app's own pipe by reference, as on `use()`). `app_id` names the app a spec is run for, as on `use()` (spec calls only; a name call lists `appId` in `ignored`).
 
 - **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) parses and is permission-checked but is refused as not yet supported, and `@org/...` is refused the same way until the org rung serves. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
 - **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
@@ -460,7 +478,9 @@ sources = (await client.interfaces('acme.docBrain')).get('sources', {})
 # {'acme.docBrain.chat': {'nodeId': 'chat', 'name': 'chat', 'title': 'Chat', 'kind': 'request', 'entry': 'data', 'lanes': ['questions']}}
 ```
 
-### `async validate(pipeline: PipelineConfig, *, source: Optional[str] = None) -> VALIDATION_RESULT`
+### `async validate(pipeline: Optional[PipelineConfig] = None, *, source: Optional[str] = None, app: Optional[AppPipeRef] = None) -> VALIDATION_RESULT`
+
+Pass exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use(app=...)` loads it; its connections are checked, and what its nodes need is recorded, under the app's agent key `app:<appId>/<project_id>`).
 
 Validate a pipeline configuration server-side without starting it. It checks what `use()` checks (structure, required fields, component references), then checks a whole pipeline against the services it names: each provider is a service on the engine, each control entry sits on the node being called, and each input's lane is one its upstream node produces and its node takes. A node with no lanes, such as a tool, is not checked for the lanes it takes, and a `"*"` in a node's lanes matches any lane. `use()` does not make those last checks, so a pipeline with a wiring error can still start, then fail or lose data. Source resolution follows the same logic as `use()`: the explicit `source` parameter, else the `source` field in the config, else the single component whose `config.mode` is `'Source'`. Returns a validation result containing errors and warnings; raises `RuntimeError` on a validation failure.
 

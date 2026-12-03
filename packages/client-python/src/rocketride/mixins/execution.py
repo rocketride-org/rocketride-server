@@ -61,13 +61,53 @@ from typing import Dict, Any, List, Optional, Union
 from ..core import CommandException, DAPClient
 from ..core.constants import SUBMIT_INLINE_MAX
 from ..core.exceptions import PipeException
-from ..types.pipeline import SUBMIT_RESULT, PipelineConfig, PipelineTraceLevel
+from ..types.pipeline import SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel
 from ..types.task import TASK_STATUS
 
 try:
     import json5
 except ImportError:
     json5 = None
+
+
+def _app_argument(app: AppPipeRef) -> Dict[str, Any]:
+    """
+    The wire form of an app's own pipe, named by reference: ``{appId, pipe, version}``, all three.
+
+    Args:
+        app: The call's ``app``.
+
+    Returns:
+        The ``app`` argument the server takes.
+
+    Raises:
+        ValueError: ``app`` is not a dict, ``pipe`` is empty, or ``appId`` or ``version`` is missing.
+    """
+    if not isinstance(app, dict):
+        raise ValueError("app is {'appId', 'pipe', 'version'}")
+    pipe, app_id, version = app.get('pipe'), app.get('appId'), app.get('version')
+    if not isinstance(pipe, str) or not pipe:
+        raise ValueError("app['pipe'] is required: the path of one of the app's .pipe files")
+    if not isinstance(app_id, str) or not app_id or isinstance(version, bool) or not isinstance(version, int):
+        raise ValueError("app needs 'appId' and 'version': pass the app's registry name and the version you are served")
+    return {'appId': app_id, 'pipe': pipe, 'version': version}
+
+
+def _refuse_beside_app(**options: Any) -> None:
+    """
+    Refuse what never rides beside ``app``: the pipe is the app's version's, so neither renamed (``token``) nor named for another app (``app_id``).
+
+    Args:
+        options: The call's ``token`` and ``app_id``.
+
+    Raises:
+        ValueError: Naming the first one set.
+    """
+    for name, value in options.items():
+        if value is not None:
+            raise ValueError(
+                f"An app's own pipe (app) takes no {name}: the server loads it from the app's version, under the app named in app"
+            )
 
 
 class ExecutionMixin(DAPClient):
@@ -160,6 +200,7 @@ class ExecutionMixin(DAPClient):
         env: Dict[str, str] = None,
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
         app_id: str = None,
+        app: Optional[AppPipeRef] = None,
     ) -> SUBMIT_RESULT:
         """
         Run ONE request through a named or inline pipeline: ``use()`` plus one ``send()``.
@@ -185,7 +226,9 @@ class ExecutionMixin(DAPClient):
         ``app_id`` names the app a spec is run for, exactly as on ``use()``:
         attribution only, the server runs the spec in the app's namespace
         and stamps the usage with it; a named pipeline's usage is attributed
-        to its own publication, whoever calls it.
+        to its own publication, whoever calls it. An ``app`` (an app's own
+        pipe, by reference, as on ``use()``) is a spec call the server loads
+        from the app's version.
 
         Data up to ``SUBMIT_INLINE_MAX`` bytes travels inline in the one
         request; larger data, and every call with ``on_sse``, streams through
@@ -209,6 +252,8 @@ class ExecutionMixin(DAPClient):
                 (``'none'``, ``'metadata'``, ``'summary'``, ``'full'``).
             app_id: The app the spec is run for, ``developerId.slug`` (spec
                 calls only; sent as ``appId``).
+            app: An app's own pipe, by reference (XOR):
+                ``{'appId', 'pipe', 'version'}``.
 
         Returns:
             SUBMIT_RESULT: the pipe close body plus ``token`` (the control
@@ -218,7 +263,8 @@ class ExecutionMixin(DAPClient):
             ``ignored`` and, for a spec run started for an app, ``appId``.
 
         Raises:
-            ValueError: Not exactly one of name/pipeline/filepath, or data
+            ValueError: Not exactly one of name/pipeline/filepath/app, an
+                ``app`` that lacks a member or comes with ``app_id``, or data
                 that is neither str nor bytes.
             RuntimeError: The server refused (not found, missing
                 ``project_id``, permission ...), or does not support
@@ -234,9 +280,11 @@ class ExecutionMixin(DAPClient):
             result = await client.submit(name='acme.docBrain', data='What is in this file?')
             print(result['resolved'], result['answers'])
         """
-        # Step 1: exactly one of name / pipeline / filepath
-        if sum(value is not None for value in (name, pipeline, filepath)) != 1:
-            raise ValueError('Pass exactly one of name, pipeline or filepath')
+        # Step 1: exactly one of name / pipeline / filepath / app
+        if sum(value is not None for value in (name, pipeline, filepath, app)) != 1:
+            raise ValueError('Pass exactly one of name, pipeline, filepath or app')
+        if app is not None:
+            _refuse_beside_app(app_id=app_id)
         if isinstance(data, str):
             data = data.encode('utf-8')
         elif data is not None and not isinstance(data, bytes):
@@ -246,6 +294,8 @@ class ExecutionMixin(DAPClient):
         arguments: Dict[str, Any] = {}
         if name is not None:
             arguments['name'] = name
+        elif app is not None:
+            arguments['app'] = _app_argument(app)
         else:
             spec = await self._read_pipeline_file(filepath) if filepath is not None else pipeline
             spec = copy.deepcopy(spec.get('pipeline', spec) if isinstance(spec, dict) else spec)
@@ -312,6 +362,7 @@ class ExecutionMixin(DAPClient):
         name: str = None,
         env: Dict[str, str] = None,
         app_id: str = None,
+        app: Optional[AppPipeRef] = None,
     ) -> Dict[str, Any]:
         """
         Start an RocketRide pipeline for processing data.
@@ -357,6 +408,19 @@ class ExecutionMixin(DAPClient):
         the app gets from ``useShellConnection()`` adds it; a Python client has
         no app to take it from.)
 
+        An app runs its OWN pipe by reference with ``app`` in place of
+        ``pipeline``/``filepath``:
+        ``use(app={'appId': 'store.viewer', 'pipe': 'pipelines/summarize.pipe', 'version': 3})``.
+        The server loads the pipe from that version of the app, which must be
+        one it serves you, and runs it only when it is one of the ``.pipe``
+        files the version shipped, unchanged since deploy. The run uses the
+        connections your organization chose for the app (agent key
+        ``app:<appId>/<project_id>``), and a body-sent run of the same app
+        never shares its control. A version deployed before apps recorded
+        their pipes is refused until it is redeployed. No ``token`` or
+        ``app_id`` goes with ``app``; this client fills nothing, so pass all
+        three members.
+
         Args:
             token: Overrides the pipeline-id segment of the task address (the
                 ``project_id`` of the spec): the run is addressed
@@ -379,6 +443,8 @@ class ExecutionMixin(DAPClient):
                 response under '_trace'.
             app_id: The app this pipeline is run for: its registry name
                 ``developerId.slug`` (sent as ``appId``). Omit it outside an app
+            app: An app's own pipe, by reference, in place of ``pipeline``/
+                ``filepath``: ``{'appId', 'pipe', 'version'}`` (see above)
 
         Returns:
             Dict containing:
@@ -393,7 +459,9 @@ class ExecutionMixin(DAPClient):
             - Additional pipeline startup information
 
         Raises:
-            ValueError: If neither filepath nor pipeline provided, or API key missing
+            ValueError: If not exactly one of filepath, pipeline or app is
+                provided, ``app`` lacks a member, ``token`` or ``app_id``
+                rides beside it, or API key missing
             RuntimeError: If pipeline execution fails to start. An
                 ``app_id`` that is not ``developerId.slug`` is refused with
                 the server's code ``TASK_INVALID_ARGUMENT``
@@ -451,28 +519,36 @@ class ExecutionMixin(DAPClient):
             - The returned token (the control id) is needed for all data operations with this pipeline
         """
         # Validate required parameters
-        if not pipeline and not filepath:
+        if app is not None:
+            if pipeline is not None or filepath is not None:
+                raise ValueError('Pass exactly one of pipeline, filepath or app')
+            _refuse_beside_app(token=token, app_id=app_id)
+        elif not pipeline and not filepath:
             raise ValueError('Pipeline configuration or file path is required and must be specified')
 
-        # Load pipeline configuration from file if needed
-        if not pipeline:
-            pipeline_config = await self._read_pipeline_file(filepath)
+        # Build execution request with all parameters: the pipeline (a deep
+        # copy, its source overridden when one is passed), or the app pipe the
+        # server loads, whose source override rides as an argument
+        arguments: Dict[str, Any] = {'args': args or []}
+        if app is not None:
+            arguments['app'] = _app_argument(app)
+            if source is not None:
+                arguments['source'] = source
         else:
-            # Keep behavior consistent with filepath-based loading
-            pipeline_config = pipeline.get('pipeline', pipeline) if isinstance(pipeline, dict) else pipeline
+            # Load pipeline configuration from file if needed
+            if not pipeline:
+                pipeline_config = await self._read_pipeline_file(filepath)
+            else:
+                # Keep behavior consistent with filepath-based loading
+                pipeline_config = pipeline.get('pipeline', pipeline) if isinstance(pipeline, dict) else pipeline
 
-        # Create a deep copy to avoid modifying the original
-        processed_config = copy.deepcopy(pipeline_config)
+            # Create a deep copy to avoid modifying the original
+            processed_config = copy.deepcopy(pipeline_config)
 
-        # Override source if specified
-        if source is not None:
-            processed_config['source'] = source
-
-        # Build execution request with all parameters
-        arguments = {
-            'pipeline': processed_config,
-            'args': args or [],
-        }
+            # Override source if specified
+            if source is not None:
+                processed_config['source'] = source
+            arguments['pipeline'] = processed_config
 
         # Add TTL if provided (server uses its default if not specified)
         if ttl is not None:
@@ -497,8 +573,9 @@ class ExecutionMixin(DAPClient):
 
         # Derive display name from filepath if not explicitly provided
         effective_name = name
-        if effective_name is None and filepath:
-            base = os.path.basename(filepath)
+        name_source = filepath or (app or {}).get('pipe')
+        if effective_name is None and name_source:
+            base = os.path.basename(name_source)
             if base.endswith('.pipe'):
                 base = base[: -len('.pipe')]
             effective_name = base

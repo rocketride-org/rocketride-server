@@ -880,7 +880,10 @@ def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
 
     A dev pipeline is one person's unpublished work: its rows are shown to
     the person they were recorded for and to nobody else, one recorded for
-    nobody included. A published pipeline's are shown to everyone in the org.
+    nobody included. A published pipeline's are shown to everyone in the org,
+    and so, on purpose, are an app's own pipe's (``app:<appId>/<project id>``,
+    R252): they were recorded from the bytes the server loaded from the
+    app's version, and the org chooses the app's connections together.
 
     Args:
         row: The keyring's requirement row (``pipeline_key``, ``recorded_by``).

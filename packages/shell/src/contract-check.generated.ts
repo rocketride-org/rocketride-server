@@ -940,6 +940,8 @@ import type { PipeStoreBlock as Frozen_PipeStoreBlock } from '../contract/versio
 import type { PipeStoreBlock as Current_PipeStoreBlock } from './api';
 import type { PipelineTraceLevel as Frozen_PipelineTraceLevel } from '../contract/versions/v15';
 import type { PipelineTraceLevel as Current_PipelineTraceLevel } from './api';
+import type { AppPipeRef as Frozen_AppPipeRef } from '../contract/versions/v15';
+import type { AppPipeRef as Current_AppPipeRef } from './api';
 import type { SUBMIT_RESULT as Frozen_SUBMIT_RESULT } from '../contract/versions/v15';
 import type { SUBMIT_RESULT as Current_SUBMIT_RESULT } from './api';
 import type { PipeInterfaceNode as Frozen_PipeInterfaceNode } from '../contract/versions/v15';
@@ -1940,6 +1942,8 @@ const _t_PipeStoreBlock: Frozen_PipeStoreBlock = {} as Current_PipeStoreBlock;
 void _t_PipeStoreBlock;
 const _t_PipelineTraceLevel: Frozen_PipelineTraceLevel = {} as Current_PipelineTraceLevel;
 void _t_PipelineTraceLevel;
+const _t_AppPipeRef: Frozen_AppPipeRef = {} as Current_AppPipeRef;
+void _t_AppPipeRef;
 const _t_SUBMIT_RESULT: Frozen_SUBMIT_RESULT = {} as Current_SUBMIT_RESULT;
 void _t_SUBMIT_RESULT;
 const _t_PipeInterfaceNode: Frozen_PipeInterfaceNode = {} as Current_PipeInterfaceNode;

@@ -2217,6 +2217,135 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_of_an_apps_own_pipe_refuses_a_session_replaced_while_it_loads(monkeypatch):
+    """The pipe was entitled to the session the validation began for: one replaced meanwhile gets no pipe and no rows."""
+    from ai.modules.task.task_control import AppPipeRef
+
+    recorded, checked = [], []
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    loaded = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+    conn = _validate_conn(monkeypatch, env={})
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, user_id))
+
+    async def check(components, **kwargs):
+        checked.append(kwargs.get('key'))
+        return task_credentials.CredentialCheck()
+
+    async def resolve_then_replaced(c, args):
+        # A second auth on the same connection while the pipe loads
+        c._account_info = SimpleNamespace(userId='user-2', devTeam='team-9', organization={'id': 'org-2'})
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain')
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve_then_replaced)
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    with pytest.raises(PermissionError, match='session changed'):
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+    assert recorded == [] and checked == []
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_of_an_apps_own_pipe_never_answers_a_session_replaced_after_it_loaded(monkeypatch):
+    """A session replaced during a later await (the merged environment) gets no reply carrying the app's pipe."""
+    from ai.account import account
+    from ai.modules.task.task_control import AppPipeRef
+
+    recorded = []
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    loaded = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+    conn = _validate_conn(monkeypatch, env={})
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, user_id))
+
+    async def check(components, **kwargs):
+        return task_credentials.CredentialCheck()
+
+    async def resolve(c, args):
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain')
+
+    async def merged_then_replaced(user_id, org_id, team_id):
+        # A second auth on the same connection after the pipe loaded
+        conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-9', organization={'id': 'org-2'})
+        return {}
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(account, 'get_merged_env', merged_then_replaced)
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    with pytest.raises(PermissionError, match='session changed'):
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+    # Nothing was recorded for either session either
+    assert recorded == []
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_the_apps_key(monkeypatch):
+    """validate({app}) loads the pipe as a by-reference run does (R252) and keeps its requirements under app:<appId>/<project_id>."""
+    from ai.modules.task import app_pipe
+    from ai.modules.task.task_control import AppPipeRef
+    from ai.modules.task.types import TaskError
+
+    recorded, checked, resolved = [], [], []
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    loaded = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, nodes, user_id))
+
+    async def check(components, *, org_id='', user_id='', team_id='', key='', current=lambda: True):
+        checked.append(key)
+        return task_credentials.CredentialCheck()
+
+    async def resolve(conn, args):
+        resolved.append(dict(args))
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain')
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    conn = _validate_conn(monkeypatch, env={})
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+
+    # The pipe the resolver loaded is what was validated, under the app's key: the org's (the
+    # keyring records a non-dev key for nobody, whoever validated)
+    assert resolved == [{'app': app}]
+    assert checked == ['app:store.viewer/docBrain']
+    assert recorded == [('org-1', 'app:store.viewer/docBrain', [{'node_id': 'qdrant_1'}], 'user-1')]
+    assert not task_credentials.is_dev_key(recorded[0][1])
+    # The resolver's own refusals reach the caller as a run's do, and nothing is recorded for them
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', app_pipe.resolve_app_pipe)
+    recorded.clear()
+    with pytest.raises(TaskError) as refused:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app, 'pipeline': loaded}})
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+
+    async def unserved(conn, app_id, version):
+        return {}
+
+    monkeypatch.setattr(app_pipe, 'served_dirs', unserved)
+    with pytest.raises(PermissionError, match='Version 3 of store.viewer is not served to you'):
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+    assert recorded == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'replacement, kept',
     [

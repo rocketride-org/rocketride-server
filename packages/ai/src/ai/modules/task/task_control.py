@@ -432,6 +432,14 @@ DEPLOY_RAIL_TRIGGERS = frozenset({'schedule', 'manual'})
 #: and no app id carries, so the last one in a key always starts the app.
 APP_SEPARATOR = '@'
 
+#: What follows the app in the index key of a BY-REFERENCE app pipe run
+#: (``spec.<ownerId>.<address>@<appId>#ref.<version>``, R252): a character no
+#: address segment and no app id carries, so a body-sent run of the same app
+#: and address never shares a key, and so never a control, with one the
+#: server loaded from the app's version; the version after it makes each
+#: version of the app's pipe a control of its own.
+REF_SUFFIX = '#ref'
+
 
 def control_key(
     rung: str,
@@ -440,6 +448,7 @@ def control_key(
     caller_id: str = '',
     version: Optional[int] = None,
     app_id: str = '',
+    ref_version: Optional[int] = None,
 ) -> str:
     """
     Build the owner-filtered index key a name resolves through (plan 7.5).
@@ -453,7 +462,15 @@ def control_key(
     ``spec`` run started for an app (``appId`` on the call) appends
     ``@<appId>``: the same spec run for two apps, or for an app and for
     nobody, is two controls, so their usage never lands in one row, and a
-    bare name never attaches to a run an app started. The
+    bare name never attaches to a run an app started. A run of the app's
+    OWN pipe, loaded by the server from a version it serves the caller
+    (R252), appends :data:`REF_SUFFIX` and the registry version it was
+    loaded from (``ref_version``) after the app: a body-sent run of the
+    same app and address is another control, so a ``useExisting`` body
+    call never attaches to it and never runs on the app's own connection
+    choices; and a run of another version of the app's pipe is another
+    control too, so a ``useExisting`` call for one version never attaches
+    to, and never runs the pipe of, another. The
     registry's primary key is the control id; this is the index a NAME
     resolves through (several controls of one owner may share it on
     ``spec``: one ``project_id``, several configs). Internal only: clients
@@ -469,22 +486,29 @@ def control_key(
             published version (and on ``spec``, which has none).
         app_id: The app a ``spec`` run was started for ('' for none, and on
             every other rung, where the publication is what earns).
+        ref_version: The registry version a by-reference run loaded the
+            app's own pipe from (R252); None for every other run. Only
+            with ``app_id``.
 
     Returns:
         The index key.
 
     Raises:
         ValueError: ``rung`` is not one of :data:`RUNGS`, ``spec`` names a
-            version, or a rung other than ``spec`` names an app.
+            version, a rung other than ``spec`` names an app, or a
+            by-reference run names none.
     """
     if rung not in RUNGS:
         raise ValueError(f'invalid rung: {rung!r}')
     if rung == 'spec' and version is not None:
         raise ValueError('a spec run has no version')
+    if ref_version is not None and not app_id:
+        raise ValueError("a by-reference run is an app's")
     if app_id:
         if rung != 'spec':
             raise ValueError('only a spec run is started for an app')
-        return f'{rung}.{owner_id}.{address}{APP_SEPARATOR}{app_id}'
+        key = f'{rung}.{owner_id}.{address}{APP_SEPARATOR}{app_id}'
+        return key if ref_version is None else f'{key}{REF_SUFFIX}.{ref_version}'
     key = (
         f'{rung}.{owner_id}.{caller_id or NO_CALLER}.{address}'
         if rung in CALLER_RUNGS
@@ -579,6 +603,32 @@ class Listing:
     def paid(self) -> bool:
         """True when calling the publication needs a subscription (any mode but ``free``)."""
         return self.mode != LISTING_FREE
+
+
+@dataclass(frozen=True)
+class AppPipeRef:
+    """
+    The app pipe a BY-REFERENCE run loaded (R252): which app, which version, which file.
+
+    Set only by the server's own resolver (``app_pipe.resolve_app_pipe``),
+    after it found the version in what the caller is served, the pipe in
+    the version's ``metadata.pipes`` and the file's digest unchanged; never
+    read from a request's arguments. A control that carries one runs
+    exactly the bytes the app's version shipped, so its connection choices
+    are the app's (``task_credentials.pipeline_key``) and its index key is
+    its own (:data:`REF_SUFFIX`).
+
+    Attributes:
+        app_id: The app's registry name.
+        version: The registry version the pipe was loaded from.
+        path: The pipe's zip-relative path in that version's source.
+        project_id: The pipe's ``project_id``, as the version recorded it.
+    """
+
+    app_id: str
+    version: int
+    path: str
+    project_id: str
 
 
 # ==== The rung table ===========================================================
@@ -934,6 +984,13 @@ class TaskControl:
             usage rows (``app_id``), is part of the index key and of the
             usage key, and the run's ``developer_id`` is the app's
             namespace. A control never changes its app.
+        by_reference: The app pipe this control's run loaded, when the
+            server loaded it from a version it serves the caller (R252);
+            None for every run whose pipeline the call sent. Set by the
+            server's resolver only, never from arguments, and never
+            changed: it puts :data:`REF_SUFFIX` and its version on the index key and keys
+            the run's connection choices by the app
+            (``app:<appId>/<project_id>``).
         subscription_allowed_at: Monotonic time the caller's subscription to
             a paid listing was last confirmed (0.0 = never).
         task: The ONE engine this control holds. It may be an engine that
@@ -1115,6 +1172,10 @@ class TaskControl:
     # beside the payer
     app_id: str = ''
 
+    # The app pipe the server loaded for a by-reference run (R252); None
+    # when the call sent the pipeline
+    by_reference: Optional[AppPipeRef] = None
+
     # The ONE engine this control holds
     task: Optional['TaskEngine'] = None
 
@@ -1176,7 +1237,15 @@ class TaskControl:
     @property
     def index_key(self) -> str:
         """The owner-filtered index key a name resolves through (plan 7.5; see ``control_key``)."""
-        return control_key(self.rung, self.owner_id, self.address, self.caller_id, self.pinned_version, self.app_id)
+        return control_key(
+            self.rung,
+            self.owner_id,
+            self.address,
+            self.caller_id,
+            self.pinned_version,
+            self.app_id,
+            ref_version=None if self.by_reference is None else self.by_reference.version,
+        )
 
     @property
     def display_name(self) -> str:
@@ -1454,6 +1523,7 @@ class TaskControl:
             pinned=self.pinned,
             listing=self.listing,
             app_id=self.app_id,
+            by_reference=self.by_reference,
             ttl=self.ttl,
             trace_level=self.trace_level,
         )

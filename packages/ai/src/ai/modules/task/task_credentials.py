@@ -127,6 +127,11 @@ SHORT_NAME = re.compile(r'[a-z0-9_]{1,64}')
 #: person's unpublished work, whose requirements are recorded for them.
 DEV_KEY_PREFIX = 'dev:'
 
+#: What an app's own pipe's key starts with (:func:`app_key_for`): the
+#: pipe the server loaded from a version of the app (R252), whose choices
+#: and requirements are the org's, as a published pipeline's are.
+APP_KEY_PREFIX = 'app:'
+
 #: The longest pipeline key a keyring keeps: the SaaS store's column (the
 #: file keyring keeps 512). A choice or requirement under a longer one could
 #: never be kept, so a run whose key is longer is refused (``rrext_credentials``
@@ -839,8 +844,9 @@ def pipeline_key_for(project_id: Optional[str], publisher: Optional[str] = None)
     unpublished run: the app id is the caller's word, checked only for its
     grammar, and the pipeline is the body the caller sent, so keying on the
     app would let any member who names an app run their own pipeline on the
-    choices made for the app's. An app's own key waits until the server runs
-    the app's pipe itself, from a version it serves the caller.
+    choices made for the app's. An app's own key (:func:`app_key_for`) is
+    given only to a run of the app's pipe the server loaded itself, from a
+    version it serves the caller (:func:`pipeline_key`, R252).
 
     One function for both ends: a control's run reads its choices under it
     and ``rrext_validate`` records a pipeline's requirements under it, so the
@@ -860,6 +866,30 @@ def pipeline_key_for(project_id: Optional[str], publisher: Optional[str] = None)
     if publisher:
         return f'{publisher}.{project_id}'
     return f'{DEV_KEY_PREFIX}{project_id}'
+
+
+def app_key_for(app_id: str, project_id: Optional[str]) -> str:
+    """
+    The key an app's OWN pipe keeps its choices and requirements under: ``app:<appId>/<project id>`` (R252).
+
+    Only for a pipe the server loaded from a version of the app it serves
+    the caller (a control's ``by_reference``; a validation of the same
+    ``app`` form), never for a body a caller sent naming the app
+    (:func:`pipeline_key_for` says why). The same on every version of the
+    app, so a redeploy keeps every choice. Like a published pipeline's key
+    it is the org's: its requirements are recorded for nobody and every
+    member of the org is shown them (:func:`is_dev_key` is False for it).
+    A key longer than a keyring keeps is refused as any other
+    (:func:`overlong_key`).
+
+    Args:
+        app_id: The app's registry name.
+        project_id: The pipe's project id.
+
+    Returns:
+        The key.
+    """
+    return f'{APP_KEY_PREFIX}{app_id}/{project_id}'
 
 
 def overlong_key(key: str) -> Optional[str]:
@@ -900,8 +930,11 @@ def pipeline_key(control: 'TaskControl') -> str:
     The key a control's run reads its choices under: :func:`pipeline_key_for` for the control.
 
     A control's pipe is a publication when it runs one (``run_kind``
-    ``deploy``: it resolved through a deployment, under ``developer_id``);
-    its ``app_id`` never takes part (:func:`pipeline_key_for` says why).
+    ``deploy``: it resolved through a deployment, under ``developer_id``).
+    A control the server's resolver marked by-reference (``by_reference``,
+    set on the trusted side only, R252) runs the app's own pipe and keys
+    by the app (:func:`app_key_for`); any other control's ``app_id`` never
+    takes part (:func:`pipeline_key_for` says why).
 
     Args:
         control: The control.
@@ -909,6 +942,8 @@ def pipeline_key(control: 'TaskControl') -> str:
     Returns:
         The key.
     """
+    if control.by_reference is not None:
+        return app_key_for(control.by_reference.app_id, control.project_id)
     publisher = control.developer_id if control.run_kind == 'deploy' else None
     return pipeline_key_for(control.project_id, publisher)
 
@@ -1136,7 +1171,9 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
     (``recorded_by``), beside any another person recorded for the same key,
     and ``rrext_credentials`` ``agents`` shows them to that person alone;
     with no person they are not recorded, since nobody would be shown them.
-    A published pipeline's are recorded for nobody: they are the org's.
+    A published pipeline's are recorded for nobody: they are the org's. So
+    are an app's own pipe's (:func:`app_key_for`), built from the bytes the
+    server loaded from the app's version, never from a client's body.
 
     Args:
         org_id: The org; with none, nothing is recorded.

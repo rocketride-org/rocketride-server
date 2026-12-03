@@ -60,6 +60,7 @@ from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
 from ai.account.models import home_team, resolve_run_permissions
 from ..address import in_endpoint_scope, validate_app_id
+from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
 from ..task_control import RESOLVE_ATTACH
 
@@ -135,7 +136,15 @@ class TaskCommands(DAPConn):
                   attribution only. Its grammar is checked, the run is
                   stamped with it (its usage rows carry ``app_id``) and
                   runs in the app's developer namespace instead of the
-                  caller's. The caller pays exactly as without it
+                  caller's. The caller pays exactly as without it.
+                  ``app`` (``{appId, pipe, version}``, in place of
+                  ``pipeline``) runs the app's OWN pipe by reference
+                  (R252, ``app_pipe.resolve_app_pipe``): the server loads
+                  it from that version, which must be one it serves the
+                  caller, and the control is marked as the app's
+                  (index key ``...@<appId>#ref.<version>``, connection choices
+                  under ``app:<appId>/<project_id>``). No ``pipeline``,
+                  ``token`` or ``appId`` beside it
             apply_env: Set by ``submit`` only, never by the DAP dispatch: a
                 live ``@spec`` control of the same spec with other
                 environment values takes the call's values in place
@@ -146,11 +155,23 @@ class TaskCommands(DAPConn):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an
-                ``appId`` that is not an app's registry name
+                ``appId`` that is not an app's registry name, and for the
+                by-reference refusals ``resolve_app_pipe`` names
+            PermissionError: ``app`` names a version the caller is not served,
+                or the session was replaced while the app's pipe was loaded
             Exception: If task creation or execution startup fails
         """
         try:
             args = request.get('arguments') or {}
+
+            # ONE snapshot of the session for the whole handler, with no await
+            # before it: a second `auth` on this connection replaces
+            # _account_info and bumps _session_epoch (TaskConn._end_session),
+            # so every identity below (team, org, user, owner) is this one
+            # session's, and a by-reference run refuses below if the session
+            # was replaced while its pipe was loaded
+            info = self._account_info
+            epoch = getattr(self, '_session_epoch', 0)
 
             # A deployment run's row of the rung table (plan 8.3) rides ONLY
             # the trusted in-process dispatch (start_server_task_as_team sets
@@ -159,6 +180,11 @@ class TaskCommands(DAPConn):
             # is billed under or whose environment it runs with
             trusted = getattr(self, '_trusted_attribution', None)
 
+            # A deployment run never names an app's pipe (R252): its artifact is the pipe
+            by_reference = None
+            if trusted is not None and args.get(APP_ARGUMENT) is not None:
+                raise ValueError("A deployment run never names an app's pipe")
+
             # Verify required pipeline plans. The check reads the pipeline
             # object's keys, so anything else (missing, or a .pipe path or list
             # sent as `pipeline`) is left to start_task, whose guard says what
@@ -166,7 +192,7 @@ class TaskCommands(DAPConn):
             pipeline = args.get('pipeline')
             if isinstance(pipeline, dict):
                 # Check that the pipeline's required plan is available for this account.
-                self.verify_plans(self._account_info, pipeline)
+                self.verify_plans(info, pipeline)
 
             if trusted is not None:
                 # The dispatch computed the whole row: owner, payer, ledger
@@ -203,9 +229,11 @@ class TaskCommands(DAPConn):
             # honored — the caller must not be able to pick the team a run is
             # billed/authorized/secret-resolved under (same doctrine as the
             # org IDOR fixes). Billing must never guess: no team = no dev run.
-            team_id = self._account_info.devTeam
+            team_id = info.devTeam
             if not team_id:
                 raise PermissionError(_NO_DEV_TEAM_MESSAGE)
+            # The session org's developer id, read with the snapshot (no await between)
+            developer_id = _developer_id_of(self) or ''
 
             # Verify task.control on the run team BEFORE any secret handling,
             # since the control's environment pulls that team's secrets.
@@ -217,6 +245,23 @@ class TaskCommands(DAPConn):
             # orgId as trusted identity, and the environment's org layer must
             # be the TARGET team's real org.
             org_id = await self.resolve_org_for_team(team_id)
+
+            # An app's own pipe, named by reference (R252): the server loads
+            # it from a version it serves the caller, and the call runs it as
+            # if it had sent it, except that the mark of what was loaded
+            # rides the trusted side alone (start_task's by_reference). Its
+            # plans are verified as a sent pipeline's are, above
+            if args.get(APP_ARGUMENT) is not None:
+                pipeline, by_reference = await resolve_app_pipe(self, args)
+                # The load awaited the registry and the store: a session
+                # replaced meanwhile would start the run with this session's
+                # team and org beside the next one's credential, and the
+                # pipe was entitled to this one. Refused, nothing started
+                if getattr(self, '_session_epoch', 0) != epoch:
+                    raise PermissionError("The session changed while the app's pipe was loaded: run it again")
+                request = with_loaded_pipeline(request, pipeline)
+                args = request['arguments']
+                self.verify_plans(info, pipeline)
 
             # The caller's own ROCKETRIDE_* values: the top layer of the
             # control's environment chain (plan 6.2), which start_task
@@ -234,10 +279,13 @@ class TaskCommands(DAPConn):
             # a user whose org has claimed no developer id can run a store
             # app's pipeline; who earns from its usage is the account side's
             # decision from app_id
-            developer_id = _developer_id_of(self) or ''
             app_id = ''
             if args.get('appId') is not None:
                 app_id = validate_app_id(args.get('appId'))
+                developer_id = namespace_of(app_id)
+            # A by-reference run is its pipe's app's, in that app's namespace
+            if by_reference is not None:
+                app_id = by_reference.app_id
                 developer_id = namespace_of(app_id)
 
             # Start the task without debugger attachment. The address namespace
@@ -247,16 +295,17 @@ class TaskCommands(DAPConn):
                 request,
                 self,
                 wait_for_running=True,
-                client_id=self._account_info.userId,
-                user_id=self._account_info.userId,
+                client_id=info.userId,
+                user_id=info.userId,
                 team_id=team_id,
                 org_id=org_id,
                 developer_id=developer_id,
                 caller_env=caller_env,
-                env_team=home_team(self._account_info) or team_id,
-                owner_account=self._account_info,
+                env_team=home_team(info) or team_id,
+                owner_account=info,
                 apply_env=apply_env,
                 app_id=app_id,
+                by_reference=by_reference,
             )
 
             # Confirm successful task execution startup

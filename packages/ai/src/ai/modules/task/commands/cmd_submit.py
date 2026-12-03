@@ -112,8 +112,10 @@ class SubmitCommands(DAPConn):
 
         Args:
             request: The DAP request. ``arguments`` carry exactly one of
-                ``name`` (the address, bare or rooted) or ``pipeline`` (an
-                inline spec), and optionally ``source``, ``data`` (inline
+                ``name`` (the address, bare or rooted), ``pipeline`` (an
+                inline spec) or ``app`` (``{appId, pipe, version}``: an
+                app's own pipe, loaded by the server from a version it
+                serves the caller and run as a spec, R252), and optionally ``source``, ``data`` (inline
                 payload), ``objinfo``, ``mimetype``, ``pipelineTraceLevel``,
                 and the spec-only ``threads``/``args``/``env``/``ttl``/``appId``
                 (the app the spec is run for, ``TaskCommands.on_execute``). The
@@ -129,15 +131,15 @@ class SubmitCommands(DAPConn):
                 TASK_PAYLOAD_TOO_LARGE, TASK_ENGINE_UNAVAILABLE.
             PermissionError: No permission, or outside a scoped key's endpoints.
         """
-        # Step 1: exactly one of name / pipeline
+        # Step 1: exactly one of name / pipeline / app (an app's own pipe, R252)
         if not self._account_info:
             raise PermissionError('Not authenticated')
         args = request.get('arguments') or {}
-        name, pipeline = args.get('name'), args.get('pipeline')
-        if (name is None) == (pipeline is None):
+        name = args.get('name')
+        if sum(args.get(key) is not None for key in ('name', 'pipeline', 'app')) != 1:
             raise TaskError(
                 TaskError.INVALID_ARGUMENT,
-                'Pass exactly one of name, pipeline or filepath',
+                'Pass exactly one of name, pipeline (or filepath) or app',
                 field='name',
             )
         refuse_team_option(args)
