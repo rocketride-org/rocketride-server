@@ -235,6 +235,21 @@ def test_a_failure_by_bland_names_its_status_and_message(monkeypatch):
             _client_mod.make_call(iglobal.client, phone_number='+1555', task='t')
 
 
+def test_a_transport_failure_names_its_kind_and_never_the_proxys_address(monkeypatch):
+    # The review of #244: httpx's own exception named the proxy's internal URL
+    with _Upstream() as upstream:
+        iglobal = _started(monkeypatch, upstream)
+    # The stand-in is gone: the connection is refused
+    for call in (
+        lambda: _client_mod.get_call(iglobal.client, 'c1'),
+        lambda: _client_mod.make_call(iglobal.client, phone_number='+1555', task='t'),
+        lambda: _client_mod.analyze_call(iglobal.client, 'c1', goal='g'),
+    ):
+        with pytest.raises(RuntimeError, match=r'^Bland AI request failed: \w+Error$') as raised:
+            call()
+        assert '127.0.0.1' not in str(raised.value)
+
+
 # =============================================================================
 # The control's life
 # =============================================================================

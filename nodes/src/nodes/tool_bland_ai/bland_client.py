@@ -35,8 +35,10 @@ Bland AI takes it. Each request carries the timeout it had before the proxy.
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import quote
+
+import httpx
 
 from ai.egress.client import proxy_refusal
 
@@ -81,6 +83,33 @@ def _checked(resp: Any) -> Dict[str, Any]:
     raise RuntimeError(f'Bland AI request failed (HTTP {resp.status_code}){detail}')
 
 
+def _send(send: Callable[..., Any], path: str, **kwargs: Any) -> Dict[str, Any]:
+    """
+    Send one request and check its answer; a transport failure fails naming its kind only.
+
+    httpx's own exception (a timeout, a refused connection) names the
+    request's URL, the egress proxy's internal address, so it never leaves
+    here: the failure names Bland AI and the exception's type, as the other
+    converted tools do.
+
+    Args:
+        send: The client's ``get`` or ``post``.
+        path: The request's path.
+        **kwargs: The request's other arguments.
+
+    Returns:
+        The body, parsed (:func:`_checked`).
+
+    Raises:
+        RuntimeError: The request could not be sent or read, or the answer is no 2xx.
+    """
+    try:
+        resp = send(path, **kwargs)
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f'Bland AI request failed: {type(exc).__name__}') from None
+    return _checked(resp)
+
+
 def make_call(
     client: Any,
     *,
@@ -119,14 +148,12 @@ def make_call(
     if request_data:
         payload['request_data'] = request_data
 
-    resp = client.post('/calls', json=payload, timeout=_POST_TIMEOUT_SEC)
-    return _checked(resp)
+    return _send(client.post, '/calls', json=payload, timeout=_POST_TIMEOUT_SEC)
 
 
 def get_call(client: Any, call_id: str) -> Dict[str, Any]:
     """Get full details for a call including transcript, recording, and analysis."""
-    resp = client.get(_call_path(call_id), timeout=_GET_TIMEOUT_SEC)
-    return _checked(resp)
+    return _send(client.get, _call_path(call_id), timeout=_GET_TIMEOUT_SEC)
 
 
 def get_call_when_complete(
@@ -162,9 +189,9 @@ def analyze_call(
             ['Were there any action items?', 'string'],
         ]
 
-    resp = client.post(
+    return _send(
+        client.post,
         f'{_call_path(call_id)}/analyze',
         json={'goal': goal, 'questions': questions},
         timeout=_POST_TIMEOUT_SEC,
     )
-    return _checked(resp)
