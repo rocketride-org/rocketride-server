@@ -492,13 +492,31 @@ def _root_array_leaf(plan: _Plan, name: Any) -> Optional[_Leaf]:
     )
 
 
-def scope_rule_problems(rule: Any, plan: _Plan) -> List[str]:
+def _takes_strings(item: Any) -> bool:
+    """Whether an array's ``item`` descriptor takes a string: untyped (no item, or no type), ``string``, or a list naming it."""
+    if item is None:
+        return True
+    if not isinstance(item, dict):
+        return False
+    kind = item.get('type')
+    if kind is None or kind == 'string':
+        return True
+    return isinstance(kind, list) and 'string' in kind
+
+
+def scope_rule_problems(rule: Any, plan: _Plan, dropped: Iterable[Any] = ()) -> List[str]:
     """
     What is wrong with a ``legacy.scopeFromPaths`` rule, read against the node's schema.
 
     A well-formed rule has exactly ``field``, ``from`` and a ``message`` naming
     ``{value}``, and its ``field`` and ``from`` each name a different array
-    the schema stores at the root (not inside a group, not inside a branch).
+    the schema stores at the root (not inside a group, not inside a branch),
+    the field's items taking a string (or untyped), since names are written
+    to it. Neither array may declare a non-empty default nor be named (by
+    its short name) in ``legacy.dropped``: the check reads the stored values
+    while the node reads the effective ones, so a default the node falls
+    back to, or a value the converter drops, would hide from the check. An
+    explicit ``null`` rule is malformed, not absent.
     The converter refuses a component whose node's rule has any problem
     (the scope cannot be checked, so it fails closed) and never writes
     through it; CI runs this same check over every shipped services file
@@ -508,6 +526,7 @@ def scope_rule_problems(rule: Any, plan: _Plan) -> List[str]:
     Args:
         rule: The rule as the services file holds it.
         plan: The node's schema, indexed (``_index_schema``).
+        dropped: The node's ``legacy.dropped``.
 
     Returns:
         The problems, one line each; empty when the rule is well formed.
@@ -523,8 +542,22 @@ def scope_rule_problems(rule: Any, plan: _Plan) -> List[str]:
     for member in ('field', 'from'):
         if _root_array_leaf(plan, rule.get(member)) is None:
             problems.append(f'{member} {rule.get(member)!r} is no array the schema stores at the root')
+    # The field is written with names, so its items must take a string; the from side is read
+    # only, as path strings or {path} objects, so its item type is not checked
+    target = _root_array_leaf(plan, rule.get('field'))
+    if target is not None and not _takes_strings(target.descriptor.get('item')):
+        problems.append(f'field {rule["field"]!r} is an array whose items are no strings')
     if rule.get('field') == rule.get('from'):
         problems.append('field and from name the same array')
+    # The check reads the stored values, the node the effective ones: an array with a default
+    # the node reads when the key is absent, or one the converter drops, would hide from it
+    dropped_names = {name.split('.')[-1] for name in dropped if isinstance(name, str)}
+    for member in ('field', 'from'):
+        leaf = _root_array_leaf(plan, rule.get(member))
+        if leaf is not None and leaf.descriptor.get('default') not in (None, '', []):
+            problems.append(f'{member} {rule[member]!r} declares a default, which the scope check cannot see')
+        if isinstance(rule.get(member), str) and rule[member] in dropped_names:
+            problems.append(f'{member} {rule[member]!r} is dropped by legacy.dropped')
     return problems
 
 
@@ -739,10 +772,11 @@ class _Component:
             ``(the config with the field filled, or None when nothing changed;
             the warnings; the errors)``. With errors the config is None.
         """
-        rule = self.legacy.get('scopeFromPaths')
-        if rule is None:
+        # Only an absent rule is no rule: an explicit null is a malformed one, refused below
+        if 'scopeFromPaths' not in self.legacy:
             return None, [], []
-        if scope_rule_problems(rule, self.plan):
+        rule = self.legacy['scopeFromPaths']
+        if scope_rule_problems(rule, self.plan, self.dropped):
             return None, [], [_MALFORMED_SCOPE_RULE.format(provider=self.provider)]
         # Well formed: field and from are arrays the schema stores at the root
         field_name, source, message = rule['field'], rule['from'], rule['message']
@@ -1097,11 +1131,14 @@ class _Component:
         leaves = self.plan.leaves_for(choices)
         selector_names = {s.name for s in self.plan.selectors}
         out: Dict[str, Any] = {}
-        # The scope field legacy.scopeFromPaths checks the paths against: a stored scope is
-        # kept even when it equals the default, so the check reads the scope the pipe was
-        # saved with and never derives one in its place
+        # The two arrays legacy.scopeFromPaths reads, its scope field and the paths checked
+        # against it: each is kept even when it equals the default, so the check reads the
+        # scope and the paths the pipe was saved with, never deriving a scope in place of the
+        # saved one nor finding no paths where the pipe has some. Other defaults still go.
+        # A second, different value landing on one of them is refused (scope_written)
         rule = self.legacy.get('scopeFromPaths')
-        scope_field = rule.get('field') if isinstance(rule, dict) else None
+        scope_arrays = {rule.get('field'), rule.get('from')} - {None} if isinstance(rule, dict) else set()
+        scope_written: Dict[str, Any] = {}
 
         # Every selector whose chosen branch is not its default
         for selector in self.plan.selectors:
@@ -1188,8 +1225,18 @@ class _Component:
             value, note = _coerce(value, leaf.descriptor)
             if note:
                 self.warnings.append(f'{leaf.name}: {note}')
-            if _is_default(value, leaf.descriptor) and leaf.path != scope_field:
+            if _is_default(value, leaf.descriptor) and leaf.path not in scope_arrays:
                 continue
+            if leaf.path in scope_arrays and leaf.path in scope_written and scope_written[leaf.path] != value:
+                # Two keys (a root key, a group member, a renamed key) land on an array the
+                # scope check reads: the last would win silently, so neither is chosen here
+                self.errors.append(
+                    f'the config sets {leaf.path} twice with different values (again from {key!r}): '
+                    f'keep one, since the scope check reads only one'
+                )
+                continue
+            if leaf.path in scope_arrays:
+                scope_written[leaf.path] = value
             _set_path(out, leaf.path, value)
 
         # The result must be what the node will run

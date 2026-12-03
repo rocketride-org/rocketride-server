@@ -1162,7 +1162,7 @@ def _scope_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> 
     plan = task_convert._index_schema(schema)
     return [
         f'{where} legacy.scopeFromPaths: {problem}'
-        for problem in task_convert.scope_rule_problems(legacy['scopeFromPaths'], plan)
+        for problem in task_convert.scope_rule_problems(legacy['scopeFromPaths'], plan, legacy.get('dropped') or [])
     ]
 
 
@@ -1342,11 +1342,39 @@ def test_the_well_formed_check_reads_scope_rules_and_dotted_keys_against_the_sch
             'legacy': {'scopeFromPaths': {'field': 'parameters.buckets', 'from': 'include', 'message': DERIVED}},
         },
     )
+    _services(
+        tmp_path,
+        'store_ports',
+        {
+            'protocol': 'store_ports://',
+            'legacy': {'scopeFromPaths': {'field': 'ports', 'from': 'include', 'message': DERIVED}},
+        },
+    )
+    _services(tmp_path, 'store_null', {'protocol': 'store_null://', 'legacy': {'scopeFromPaths': None}})
+    _services(
+        tmp_path,
+        'store_default',
+        {'protocol': 'store_default://', 'legacy': {'scopeFromPaths': STORE_LEGACY['scopeFromPaths']}},
+    )
+    _services(
+        tmp_path,
+        'store_dropped',
+        {
+            'protocol': 'store_dropped://',
+            'legacy': {'dropped': ['containers'], 'scopeFromPaths': STORE_LEGACY['scopeFromPaths']},
+        },
+    )
+    with_default = copy.deepcopy(STORE_SCHEMA)
+    next(p for p in with_default['properties'] if p['name'] == 'include')['default'] = ['dflt/x']
     schemas = {
+        'store_default': with_default,
+        'store_dropped': STORE_SCHEMA,
         'store_bad': STORE_SCHEMA,
         'store_same': STORE_SCHEMA,
         'store_good': STORE_SCHEMA,
         'store_grouped': STORE_SCHEMA,
+        'store_ports': STORE_SCHEMA,
+        'store_null': STORE_SCHEMA,
     }
     report = '\n'.join(_refuse_rule_problems(tmp_path, schemas.get))
     for expected in (
@@ -1363,6 +1391,10 @@ def test_the_well_formed_check_reads_scope_rules_and_dotted_keys_against_the_sch
         'store_unknown/services.json: no schema for None to check legacy.scopeFromPaths against',
         "store_grouped/services.json legacy.scopeFromPaths: field 'parameters.buckets' is no array the schema "
         'stores at the root',
+        "store_ports/services.json legacy.scopeFromPaths: field 'ports' is an array whose items are no strings",
+        'store_null/services.json legacy.scopeFromPaths: not an object',
+        "store_default/services.json legacy.scopeFromPaths: from 'include' declares a default",
+        "store_dropped/services.json legacy.scopeFromPaths: field 'containers' is dropped by legacy.dropped",
     ):
         assert expected in report, expected
     assert 'store_good' not in report, report
@@ -1401,6 +1433,8 @@ STORE_SCHEMA = {
         {'name': 'containers', 'path': 'containers', 'type': 'array', 'item': {'name': 'container', 'type': 'string'}},
         {'name': 'include', 'path': 'include', 'type': 'array', 'item': {'name': 'path', 'type': 'string'}},
         {'name': 'label', 'path': 'label', 'type': 'string'},
+        # A root array of numbers: no scope field, since names are written to it
+        {'name': 'ports', 'path': 'ports', 'type': 'array', 'item': {'name': 'port', 'type': 'integer'}},
     ],
 }
 STORE_LEGACY = {
@@ -1540,30 +1574,76 @@ def test_an_unset_scope_is_derived(unset):
     assert not result.errors and kept['containers'] == ['alpha', 'beta']
 
 
-def test_an_old_configs_scope_equal_to_the_default_is_kept_and_checked():
-    # convert() leaves out a value equal to the schema's default; a scope must survive that, or
-    # the check would find none and derive one from the paths in place of the saved scope
+def _store_with(schema, legacy):
+    """A lookup for the store provider with its own schema and legacy block."""
+    return lambda provider: (schema, {'title': 'Store', 'legacy': legacy}) if provider == 'store' else (None, None)
+
+
+@pytest.mark.parametrize('member, default', [('containers', ['dflt']), ('include', ['dflt/x'])])
+def test_a_scope_rule_whose_array_declares_a_default_refuses(member, default):
+    # The check reads the stored values, the node the effective ones: an absent key takes the
+    # default. An include default of dflt/x beside {containers: [alpha]} would pass the check
+    # while the node reads dflt/x; a containers default of [dflt] beside {include: [beta/x]}
+    # would be overwritten with a derived [beta]. So such a rule is malformed and refuses
     schema = copy.deepcopy(STORE_SCHEMA)
-    next(p for p in schema['properties'] if p['name'] == 'containers')['default'] = ['alpha']
-    legacy = {**STORE_LEGACY, 'selector': 'profile', 'default': 'default', 'profiles': {'default': {}}}
-
-    def lookup_default(provider):
-        return (schema, {'title': 'Store', 'legacy': legacy}) if provider == 'store' else (None, None)
-
-    # An old config (it stores the legacy selector): a path outside the saved scope is refused
-    config = {'profile': 'default', 'containers': ['alpha'], 'include': ['beta/x']}
-    result = convert_pipeline(pipe(config, provider='store'), lookup_default)
-    assert [e['message'] for e in result.errors] == [
-        'the include path beta/x starts with beta, which containers does not list: add it to containers or remove the path'
+    next(p for p in schema['properties'] if p['name'] == member)['default'] = default
+    old = {**STORE_LEGACY, 'selector': 'profile', 'default': 'default', 'profiles': {'default': {}}}
+    for legacy in (STORE_LEGACY, old):
+        for config in (
+            {'containers': ['alpha']},
+            {'include': ['beta/x']},
+            {'containers': ['alpha'], 'include': ['alpha/x']},
+            {'profile': 'default', 'containers': ['alpha'], 'include': ['beta/x']},
+        ):
+            if 'profile' in config and legacy is STORE_LEGACY:
+                continue
+            result = convert_pipeline(pipe(config, provider='store'), _store_with(schema, legacy))
+            assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE], (config, legacy)
+            assert config_of(result) == config and not result.touched, config
+    problems = task_convert.scope_rule_problems(STORE_LEGACY['scopeFromPaths'], task_convert._index_schema(schema))
+    assert problems == [
+        f'{"field" if member == "containers" else "from"} {member!r} declares a default, which the scope check cannot see'
     ]
+
+    # An empty default is no value, and leaves the rule well formed
+    next(p for p in schema['properties'] if p['name'] == member)['default'] = []
+    result = convert_pipeline(pipe({'include': ['beta/x']}, provider='store'), _store_with(schema, STORE_LEGACY))
+    assert not result.errors and config_of(result)['containers'] == ['beta']
+
+
+@pytest.mark.parametrize('dropped', ['containers', 'include', 'default.include', 'old.containers'])
+def test_a_scope_rule_whose_array_is_dropped_refuses(dropped):
+    # A dropped array would be removed before the check reads it, so the rule is malformed
+    legacy = {**STORE_LEGACY, 'dropped': ['accountKey', dropped]}
+    config = {'containers': ['alpha'], 'include': ['beta/x']}
+    result = convert_pipeline(pipe(config, provider='store'), _store_with(STORE_SCHEMA, legacy))
+    assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE]
     assert config_of(result) == config and not result.touched
 
-    # A path inside it converts, and the scope is the saved one, never replaced by a derived one
-    config = {'profile': 'default', 'containers': ['alpha'], 'include': ['alpha/x']}
-    result = convert_pipeline(pipe(config, provider='store'), lookup_default)
-    assert not result.errors and result.touched
-    assert config_of(result) == {'containers': ['alpha'], 'include': ['alpha/x']}
-    assert not any('reads the containers' in w['message'] for w in result.warnings)
+
+def test_two_different_values_for_a_scope_array_are_refused():
+    # A root key and a group member (or a renamed key) can land on the same array: the last
+    # write won, so [] after [alpha] left no scope and [beta] was derived. Now refused
+    outside = {'accountKey': 'k', 'containers': ['alpha'], 'include': ['beta/x']}
+    renamed = {**STORE_LEGACY, 'renamed': {'buckets': 'containers', 'paths': 'include'}}
+    for config, legacy, again in (
+        ({**outside, 'parameters': {'containers': []}}, STORE_LEGACY, 'parameters.containers'),
+        ({**outside, 'buckets': []}, renamed, 'buckets'),
+        ({**outside, 'buckets': ['beta']}, renamed, 'buckets'),
+        ({**outside, 'paths': ['alpha/x']}, renamed, 'paths'),
+    ):
+        result = convert_pipeline(pipe(config, provider='store'), _store_with(STORE_SCHEMA, legacy))
+        field = 'include' if again == 'paths' else 'containers'
+        assert [e['message'] for e in result.errors] == [
+            f'the config sets {field} twice with different values (again from {again!r}): '
+            'keep one, since the scope check reads only one'
+        ], config
+        assert config_of(result) == config and not result.touched, config
+
+    # The same value twice is one value: it converts and is checked as usual
+    config = {'accountKey': 'k', 'containers': ['alpha'], 'include': ['alpha/x'], 'buckets': ['alpha']}
+    result = convert_pipeline(pipe(config, provider='store'), _store_with(STORE_SCHEMA, renamed))
+    assert not result.errors and config_of(result) == {'containers': ['alpha'], 'include': ['alpha/x']}
 
 
 @pytest.mark.parametrize('config', [{}, {'include': []}, {'include': ['', '/']}, {'parameters': {'account': 'a'}}])
@@ -1620,6 +1700,8 @@ def test_a_malformed_scope_rule_refuses_the_component():
     # file CI reads): the component is refused and left as saved, paths or none (fail closed)
     for config in ({'include': ['alpha/x']}, {'include': []}, {'parameters': {'account': 'a'}}):
         for rule in (
+            # An explicit null is a malformed rule, not an absent one (CI rejects it too)
+            None,
             7,
             ['containers'],
             {'field': 'containers', 'from': 'include'},
@@ -1646,6 +1728,8 @@ def test_a_scope_rule_that_names_no_root_array_refuses_and_never_writes():
         # A grouped array: root_leaves holds it, but it is no root array, and deriving would
         # write a literal root key named "parameters.buckets"
         {'field': 'parameters.buckets', 'from': 'include', 'message': DERIVED},
+        # A root array of numbers: the derived names would be written into it
+        {'field': 'ports', 'from': 'include', 'message': DERIVED},
     ):
         result, kept = _store(config, scopeFromPaths=rule)
         assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE], rule
@@ -1655,9 +1739,12 @@ def test_a_scope_rule_that_names_no_root_array_refuses_and_never_writes():
     result, kept = _store(unknown, scopeFromPaths={'field': 'containers', 'from': 'paths', 'message': DERIVED})
     assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE]
     assert not result.touched and kept == unknown
-    # A node without the rule is never refused for it
-    result, kept = _store(config, scopeFromPaths=None)
-    assert not result.errors and 'containers' not in kept
+    # A node without the rule (the key absent) is never refused for it
+    no_rule = {key: value for key, value in STORE_LEGACY.items() if key != 'scopeFromPaths'}
+    result = convert_pipeline(
+        pipe(config, provider='store'), lambda provider: (STORE_SCHEMA, {'title': 'Store', 'legacy': no_rule})
+    )
+    assert not result.errors and 'containers' not in config_of(result)
     # The well-formed rule derives
     result, kept = _store(config)
     assert not result.errors and kept['containers'] == ['alpha']
