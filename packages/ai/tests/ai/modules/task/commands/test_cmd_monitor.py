@@ -657,6 +657,64 @@ async def test_set_monitor_sends_no_catch_up_when_the_session_is_replaced_after_
     conn._send_updates.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_set_monitor_reports_no_unsubscribe_to_a_session_that_replaced_it_during_the_broadcast():
+    """The removal is done and stays done; its completion (the control's id, the success reply) is the asking
+    session's alone. An unchanged session still gets it.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    key = 'p.dev.user-1.proj-1.src-1'
+    server = MagicMock()
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
+    conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server, monitors={key: EVENT_TYPE.SUMMARY})
+    conn._session_epoch = 0
+
+    async def broadcast_then_replaced(*args, **kwargs):
+        conn._session_epoch += 1
+        conn._account_info = _account_info(user_id='user-2', team_id='team-9')
+
+    server.broadcast_server_event = broadcast_then_replaced
+    with pytest.raises(SessionChanged, match='session changed'):
+        await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.NONE)
+    assert key not in conn._monitors
+
+    # The same unsubscribe in a session nothing replaced answers as before
+    server.broadcast_server_event = AsyncMock()
+    conn._monitors[key] = EVENT_TYPE.SUMMARY
+    assert await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.NONE) == 'task-1'
+
+
+@pytest.mark.asyncio
+async def test_set_monitor_sends_no_running_snapshot_to_a_session_that_replaced_it_during_the_lock_wait():
+    """A TASK catch-up waits for the lifecycle order: a second auth during that wait is refused after the lock is
+    taken, so the replacing session (which may monitor too) is sent no snapshot and gets no success.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
+    server.broadcast_server_event = AsyncMock()
+    conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server)
+    conn._session_epoch = 0
+    conn._send_running_snapshot = AsyncMock()
+
+    await conn._task_order.acquire()
+    pending = asyncio.ensure_future(MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.TASK))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert not pending.done()
+    # A second auth while the catch-up waits; the replacing session may monitor as well
+    conn._session_epoch += 1
+    conn._monitors.clear()
+    conn._account_info = _account_info(user_id='user-2', team_id='team-9')
+    conn._task_order.release()
+
+    with pytest.raises(SessionChanged, match='session changed'):
+        await pending
+    conn._send_running_snapshot.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # on_rrext_monitor — argument parsing
 # ---------------------------------------------------------------------------

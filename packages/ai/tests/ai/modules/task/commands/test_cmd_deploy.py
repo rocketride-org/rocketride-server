@@ -2073,3 +2073,62 @@ class TestSessionReplacedMidHandler:
                 {'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain.chat'}}
             )
         conn.build_response.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_content_write_failing_after_a_replacement_tells_the_next_session_only_that_it_changed(
+        self, account_stub, monkeypatch
+    ):
+        """The write's error names the previous session's version and storage: the replacing session gets the
+        session refusal instead, and the version is still marked failed by the session that stored it.
+        """
+        from ai.modules.task.commands import cmd_deploy
+        from ai.modules.task.types import SessionChanged
+
+        conn = _session_conn()
+
+        async def replaced_then_failed(*args, **kwargs):
+            _replace_session(conn)
+            raise RuntimeError('store down at /orgs/org-1/acme.proj-1/3')
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', replaced_then_failed)
+        with pytest.raises(SessionChanged) as err:
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})
+        assert 'store down' not in str(err.value) and 'version' not in str(err.value)
+        assert err.value.__cause__ is None and err.value.__suppress_context__
+        # The failed-state flip still ran, as the session that stored the version
+        assert [(c.args[3], c.args[4]['userId']) for c in account_stub.set_artifact_state.await_args_list] == [
+            ('failed', 'user-1')
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_store_gate_refusing_after_a_replacement_tells_the_next_session_only_that_it_changed(
+        self, account_stub, monkeypatch
+    ):
+        """The one-step deploy's store gate names the version's review state: after a replacement its refusal
+        is the session refusal, and nothing is pointed.
+        """
+        from ai.modules.task.commands import cmd_deploy
+        from ai.modules.task.types import SessionChanged
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', AsyncMock(return_value=[]))
+        conn = _session_conn()
+
+        async def replaced_then_refused(*args, **kwargs):
+            _replace_session(conn)
+            raise ValueError("Version 3 of acme.proj-1 is not ready for the store (state 'private')")
+
+        conn._require_store_publishable = replaced_then_refused
+        with pytest.raises(SessionChanged) as err:
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE, 'deployTo': '@public'}})
+        assert 'Version 3' not in str(err.value)
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failure_in_an_unchanged_session_is_still_its_own_error(self, account_stub, monkeypatch):
+        """The dispatcher swaps nothing while the session is the one that asked: the detailed error stands."""
+        from ai.modules.task.commands import cmd_deploy
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', AsyncMock(side_effect=RuntimeError('store down')))
+        conn = _session_conn()
+        with pytest.raises(ValueError, match='store down'):
+            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE}})

@@ -64,7 +64,10 @@ from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_SPEC, KIND_TEAM, format_root
 from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address
 from ai.modules.task.task_control import RESOLVE_ATTACH
-from ai.modules.task.types import TaskError, require_session
+from ai.modules.task.types import SessionChanged, TaskError, require_session
+
+#: The refusal of a monitor change whose session was replaced while it awaited (R314)
+MONITOR_SESSION_CHANGED = 'The session changed while the monitor was set: set it again'
 
 
 # Only import for type checking to avoid circular import errors
@@ -432,6 +435,7 @@ class MonitorCommands(DAPConn):
         curr: EVENT_TYPE,
         project_id: str = None,
         source: str = None,
+        epoch: Optional[int] = None,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -464,12 +468,29 @@ class MonitorCommands(DAPConn):
                 status payload when control is None.
             source (str, optional): Source component identifier used alongside
                 project_id when control is None.
+            epoch (int, optional): The ``_session_epoch`` of the session that
+                set the subscription (``set_monitor``'s snapshot, R314). Each
+                catch-up is sent only while it is still the connection's
+                session, the TASK snapshot checked again once the lifecycle
+                lock's wait is behind; otherwise ``SessionChanged`` is raised
+                (never swallowed) and nothing more is sent. None checks
+                nothing.
+
+        Raises:
+            SessionChanged: ``epoch`` moved before a catch-up was sent.
         """
+
+        def still_the_session() -> None:
+            """Refuse once the session that set the subscription was replaced (R314)."""
+            if epoch is not None:
+                require_session(self, epoch, MONITOR_SESSION_CHANGED)
+
         # Figure out what was just turned on
         new = curr & ~prev  # Bits that are in curr but NOT in prev
 
         # If we just turned on summary
         if new & EVENT_TYPE.SUMMARY:
+            still_the_session()
             try:
                 if control:
                     # Task is running: send current status, under the same
@@ -504,13 +525,22 @@ class MonitorCommands(DAPConn):
         # (R222): an end that reached it first leaves that run out (its
         # control is told ended, run_ended), and a begin or end sent while it
         # is built follows it
+        if new & EVENT_TYPE.TASK:
+            # The summary's send awaited: the session that set the
+            # subscription is checked before its permission is read
+            still_the_session()
         if new & EVENT_TYPE.TASK and self._may_monitor():
             try:
                 async with self._task_order:
                     # A re-authentication while this waited judges it again:
-                    # the snapshot goes only to a session that may monitor
+                    # the snapshot goes only to the session that set the
+                    # subscription (R314: a replaced one is refused, its
+                    # subscription already cleared), and only if it may monitor
+                    still_the_session()
                     if self._may_monitor():
                         await self._send_running_snapshot()
+            except SessionChanged:
+                raise
             except Exception:
                 pass
 
@@ -652,7 +682,7 @@ class MonitorCommands(DAPConn):
         # events) on a connection that is the next one's
         info = self._account_info
         epoch = getattr(self, '_session_epoch', 0)
-        session_changed = 'The session changed while the monitor was set: set it again'
+        session_changed = MONITOR_SESSION_CHANGED
 
         # OPS is engine-level and reachable only through the wildcard, by an
         # operator (plan 7.5): a control-scoped subscription never carries it
@@ -840,7 +870,13 @@ class MonitorCommands(DAPConn):
                 # broadcast's await had the subscription cleared with it, and
                 # is sent nothing of the previous session's run
                 require_session(self, epoch, session_changed)
-                await self._send_updates(control, prev, type, project_id=project_id, source=source)
+                await self._send_updates(control, prev, type, project_id=project_id, source=source, epoch=epoch)
+
+            # The change is done (a removal stays removed), but its completion
+            # (the event id, the success reply) goes only to the session that
+            # asked: one replaced during the broadcast or the catch-up is
+            # refused (R314)
+            require_session(self, epoch, session_changed)
 
             # Return the event id to put into the response
             return event_id

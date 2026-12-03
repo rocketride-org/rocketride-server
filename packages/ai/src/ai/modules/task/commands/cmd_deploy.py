@@ -89,7 +89,10 @@ from ai.common.list_rows import paginate_rows
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
-from ..types import require_session
+from ..types import SessionChanged, require_session
+
+#: The refusal of a deploy request whose session was replaced while it awaited (R314)
+_DEPLOY_SESSION_CHANGED = 'The session changed while the deployment was changed: send the request again'
 
 if TYPE_CHECKING:
     from ..task_scheduler import TaskScheduler
@@ -180,7 +183,7 @@ class _DeployBase(DAPConn):
             SessionChanged: The session changed: nothing more is written and
                 no reply goes to the next session.
         """
-        require_session(self, epoch, 'The session changed while the deployment was changed: send the request again')
+        require_session(self, epoch, _DEPLOY_SESSION_CHANGED)
 
     def _registry_id(self, project_id: Any) -> str:
         """
@@ -563,7 +566,16 @@ class _DeployBase(DAPConn):
         Shared by ``on_rrext_deploy`` and ``on_rrext_deploy_pipe``. Permission
         checks live in each handler because they differ per subcommand and per
         addressed team.
+
+        A handler's failure goes back only to the session that asked (R314):
+        the epoch is read before the handler runs, and a failure raised after
+        a second ``auth`` replaced the session (a content write, the store
+        gate, any registry call) reaches the replacing session as
+        ``SessionChanged``, never as the error, whose text names the previous
+        session's versions, states and storage. What the handler did before
+        it failed stands (a version it marked failed stays so).
         """
+        epoch = getattr(self, '_session_epoch', 0)
         try:
             args = request.get('arguments') or {}
             subcommand = args.get('subcommand')
@@ -572,8 +584,13 @@ class _DeployBase(DAPConn):
             if handler := handlers.get(subcommand):
                 return await handler(request, args)
             raise ValueError(f'Unknown subcommand: {subcommand}')
+        except SessionChanged:
+            self.debug_message(f'{label} operation refused: the session changed')
+            raise
         except Exception as e:
             self.debug_message(f'{label} operation failed: {str(e)}')
+            if getattr(self, '_session_epoch', 0) != epoch:
+                raise SessionChanged(_DEPLOY_SESSION_CHANGED) from None
             raise
 
 
