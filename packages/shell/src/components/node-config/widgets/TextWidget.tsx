@@ -253,8 +253,9 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 
 	// --- Textarea ------------------------------------------------------------
 	if (multiline) {
-		// Step 1: a secret's text is masked while typed, unless the person shows it
-		const maskTyped = Boolean(secret) && !revealed;
+		// Step 1: a secret's text is masked while typed, unless the person shows
+		// it; a disabled field is masked whatever was shown, since it offers no Hide
+		const maskTyped = Boolean(secret) && (!revealed || Boolean(disabled));
 
 		// Step 2: a secret opts out of spellcheck, autocomplete, autocorrect and
 		// autocapitalize. "off", not the password input's "new-password": that

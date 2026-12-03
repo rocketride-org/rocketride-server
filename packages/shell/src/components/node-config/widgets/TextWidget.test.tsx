@@ -137,6 +137,24 @@ test('Show reveals a multi-line secret and Hide masks it again; a disabled one h
 	assert.equal(buttonOf(tree, 'Hide'), undefined);
 });
 
+test('a secret shown and then disabled is masked again, since a disabled field offers no Hide', () => {
+	const widget = shallow(TextWidget, textareaProps({ secret: true }));
+
+	// Shown while enabled
+	buttonOf(widget.render(), 'Show')!.onClick();
+	assert.equal(textareaOf(widget.render()).style.WebkitTextSecurity, undefined);
+
+	// Disabled (saving, a locked canvas): masked, with no toggle
+	let tree = widget.render({ disabled: true });
+	assert.equal(textareaOf(tree).style.WebkitTextSecurity, 'disc');
+	assert.equal(buttonOf(tree, 'Hide'), undefined);
+
+	// Enabled again: the person's Show still holds, and Hide is back
+	tree = widget.render({ disabled: false });
+	assert.equal(textareaOf(tree).style.WebkitTextSecurity, undefined);
+	assert.ok(buttonOf(tree, 'Hide'));
+});
+
 test('a plain textarea has no mask, no opt-outs and no toggle; a single-line secret stays a password input', () => {
 	const tree = shallow(TextWidget, textareaProps({ stored: 'Describe this image.' })).render();
 	const textarea = textareaOf(tree);
