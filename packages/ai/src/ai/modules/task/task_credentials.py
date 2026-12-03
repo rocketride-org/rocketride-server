@@ -111,6 +111,7 @@ from ai.egress.rules import RuleError, compile_pattern, target_refusal, usable_t
 from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .pipeline import PLACEHOLDER
+from .task_convert import convert_pipeline
 from .types import TaskError
 
 if TYPE_CHECKING:
@@ -1224,6 +1225,93 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
     except Exception as exc:
         # The type only: a keyring's error may name a row
         warning(f'The requirements of {key!r} were not recorded: {type(exc).__name__}')
+
+
+#: What a requirement row says of its node, as :func:`requirement` builds it.
+_REQUIREMENT_KEYS = ('node_id', 'type', 'scopes', 'title', 'pipeline')
+
+
+def merged_requirements(held: List[Mapping[str, Any]], nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    A published version's requirements added to those its key holds, removing none (R76).
+
+    Every version of a published pipeline, and of an app's pipe, keys alike
+    (:func:`pipeline_key_for`, :func:`app_key_for`), while a team may still
+    serve an older one: so a node only another version has stays listed.
+    A node both have, of the same type, asks for both versions' scopes; of
+    another type, the newer version's row stands, since a choice of the
+    older type could not serve it.
+
+    Args:
+        held: The rows the key holds for nobody, in their order.
+        nodes: The new version's requirements (:func:`requirement`), in pipeline order.
+
+    Returns:
+        The rows to keep: those held, each merged with the version's own
+        row for its node, then the version's other nodes in its order.
+    """
+    merged: Dict[str, Dict[str, Any]] = {}
+    for row in held:
+        merged[row.get('node_id')] = {name: row.get(name) for name in _REQUIREMENT_KEYS}
+    for node in nodes:
+        kept = merged.get(node['node_id'])
+        if kept is not None and kept.get('type') == node['type']:
+            scopes = list(dict.fromkeys([*(kept.get('scopes') or []), *node['scopes']]))
+            merged[node['node_id']] = {**node, 'scopes': scopes}
+        else:
+            merged[node['node_id']] = dict(node)
+    return list(merged.values())
+
+
+async def add_published_requirements(org_id: str, key: str, pipeline: Mapping[str, Any]) -> None:
+    """
+    Record a version's requirements as it is published, so a member who has never run it is shown them (R76).
+
+    Called when a pipe version is added to the registry, under its
+    published key (``<developerId>.<pipeId>``), and when an app version
+    is, under each of its pipes' app keys (:func:`app_key_for`). The rows
+    are the org's, recorded for nobody, beside any a person recorded for
+    their own (a dev key's rows, which this never reads or writes). They
+    are ADDED to what the key holds (:func:`merged_requirements`), never
+    replacing it: a team still serving an older version keeps its nodes
+    listed (R301 is the replace that does not).
+
+    The pipeline is read as a run reads it: converted, then each node's
+    scopes from literals of the ``.pipe`` (:func:`pipeline_requirements`).
+    Never raises: a publish does not fail over what the connections
+    screens list.
+
+    Args:
+        org_id: The publishing org; with none, nothing is recorded.
+        key: The published key; a dev key records nothing.
+        pipeline: The version's pipeline as stored (flat, or under ``pipeline``).
+    """
+    backend = keyring_backend()
+    if backend is None or not org_id or not isinstance(key, str) or not key or is_dev_key(key):
+        return
+    try:
+        # Step 1: the version's needs, from its own bytes
+        flat = pipeline.get('pipeline', pipeline) if isinstance(pipeline.get('pipeline'), Mapping) else pipeline
+        nodes = pipeline_requirements(convert_pipeline(flat).pipeline)
+        if not nodes:
+            return
+
+        # Step 2: added to what the key holds for nobody, in one keyring write
+        def record() -> None:
+            held = [
+                row
+                for row in backend.requirements(org_id=org_id, pipeline_key=key)
+                if (row.get('recorded_by') or None) is None
+            ]
+            merged = merged_requirements(held, nodes)
+            if merged == [{name: row.get(name) for name in _REQUIREMENT_KEYS} for row in held]:
+                return
+            backend.put_requirements(org_id=org_id, pipeline_key=key, nodes=merged)
+
+        await asyncio.to_thread(record)
+    except Exception as exc:
+        # The type only: a keyring's error may name a row
+        warning(f'The requirements of {key!r} were not recorded at publish: {type(exc).__name__}')
 
 
 # ==== The validation ============================================================

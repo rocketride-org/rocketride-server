@@ -89,6 +89,7 @@ from ai.common.list_rows import paginate_rows
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
+from ..task_credentials import add_published_requirements
 from ..types import SessionChanged, require_session
 
 #: The refusal of a deploy request whose session was replaced while it awaited (R314)
@@ -827,6 +828,9 @@ class DeployCommands(_DeployBase):
             request_data={'projectId': project_id, 'version': entry['version']},
             org_id=org_id,
         )
+        # What the version's nodes need, so a member who never ran it can
+        # choose connections for it: added to its key's rows, none removed (R76)
+        await add_published_requirements(org_id, full_name, pipeline)
 
         # The resolved org rides every deploy response (B1 transparency):
         # the caller always sees which organization the registry write

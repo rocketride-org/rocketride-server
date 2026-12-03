@@ -563,6 +563,24 @@ async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stand
 
 
 @pytest.mark.asyncio
+async def test_add_records_each_pipes_needs_under_the_key_its_run_reads(registry, content_store, monkeypatch):
+    """R76: a member who never ran the app is shown what its pipes need: each listed pipe, from the zip's bytes, under its app key."""
+    from ai.modules.task import task_credentials
+
+    recorded = []
+
+    async def record(org_id, key, pipeline):
+        recorded.append((org_id, key, pipeline))
+
+    monkeypatch.setattr(task_credentials, 'add_published_requirements', record)
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/notes.txt': 'not a pipe'})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is True
+    assert recorded == [('org1', 'app:acme.brandy/summarize', json.loads(_SUMMARIZE_PIPE))]
+
+
+@pytest.mark.asyncio
 async def test_add_ticks_uploaded_on_the_card(registry, content_store):
     """A successful receipt broadcasts the org-scoped 'uploaded' card tick —
     the first server-side word of the build status ticker (the client's own

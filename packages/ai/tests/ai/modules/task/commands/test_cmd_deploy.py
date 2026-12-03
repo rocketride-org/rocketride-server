@@ -1922,6 +1922,24 @@ class TestRegistryId:
         assert args[2]['project_id'] == 'proj-1'
         assert resp['body']['fullName'] == 'acme.proj-1'
 
+    @pytest.mark.asyncio
+    async def test_add_records_the_versions_needs_under_the_key_a_published_run_reads(self, account_stub, monkeypatch):
+        """R76: the stored pipeline's needs, under ``<developerId>.<pipeId>``, so a member who never ran it can choose."""
+        from ai.modules.task.commands import cmd_deploy
+
+        recorded = []
+
+        async def record(org_id, key, pipeline):
+            recorded.append((org_id, key, pipeline))
+
+        monkeypatch.setattr(cmd_deploy, 'add_published_requirements', record)
+        conn = _make_conn(_account_info())
+        pipeline = {'project_id': 'proj-1', 'name': 'P', 'source': 'webhook_1', 'components': []}
+        await conn._deploy_add_pipe({}, {'pipeline': pipeline})
+
+        stored = account_stub.deployments_publish.await_args.args[2]
+        assert recorded == [(conn._org_id(), 'acme.proj-1', stored)]
+
 
 # ============================================================================
 # R314: a session replaced while a deploy handler awaits

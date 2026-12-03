@@ -780,6 +780,23 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         except Exception as exc:
             debug(f'[app_deploy] could not withdraw {app_id} v{row_version}: {exc}')
 
+    # ── What its pipes need (R76) ────────────────────────────────────────
+    # Each listed pipe's requirements, from the bytes just listed, under the
+    # key a run of that pipe reads its choices under: a member who never ran
+    # the app can choose its connections. Added to the key's rows, none
+    # removed; never fails the deploy (add_published_requirements logs why)
+    import json
+
+    from ai.modules.task.task_credentials import add_published_requirements, app_key_for
+
+    for listed in pipes:
+        try:
+            parsed = json.loads(archive.read(listed['path']))
+        except Exception as exc:
+            debug(f'[app_deploy] {listed["path"]!r} not read for its requirements: {type(exc).__name__}')
+            continue
+        await add_published_requirements(org_id, app_key_for(app_id, listed['projectId']), parsed)
+
     # ── Hand the version to the build worker ─────────────────────────────
     # First card-ticker word: the zip is on the server (the client's own
     # 'uploading' state hands over here); the worker ticks the rest. Sent
