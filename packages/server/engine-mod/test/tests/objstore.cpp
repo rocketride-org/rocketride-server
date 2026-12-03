@@ -1074,8 +1074,10 @@ TEST_CASE("objstore: a target's store bucket must be in buckets") {
 }
 
 TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
-    // The aws service checks Amazon's naming rules when it validates; an
-    // S3-compatible store (objstore) keeps its looser check (R333)
+    // The aws service refuses a character Amazon S3 never took in a bucket's
+    // name, and takes every name it ever did, legacy us-east-1 names
+    // included; an S3-compatible store (objstore) keeps its looser check
+    // (R333)
     using namespace objstoreTest;
     test::StandInProxy proxy{s3Reply};
     REQUIRE(proxy);
@@ -1091,25 +1093,24 @@ TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
         return (*endpoint)->validateConfig(true);
     };
 
-    for (const auto &[bucket, message] : std::vector<std::pair<Text, Text>>{
-             {"logs with space", "can only hold lowercase a-z"},
-             {"ab", "is 3 to 63 characters"},
-             {Text(64, 'a'), "is 3 to 63 characters"},
-             {"Logs", "starts and ends with a lowercase letter"},
-             {"logs-", "starts and ends with a lowercase letter"},
-             {"a..b", "or hold two in a row"},
-             {".logs", "cannot start or end with a period"},
-             {"logs.-x", "starts and ends with a lowercase letter"},
-             {"192.168.5.4", "cannot be an IP address"}}) {
+    for (const auto *bucket :
+         {"logs with space", "logs+2024", "l@gs", "logs#x", "café"}) {
         INFO("aws bucket " << bucket);
         auto ccode = validate("aws", bucket);
         REQUIRE(ccode);
-        REQUIRE(ccode.message().find(message.c_str()) != Text::npos);
+        REQUIRE(ccode.message().find("can only hold letters, numbers, "
+                                     "periods, hyphens and underscores") !=
+                Text::npos);
     }
 
-    // Names Amazon takes, and an S3-compatible store's own name
-    REQUIRE_NO_ERROR(validate("aws", "my.logs-2024"));
-    REQUIRE_NO_ERROR(validate("aws", "192.168.5.4a"));
+    // Today's names, the legacy ones (capitals, underscores, up to 255),
+    // and an S3-compatible store's own name
+    for (const auto &bucket :
+         std::vector<Text>{"my.logs-2024", "ab", "My_Legacy.Bucket", "a..b",
+                           "192.168.5.4", Text(255, 'a')}) {
+        INFO("aws bucket " << bucket);
+        REQUIRE_NO_ERROR(validate("aws", bucket));
+    }
     REQUIRE_NO_ERROR(validate("objstore", "logs with space"));
     REQUIRE(proxy.requests().empty());
 }
