@@ -65,10 +65,19 @@ def _free_port() -> int:
 
 
 def _no_core_file() -> None:
-    """Keep a crashing task from leaving a core file in dist/server."""
+    """
+    Keep a crashing task from leaving a core dump, in a file or through a piped core_pattern.
+
+    The limit is 1, not 0: when the host's core_pattern is a pipe (systemd-coredump,
+    apport, WSL's wsl-capture-crash) the kernel ignores RLIMIT_CORE, except that 1
+    stops the dump. A dump through the pipe holds the dying engine for as long as
+    the whole of its memory takes to stream (seconds), which is longer than the
+    server gives a process from its exit line to its exit, so the crash's own
+    report would be refused. For a file one byte is below any core, so none is written.
+    """
     import resource
 
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
 
 
 @pytest.fixture(scope='module', params=[False, True], ids=['no-dumps', 'dumps'])
