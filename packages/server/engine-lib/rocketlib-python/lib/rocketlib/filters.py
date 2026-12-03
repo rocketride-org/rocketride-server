@@ -175,9 +175,12 @@ class IServiceEndpoint(Protocol):
             traceLevel: 'none' / 'metadata' / 'summary' / 'full'; None binds at the
                 endpoint default (the task file's pipelineTraceLevel).
             parent: None mints a new id and starts a request tree; an instance joins
-                the live tree it is serving: the pipe reports the same traceId and
-                inherits its trace level. A tree is never named by its id, and a
-                parent whose binding has ended is refused.
+                the tree its slot is serving now: the pipe reports the same traceId
+                and inherits its trace level. A tree is never named by its id, and a
+                tree no pipe holds any more is refused. The instance is the slot's,
+                not the binding's: one kept after its binding ended names the tree
+                its slot serves now (the same as its sendSSE), so join only from
+                inside the call.
         """
         ...
 
@@ -961,7 +964,8 @@ class IServiceFilterInstance(Protocol):
 
         Args:
             op: BEGIN, ENTER, LEAVE or END.
-            component: The component the line names; a ``*`` in it is dropped.
+            component: The component the line names: 1 to 256 letters, digits or
+                ``_ . : - / @ ( )``; anything else raises ``ValueError``.
             trace: The trace payload.
         """
         pass

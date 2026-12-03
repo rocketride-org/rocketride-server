@@ -21,6 +21,7 @@ processing operations, enabling remote data pipeline control and monitoring.
 import asyncio
 import codecs
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
@@ -59,6 +60,22 @@ from rocketlib import (
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
     from .data_server import DataServer
+
+# A character the engine's trace component does not take (emitTrace)
+_NOT_TRACE_COMPONENT = re.compile(r'[^A-Za-z0-9_.:\-/@()]')
+
+
+def _traceComponent(label: str) -> str:
+    """
+    The trace component a label becomes: each character emitTrace does not take as ``_``, at most 256 of them.
+
+    Args:
+        label: The node id or call label.
+
+    Returns:
+        The component, never empty.
+    """
+    return _NOT_TRACE_COMPONENT.sub('_', label)[:256] or '_'
 
 
 # =============================================================================
@@ -1834,8 +1851,11 @@ class DataConn(DAPConn):
         downstream follows for free: the derived ``apaevt_flow`` events, the
         live Trace/Flow panes, the run-log continuum, and replay. The engine
         stamps the line with the pipe's slot and request tree and gates it on
-        the binding's trace level, exactly as it does its own; it drops a
-        ``*`` from the component field, which would shift every field after it.
+        the binding's trace level, exactly as it does its own. It takes a
+        component of 1 to 256 letters, digits or ``_ . : - / @ ( )`` only, so a
+        label outside that (a tool named with a space, a ``*`` or non-ASCII
+        letters) goes with each other character as ``_``, and its own text
+        rides the payload as ``name``.
 
         Args:
             op: Trace operation (BEGIN / ENTER / LEAVE / END).
@@ -1846,12 +1866,15 @@ class DataConn(DAPConn):
                 enter/leave, the call label for begin/end.
             trace: Trace payload (lane/result/data).
         """
+        name = _traceComponent(component)
+        if name != component:
+            trace = {**trace, 'name': component}
         # Observability is best-effort: the BEGIN call sits before the tool's
         # cleanup try and END inside its finally, so a failure writing the
         # trace line must never abort the call, skip returning a borrowed
         # pipe, or replace the tool's result or error.
         try:
-            pipe.emitTrace(op, component, trace)
+            pipe.emitTrace(op, name, trace)
         except Exception:
             pass
 

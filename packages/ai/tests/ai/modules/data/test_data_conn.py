@@ -2329,3 +2329,18 @@ async def test_release_without_a_key_is_refused_and_ends_nothing(monkeypatch, ar
     with pytest.raises(ValueError, match='No globalKey'):
         await conn._release({}, arguments)
     assert calls == []
+
+
+def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_the_payload():
+    """A tool named with a space or a non-ASCII letter keeps its BEGIN / END lines: the component is mapped, the name rides the payload (R299)."""
+    sent = []
+    pipe = SimpleNamespace(emitTrace=lambda op, component, trace: sent.append((op, component, trace)))
+    conn = DataConn.__new__(DataConn)
+
+    conn._emit_tool_trace('BEGIN', pipe, 'db_1.two words café*()', {})
+    conn._emit_tool_trace('ENTER', pipe, 'db_1', {'lane': 'tool'})
+
+    assert sent == [
+        ('BEGIN', 'db_1.two_words_caf__()', {'name': 'db_1.two words café*()'}),
+        ('ENTER', 'db_1', {'lane': 'tool'}),
+    ]
