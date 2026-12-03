@@ -69,8 +69,9 @@ request headers carry the engine's token. The node drops a key's leading `/`
 (so `/x` is the key `x`); any other key S3 takes reaches the store: the proxy
 sends it on byte for byte, whatever it holds (`/`, `%`, `\`, empty or `.`
 segments, spaces, UTF-8). It refuses only a key that climbs above its
-bucket with `..` (such as `../x`), one holding NUL, or a `%` that starts no
-escape, and the node reports the proxy's reason as it gave it.
+bucket with `..` (such as `../x`), one that reads back to its bucket and names
+no object (such as `a/..`), one holding NUL, or a `%` that starts no escape,
+and the node reports the proxy's reason as it gave it.
 
 ### Saved pipes
 
