@@ -404,9 +404,16 @@ standalone catalog nodes.
      the data-op results the engine emits for the binding.
    - *From a worker thread or asyncio task*: take `logger = self.logger()`
      inside the call and use `logger.sendSSE(...)` from the worker.
-     `self.instance` follows whichever binding is current on the pipe, so a
-     thread that outlives the call would tag the next caller's request; the
-     logger keeps the ids it captured. Keeping the ids does not keep the
+     `self.instance` belongs to the call that built your instance: once that
+     call's pipe is put back, every use of it (an event, a trace line, a
+     write to the next node, `captureBinding`, `getPipe(parent=...)`, even
+     an attribute read) raises `RuntimeError` naming the node, and the
+     engine logs it once. It never reaches the next caller, whose request
+     the slot may be serving by then; the logger keeps the ids it captured.
+     A method you took off `self.instance` during the call is held to the
+     same rule when you call it later. A worker that writes to the next node
+     must finish before your call returns (join it in `close` or
+     `endInstance`). Keeping the ids does not keep the
      request alive: send before the request's pipe is returned. For
      `CONST_BINDING_GRACE_SECONDS` (5 seconds) after that, an event still
      reaches the caller, marked `late: true`; after the grace window the tree
@@ -423,8 +430,13 @@ standalone catalog nodes.
      `ValueError`, because those lines are the engine's to write. A source
      publishes its status-panel notes with `monitorUser(notes)` and clears
      them with `monitorUser()`. A sub-pipe joins a tree only through an
-     instance of it: `self.getPipe()` in a node, or
-     `endpoint.getPipe(level, parent=instance)`.
+     instance of it, inside the call: `self.getPipe()` in a node, or
+     `endpoint.getPipe(level, parent=self.instance)`.
+   - *`self.instance` is a handle, not the engine's filter object.* It
+     forwards every attribute and method of the filter instance (`writeText`,
+     `sendSSE`, `hasListener`, `next`, `currentObject`, ...) while your call
+     lasts; `isinstance(self.instance, IFilterInstance)` is False, and
+     `self.instance.next` is a handle held to the same call.
 
    Debug a node in your own run, where the engine is private and its engine
    output reaches you.
