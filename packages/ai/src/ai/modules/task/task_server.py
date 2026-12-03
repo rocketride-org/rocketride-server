@@ -3658,7 +3658,11 @@ class TaskServer(DAPBase):
         # The cluster's own ranges (its pods and services), refused on every
         # lane even where private addresses are allowed (R98 item 32). The
         # hosted server must name them; checked as CIDR blocks when the service is built
-        refused_ranges = settings.get('refused_ranges') or []
+        # Left out or null is none; any other value that is not a list (an
+        # empty string, false, 0, an object) is refused, never read as none
+        refused_ranges = settings.get('refused_ranges')
+        if refused_ranges is None:
+            refused_ranges = []
         if not isinstance(refused_ranges, list):
             warning('The egress proxy did not start: the "egress.refused_ranges" setting must be a list of CIDR blocks')
             return

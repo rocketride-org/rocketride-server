@@ -151,12 +151,17 @@ def _refusal(address: IPAddress, extra: Sequence[IPNetwork], allow_private: bool
     # and the metadata services, private setting or not. Every check below
     # compares the address without its zone ID, so a scoped literal cannot
     # miss the metadata set
+    # An IPv6 address carrying an IPv4 address (::ffff:127.0.0.1, a NAT64
+    # form) is judged by the carried address here too: step 2 lets loopback
+    # through under the private setting before step 5 would look inside
     address = _unscoped(address)
-    for network in extra:
-        if address.version == network.version and address in network:
-            return 'a cluster address'
-    if address in _METADATA:
-        return 'a metadata address'
+    carried = _embedded_ipv4(address) if isinstance(address, ipaddress.IPv6Address) else []
+    for candidate in (address, *carried):
+        for network in extra:
+            if candidate.version == network.version and candidate in network:
+                return 'a cluster address'
+        if candidate in _METADATA:
+            return 'a metadata address'
 
     # Step 2: the named classes, for a reason the user can read
     if address.is_unspecified:

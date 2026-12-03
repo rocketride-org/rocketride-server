@@ -176,8 +176,12 @@ def _refused_ranges(ranges: Iterable[str]) -> Tuple[str, ...]:
     """
     if isinstance(ranges, str):
         raise ValueError('The refused ranges are a list of CIDR blocks, not one text')
+    try:
+        blocks = list(ranges)
+    except TypeError:
+        raise ValueError(f'The refused ranges are a list of CIDR blocks, not {type(ranges).__name__}') from None
     checked = []
-    for block in ranges:
+    for block in blocks:
         if not isinstance(block, str):
             raise ValueError(f'A refused range is a CIDR block written as text, not {type(block).__name__}')
         try:
@@ -474,17 +478,28 @@ class EgressService:
         released hold or a changed account must not keep a login it no longer has.
 
         It queues the change on the proxy's loop and returns without waiting
-        (R98 item 30): every engine end and hold release calls it from the
-        server's loop, which must not wait on a busy proxy. The order still
-        holds. The change is queued before this returns, so the proxy's loop
-        runs it before anything that reaches it afterwards: a request sent
-        once this has returned is answered from the emptied cache. Only work
-        already under way on the loop can finish on the old state, the
-        one-iteration window the plan accepts. A released hold is refused at
-        once whatever the cache holds (``admits`` is asked on every request,
-        never cached); what the window can serve is a changed account's
-        previous grant. The cache's epoch advances inside the change, on the
-        loop, so a lookup in flight across it still keeps nothing.
+        (R98 item 30): every hold release and spec change calls it from the
+        server's loop, which must not stall for up to ``_CALL_WAIT`` on a
+        busy proxy (no deadlock was possible; nothing on the proxy's loop
+        waits on the server's). The order still holds. The change is queued
+        before this returns, at the back of the loop's ready queue, so the
+        loop runs it before anything that reaches it afterwards: a request,
+        a frame or a login that arrives once this has returned finds the
+        cache emptied, misses it, and is asked ``holds`` again.
+
+        What it does not stop is what is already under way: work the loop
+        had queued runs first, and a grant served from the cache there is
+        served without ``holds`` being asked (a cache hit asks nothing), so a
+        released hold's grant can serve in it as well as a changed account's.
+        That window is the one the waiting form had too (the loop ran its
+        queued work before the change then as well); only the caller no
+        longer waits through it. A request that already holds its grant runs
+        to its end, as before: nothing cancels a relay in flight. A login
+        session is cut, or refused at ``track`` by the lane's epoch. A lookup
+        in flight across the change is served to its request but not kept.
+
+        If the service stops before the loop gets to the change, the sessions
+        end with the listeners instead (the lane is gone by then).
 
         Args:
             control_id: The control's id (``=control/<hex>``).

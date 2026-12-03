@@ -443,7 +443,7 @@ async def test_the_operators_refused_ranges_reach_the_service(monkeypatch, confi
     await ts.shutdown()
 
 
-@pytest.mark.parametrize('value', ['10.0.0.0/8', {'a': 1}, 8])
+@pytest.mark.parametrize('value', ['10.0.0.0/8', {'a': 1}, 8, '', {}, 0, False])
 async def test_refused_ranges_that_are_no_list_start_no_proxy(monkeypatch, value):
     """A typo must not leave the cluster reachable without saying: the proxy does not start."""
     built = MagicMock()

@@ -291,6 +291,13 @@ def test_the_clusters_own_ranges_are_refused_where_private_addresses_are_allowed
     monkeypatch.setattr(
         service_module, 'default_checker', lambda refused: given.append(tuple(refused)) or real(refused)
     )
+    clients = []
+    real_client = service_module.create_upstream_client
+    monkeypatch.setattr(
+        service_module,
+        'create_upstream_client',
+        lambda **kwargs: clients.append(kwargs) or real_client(**kwargs),
+    )
     held = {('e1', CONTROL_ID)}
     service = EgressService(
         holds=lambda engine, control: (engine, control) in held,
@@ -308,14 +315,19 @@ def test_the_clusters_own_ranges_are_refused_where_private_addresses_are_allowed
         assert response.status_code == 403
         assert response.json()['error'] == 'destination_refused'
         assert upstream['state']['hits'] == hits
-        # the CONNECT listener's check and the login lane are given the same ranges
+        # both upstream clients (HTTP/2 and the WebSocket relay's HTTP/1.1), the
+        # CONNECT listener's check and the login lane are given the same ranges
+        assert [(c.get('http2', True), c['extra_refused'], c['public_only']) for c in clients] == [
+            (True, ('127.0.0.0/8',), True),
+            (False, ('127.0.0.0/8',), True),
+        ]
         assert given == [('127.0.0.0/8',)]
         assert service._lane._extra_refused == ('127.0.0.0/8',)
     finally:
         service.stop()
 
 
-@pytest.mark.parametrize('ranges', [['10.0.0.5/8'], ['not-a-range'], [8], '10.0.0.0/8'])
+@pytest.mark.parametrize('ranges', [['10.0.0.5/8'], ['not-a-range'], [8], '10.0.0.0/8', 8, None])
 def test_a_refused_range_that_is_not_a_cidr_block_stops_the_service_being_built(ranges):
     with pytest.raises(ValueError, match='CIDR block'):
         EgressService(holds=lambda engine, control: False, extra_refused=ranges)
@@ -607,15 +619,23 @@ def test_forgetting_a_control_returns_at_once_and_runs_before_anything_queued_af
         service.stop()
 
 
-def test_a_queued_change_that_fails_is_logged_by_its_type_alone(caplog):
-    # its caller has returned; the message could quote what the change held, so it is not logged
-    def failing(key):
-        raise RuntimeError(f'held {key} and sk-REAL')
+def test_a_queued_change_that_fails_is_logged_by_its_type_alone(caplog, monkeypatch):
+    # its caller has returned; the message could quote what the change held,
+    # so only its type is logged, from the proxy's loop where it ran
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    try:
 
-    with caplog.at_level('ERROR', logger='ai.egress.service'):
-        service_module._logged(failing, CONTROL_ID)
-    assert 'RuntimeError' in caplog.text
-    assert 'sk-REAL' not in caplog.text and CONTROL_ID not in caplog.text
+        def failing(kind, key):
+            raise RuntimeError(f'held {key} and sk-REAL')
+
+        monkeypatch.setattr(service, '_withdraw', failing)
+        with caplog.at_level('ERROR', logger='ai.egress.service'):
+            service.forget_control(CONTROL_ID)
+            assert _eventually(lambda: 'RuntimeError' in caplog.text)
+        assert 'sk-REAL' not in caplog.text and CONTROL_ID not in caplog.text
+    finally:
+        service.stop()
 
 
 def _closed_by_peer(sock: socket.socket) -> bool:
