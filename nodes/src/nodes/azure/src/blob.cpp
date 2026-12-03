@@ -67,19 +67,25 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     if (m_blobConfig.deleted) return {};
 
     // The connection, through the egress proxy: its URL, the label and the
-    // engine's token. With none there is no client: never around the proxy
-    auto credential = egress::nodeCredential(config);
-    if (!credential) return credential.ccode();
+    // engine's token. With none there is no client: never around the proxy.
+    // A save or a pipeline validation opens the node in CONFIG mode, where
+    // the server has resolved no credential and the engine may have no
+    // proxy: it checks the settings only (validateConfig is syntax only)
+    // and builds no client, so no request can leave
+    if (openMode_ != OPEN_MODE::CONFIG) {
+        auto credential = egress::nodeCredential(config);
+        if (!credential) return credential.ccode();
 
-    auto options = clientOptions(*credential);
-    if (!options) return options.ccode();
+        auto options = clientOptions(*credential);
+        if (!options) return options.ccode();
 
-    if (ccode = callAndCatch(_location, "Creating the Blob client", [&]() {
-            m_client.m_blobServiceClient =
-                std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
-                    credential->url, *options);
-        }))
-        return ccode;
+        if (ccode = callAndCatch(_location, "Creating the Blob client", [&]() {
+                m_client.m_blobServiceClient =
+                    std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
+                        credential->url, *options);
+            }))
+            return ccode;
+    }
 
     // Prefix the include and exclude paths with the account label, as
     // processPath reads them: /<account>/<container>/...
@@ -186,6 +192,12 @@ static ErrorOr<Text> onlyPemCertificate(TextView path) noexcept {
     Text body;
     for (auto at = begin + Begin.size(); at < end; ++at)
         if (!std::isspace((unsigned char)pem[at])) body += pem[at];
+
+    // An empty block would set no root at all, and the client would trust
+    // the system's roots in place of the proxy's CA: refused, as no block is
+    if (body.empty())
+        return APERR(Ec::InvalidParam,
+                     "The egress proxy's CA bundle holds no certificate");
     return body;
 }
 

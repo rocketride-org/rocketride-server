@@ -450,34 +450,80 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "azure: a CA bundle of more than one certificate is refused, never half "
-    "trusted") {
+    "azure: a CA bundle of more than one certificate, or an empty one, is "
+    "refused, never half trusted") {
     // Under k8s the hop is TLS with the proxy's CA bundle; the Blob client
     // trusts exactly one certificate
-    // (TransportOptions.ExpectedTlsRootCertificate)
+    // (TransportOptions.ExpectedTlsRootCertificate), and an empty one would
+    // set no root at all: the system's roots in place of the proxy's CA
     Rig rig;
-    const auto bundle = std::filesystem::temp_directory_path() /
-                        _ts("azure-nodetest-ca-", ::rand(), ".pem").c_str();
-    {
-        std::ofstream file{bundle};
-        for (int at = 0; at < 2; ++at)
-            file << "-----BEGIN CERTIFICATE-----\nAAAA\n"
-                    "-----END CERTIFICATE-----\n";
+    for (const auto &[contents, message] : std::vector<std::pair<Text, Text>>{
+             {"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+              "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+              "holds more than one certificate"},
+             {"-----BEGIN CERTIFICATE-----\n \n\t\n-----END CERTIFICATE-----\n",
+              "holds no certificate"},
+             {"no PEM here\n", "holds no certificate"}}) {
+        INFO("expecting " << message);
+        const auto bundle = std::filesystem::temp_directory_path() /
+                            _ts("azure-nodetest-ca-", ::rand(), ".pem").c_str();
+        {
+            std::ofstream file{bundle};
+            file << contents;
+        }
+
+        egress::uninstall();
+        json::Value section = json::ValueType::objectValue;
+        section["egress"]["runtime"] = "k8s";
+        section["egress"]["host"] = "127.0.0.1";
+        section["egress"]["ports"]["http"] = rig.proxy.port();
+        section["egress"]["token"] = Token;
+        section["egress"]["ca"] = Text{bundle.string()};
+        REQUIRE_NO_ERROR(egress::install(section));
+
+        auto opened = rig.source();
+        std::filesystem::remove(bundle);
+        REQUIRE_ERROR(opened, Ec::InvalidParam, message);
     }
-
-    egress::uninstall();
-    json::Value section = json::ValueType::objectValue;
-    section["egress"]["runtime"] = "k8s";
-    section["egress"]["host"] = "127.0.0.1";
-    section["egress"]["ports"]["http"] = rig.proxy.port();
-    section["egress"]["token"] = Token;
-    section["egress"]["ca"] = Text{bundle.string()};
-    REQUIRE_NO_ERROR(egress::install(section));
-
-    REQUIRE_ERROR(rig.source(), Ec::InvalidParam,
-                  "holds more than one certificate");
-    std::filesystem::remove(bundle);
     REQUIRE(rig.proxy.requests().empty());
+}
+
+TEST_CASE(
+    "azure: a save or a validation opens the node with no credential and "
+    "sends nothing") {
+    // CONFIG mode: the server resolved no credential and the engine has no
+    // proxy, as at a pipeline validation; the settings are still checked
+    Rig rig;
+    egress::uninstall();
+
+    auto service = rig.settings("source");
+    service.removeMember("credential");
+    service["include"].append("alpha/docs");
+    auto job = Rig::taskOf(service);
+    auto config = job["config"];
+    auto node = config["service"];
+    auto endpoint =
+        IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
+                                             .taskConfig = config,
+                                             .serviceConfig = node,
+                                             .openMode = OPEN_MODE::CONFIG});
+    REQUIRE_NO_ERROR(endpoint);
+    REQUIRE_NO_ERROR((*endpoint)->validateConfig(false));
+
+    // A setting that is wrong is still refused there
+    service["parameters"]["account"] = "Not-An-Account";
+    auto badJob = Rig::taskOf(service);
+    auto badConfig = badJob["config"];
+    auto badNode = badConfig["service"];
+    REQUIRE_ERROR(
+        IServiceEndpoint::getSourceEndpoint({.jobConfig = badJob,
+                                             .taskConfig = badConfig,
+                                             .serviceConfig = badNode,
+                                             .openMode = OPEN_MODE::CONFIG}),
+        Ec::InvalidParam, "The account label can only contain lowercase");
+
+    REQUIRE(rig.proxy.requests().empty());
+    REQUIRE(rig.trap.requests().empty());
 }
 
 TEST_CASE("azure: with no credential or no proxy there is no client") {
