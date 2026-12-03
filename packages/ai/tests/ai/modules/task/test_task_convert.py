@@ -1021,3 +1021,144 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
         "legacy.warn[3]: unknown members ['in']",
     ):
         assert expected in report, expected
+
+
+# =============================================================================
+# legacy.scopeFromPaths (E5 D2): a store's scope field filled from its paths' first segments
+# =============================================================================
+
+#: The warning a derived scope gives, naming what was derived.
+DERIVED = 'this pipe reads the containers {value}, from its include paths: the connection must allow them'
+
+#: A store node after E5: an account label, the scope field, and paths that start with a container.
+STORE_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [
+        {'name': 'parameters', 'properties': [{'name': 'account', 'path': 'parameters.account', 'type': 'string'}]},
+        {'name': 'containers', 'path': 'containers', 'type': 'array', 'item': {'name': 'container', 'type': 'string'}},
+        {'name': 'include', 'path': 'include', 'type': 'array', 'item': {'name': 'path', 'type': 'string'}},
+    ],
+}
+STORE_LEGACY = {
+    'dropped': ['accountKey'],
+    'scopeFromPaths': {'field': 'containers', 'from': 'include', 'message': DERIVED},
+}
+
+
+def _store(config, **legacy):
+    """Convert one store component and return (result, its config as it stands); ``legacy`` overrides members."""
+
+    def lookup_store(provider):
+        return (
+            (STORE_SCHEMA, {'title': 'Store', 'legacy': {**STORE_LEGACY, **legacy}})
+            if provider == 'store'
+            else (None, None)
+        )
+
+    result = convert_pipeline(pipe(config, provider='store'), lookup_store)
+    return result, result.pipeline['components'][0]['config']
+
+
+def _derived(*names):
+    return DERIVED.replace('{value}', ', '.join(names))
+
+
+def test_a_scope_is_derived_from_the_first_segment_of_each_path_and_named():
+    config = {'parameters': {'account': 'acct'}, 'include': ['beta/docs/*', 'alpha/x', '/beta/more', 'alpha']}
+    result, kept = _store(config)
+
+    assert not result.errors and result.touched
+    assert kept == {**config, 'containers': ['alpha', 'beta']}
+    assert [w['message'] for w in result.warnings] == [_derived('alpha', 'beta')]
+
+
+def test_a_derived_scope_is_the_same_whatever_the_order_of_the_paths():
+    first, _ = _store({'include': ['b/1', 'a/2', 'c', 'a/3']})
+    second, _ = _store({'include': ['c', 'a/3', 'b/1', 'a/2']})
+    assert config_of(first)['containers'] == config_of(second)['containers'] == ['a', 'b', 'c']
+
+
+def test_an_older_pipes_path_objects_are_read_as_their_paths():
+    # Older pipes store an include item as {path, flags...}; the engine reads both forms
+    result, kept = _store({'include': [{'path': 'docs/2024/*', 'index': True}, 'reports/q1']})
+    assert not result.errors
+    assert kept['containers'] == ['docs', 'reports']
+
+
+def test_paths_inside_a_listed_scope_are_left_alone():
+    config = {'containers': ['alpha', 'beta'], 'include': ['alpha/x', 'beta/y/*']}
+    result, kept = _store(config)
+    assert not result.errors and not result.warnings and not result.touched
+    assert kept == config
+
+
+def test_a_path_outside_a_listed_scope_is_refused_and_the_pipe_left_as_saved():
+    config = {'containers': ['alpha'], 'include': ['alpha/x', 'gamma/y']}
+    result, kept = _store(config)
+    assert [e['message'] for e in result.errors] == [
+        'the include path gamma/y starts with gamma, which containers does not list: add it to containers or remove the path'
+    ]
+    assert kept == config and not result.touched
+
+
+@pytest.mark.parametrize('path', ['*/docs', 'data-*/x', 'c?/x', '[ab]/x', '${ROCKETRIDE_CONTAINER}/x'])
+def test_a_first_segment_that_is_no_single_name_is_refused(path):
+    # A wildcard or a placeholder is no container a connection could allow, listed or not
+    for config in ({'include': ['alpha/x', path]}, {'containers': ['alpha'], 'include': [path]}):
+        result, kept = _store(config)
+        assert len(result.errors) == 1 and 'names no single one of its containers' in result.errors[0]['message']
+        assert kept == config and not result.touched
+
+
+@pytest.mark.parametrize('config', [{}, {'include': []}, {'include': ['', '/']}, {'parameters': {'account': 'a'}}])
+def test_no_paths_derive_nothing(config):
+    result, kept = _store(config)
+    assert not result.errors and not result.touched
+    assert 'containers' not in kept
+    assert not any('reads the containers' in w['message'] for w in result.warnings)
+
+
+def test_a_scope_is_derived_beside_the_dropped_keys_it_was_saved_with():
+    result, kept = _store({'parameters': {'account': 'acct', 'accountKey': 'k'}, 'include': ['alpha/x']})
+    assert not result.errors
+    assert kept == {'parameters': {'account': 'acct'}, 'include': ['alpha/x'], 'containers': ['alpha']}
+    assert [w['message'] for w in result.warnings] == [
+        'removed parameters.accountKey, which store no longer takes; the rest of its config is kept as written',
+        _derived('alpha'),
+    ]
+
+
+def test_a_refused_path_keeps_the_dropped_keys_too():
+    # The component keeps its config as saved, as a failed conversion does
+    config = {'parameters': {'account': 'acct', 'accountKey': 'k'}, 'containers': ['alpha'], 'include': ['beta/x']}
+    result, kept = _store(config)
+    assert len(result.errors) == 1 and kept == config and not result.touched
+
+
+def test_deriving_a_scope_twice_changes_nothing():
+    once, _ = _store({'include': ['beta/x', 'alpha']})
+    twice = convert_pipeline(once.pipeline, lambda p: (STORE_SCHEMA, {'title': 'Store', 'legacy': STORE_LEGACY}))
+    assert not twice.errors and not twice.touched and not twice.warnings
+    assert twice.pipeline == once.pipeline
+
+
+def test_a_named_segment_never_carries_what_could_be_a_secret():
+    # A path is no secret, but what a warning echoes goes through the legacy.warn redaction
+    result, kept = _store({'include': ['user:secret@host/x']})
+    assert kept['containers'] == ['user:secret@host']
+    assert not any('secret' in w['message'] for w in result.warnings)
+
+
+def test_a_malformed_scope_rule_is_skipped():
+    config = {'include': ['alpha/x']}
+    for rule in (
+        7,
+        ['containers'],
+        {'field': 'containers', 'from': 'include'},
+        {'field': 'containers', 'from': 'include', 'message': 'names nothing'},
+        {'field': 'nope', 'from': 'include', 'message': DERIVED},
+        {'field': 'containers', 'from': '', 'message': DERIVED},
+    ):
+        result, kept = _store(config, scopeFromPaths=rule)
+        assert not result.errors and not result.touched and kept == config, rule

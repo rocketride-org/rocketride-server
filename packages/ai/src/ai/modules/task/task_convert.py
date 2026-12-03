@@ -81,6 +81,12 @@ provider's own API refuses, with its own fixed message, a stored config saved
 against another endpoint (a self-hosted profile, a custom server URL), current
 or old, rather than dropping the endpoint and running on the provider.
 
+After it, ``legacy.scopeFromPaths`` (E5 D2): a store node whose credential
+scope is a field of its own (``containers``, ``buckets``) has that field
+filled from the first segment of each of its paths when the pipe lists none,
+with a warning naming what was derived; a path outside a list the pipe does
+hold is refused.
+
 Pipeline level: a string component id must be one dot-free segment (B5);
 deleted providers (``autopipe``, ``remote``, ``vectorizer``) are errors; an
 unknown provider is the engine's structural error and is left alone; missing
@@ -317,6 +323,21 @@ def _set_path(tree: Dict[str, Any], path: str, value: Any) -> None:
             node[part] = child
         node = child
     node[parts[-1]] = value
+
+
+def _get_path(tree: Mapping[str, Any], path: str) -> Any:
+    """The value at a dotted ``path`` of ``tree``, or None when any part is missing."""
+    node: Any = tree
+    for part in path.split('.'):
+        if not isinstance(node, Mapping) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+#: What a path's first segment cannot hold to be derived as a scope name: a
+#: wildcard (``*``, ``?``, ``[``) or a placeholder (``${...}``).
+_NOT_A_NAME = re.compile(r'[*?\[]|\$\{')
 
 
 def _is_default(value: Any, descriptor: Mapping[str, Any]) -> bool:
@@ -564,6 +585,87 @@ class _Component:
                 if text and notice not in found:
                     found.append(notice)
         return found
+
+    # ---- scope from paths ---------------------------------------------------
+
+    def scope_from_paths(self, config: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
+        """
+        A scope field read from the first segment of each path, per ``legacy.scopeFromPaths`` (E5 D2).
+
+        A store node whose paths start with the bucket or container they read
+        (``container/folder/*``) declares its credential scope on a field of
+        its own (``containers``), which the connection must allow. A pipe
+        saved before that field existed holds the names in its paths only, so
+        the rule ``{"field": ..., "from": ..., "message": ...}`` fills the field
+        from them: the first segment of each ``from`` item (a path string, or
+        ``{"path": ...}`` as older pipes store one), without repeats, sorted,
+        and a warning whose ``{value}`` names what was derived. A field that
+        already lists names is the person's: every path must start with one
+        of them, and one that does not is refused. A first segment that is
+        no single name (a wildcard, a ``${...}``) cannot be derived and is
+        refused too. No paths, nothing derived.
+
+        Args:
+            config: The component's config as it will be written.
+
+        Returns:
+            ``(the config with the field filled, or None when nothing changed;
+            the warnings; the errors)``. With errors the config is None.
+        """
+        # A malformed rule is skipped, as a refuse or warn rule is
+        rule = self.legacy.get('scopeFromPaths')
+        if not isinstance(rule, dict):
+            return None, [], []
+        field_name, source, message = rule.get('field'), rule.get('from'), rule.get('message')
+        if not all(isinstance(text, str) and text for text in (field_name, source, message)):
+            return None, [], []
+        if '{value}' not in message:
+            return None, [], []
+        leaf = self.plan.root_leaves.get(field_name)
+        if leaf is None:
+            return None, [], []
+
+        # Step 1: the first segment of every path, a path string or {path}
+        items = config.get(source)
+        segments: List[Tuple[str, str]] = []
+        for item in items if isinstance(items, list) else []:
+            path = item.get('path') if isinstance(item, dict) else item
+            if not isinstance(path, str):
+                continue
+            first = re.split(r'[/\\]', path.strip().lstrip('/\\'), maxsplit=1)[0]
+            if first:
+                segments.append((path, first))
+        if not segments:
+            return None, [], []
+
+        # Step 2: a segment that is no single name cannot be a scope
+        errors = [
+            f'the {source} path {_named_value(path)} starts with {_named_value(first)}, which names no single '
+            f'one of its {field_name}: name each in its own path'
+            for path, first in segments
+            if _NOT_A_NAME.search(first)
+        ]
+        if errors:
+            return None, [], errors
+
+        # Step 3: names already listed are the person's; every path must start with one
+        listed = _get_path(config, leaf.path)
+        if isinstance(listed, list) and listed:
+            names = {name for name in listed if isinstance(name, str)}
+            errors = [
+                f'the {source} path {_named_value(path)} starts with {_named_value(first)}, which {field_name} '
+                f'does not list: add it to {field_name} or remove the path'
+                for path, first in segments
+                if first not in names
+            ]
+            return None, [], errors
+
+        # Step 4: none listed, so derive them, and say what was derived
+        derived = sorted({first for _, first in segments})
+        out = copy.deepcopy(dict(config))
+        _set_path(out, leaf.path, derived)
+        named = ', '.join(_named_value(name) for name in derived)
+        return out, [message.replace('{value}', named)], []
 
     # ---- detection ----------------------------------------------------------
 
@@ -970,6 +1072,42 @@ def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: s
     entries.append(entry)
 
 
+def _settle(
+    result: ConvertResult,
+    component: Dict[str, Any],
+    component_id: str,
+    worker: _Component,
+    config: Dict[str, Any],
+    messages: List[str],
+) -> None:
+    """
+    Write one component's converted config, with the scope its paths name (``legacy.scopeFromPaths``).
+
+    The warnings of the conversion so far are noted whatever happens. A path
+    the scope refuses is an error, and the component keeps its config as
+    saved, as a component whose conversion failed does.
+
+    Args:
+        result: The conversion's result, noted on and marked touched.
+        component: The component, its config replaced when it changed.
+        component_id: Its id, for the notes.
+        worker: Its conversion.
+        config: Its config as converted (or as saved, when it is current).
+        messages: The warnings so far.
+    """
+    scoped, warnings, errors = worker.scope_from_paths(config)
+    for message in [*messages, *warnings]:
+        _note(result.warnings, component_id, message)
+    if errors:
+        for message in errors:
+            _note(result.errors, component_id, message)
+        return
+    final = scoped if scoped is not None else config
+    if final != component.get('config'):
+        component['config'] = final
+        result.touched = True
+
+
 def pipeline_name_for(name_hint: Any, project_id: Any) -> str:
     """
     The name a nameless converted pipeline takes (plan 5.6.8).
@@ -1078,26 +1216,24 @@ def convert_pipeline(
         if less is not None:
             # Current but for keys the node dropped: they go, and nothing else changes
             kept, gone = less
-            component['config'] = kept
-            result.touched = True
-            _note(
-                result.warnings,
-                component_id,
+            messages = [
                 f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
-            )
-            for message in notices:
-                _note(result.warnings, component_id, message)
+                *notices,
+            ]
+            _settle(result, component, component_id, worker, kept, messages)
             continue
         if not worker.is_old_shape(config):
+            # Current: only a scope read from its paths can change it
+            _settle(result, component, component_id, worker, config, [])
             continue
         converted = worker.convert(config)
-        for message in [*worker.warnings, *notices]:
-            _note(result.warnings, component_id, message)
-        for message in worker.errors:
-            _note(result.errors, component_id, message)
-        if not worker.errors and converted != config:
-            component['config'] = converted
-            result.touched = True
+        if worker.errors:
+            for message in [*worker.warnings, *notices]:
+                _note(result.warnings, component_id, message)
+            for message in worker.errors:
+                _note(result.errors, component_id, message)
+            continue
+        _settle(result, component, component_id, worker, converted, [*worker.warnings, *notices])
 
     # The names: filled in a converted pipeline, reported otherwise
     if pipeline_nameless:
