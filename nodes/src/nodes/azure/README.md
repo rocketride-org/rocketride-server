@@ -65,6 +65,12 @@ The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment
 (they point at the proxy's open-egress listener) and keeps TLS verification on.
 The Blob client retries a timeout, a throttle (429) or a server error (500,
 502, 503, 504) up to three times; a proxy refusal (400 or 403) fails at once.
+A storage account the proxy could not reach (its 502) or that did not answer in
+time (its 504) is said so, with the proxy's cause: a TLS check, DNS, a refused
+connection, a timeout. A failed TLS check names the connection's two fields that
+settle it: **CA certificate (optional)**, for an account behind a private CA,
+and **Verify the storage account's certificate**, to turn off only for a
+self-signed one whose CA cannot be given.
 
 Only the storage account's own 404 for the blob reads as a blob that is gone:
 error code `BlobNotFound`, or no code while the blob's container is there (asked
@@ -73,9 +79,8 @@ or mistyped), a refusal (the proxy's, which it marks with `x-rr-proxy: refused`,
 or a 401 or 403), any other status and a transport failure are errors, never a
 deletion, so nothing that syncs deletions acts on files that are still there.
 
-Under Kubernetes the hop to the proxy is TLS, and the node trusts the proxy's CA
-bundle. The Blob client can trust exactly one certificate, so a bundle of more
-than one is refused when the node starts, naming why.
+Under Kubernetes the hop to the proxy is TLS, and the node trusts every
+certificate of the proxy's CA bundle, a chain or several roots.
 
 ### Converting a saved pipe
 

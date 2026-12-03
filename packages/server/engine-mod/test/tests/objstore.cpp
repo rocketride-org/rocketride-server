@@ -778,7 +778,28 @@ TEST_CASE(
                 Text::npos);
         REQUIRE(ccode.message().find("check that it lists the bucket") ==
                 Text::npos);
+        // A store not reached was never refused (O16)
+        REQUIRE((ccode.message().find("could not be reached through the "
+                                      "egress proxy") != Text::npos) ==
+                (status != 403));
+        REQUIRE(ccode.message().find("CA certificate") == Text::npos);
     }
+
+    // A failed TLS check passes the proxy's cause on, and names the
+    // connection's two fields that settle it (O7)
+    proxy.reply([](const test::StandInRequest &) {
+        return test::StandInReply{
+            502,
+            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
+            R"({"error": "upstream_unreachable", "message": "s3 could not be )"
+            R"(reached: the TLS check of its certificate failed: its )"
+            R"(certificate is self-signed and no CA given for it trusts it"})"};
+    });
+    auto tls = scan();
+    REQUIRE(tls);
+    REQUIRE(tls.message().find("its certificate is self-signed") != Text::npos);
+    REQUIRE(tls.message().find("CA certificate (optional)") != Text::npos);
+    REQUIRE(tls.message().find("Verify the store's certificate") != Text::npos);
 
     // A refusal about scope still names the bucket
     proxy.reply(proxyRefusal(403, "request_not_allowed"));

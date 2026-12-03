@@ -322,6 +322,27 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
         // that points at the bucket (R344 O16)
         const bool aboutScope =
             code == "request_not_allowed" || code == "scope_not_granted";
+
+        // A store the proxy could not reach, or that did not answer in time,
+        // was never refused: said so, with the proxy's cause (O16: a TLS
+        // check, DNS, a refused connection, a timeout). A failed TLS check
+        // names the connection's two fields that settle it (O7)
+        if (code == "upstream_unreachable" || code == "upstream_timeout") {
+            const bool tls = detail.find("TLS") != Text::npos;
+            return APERRLL(
+                ServiceObjectStore, Ec::RequestFailed, _location,
+                _ts("The S3 store could not be reached through the egress "
+                    "proxy (HTTP ",
+                    _cast<int>(e.GetResponseCode()),
+                    detail ? _ts(", ", detail) : Text{}, ")",
+                    tls ? _ts(". For a store behind a private CA, give that "
+                              "CA in its S3 connection's CA certificate "
+                              "(optional) field in Settings > Agent "
+                              "Connections; only for a self-signed store, "
+                              "turn off Verify the store's certificate")
+                        : Text{}));
+        }
+
         return APERRLL(
             ServiceObjectStore, Ec::RequestFailed, _location,
             _ts("The egress proxy refused the request (HTTP ",

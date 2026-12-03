@@ -173,6 +173,16 @@
 				"key": "url",
 				"message": "this pipe used the S3-compatible store {value}: choose an S3 connection with that endpoint in Settings > Agent Connections"
 			},
+			// O7: the old node never checked the store's TLS certificate, so a private-CA or self-signed
+			// store worked; the proxy checks it now, and the connection's two TLS fields say how to trust it
+			{
+				"key": "parameters.url",
+				"message": "this pipe reached {value} without checking its TLS certificate (the old node never checked one); its S3 connection checks it now: for a store behind a private CA, paste that CA's PEM in the connection's CA certificate (optional) field, and only for a self-signed store whose CA you cannot give, turn off Verify the store's certificate"
+			},
+			{
+				"key": "url",
+				"message": "this pipe reached {value} without checking its TLS certificate (the old node never checked one); its S3 connection checks it now: for a store behind a private CA, paste that CA's PEM in the connection's CA certificate (optional) field, and only for a self-signed store whose CA you cannot give, turn off Verify the store's certificate"
+			},
 			// The region the requests were signed for is the connection's now: a store that checks it
 			// (Wasabi, Ceph zones, R2's "auto") refuses a signature made for another
 			{

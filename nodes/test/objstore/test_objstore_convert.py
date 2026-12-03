@@ -143,6 +143,32 @@ def test_a_pipe_names_its_use_ssl_and_the_scheme_it_chose(provider, use_ssl, sch
     assert 'parameters' not in kept
 
 
+@pytest.mark.parametrize('provider, at', [('objstore', 'parameters'), ('objstore', 'root'), ('aws', 'parameters')])
+def test_a_pipe_is_told_its_store_certificate_is_checked_now_and_how_to_trust_its_own(provider, at):
+    # R344 O7: the old node never checked TLS, so a private-CA or self-signed store worked; the proxy checks it
+    url = 'https://minio.lan:9000'
+    parameters = {'url': url, 'accessKey': 'k', 'secretKey': 's'}
+    if provider == 'aws':
+        parameters['region'] = 'us-east-1'
+    config = _saved(provider, parameters, ['b/*']) if at == 'parameters' else {**parameters, 'include': ['b/*']}
+    result, _ = _convert(provider, config)
+
+    assert not result.errors, result.errors
+    (message,) = [m for m in _messages(result.warnings) if 'TLS certificate' in m]
+    assert message.startswith(f'this pipe reached {url} without checking its TLS certificate')
+    # The two fields, by the titles the connection's form shows
+    assert 'CA certificate (optional)' in message and "Verify the store's certificate" in message
+
+
+def test_an_aws_pipe_with_no_custom_url_is_not_told_of_certificates():
+    # The region's own endpoints carry public certificates the proxy checks as the old node never did
+    config = _saved('aws', {'region': 'us-east-1', 'accessKey': 'k', 'secretKey': 's'}, ['b/*'])
+    result, _ = _convert('aws', config)
+
+    assert not result.errors, result.errors
+    assert not [m for m in _messages(result.warnings) if 'TLS certificate' in m]
+
+
 def test_an_aws_pipe_names_a_custom_url_ahead_of_the_public_endpoint():
     # A VPC or FIPS endpoint the node used in place of the region's own
     url = 'https://bucket.vpce-0123-abcd.s3.us-east-1.vpce.amazonaws.com'

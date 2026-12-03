@@ -732,6 +732,47 @@ TEST_CASE(
                       "above its bucket with '..'");
     }
 
+    SECTION("an account the proxy could not reach is said so, with its cause") {
+        // O16: a 502 or 504 of the proxy's was never a refusal; a failed TLS
+        // check names the connection's two fields that settle it (O7)
+        const auto unreachable = [](int status, TextView message) {
+            return [status,
+                    message = Text{message}](const test::StandInRequest &) {
+                return test::StandInReply{
+                    status,
+                    {{"Content-Type", "application/json"},
+                     {"x-rr-proxy", "refused"},
+                     {"x-rr-proxy-error",
+                      _ts(status == 502 ? "upstream_unreachable: "
+                                        : "upstream_timeout: ",
+                          message)}},
+                    {}};
+            };
+        };
+        rig.proxy.reply(unreachable(
+            502,
+            "azure_blob could not be reached: the TLS check of its "
+            "certificate failed: its certificate is self-signed and no CA "
+            "given for it trusts it"));
+        auto tls = (*pipe)->stat(entry);
+        REQUIRE(tls.hasCcode());
+        REQUIRE(tls.ccode().code() == Ec::RequestFailed);
+        const Text said = tls.ccode().message();
+        REQUIRE(said.find("could not be reached through the egress proxy") !=
+                Text::npos);
+        REQUIRE(said.find("its certificate is self-signed") != Text::npos);
+        REQUIRE(said.find("CA certificate (optional)") != Text::npos);
+        REQUIRE(said.find("refused by the egress proxy") == Text::npos);
+
+        rig.proxy.reply(unreachable(504, "azure_blob did not answer in time"));
+        auto slow = (*pipe)->stat(entry);
+        REQUIRE(slow.hasCcode());
+        REQUIRE(slow.ccode().message().find(
+                    "could not be reached through the egress proxy: "
+                    "azure_blob did not answer in time") != Text::npos);
+        REQUIRE(slow.ccode().message().find("CA certificate") == Text::npos);
+    }
+
     SECTION(
         "only the storage account's own 404 for the blob is a deleted blob") {
         // BlobNotFound in a container that is there

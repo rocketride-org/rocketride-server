@@ -28,7 +28,10 @@ The store, its region and its access key are not the node's. They belong to an
   store's URL, such as `http://127.0.0.1:9000` for a local MinIO;
 - the region requests are signed for;
 - the access key ID and secret, and a session token for temporary credentials;
-- the buckets the connection may reach.
+- the buckets the connection may reach;
+- for a store behind a private CA, that CA's certificate (PEM), trusted beside
+  the usual roots; and, only for a self-signed store whose CA cannot be given,
+  **Verify the store's certificate** turned off.
 
 Choose a connection for the node at any level (you, a team, the workspace). The
 node never sees the key. Every request goes through the egress proxy, which
@@ -82,6 +85,12 @@ started or published:
   group) are dropped;
 - the store (`objstore`'s URL) or the region (`aws`) the pipe used is named, so
   a connection can be chosen for it;
+- the store's URL is named once more with a warning that the old node never
+  checked its TLS certificate, so a private-CA or self-signed store worked
+  unchecked. The proxy checks it now; the warning names the connection's
+  **CA certificate (optional)** field and **Verify the store's certificate**.
+  A store that fails the check says so when the node runs ("could not be
+  reached through the egress proxy", with the cause and the same two fields);
 - `buckets` is filled from the include paths' first segments, with a warning
   naming them.
 
