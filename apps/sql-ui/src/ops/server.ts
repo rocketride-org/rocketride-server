@@ -37,7 +37,15 @@ export function serveSqlOps(channel: ToolChannel): () => void {
 	ops.serve('sql.resolveEndpoint', async ({ connId }) => {
 		const conn = getSavedConnection(connId);
 		if (!conn) throw new Error(`No saved connection '${connId}'.`);
-		return resolveEndpoint(needRealmClient(), conn);
+		try {
+			return { endpoint: await resolveEndpoint(needRealmClient(), conn) };
+		} catch (err) {
+			// Only a thrown error's message would cross the channel; the
+			// refusal rides back as a value so the frame still reads its code
+			const code = (err as { code?: unknown } | null)?.code;
+			const message = err instanceof Error ? err.message : String(err);
+			return { refused: { message, ...(typeof code === 'string' ? { code } : {}) } };
+		}
 	});
 	ops.serve('sql.releaseEndpoint', async ({ key }) => {
 		await releaseDirectEndpoint(needRealmClient(), key);
