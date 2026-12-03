@@ -1279,6 +1279,53 @@ def test_a_withheld_response_is_metered_with_the_providers_status(core):
     assert (metered[0].status, metered[0].grpc_status) == (200, grpc_relay.UNAVAILABLE)
 
 
+def _metered_call(core, answer):
+    """One call to a provider answering with ``answer``: the engine's status and what the meter recorded."""
+    upstream = _ScriptedProvider(answer)
+    metered = []
+    try:
+        relay = GrpcRelay(
+            identity=_Identity(f'http://127.0.0.1:{upstream.port}'),
+            types=_types(),
+            allow_private=True,
+            meter=lambda grant, traffic: metered.append(traffic),
+        )
+        status = _refused(_listen(core, relay))
+        assert _wait(lambda: metered)
+    finally:
+        upstream.stop()
+    return status, metered[0]
+
+
+def test_a_status_of_digits_that_is_no_status_is_metered_as_none(core):
+    # CodeRabbit on #3704: a provider's numeric :status can equal a numeric key;
+    # the response is withheld, and the audit line must never carry the digits
+    def answer(conn, stream_id):
+        conn.send_headers(
+            stream_id, [(b':status', b'23456789'), (b'content-type', b'application/grpc')], end_stream=True
+        )
+
+    status, traffic = _metered_call(core, answer)
+    assert status == grpc.StatusCode.UNAVAILABLE
+    assert traffic.status == 0
+
+
+@pytest.mark.parametrize('ending', ['trailers', 'headers'])
+def test_a_grpc_status_that_is_no_code_is_metered_as_the_unknown_the_engine_hears(core, ending):
+    # CodeRabbit on #3704: the meter read the provider's own grpc-status, not the one sent on
+    def answer(conn, stream_id):
+        start = [(b':status', b'200'), (b'content-type', b'application/grpc')]
+        if ending == 'headers':
+            conn.send_headers(stream_id, [*start, (b'grpc-status', b'not-a-code')], end_stream=True)
+        else:
+            conn.send_headers(stream_id, start)
+            conn.send_headers(stream_id, [(b'grpc-status', b'not-a-code')], end_stream=True)
+
+    status, traffic = _metered_call(core, answer)
+    assert status == grpc.StatusCode.UNKNOWN
+    assert traffic.grpc_status == grpc_relay.UNKNOWN
+
+
 class _OneSlotProvider:
     """
     A raw h2 server taking one stream at a time.

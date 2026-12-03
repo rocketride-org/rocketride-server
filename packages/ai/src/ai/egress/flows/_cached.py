@@ -370,12 +370,17 @@ class CachedTokenFlow(TokenFlow):
         if not row_id:
             return
         # Recorded first, even for a row never seen (its first mint may be
-        # under way), so a worker that stores after checking it is dropped below
-        self._forgot.pop(row_id, None)
+        # under way), so a worker that stores after checking it is dropped below.
+        # A worker thread reads the marker with no lock (_forgotten_since), so it
+        # is never absent while it moves: set in place, then moved to the newest
+        # end, and a marker trimmed off the oldest end raises the floor BEFORE it
+        # goes. A check sees the marker or a floor at least as high, never neither
         self._forgot[row_id] = ticket()
+        self._forgot.move_to_end(row_id)
         while len(self._forgot) > self._capacity:
-            _, older = self._forgot.popitem(last=False)
-            self._floor = max(self._floor, older)
+            oldest = next(iter(self._forgot))
+            self._floor = max(self._floor, self._forgot[oldest])
+            del self._forgot[oldest]
         keys = self._rows.pop(row_id, None)
         if not keys:
             return

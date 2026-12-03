@@ -1274,11 +1274,13 @@ class _Stream:
                 filtered, withheld = self._filter(headers, leaks, response=True)
                 # the provider's status is metered whatever the engine gets: a
                 # withheld response was answered (the relay's UNAVAILABLE is its
-                # grpc_status, _answer)
+                # grpc_status, _answer). Only a status shaped as one is recorded,
+                # never other digits (a numeric key the audit line would carry);
+                # the grpc-status is the one the engine is sent (UNKNOWN for no code)
                 status = next((v for k, v in headers if k == b':status'), b'0')
                 if self.traffic is not None:
-                    self.traffic.status = int(status) if status.isdigit() else 0
-                    self.traffic.grpc_status = _grpc_status_of(headers) if ended else None
+                    self.traffic.status = int(status) if _HTTP_STATUS.fullmatch(status) else 0
+                    self.traffic.grpc_status = _grpc_status_of(filtered) if ended else None
                 if withheld:
                     raise _Refusal(
                         UNAVAILABLE,
@@ -1286,7 +1288,7 @@ class _Stream:
                         'or was malformed',
                     )
                 if ended:
-                    self._forget_refused_token(provider, _grpc_status_of(headers))
+                    self._forget_refused_token(provider, _grpc_status_of(filtered))
                 self.answered = True
                 self.down.send_headers(self.stream_id, filtered, end=ended)
                 if ended:
@@ -1308,9 +1310,10 @@ class _Stream:
             elif kind == 'trailers':
                 (headers,) = rest
                 filtered, _ = self._filter(headers, leaks, response=False)
+                # the status the engine is sent: a grpc-status that is no code went on as UNKNOWN
                 if self.traffic is not None:
-                    self.traffic.grpc_status = _grpc_status_of(headers)
-                self._forget_refused_token(provider, _grpc_status_of(headers))
+                    self.traffic.grpc_status = _grpc_status_of(filtered)
+                self._forget_refused_token(provider, _grpc_status_of(filtered))
                 self.down.send_headers(self.stream_id, filtered, end=True)
                 return
             elif kind == 'reset':
