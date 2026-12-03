@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#pragma once
+
 namespace engine::perms {
 
 // Do nothing on Unix
