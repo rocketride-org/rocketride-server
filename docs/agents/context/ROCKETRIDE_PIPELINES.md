@@ -420,19 +420,24 @@ server-side when the pipeline starts.
    so it may be a per-call parameter, and the proxy judges each request's collection. The
    service's server and key are the connection's, chosen in Settings > Agent Connections, never
    the pipeline's.
+6. **A provider key is never a variable.** The LLM, embedding and other provider nodes reach
+   their service through a connection (Settings > Agent Connections; over MCP,
+   `list_integrations` gives the setup steps). `${ROCKETRIDE_*}` values are non-secret
+   configuration.
 
 ```env
 ROCKETRIDE_URI=http://localhost:54123   # auto-filled by the extension for self-hosted dev engines
-ROCKETRIDE_APIKEY=MYAPIKEY              # set your own for cloud
-ROCKETRIDE_OPENAI_KEY=sk-...
+ROCKETRIDE_APIKEY=MYAPIKEY              # the key the client signs in with
+ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
 Keep `.env` gitignored; mirror variable names with placeholders in `.env.example`. When a
 pipeline references `${ROCKETRIDE_*}` variables, add them to `.env` in the same change so it
 can run immediately.
 
-> **Pitfall 6 — wrong prefix.** `"apikey": "${OPENAI_KEY}"` does not substitute (it arrives as
-> `<REDACTED>`). Name it `ROCKETRIDE_OPENAI_KEY` and reference `${ROCKETRIDE_OPENAI_KEY}`.
+> **Pitfall 6 — wrong prefix.** `"instructions": ["${SUPPORT_PROMPT}"]` does not substitute (it
+> arrives as `<REDACTED>`). Name it `ROCKETRIDE_SUPPORT_PROMPT` and reference
+> `${ROCKETRIDE_SUPPORT_PROMPT}`.
 
 ---
 

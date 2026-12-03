@@ -97,7 +97,8 @@ managed by the editor; omit it when hand-writing.
 
 ## Freshness notes (reconcile against the live engine / docs)
 - **Env substitution:** the task server resolves only `${ROCKETRIDE_*}` variables (e.g.
-  `${ROCKETRIDE_OPENAI_KEY}`) — any non-prefixed `${VAR}` is replaced with `<REDACTED>`.
+  `${ROCKETRIDE_SUPPORT_PROMPT}`) — any non-prefixed `${VAR}` is replaced with `<REDACTED>`.
+  Provider keys are connections (Settings > Agent Connections), not variables.
 - **Response node:** the current docs show a single `response` provider with `config.laneName`
   (e.g. `{ "provider": "response", "config": { "laneName": "answers" } }`). Our bundled catalog
   snapshot still lists lane-specific variants (`response_answers`, `response_text`, …). Use whatever

@@ -31,8 +31,9 @@ fix to the right phase. No re-running until the cause is identified and the fix 
    - **Runtime** — event-loop blocked (`Connection closed`/timeout), `Pipeline is already running`,
      blocking I/O → fix the run code in `rocketride-running-pipelines`.
    - **Data** — empty/garbage input, wrong response key (`KeyError`) → check input + `result_types`.
-4. **Propose a specific fix** tied to the evidence: "Node `llm_1` failed: `Invalid API key`. The
-   `${ROCKETRIDE_OPENAI_KEY}` env var is unset / wrong. Fix: set it, re-validate, re-run." Route to
+4. **Propose a specific fix** tied to the evidence: "Node `llm_1` failed: `Invalid API key`. Its
+   OpenAI connection holds a wrong or revoked key (or none is chosen: `TASK_AUTH_REQUIRED`). Fix:
+   update or choose the connection in Settings > Agent Connections, re-validate, re-run." Route to
    the owning phase. **Do not re-run until the fix is made and `validate()` is clean again.**
 
 ## Common diagnoses (full table in ERROR_TABLE.md)
