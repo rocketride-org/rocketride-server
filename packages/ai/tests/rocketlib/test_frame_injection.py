@@ -90,8 +90,9 @@ class _Reader(TransportStdio):
     """The server's stdio reader, recording each line it would parse instead of parsing it."""
 
     def __init__(self):
-        """Skip the transport's init: only the reader loop runs."""
+        """Skip the transport's init: only the reader loop runs (an exit line is recorded, never judged)."""
         self.lines: List[str] = []
+        self._exit_judging = None
 
     async def _process_message(self, channel, message):
         """Record the line exactly as the reader hands it to the parser."""

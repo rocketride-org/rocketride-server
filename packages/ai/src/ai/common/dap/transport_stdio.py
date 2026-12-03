@@ -532,6 +532,21 @@ class TransportStdio(TransportBase):
         finally:
             # Only stdout generates shutdown sequence to avoid duplicates
             if stream_name == 'stdout':
+                # An exit line read on the way is judged before the end of the
+                # stream ends the run (R348): an engine can exit right behind
+                # its exit line (on Linux a crash's abort() follows its crash
+                # frame at once), and ending the run first would drop the
+                # exit the line reported, leaving only the operating system's
+                # signal. The judge is bounded by CONST_EXIT_FRAME_WAIT_SECONDS
+                judging = self._exit_judging
+                if judging is not None and not judging.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(judging), CONST_EXIT_FRAME_WAIT_SECONDS + 1)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        self._debug_message('The end of stdout did not wait longer for its exit line to be judged')
+                    except Exception as e:
+                        self._debug_message(f'Judging the exit line failed: {e}')
+
                 self._debug_message('Generating shutdown sequence for stdout')
 
                 try:
