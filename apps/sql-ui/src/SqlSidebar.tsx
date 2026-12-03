@@ -49,7 +49,7 @@ import { Banner, Button, SidebarMenu, BxPlus, BxCheck, BxEditAlt, BxTrash } from
 import type { DevToolProps, ViewMenu } from 'shell';
 import {
 	useSavedConnections, useSavedConnectionsStatus, loadSavedConnections, deleteSavedConnection, endpointKeyForConnection, releaseDirectEndpoint, setDirectAppId,
-	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, claimMoves, connectionNeed, getSavedConnections, keyringFromClient, moveAllToConnections, refreshListedConnections,
+	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, claimMoves, failuresNeedOwnBanner, connectionNeed, getSavedConnections, keyringFromClient, moveAllToConnections, refreshListedConnections,
 	replaceSavedConnectionIfUnchanged, useListedConnectionIds,
 } from './connect';
 import type { MoveFailure, SavedSqlConnection } from './connect';
@@ -367,6 +367,22 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 							<Button variant="primary" small onClick={() => { void moveRecords(getSavedConnections(), true); }} disabled={movingAll || movingIds.size > 0 || !isConnected}>
 								{movingAll ? 'Moving…' : 'Move all'}
 							</Button>
+						</div>
+					</Banner>
+				</div>
+			)}
+
+			{/* ── Move failures, once no record holds a password ────────────── */}
+			{/* The password banner is gone with the last such record, but what
+			    its moves could not do must still be seen until dismissed. */}
+			{failuresNeedOwnBanner(moveFailures.length, showBanner) && (
+				<div style={styles.bannerWrap}>
+					<Banner variant="warning">
+						{moveFailures.map((failure) => (
+							<div key={failure.id} style={styles.moveFailure}>Could not move {failure.name}: {failure.message}</div>
+						))}
+						<div style={styles.bannerAction}>
+							<Button variant="ghost" small onClick={() => setMoveFailures([])}>Dismiss</Button>
 						</div>
 					</Banner>
 				</div>

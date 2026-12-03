@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -373,7 +373,7 @@ describe('moving saved passwords into connections', () => {
 
 		// The record is named, why is said, and the password is not in it
 		assert.deepEqual(failures.map((f) => f.id), [RECORD_A.id]);
-		assert.match(failures[0]!.message, /could not be saved without its password, so they still hold it: the store is unavailable/);
+		assert.match(failures[0]!.message, /could not be confirmed saved without its password, so they may still hold it: the store is unavailable/);
 		assert.ok(!failures[0]!.message.includes(PASSWORD_A));
 
 		// Nothing landed, and the list shows the record as the store holds it, not as moved
@@ -655,6 +655,15 @@ describe('the temp pipeline\'s connection choice', () => {
 describe('the saved-passwords banner', () => {
 	it('says exactly what the passwords risk and what moving does', () => {
 		assert.equal(MOVE_BANNER_TEXT, 'Saved passwords here are stored in your workspace settings. Move them into connections, which keep them encrypted.');
+	});
+
+	it('keeps move failures in sight once no record holds a password, so a discarded move is never lost with the banner', () => {
+		// The last password-bearing record was deleted during its move: no banner, but its failure still shows
+		assert.equal(anyHoldsPassword([PIPELINE, NAMED]), false);
+		assert.equal(failuresNeedOwnBanner(1, anyHoldsPassword([PIPELINE, NAMED])), true);
+		// While the password banner shows, it carries them; with none waiting, nothing shows
+		assert.equal(failuresNeedOwnBanner(1, true), false);
+		assert.equal(failuresNeedOwnBanner(0, false), false);
 	});
 
 	it('shows whenever any record holds a password, wherever it sits in the list', () => {

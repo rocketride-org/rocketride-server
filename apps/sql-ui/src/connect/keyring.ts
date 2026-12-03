@@ -313,6 +313,21 @@ export function anyHoldsPassword(list: readonly SavedSqlConnection[]): boolean {
 }
 
 /**
+ * Whether the records a move could not take need a banner of their own. The
+ * password banner names them while it shows, but it shows only while some
+ * record holds a password: once the last one is deleted or edited during
+ * its move, the failures (a discarded move, a connection left to clean up)
+ * would go with it, unseen.
+ *
+ * @param failureCount - How many move failures are waiting to be seen.
+ * @param passwordBannerShown - Whether the password banner shows.
+ * @returns True when the failures must show on their own.
+ */
+export function failuresNeedOwnBanner(failureCount: number, passwordBannerShown: boolean): boolean {
+	return failureCount > 0 && !passwordBannerShown;
+}
+
+/**
  * Where a saved connection stands with the keyring.
  *
  * @param conn - A saved connection.
@@ -756,7 +771,7 @@ export async function moveAllToConnections(keyring: SqlKeyring, list: readonly S
 			try {
 				written = await commit(conn, moved);
 			} catch (err) {
-				throw new Error(masked(`its connection was made, but your workspace settings could not be saved without its password, so they still hold it: ${messageOf(err)}`, passwordOf(conn)));
+				throw new Error(masked(`its connection was made, but your workspace settings could not be confirmed saved without its password, so they may still hold it: ${messageOf(err)}`, passwordOf(conn)));
 			}
 			// Step 3: a discarded move (the record changed or went away while
 			// it moved) leaves a connection nothing names, holding the
