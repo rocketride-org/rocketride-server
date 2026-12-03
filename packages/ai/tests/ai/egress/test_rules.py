@@ -438,6 +438,125 @@ def test_microsoft_reaches_sites_drives_and_items_with_listed_query_options_only
     assert _permits(MICROSOFT, method, path, query=query) is permitted
 
 
+# ==== The API-key tool types (R290) =====================================================
+
+#: Each type's node calls (method, path, query), every one allowed, and calls its rules refuse.
+API_KEY_TOOLS = {
+    'exa': (
+        [(POST, '/search', '')],
+        [(GET, '/search'), (POST, '/contents'), (POST, '/search/'), (POST, '/v1/search')],
+    ),
+    'tavily': (
+        [(POST, '/search', '')],
+        [(GET, '/search'), (POST, '/extract'), (POST, '/crawl')],
+    ),
+    'crustdata': (
+        [(POST, '/company/search', ''), (POST, '/person/search', '')],
+        [(GET, '/company/search'), (POST, '/company/enrich'), (POST, '/screener/company/search'), (POST, '/search')],
+    ),
+    'firecrawl': (
+        [(POST, '/v2/scrape', ''), (POST, '/v2/map', '')],
+        [(GET, '/v2/crawl'), (POST, '/v2/crawl'), (POST, '/v2/extract'), (GET, '/v2/scrape'), (POST, '/v1/scrape')],
+    ),
+    'apify': (
+        [
+            (POST, '/v2/actors/apify~web-scraper/runs', ''),
+            (GET, '/v2/actors/apify~web-scraper', ''),
+            (GET, '/v2/actor-runs/HG7ML7M8z78YcAPEB', 'waitForFinish=60'),
+            (GET, '/v2/actor-runs/HG7ML7M8z78YcAPEB/log', 'stream=1&download=1'),
+            (GET, '/v2/datasets/WkzbQMuFYuamGv3YF/items', 'clean=true&offset=0&limit=1000&format=json'),
+        ],
+        [
+            (DELETE, '/v2/actors/x'),
+            (PUT, '/v2/actors/x'),
+            (GET, '/v2/users/me'),
+            (GET, '/v2/actors'),
+            (POST, '/v2/actor-runs/x/abort'),
+            (POST, '/v2/actor-runs/x/resurrect'),
+            (GET, '/v2/key-value-stores/x/records/INPUT'),
+            (PUT, '/v2/datasets/x/items'),
+            (DELETE, '/v2/datasets/x'),
+        ],
+    ),
+    'reducto': (
+        [(POST, '/upload', ''), (POST, '/parse', '')],
+        [(POST, '/extract'), (POST, '/split'), (GET, '/parse'), (GET, '/job/x')],
+    ),
+    'twelvelabs': (
+        [
+            (POST, '/v1.3/indexes', ''),
+            (POST, '/v1.3/tasks', ''),
+            (POST, '/v1.3/analyze', ''),
+            (GET, '/v1.3/tasks/6634d4b8', ''),
+            (DELETE, '/v1.3/indexes/6634d4b8', ''),
+        ],
+        [
+            (GET, '/v1.3/indexes'),
+            (GET, '/v1.3/indexes/x'),
+            (DELETE, '/v1.3/tasks/x'),
+            (POST, '/v1.3/search'),
+            (POST, '/v1x3/tasks'),  # the version's "." is a dot, never "any character"
+            (POST, '/v1.2/tasks'),
+        ],
+    ),
+    'bland': (
+        [
+            (POST, '/v1/calls', ''),
+            (GET, '/v1/calls/c-1234', ''),
+            (POST, '/v1/calls/c-1234/analyze', ''),
+        ],
+        [(GET, '/v1/calls'), (POST, '/v1/calls/c-1234/stop'), (DELETE, '/v1/calls/c-1234'), (GET, '/v1/me')],
+    ),
+    'v0': (
+        [(POST, '/v1/chats', ''), (POST, '/v1/chats/abc/messages', '')],
+        [(GET, '/v1/chats'), (GET, '/v1/chats/abc'), (DELETE, '/v1/chats/abc'), (POST, '/v1/projects')],
+    ),
+}
+
+#: Each type's rules, read from the file the engine parses.
+API_KEY_TOOL_RULES = {name: _shared_rules(name) for name in API_KEY_TOOLS}
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query',
+    [(name, *call) for name, (allowed, _) in API_KEY_TOOLS.items() for call in allowed],
+)
+def test_an_api_key_tool_type_allows_each_call_its_node_makes_with_any_query(name, method, path, query):
+    assert path_ambiguity(path) is None
+    assert _permits(API_KEY_TOOL_RULES[name], method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'name, method, path',
+    [(name, *call) for name, (_, refused) in API_KEY_TOOLS.items() for call in refused],
+)
+def test_an_api_key_tool_type_refuses_a_path_or_method_it_does_not_list(name, method, path):
+    assert not _permits(API_KEY_TOOL_RULES[name], method, path)
+
+
+@pytest.mark.parametrize(
+    'name, method, path',
+    [
+        ('v0', POST, '/v1/chats/abc/../x'),
+        # a dot segment the rule's [^/]+ would take: only the ambiguity check stands between it and the upstream
+        ('v0', POST, '/v1/chats/../messages'),
+        ('bland', GET, '/v1/calls/..'),
+        ('apify', GET, '/v2/actors/%2e%2e'),
+        ('twelvelabs', GET, '/v1.3/tasks/.'),
+    ],
+)
+def test_an_api_key_tool_path_with_a_dot_segment_is_refused_before_any_rule(name, method, path):
+    assert path_ambiguity(path) == 'a dot segment'
+
+
+def test_a_dot_segment_the_tool_rules_alone_would_take_is_why_the_ambiguity_check_runs_first():
+    # Pinned: [^/]+ matches "..", so the rules by themselves would let these through
+    assert _permits(API_KEY_TOOL_RULES['v0'], POST, '/v1/chats/../messages')
+    assert _permits(API_KEY_TOOL_RULES['bland'], GET, '/v1/calls/..')
+    # and the brief's own example matches no rule either way
+    assert not _permits(API_KEY_TOOL_RULES['v0'], POST, '/v1/chats/abc/../x')
+
+
 def test_every_alternative_is_matched_from_the_paths_start():
     # the engine refuses an alternative outside a group; matched from the start, one could not float anyway
     rules = _rules(deny=[{'url': '^/admin|/keys'}])
