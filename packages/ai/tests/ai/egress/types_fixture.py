@@ -27,16 +27,19 @@ The credential types the egress tests run on.
 ``credential_types.json`` beside this module is ``{type: resolved type}``
 exactly as the engine hands it over (``rocketlib.getCredentialTypes``, the
 shared ``services.credentials.json``): the 22 providers the proxy served
-before the types existed, ported. It was written by the engine, and
+before the types existed, ported, and the types added since (``s3``,
+``azure_blob``, ``microsoft``, and the three database login types ``postgres``,
+``mysql``, ``mariadb``). It was written by the engine, and
 ``tests/rocketlib/test_credential_types.py`` checks it against the engine's
 answer, so it cannot drift from the shared file. Outside the engine, tests
 that need the engine's types patch ``load_credential_types`` to read it
 (:func:`use_fixture_types`). :func:`kind` builds a type of the same shape for
-one test.
+one test, and :func:`login` a login type.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
@@ -51,7 +54,16 @@ FIXTURE = Path(__file__).with_name('credential_types.json')
 BEARER = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
 
 #: The fields the tests' types hold that are secret.
-SECRET_FIELDS = frozenset({'apikey', 'token', 'signing', 'password'})
+SECRET_FIELDS = frozenset({'apikey', 'token', 'signing', 'password', 'readPassword'})
+
+#: A login type's fields, as the shared database fields name them (its scopes field aside).
+LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
+
+#: The login placement every test login type uses.
+LOGIN = [{'type': 'login', 'user': '$user', 'password': '$password'}]
+
+#: The read tier every test login type uses.
+READ_TIER = {'read': {'user': '$readUser', 'password': '$readPassword'}}
 
 
 def fixture_schemas() -> Dict[str, Any]:
@@ -104,6 +116,81 @@ def bearer(origin: str = '$url', **extra: Any) -> Dict[str, Any]:
     if names is None:
         names = ('url', 'apikey') if isinstance(origin, str) and origin.startswith('$') else ('apikey',)
     return kind(BEARER, origin, names, **extra)
+
+
+def scopes_field() -> Dict[str, Any]:
+    """A login type's ``scopes`` field, as the engine expands one: free text, its tiers and its databases."""
+    item = {'name': 'scope', 'path': 'scopes[].scope', 'type': 'string', 'title': 'Access or database'}
+    return {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'title': 'Access and databases', 'item': item}
+
+
+def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
+    """
+    A resolved login type, as the engine hands one over: the shared database fields and its scopes field.
+
+    Args:
+        protocol: The wire protocol it speaks.
+        **extra: Members to set; one set to None is left out (``tiers=None``: no read tier).
+    """
+    schema: Dict[str, Any] = {
+        'label': 'Database',
+        'protocol': protocol,
+        'properties': [field(name) for name in LOGIN_FIELDS] + [scopes_field()],
+        'origin': {'host': '$host', 'port': '$port'},
+        'auth': copy.deepcopy(LOGIN),
+        'tiers': copy.deepcopy(READ_TIER),
+    }
+    schema.update(extra)
+    return {key: value for key, value in schema.items() if value is not None}
+
+
+#: Two regions, the first the default, each with a base path.
+REGIONS = [
+    {'id': 'china', 'label': 'China (mainland)', 'origin': 'https://cn.example.com/v2'},
+    {'id': 'global', 'label': 'International', 'origin': 'https://api.example.com/v1'},
+]
+
+
+def region_field(regions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The ``region`` field the engine adds to a type with regions: their ids by label, the first the default."""
+    options = [[region.get('id'), region.get('label')] for region in regions if isinstance(region, dict)]
+    return {
+        'name': 'region',
+        'path': 'region',
+        'type': 'string',
+        'title': 'Region',
+        'enum': options,
+        'default': options[0][0] if options else '',
+    }
+
+
+def regional(regions: Any = None, **extra: Any) -> Dict[str, Any]:
+    """
+    A type with regions in place of its origin, as the engine resolves one: its key, and the region field the engine adds.
+
+    Args:
+        regions: Its regions; :data:`REGIONS` by default.
+        **extra: Its other members.
+    """
+    regions = REGIONS if regions is None else regions
+    schema = kind(BEARER, names=('apikey',), **extra)
+    del schema['origin']
+    schema['regions'] = regions
+    schema['properties'].append(region_field(regions if isinstance(regions, list) else []))
+    return schema
+
+
+def templated(origin: str = 'https://$company.example.com', **extra: Any) -> Dict[str, Any]:
+    """
+    A type whose origin is a host template over its ``company`` field (a plain string defaulting to ``api``).
+
+    Args:
+        origin: The template.
+        **extra: Its other members (``hostLabels`` ...).
+    """
+    schema = kind(BEARER, origin, names=('apikey',), **extra)
+    schema['properties'].insert(0, {**field('company'), 'default': 'api'})
+    return schema
 
 
 def use_fixture_types(monkeypatch: Any) -> CredentialTypes:

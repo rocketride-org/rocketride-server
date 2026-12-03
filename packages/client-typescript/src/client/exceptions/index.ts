@@ -65,6 +65,30 @@ function missingIn(value: unknown): MissingCredential[] {
 }
 
 /**
+ * The Settings section of the Agent Connections group's landing: where a
+ * `TASK_AUTH_REQUIRED` refusal sends a person when it names no agent. The
+ * server's `CONNECTIONS_LANDING_SECTION`, the same value, so the section an
+ * `authUrl` names is the one the Settings page lists.
+ */
+export const CONNECTIONS_LANDING_SECTION = 'agent-connections:agents';
+
+/** An agent's section is this prefix and its key (the server's `CONNECTIONS_AGENT_SECTION`). */
+const CONNECTIONS_AGENT_SECTION = 'agent-connections:agent:';
+
+/**
+ * The Settings section of an agent's Agent Connections page: where a
+ * `TASK_AUTH_REQUIRED` refusal sends a person for its `pipelineKey`. The key
+ * is escaped as `encodeURIComponent` escapes it, as the server writes it into
+ * `authUrl`.
+ *
+ * @param pipelineKey - The agent's key (a refusal's `pipelineKey`).
+ * @returns The section id, such as `agent-connections:agent:dev%3AdocBrain`.
+ */
+export function agentConnectionsSection(pipelineKey: string): string {
+	return `${CONNECTIONS_AGENT_SECTION}${encodeURIComponent(pipelineKey)}`;
+}
+
+/**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
  *
  * This exception wraps DAP error responses to provide structured access to

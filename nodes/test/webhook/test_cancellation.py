@@ -20,7 +20,7 @@ def source_module(monkeypatch):
     """Load the real source with only its native and server boundaries stubbed."""
     rocketlib = ModuleType('rocketlib')
     rocketlib.IEndpointBase = object
-    rocketlib.monitorOther = Mock()
+    rocketlib.monitorUser = Mock()
     rocketlib.monitorStatus = Mock()
     rocketlib.debug = Mock()
     rocketlib.isCancelled = Mock(return_value=False)

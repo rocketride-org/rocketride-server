@@ -218,13 +218,13 @@ export const LaneView: React.FC<ILaneViewProps> = ({ lane, simple, agentName, ca
 				<div style={styles.block}>
 					{lane.items.map((item, i) => {
 						const read = readAnswer(item);
-						return read.kind === 'record' ? <FieldTable key={i} record={read.record} simple={simple} /> : <MarkdownRenderer key={i} content={read.text} />;
+						return read.kind === 'record' ? <FieldTable key={i} record={read.record} simple={simple} /> : <MarkdownRenderer key={i} content={read.text} untrusted />;
 					})}
 				</div>
 			);
 		case 'text':
 		case 'table':
-			return <MarkdownRenderer content={lane.items.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n\n')} />;
+			return <MarkdownRenderer content={lane.items.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n\n')} untrusted />;
 		case 'documents':
 			return <Documents items={lane.items} simple={simple} />;
 		case 'image':

@@ -47,7 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A processing component that takes structured table data and inserts it ", "into a Supabase (PostgreSQL) database. Designed for straightforward data ingestion, it ", "supports field mapping and basic configuration of connection credentials ", "and target tables. Use the Supavisor pooler from your Supabase dashboard (works over IPv4); ", "the direct connection is IPv6-only. The connection is encrypted over TLS."],
+	"description": ["A processing component that takes structured table data and inserts it ", "into a Supabase (PostgreSQL) database. Designed for straightforward data ingestion, it ", "supports field mapping and reaches the database through a PostgreSQL connection ", "chosen in Agent Connections. Give the connection the Supavisor pooler from your Supabase dashboard (works over IPv4); ", "the direct connection is IPv6-only."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -76,9 +76,9 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. Every field is stored flat; the
-	//		password is a secret an account variable can supply. The names
-	//		match the PostgreSQL definition (same package, same IGlobal).
+	//		Local property definitions. Every field is stored flat. The node
+	//		holds no host, user or password: those are its connection's. The
+	//		names match the PostgreSQL definition (same package, same IGlobal).
 	//
 	"propertyDefinitions": {
 		"postgresdb.db_description": {
@@ -88,33 +88,13 @@
 			"default": "",
 			"description": "What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries."
 		},
-		"postgresdb.host": {
-			"type": "string",
-			"title": "Supabase host",
-			"required": true,
-			"description": "From the Supabase dashboard (Connect button), including the port. Recommended: the Supavisor pooler (works over IPv4) -> aws-0-<region>.pooler.supabase.com:6543 (transaction) or :5432 (session). The Direct connection (db.<project-ref>.supabase.co:5432) is IPv6-only and will fail to resolve on networks without IPv6."
-		},
-		"postgresdb.user": {
-			"type": "string",
-			"title": "User",
-			"default": "postgres",
-			"description": "Database user. For the pooler (recommended) it MUST include your project ref: postgres.<project-ref>, without the .<project-ref> suffix the pooler returns 'no tenant identifier'. For the direct connection it is just: postgres"
-		},
-		"postgresdb.password": {
-			"type": "string",
-			"title": "Password",
-			"description": "Database password from your Supabase project (Project Settings -> Database)",
-			"secret": true,
-			"env": "ROCKETRIDE_DB_SUPABASE_PASSWORD",
-			"required": true
-		},
 		"postgresdb.database": {
 			"type": "string",
 			"title": "Database name",
 			"default": "postgres",
 			"minLength": 2,
 			"maxLength": 63,
-			"description": "Name of database (Supabase default is 'postgres')"
+			"description": "Name of database (Supabase default is 'postgres'). The node's connection must allow it."
 		},
 		"postgresdb.table": {
 			"type": "string",
@@ -143,14 +123,25 @@
 	//
 	"properties": [
 		"postgresdb.db_description",
-		"postgresdb.host",
-		"postgresdb.user",
-		"postgresdb.password",
 		"postgresdb.database",
 		"postgresdb.table",
 		"postgresdb.max_attempts",
 		"postgresdb.allow_execute"
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Supabase with: a keyring connection
+	//		of the shared "postgres" type (core/services.credentials.json), whose
+	//		host is the Supavisor pooler and whose user carries the project ref
+	//		(postgres.<project-ref>). The node's config names none: each level
+	//		chooses one for the node, and the node logs in through the egress
+	//		proxy's login lane. The database is its scope, so the connection
+	//		must allow it.
+	//
+	"credentials": {
+		"type": "postgres",
+		"scopes": ["write", { "field": "database" }]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -159,6 +150,6 @@
 				"database": "postgres"
 			}
 		},
-		"dropped": []
+		"dropped": ["host", "port", "user", "password"]
 	}
 }

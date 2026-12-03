@@ -14,9 +14,10 @@
  */
 
 import { useMemo } from 'react';
+import { PIPELINE_SCHEMA_VERSION } from 'shell';
 import { useFlowProject } from '../../../../context/FlowProjectContext';
 import { useFlowGraph } from '../../../../context/FlowGraphContext';
-import { IProject, INode, PIPELINE_SCHEMA_VERSION } from '../../../../types';
+import { IProject, INode } from '../../../../types';
 import { getProjectComponents } from '../../../../util/graph';
 
 // =============================================================================

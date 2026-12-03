@@ -24,34 +24,51 @@
 """
 Bland AI tool node - global (shared) state.
 
-Reads the control's account (the API key) and its tool namespace. The call
-defaults (voice, maximum duration, recording, language) are each call's: the
-instance builds its ``BlandDriver`` from its settings over this account.
+Holds the control's HTTP client on its Bland AI connection and its tool
+namespace. The call defaults (voice, maximum duration, recording, language)
+are each call's: the instance builds its ``BlandDriver`` from its settings
+over this client.
+
+The node holds no key: its service declares a ``bland`` credential, so the
+server resolves the connection the caller's levels chose, and the client
+reaches Bland AI through the egress proxy, which writes the connection's key
+into each request.
 """
 
 from __future__ import annotations
 
-from rocketlib import IGlobalBase, warning
+from typing import Any
+
+from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_bland_ai: the account key and the tool namespace."""
+    """Global state for tool_bland_ai: the connection's HTTP client and the tool namespace."""
 
-    api_key: str = ''
+    client: Any = None
     server_name: str = ''
 
     def beginGlobal(self) -> None:
-        # The resolved config: the key a required secret
-        cfg = self.config
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
 
-        api_key = str(cfg.apikey or '').strip()
-        if not api_key:
-            warning('Bland AI API key is required. Get one at https://www.bland.ai')
-            raise ValueError('Bland AI API key not configured')
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        self.server_name = self.config.serverName
 
-        self.api_key = api_key
-        self.server_name = cfg.serverName
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # The client's base URL is the Bland AI API base at the proxy, and its
+        # hook adds the label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.api_key = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
         self.server_name = ''
+        if client is not None:
+            client.close()

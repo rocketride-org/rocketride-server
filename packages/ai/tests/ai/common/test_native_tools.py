@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import functools
 import importlib.util
 import json
 import re
@@ -283,8 +282,26 @@ class _Serving:
         return getattr(self._chat, name)
 
 
-def _driver(node: str, module: str, config: dict):
-    """Load a driver and build its chat as the IGlobal does, from the config resolved through the node's schema."""
+#: Each driver's connection URL at the egress proxy: its credential type's name and clientBase.
+_PROXY_URLS = {
+    'llm_anthropic': 'http://127.0.0.1:7480/h/anthropic',
+    'llm_openai': 'http://127.0.0.1:7480/h/openai/v1',
+}
+
+
+def _driver(node: str, module: str, config: dict, transport=None, lib=None):
+    """
+    Load a driver and build its chat as the IGlobal does: the config resolved through the node's schema, and its connection.
+
+    The driver holds no key: its IGlobal hands it the node's connection at the
+    egress proxy (``self.server.credential()``). With ``transport``, the httpx
+    clients its SDK sends through (``EgressChat._egress_clients``, replaced on
+    this module's own ``Chat`` class) answer from it, in the httpx flavour
+    ``lib`` (the SDK's).
+    """
+    from ai.egress.client import Credential, shared_ssl_context
+    from ai.egress.label import Label
+
     schema = rocketlib.getServiceSchema(node)
     if schema is None:
         pytest.skip(f'{node} is not registered with the engine')
@@ -292,32 +309,35 @@ def _driver(node: str, module: str, config: dict):
     spec = importlib.util.spec_from_file_location(f'_turn_{node}', NODES / node / module)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    if transport is not None:
+        # A module of this test's own (its Chat class too): replaced outright, never restored
+        mod.Chat._egress_clients = lambda self, credential, http2=False: (
+            lib.Client(transport=lib.MockTransport(transport)),
+            lib.AsyncClient(transport=lib.MockTransport(transport)),
+        )
+    credential = Credential(
+        url=_PROXY_URLS[node], key=str(Label('0' * 32, 'llm_1')), verify=shared_ssl_context(), token='engine-token'
+    )
     # The IGlobal's view refuses the per-call leaves; the call's settings serve them
-    return mod, _Serving(mod.Chat(node, view.restricted(refuse_params=True), {}), view)
+    return mod, _Serving(mod.Chat(node, view.restricted(refuse_params=True), {}, credential), view)
 
 
-def _mock_anthropic_http(monkeypatch, transport):
-    """Route langchain-anthropic's HTTP client through `transport`, with the httpx flavour its SDK uses."""
+def _anthropic_http_lib():
+    """The httpx flavour langchain-anthropic's SDK uses (httpx2 in newer pins, httpx in older ones)."""
     import importlib
 
     import langchain_anthropic.chat_models as lca
 
     client = type(lca._get_default_httpx_client(base_url=None))
-    lib = importlib.import_module(
+    return importlib.import_module(
         next(c.__module__ for c in client.__mro__ if c.__module__.startswith('httpx')).split('.')[0]
-    )
-    monkeypatch.setattr(
-        lca,
-        '_get_default_httpx_client',
-        lambda **kw: lib.Client(transport=lib.MockTransport(transport), base_url=kw['base_url']),
     )
 
 
 def _anthropic_driver(monkeypatch, transport, thinking=True):
-    _mock_anthropic_http(monkeypatch, transport)
     # The context window, the output window and the reasoning constant are the model branch's
-    config = {'model': 'claude-sonnet-4-6', 'apikey': 'sk-ant-test', 'extendedThinking': thinking}
-    return _driver('llm_anthropic', 'anthropic.py', config)[1]
+    config = {'model': 'claude-sonnet-4-6', 'extendedThinking': thinking}
+    return _driver('llm_anthropic', 'anthropic.py', config, transport, _anthropic_http_lib())[1]
 
 
 def _anthropic_stream(text, tool=None):
@@ -553,15 +573,10 @@ def test_an_openai_reasoning_turn_round_trips_encrypted_reasoning(monkeypatch):
     transport = _Transport(
         (200, 'text/event-stream', _sse(events, named=False)), (200, 'text/event-stream', _sse(events, named=False))
     )
-    mod, chat = _driver('llm_openai', 'openai_client.py', {'model': 'gpt-5', 'apikey': 'sk-test'})
+    # Every client of the driver (the Responses one built on the first reasoning turn too) sends through the transport
+    mod, chat = _driver('llm_openai', 'openai_client.py', {'model': 'gpt-5'}, transport, httpx)
     call, _bound = chat.turn_values()
     assert call.reasoning, 'gpt-5 carries the reasoning constant on its branch'
-    # The Responses client is built on the first reasoning turn, from this class
-    monkeypatch.setattr(
-        mod,
-        '_ResponsesChatOpenAI',
-        functools.partial(mod._ResponsesChatOpenAI, http_client=httpx.Client(transport=httpx.MockTransport(transport))),
-    )
     q = _turn()
     thinking = []
 

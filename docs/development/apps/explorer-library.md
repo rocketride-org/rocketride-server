@@ -38,6 +38,14 @@ user's list in one server-store file per app (SQL:
 - `upsert` before the load lands is queued and applied after it. `remove` and
   other commits without a writer are refused and reported through `log`
   (SQL passes the console), as are a failed read and a failed write.
+- `upsert` returns a promise that resolves once the store write landed and
+  rejects when it failed (or when `reset()` closes the list before a queued
+  save was written). A caller that needs nothing durable may ignore it.
+- `replaceIfUnchanged(original, next)` writes `next` only while the list
+  still holds `original` exactly, and resolves `true` once the write is
+  durable; it resolves `false` (nothing written) when the record changed or
+  is gone, and takes the rewrite back when the write fails. SQL uses it to
+  commit a record's move into a keyring connection.
 - Document realms call `apply(list)` with the controller's published list: a
   read-only replica. An identical list is ignored, which stops the
   publish/apply loop when both realms share the store.
@@ -47,23 +55,33 @@ user's list in one server-store file per app (SQL:
 
 ## Bridge, ops and navigation
 
-`createExplorerBridge({ store, active, serveOps })` returns:
+`createExplorerBridge({ store, active, serveOps, sendSave })` returns:
 
 - `createSidebarBridge(ctx)`: the controller. It publishes the retained
-  `connections` state once the list is ready and on every change, commits
-  `saveConnection` events, follows `active` and `openError`, serves the app's
-  ops, and has `dispose()`.
+  `connections` state once the list is ready and on every change, follows
+  `active` and `openError`, serves the app's ops (saves among them), and has
+  `dispose()`. Open failures reach `subscribeError` as an
+  `ExplorerOpenFailure` (`message`, `connId`, `chooseConnections`, true when
+  the run was refused with `TASK_AUTH_REQUIRED`).
 - `attachDocumentHost(ctx)`: the frame side, ref-counted per realm. It applies
   `connections` as the replica and sends `active` on change and whenever the
   document becomes visible again.
-- `sendConnectionSave(ctx, conn)` and `createLocalSidebarBridge({ open,
-  openEditor })` for the full app, where sidebar and frame share a document.
+- `sendConnectionSave(ctx, conn)`: an editor document's save, sent through
+  the app's `sendSave` (its save op). It resolves once the controller's
+  store write landed and rejects when it failed, so the editor closes only
+  on a save that landed.
+- `createLocalSidebarBridge({ open, openEditor })` for the full app, where
+  sidebar and frame share a document.
 
 The protocol maps are `ExplorerStateMap<C>` and `ExplorerEventMap<C>`.
 Endpoint lifecycle stays in the controller realm because direct-mode temp
-pipelines are refcounted: `serveEndpointOps(channel, names, { get, resolve,
-release })` and `createEndpointOpsClient(channel, names)` take the app's op
-names (SQL: `sql.resolveEndpoint`, `sql.releaseEndpoint`). `needRealmClient()`
+pipelines are refcounted, and saves commit there because that realm owns
+the list: `serveEndpointOps(channel, names, { get, resolve, release, save })`
+and `createEndpointOpsClient(channel, names)` take the app's op names (SQL:
+`sql.resolveEndpoint`, `sql.releaseEndpoint`, `sql.saveConnection`). A
+resolve refused by the server answers as a value
+(`EndpointResolveReply`), and the client throws it again with the server's
+`code`, since only an error's message would cross the channel. `needRealmClient()`
 returns the realm's connected client or throws `Not connected to a server.`
 Statement traffic never goes through the controller.
 

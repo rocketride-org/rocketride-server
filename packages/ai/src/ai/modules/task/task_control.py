@@ -432,6 +432,14 @@ DEPLOY_RAIL_TRIGGERS = frozenset({'schedule', 'manual'})
 #: and no app id carries, so the last one in a key always starts the app.
 APP_SEPARATOR = '@'
 
+#: What follows the app in the index key of a BY-REFERENCE app pipe run
+#: (``spec.<ownerId>.<address>@<appId>#ref.<version>``, R252): a character no
+#: address segment and no app id carries, so a body-sent run of the same app
+#: and address never shares a key, and so never a control, with one the
+#: server loaded from the app's version; the version after it makes each
+#: version of the app's pipe a control of its own.
+REF_SUFFIX = '#ref'
+
 
 def control_key(
     rung: str,
@@ -440,6 +448,7 @@ def control_key(
     caller_id: str = '',
     version: Optional[int] = None,
     app_id: str = '',
+    ref_version: Optional[int] = None,
 ) -> str:
     """
     Build the owner-filtered index key a name resolves through (plan 7.5).
@@ -453,7 +462,15 @@ def control_key(
     ``spec`` run started for an app (``appId`` on the call) appends
     ``@<appId>``: the same spec run for two apps, or for an app and for
     nobody, is two controls, so their usage never lands in one row, and a
-    bare name never attaches to a run an app started. The
+    bare name never attaches to a run an app started. A run of the app's
+    OWN pipe, loaded by the server from a version it serves the caller
+    (R252), appends :data:`REF_SUFFIX` and the registry version it was
+    loaded from (``ref_version``) after the app: a body-sent run of the
+    same app and address is another control, so a ``useExisting`` body
+    call never attaches to it and never runs on the app's own connection
+    choices; and a run of another version of the app's pipe is another
+    control too, so a ``useExisting`` call for one version never attaches
+    to, and never runs the pipe of, another. The
     registry's primary key is the control id; this is the index a NAME
     resolves through (several controls of one owner may share it on
     ``spec``: one ``project_id``, several configs). Internal only: clients
@@ -469,22 +486,29 @@ def control_key(
             published version (and on ``spec``, which has none).
         app_id: The app a ``spec`` run was started for ('' for none, and on
             every other rung, where the publication is what earns).
+        ref_version: The registry version a by-reference run loaded the
+            app's own pipe from (R252); None for every other run. Only
+            with ``app_id``.
 
     Returns:
         The index key.
 
     Raises:
         ValueError: ``rung`` is not one of :data:`RUNGS`, ``spec`` names a
-            version, or a rung other than ``spec`` names an app.
+            version, a rung other than ``spec`` names an app, or a
+            by-reference run names none.
     """
     if rung not in RUNGS:
         raise ValueError(f'invalid rung: {rung!r}')
     if rung == 'spec' and version is not None:
         raise ValueError('a spec run has no version')
+    if ref_version is not None and not app_id:
+        raise ValueError("a by-reference run is an app's")
     if app_id:
         if rung != 'spec':
             raise ValueError('only a spec run is started for an app')
-        return f'{rung}.{owner_id}.{address}{APP_SEPARATOR}{app_id}'
+        key = f'{rung}.{owner_id}.{address}{APP_SEPARATOR}{app_id}'
+        return key if ref_version is None else f'{key}{REF_SUFFIX}.{ref_version}'
     key = (
         f'{rung}.{owner_id}.{caller_id or NO_CALLER}.{address}'
         if rung in CALLER_RUNGS
@@ -579,6 +603,32 @@ class Listing:
     def paid(self) -> bool:
         """True when calling the publication needs a subscription (any mode but ``free``)."""
         return self.mode != LISTING_FREE
+
+
+@dataclass(frozen=True)
+class AppPipeRef:
+    """
+    The app pipe a BY-REFERENCE run loaded (R252): which app, which version, which file.
+
+    Set only by the server's own resolver (``app_pipe.resolve_app_pipe``),
+    after it found the version in what the caller is served, the pipe in
+    the version's ``metadata.pipes`` and the file's digest unchanged; never
+    read from a request's arguments. A control that carries one runs
+    exactly the bytes the app's version shipped, so its connection choices
+    are the app's (``task_credentials.pipeline_key``) and its index key is
+    its own (:data:`REF_SUFFIX`).
+
+    Attributes:
+        app_id: The app's registry name.
+        version: The registry version the pipe was loaded from.
+        path: The pipe's zip-relative path in that version's source.
+        project_id: The pipe's ``project_id``, as the version recorded it.
+    """
+
+    app_id: str
+    version: int
+    path: str
+    project_id: str
 
 
 # ==== The rung table ===========================================================
@@ -934,6 +984,13 @@ class TaskControl:
             usage rows (``app_id``), is part of the index key and of the
             usage key, and the run's ``developer_id`` is the app's
             namespace. A control never changes its app.
+        by_reference: The app pipe this control's run loaded, when the
+            server loaded it from a version it serves the caller (R252);
+            None for every run whose pipeline the call sent. Set by the
+            server's resolver only, never from arguments, and never
+            changed: it puts :data:`REF_SUFFIX` and its version on the index key and keys
+            the run's connection choices by the app
+            (``app:<appId>/<project_id>``).
         subscription_allowed_at: Monotonic time the caller's subscription to
             a paid listing was last confirmed (0.0 = never).
         task: The ONE engine this control holds. It may be an engine that
@@ -1115,6 +1172,10 @@ class TaskControl:
     # beside the payer
     app_id: str = ''
 
+    # The app pipe the server loaded for a by-reference run (R252); None
+    # when the call sent the pipeline
+    by_reference: Optional[AppPipeRef] = None
+
     # The ONE engine this control holds
     task: Optional['TaskEngine'] = None
 
@@ -1176,7 +1237,15 @@ class TaskControl:
     @property
     def index_key(self) -> str:
         """The owner-filtered index key a name resolves through (plan 7.5; see ``control_key``)."""
-        return control_key(self.rung, self.owner_id, self.address, self.caller_id, self.pinned_version, self.app_id)
+        return control_key(
+            self.rung,
+            self.owner_id,
+            self.address,
+            self.caller_id,
+            self.pinned_version,
+            self.app_id,
+            ref_version=None if self.by_reference is None else self.by_reference.version,
+        )
 
     @property
     def display_name(self) -> str:
@@ -1227,7 +1296,7 @@ class TaskControl:
             body['pipes'] = pipes[:1] + [names.author(name) for name in pipes[1:]]
         return body
 
-    def caller_config(self) -> List[Dict[str, Any]]:
+    def caller_config(self, env: Optional[Mapping[str, str]] = None) -> List[Dict[str, Any]]:
         """
         The config a binding's first frame carries to the engine: ``config`` by stack index, expanded for THIS control (plan 5.3).
 
@@ -1238,13 +1307,19 @@ class TaskControl:
         resolved value under ``credential``; the engine builds this control's
         IGlobal set from it and keeps nothing it cannot rebuild from the next open.
 
+        Args:
+            env: The values to fill the placeholders from instead of the
+                control's own: a self-driven source's engine writes its one
+                control's config with the values it started with
+                (``caller_config_by_id``). None, as every open, fills in ``env``.
+
         Returns:
             A new list, one config per component in stack order.
 
         Raises:
             CallerConfigError: An env value does not fit its typed leaf.
         """
-        expanded = list(resolve_pipeline_env({'config': self.config}, self.env)['config'])
+        expanded = list(resolve_pipeline_env({'config': self.config}, self.env if env is None else env)['config'])
         components = self.index_map.order((self.pipeline or {}).get('components', []) or [])
         for index, (component, stored) in enumerate(zip(components, self.config)):
             if index >= len(expanded) or not isinstance(stored, dict):
@@ -1263,6 +1338,32 @@ class TaskControl:
 
         # The credentialed nodes' values, which the stored config never holds
         return self._with_credentials(expanded, components)
+
+    def caller_config_by_id(self, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+        """
+        ``caller_config`` by component id: what a self-driven source's engine writes for each component in its task file.
+
+        A ``listener`` or ``scan`` source drives itself: its endpoint, and the
+        IGlobals its own work runs on, are built from the task file, never
+        from an open (``TaskEngine._build_task``). Keyed by id, so the writer
+        puts each config on the very component it was resolved for.
+
+        Args:
+            env: The values to fill the placeholders from (see ``caller_config``).
+
+        Returns:
+            ``{component id: config}``, one entry per component of the spec.
+
+        Raises:
+            CallerConfigError: An env value does not fit its typed leaf.
+        """
+        # The same stack order caller_config follows, so entry i is component i's
+        components = self.index_map.order((self.pipeline or {}).get('components', []) or [])
+        return {
+            str(component.get('id') or ''): entry
+            for component, entry in zip(components, self.caller_config(env))
+            if isinstance(component, dict)
+        }
 
     def resolved_caller_config(self) -> List[Dict[str, Any]]:
         """
@@ -1422,6 +1523,7 @@ class TaskControl:
             pinned=self.pinned,
             listing=self.listing,
             app_id=self.app_id,
+            by_reference=self.by_reference,
             ttl=self.ttl,
             trace_level=self.trace_level,
         )
@@ -1722,21 +1824,26 @@ class TaskControl:
             out[target or node_id] = values
         return out
 
-    def project_status(self, status: Dict[str, Any], shared: bool) -> Dict[str, Any]:
+    def project_status(
+        self, status: Dict[str, Any], shared: bool, tokens: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
 
         Every holder gets the engine's availability. On a private engine the
         engine's counters are the owner's own work and pass through. On a
         shared engine they are every holder's work: the counts become this
-        control's own, rates and engine-level diagnostics (warnings, errors,
-        component stats, slowest documents, metrics, the status message, the
-        exit text) are scrubbed, the body names this control, and no holder
-        count rides anywhere (``pipeflow`` is empty).
+        control's own, the tokens this control's own share (R107), rates and
+        engine-level diagnostics (warnings, errors, component stats, slowest
+        documents, metrics, the status message, the exit text) are scrubbed,
+        the body names this control, and no holder count rides anywhere
+        (``pipeflow`` is empty).
 
         Args:
             status: The engine's ``TASK_STATUS`` as a dict (not modified).
             shared: Whether the engine is shared (its key names no owner).
+            tokens: On a shared engine, what this control was charged there
+                (``TaskEngine.control_tokens``); None shows no tokens.
 
         Returns:
             The projected status body.
@@ -1798,6 +1905,9 @@ class TaskControl:
         ):
             if key in body:
                 body[key] = empty
+        # Step 4: the tokens this control was charged, never the engine's sum (R107)
+        if 'tokens' in body and isinstance(tokens, dict):
+            body['tokens'] = tokens
         return body
 
     def status_view(self) -> Dict[str, Any]:
@@ -1836,7 +1946,13 @@ class TaskControl:
             return body
 
         # Step 2: otherwise its engine's status, projected to this control
-        return self.project_status(self.task.get_status().model_dump(), bool(self.task.shared))
+        return self.project_status(self.task.get_status().model_dump(), bool(self.task.shared), self.own_tokens())
+
+    def own_tokens(self) -> Optional[Dict[str, Any]]:
+        """What this control was charged on its shared engine (R107); None on a private one, whose tokens pass through."""
+        if not self.task.shared:
+            return None
+        return self.task.control_tokens(self.key)
 
     def _author_status(self, body: Dict[str, Any]) -> None:
         """

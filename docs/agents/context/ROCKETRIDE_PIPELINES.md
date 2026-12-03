@@ -325,7 +325,7 @@ flows through.
 ```json
 "config": {
 	"model": "gpt-5.2",
-	"apikey": "${ROCKETRIDE_OPENAI_KEY}"
+	"temperature": 0.2
 }
 ```
 
@@ -349,6 +349,10 @@ and flat keys, plus a per-node `"parameters": {}` stub:
 	"parameters": {}
 }
 ```
+
+(The `apikey` above is how such pipelines carried their key. A node that now takes a
+connection, as `llm_openai` does, drops it on conversion with a warning: its key is the
+connection's, chosen in Settings > Agent Connections.)
 
 The server converts that shape automatically wherever a pipeline arrives (validate, start,
 publish), from migration data each pre-existing node carries: the profile becomes the
@@ -377,11 +381,14 @@ not override `model`/`modelTotalTokens` except with the `custom` profile:
 | `openai-5` | gpt-5 | 400,000 / 128,000 |
 | `openai-5-mini`, `openai-5-nano` | gpt-5-mini / gpt-5-nano | 400,000 / 128,000 |
 | `openai-4o`, `openai-4o-mini` | gpt-4o / gpt-4o-mini | 128,000 / 16,384 |
-| `custom` | you supply `model` and `apikey` (see also `llm_openai_api` for OpenAI-compatible endpoints) | you supply `modelTotalTokens` |
+| `custom` | you supply `model` (see also `llm_openai_api` for OpenAI-compatible endpoints) | you supply `modelTotalTokens` |
 
 The schema lists more presets; check `.rocketride/schema/llm_openai.json` when you need one.
 Other LLM providers follow the same pattern — e.g. `llm_anthropic` defaults to profile
-`claude-sonnet-4-6` and takes `"claude-sonnet-4-6": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" }`.
+`claude-sonnet-4-6`. A provider node whose `services.json` declares a `credentials` block
+(`llm_openai`, `llm_anthropic` and the other converted providers) takes no `apikey`: the
+schema refuses one, and the key is the node's connection, chosen in Settings > Agent
+Connections, never the pipeline's.
 
 ### Embedding model selection (`embedding_transformer`)
 
@@ -518,7 +525,7 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 // The LLM declares it is controlled BY the agent:
 { "id": "llm_openai_1", "provider": "llm_openai",
-  "config": { "profile": "openai-5", "openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "parameters": {} },
+  "config": { "model": "gpt-5" },
   "control": [{ "classType": "llm", "from": "agent_rocketride_1" }] },
 // So do the tool and the memory (classType "tool" / "memory"):
 { "id": "tool_http_request_1", "provider": "tool_http_request",
@@ -895,13 +902,14 @@ webhook → llamaparse | landing_ai_parse | reducto → (text/table) → ...
 ```
 
 Three cloud parsers are drop-in alternatives to the built-in `parse` for the `tags →
-text/table` step. All take an API key (field name `api_key`, not `apikey`):
+text/table` step. `llamaparse` and `landing_ai_parse` take an API key (field name `api_key`, not
+`apikey`); `reducto` holds none:
 
 | Provider | Strengths | Key config (profile `default`) |
 | --- | --- | --- |
 | `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `api_key`, `parse_mode` (default `parse_page_with_lvm`), `lvm_model` |
 | `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `api_key` (falls back to `${ROCKETRIDE_LANDING_AI_KEY}`), `region` |
-| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `api_key`, `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text` |
+| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; no `api_key`: the key is a connection, chosen in Settings > Agent Connections |
 
 `landing_ai_extract` extends the pair into schema-driven extraction: it consumes the parser's
 `text` and emits `answers`/`documents` shaped by a JSON Schema you supply (`schema_file` — in a
@@ -933,12 +941,12 @@ All three TTS nodes accept `text`, `documents`, `questions`, or `answers` and em
 | Provider | Output | Key config |
 | --- | --- | --- |
 | `audio_tts` (Kokoro-82M, on-server, no key) | WAV | profile `kokoro`; `kokoro_voice` (default `af_heart`) |
-| `tts_openai` | MP3 | profiles `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); `apikey` (host fallback `OPENAI_API_KEY`) |
-| `tts_elevenlabs` | MP3 | profiles `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); `apikey` (host fallback `ELEVENLABS_API_KEY`) |
+| `tts_openai` | MP3 | profiles `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); the key is the node's OpenAI connection |
+| `tts_elevenlabs` | MP3 | profiles `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); the key is the node's ElevenLabs connection |
 
-Config follows the standard profile shape — `{ "profile": "eleven_multilingual_v2",
-"eleven_multilingual_v2": { "apikey": "${ROCKETRIDE_ELEVENLABS_KEY}" }, "parameters": {} }` —
-with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
+The two cloud nodes take no `apikey`: each one's key is its connection, chosen in Settings >
+Agent Connections. Config follows the standard profile shape — `{ "profile":
+"eleven_multilingual_v2", "parameters": {} }` — with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
 `{ "lane": "audio", "from": "tts_1" }` with config `{ "laneName": "audio" }`.
 
 **Returning the artifact:** `response_audio` returns the audio inline — under the response
@@ -980,9 +988,10 @@ webhook → twelvelabs → response_text
 ```
 
 `twelvelabs` sends each incoming `video` stream to the TwelveLabs Pegasus model and emits the
-generated analysis as `text`. Config is profile `default` with `apikey` and `instructions` —
-an array used as the analysis prompt, default `Describe this video.`:
-`"config": { "profile": "default", "default": { "apikey": "${ROCKETRIDE_TWELVELABS_KEY}",
+generated analysis as `text`. Config is profile `default` with `instructions` — an array
+used as the analysis prompt, default `Describe this video.` — and no `apikey`: the key is a
+connection, chosen in Settings > Agent Connections:
+`"config": { "profile": "default", "default": {
 "instructions": ["List the key scenes and summarize the narrative."] }, "parameters": {} }`.
 
 Know what it is: **per-video analysis, not a search index.** Each video is uploaded to a
@@ -1030,19 +1039,22 @@ chat → agent_rocketride → response_answers
 ```
 
 Research needs two capabilities: finding sources and reading them; the agent's LLM does the
-synthesis. Search tools (pick one): `tool_tavily` (`apikey`, `maxResults`, `searchDepth`
-`basic`/`advanced`, `topic` `general`/`news`/`finance`) or `tool_exa_search` (`apikey`,
-`numResults`, `searchType` `auto`/`neural`/`keyword`, `useAutoprompt`, `includeText`). Page
-reader: `tool_firecrawl` (`apikey`; exposes `firecrawl.scrape_url` and `firecrawl.map_url`), or the
+synthesis. Search tools (pick one): `tool_tavily` (`maxResults`, `searchDepth`
+`basic`/`advanced`, `topic` `general`/`news`/`finance`) or `tool_exa_search` (`numResults`,
+`searchType` `auto`/`neural`/`keyword`, `useAutoprompt`, `includeText`); neither takes an
+`apikey`: each one's key is a Tavily or Exa connection, chosen in Settings > Agent Connections. Page
+reader: `tool_firecrawl` (exposes `firecrawl.scrape_url` and `firecrawl.map_url`; its key is a
+Firecrawl connection, chosen in Settings > Agent Connections), or the
 key-free `scraper_beautifulsoup` (`fetch_page`, `extract`, `fetch_feed`, `fetch_json`; no JavaScript rendering).
-Tool configs are flat — `{ "type": "tool_tavily", "apikey": "${ROCKETRIDE_TAVILY_KEY}" }` —
+Tool configs are flat — `{ "type": "tool_tavily", "maxResults": 5 }` —
 and each tool declares `"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]`
 exactly as in Pattern 13.
 
 No-agent variant: `search_exa` is a **data-lane** search node — `chat → search_exa →
 response_answers` returns the raw Exa result JSON (`questions` in, `answers`/`text` out;
-profile `default` with `apikey`, `type`, `numResults`, `includeHighlights`). One search per
-question, no LLM, no synthesis — deterministic lookups; use the agent form for research.
+settings `type`, `numResults`, `includeHighlights` (no `profile` selector); its key is an Exa
+connection, chosen in Settings > Agent Connections). One search per question, no LLM, no
+synthesis — deterministic lookups; use the agent form for research.
 
 ### Pattern 22: GraphRAG shared memory with Cognee (`tool_cognee`)
 
@@ -1097,13 +1109,12 @@ webhook → image_vision_openai → response_text
 `image_vision_openai` / `image_vision_gemini` / `image_vision_mistral` / `image_vision_ollama`
 are **data-lane** nodes, not chat LLMs: they consume the `image` lane (emitting the model's
 answer as `text`) or image `documents` (each `Image` document becomes a `Text` document,
-metadata preserved), with the question **fixed in config** — `prompt` and `systemPrompt` live
-in the profile alongside `apikey` (default prompt: `Describe this image in detail.`):
+metadata preserved), with the question **fixed in config** — `prompt` and `systemPrompt` sit
+beside the `model` (default prompt: `Describe this image in detail.`). The cloud ones hold no
+key: each one's key is its connection, chosen in Settings > Agent Connections:
 
 ```json
-"config": { "profile": "openai-4-1", "openai-4-1": {
-    "apikey": "${ROCKETRIDE_OPENAI_KEY}",
-    "prompt": "Extract every visible serial number and label." }, "parameters": {} }
+"config": { "model": "gpt-4.1", "prompt": "Extract every visible serial number and label." }
 ```
 
 How they differ from `llm_*`: `llm_openai` and friends consume `questions` and answer
@@ -1197,14 +1208,19 @@ Two Postgres providers, two different jobs; mixing them up fails validation:
 | Role | Vector store INSIDE your Postgres (pgvector extension) | Text-to-SQL over existing tables |
 | Lanes | `documents` in (terminal); `questions` in → `documents`/`answers`/`questions` | `questions` in → `table`/`text`/`answers` |
 | LLM | No `llm` port — never wire `control` to it | `llm` control connection only for natural-language questions (writes the SQL; `max_attempts` retries via EXPLAIN); raw SQL through `execute` needs none (`allow_execute` off by default) |
-| Config | profile `local`: `host`, `port`, `user`, `password`, `database`, `collection` (table name), `similarity` (`cosine`/`l2`/`inner_product`); needs `embedding_transformer` in front of BOTH lanes | profile `default`: `host`, `user`, `password`, `database`, `table`, `db_description` (describe the schema — better SQL) |
+| Config | `database`, `collection` (table name), `similarity` (`cosine`/`l2`/`inner_product`); needs `embedding_transformer` in front of BOTH lanes | `database`, `table`, `db_description` (describe the schema — better SQL) |
+| Login | a `postgres` connection, chosen in Settings > Agent Connections | the same |
+
+Neither node holds a host, user or password: each logs in through the egress proxy with a
+`postgres` connection that holds the server's address and login and allows the write tier and
+the node's `database` (a scope field: a literal, never `${...}`, rule 5 of the substitution
+rules). A run with no connection chosen for the node is refused (`TASK_AUTH_REQUIRED`), and a
+pipeline's old `host`/`port`/`user`/`password` are dropped on conversion.
 
 Wiring is identical to `qdrant` (Starter 2 / Pattern 3) — only the config block changes:
-`{ "profile": "local", "local": { "host": "${ROCKETRIDE_PG_HOST}", "port": 5432, "user":
-"postgres", "password": "${ROCKETRIDE_PG_PASSWORD}", "database": "rocketride", "collection":
-"documents" }, "parameters": {} }`. Both can also serve an agent as a tool (`postgres` exposes
-`search`/`upsert`/`delete`). Use `postgres` to avoid running a separate vector database when
-you already operate Postgres.
+`{ "database": "rocketride", "collection": "documents", "similarity": "cosine" }`. Both can also
+serve an agent as a tool (`postgres` exposes `search`/`upsert`/`delete`). Use `postgres` to
+avoid running a separate vector database when you already operate Postgres.
 
 > **Pitfall 15 — vector store wired like a SQL node (or vice versa).** `db_postgres` without
 > an `llm` control connection cannot answer natural-language questions (raw SQL through
@@ -1312,7 +1328,7 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 			{ "lane": "questions", "from": "qdrant_1" }
 		  ] },
 		{ "id": "llm_openai_1", "provider": "llm_openai",
-		  "config": { "profile": "openai-5", "openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "parameters": {} },
+		  "config": { "model": "gpt-5" },
 		  "input": [{ "lane": "questions", "from": "prompt_1" }] },
 		{ "id": "response_answers_1", "provider": "response_answers", "config": { "laneName": "answers" },
 		  "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
