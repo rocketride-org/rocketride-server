@@ -311,17 +311,28 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
         // Its sentence (its code when it gave none), as the proxy wrote it
         // (ProxyS3Client::BuildAWSError): worded as the Python nodes word
         // it (ai.egress.client.proxy_refusal), never the transport's text
-        Text detail = e.GetMessage().empty() ? Text{e.GetExceptionName()}
-                                             : Text{e.GetMessage()};
+        const Text code = e.GetExceptionName();
+        Text detail = e.GetMessage().empty() ? code : Text{e.GetMessage()};
+
+        // The connection's scope is the cause only when the proxy's code
+        // says so: a request its rules refuse (request_not_allowed: a bucket
+        // the connection does not list, an operation) or a scope it does not
+        // grant. An unreachable or slow store, a refused destination, TLS or
+        // a missing credential is the proxy's sentence alone, never a hint
+        // that points at the bucket (R344 O16)
+        const bool aboutScope =
+            code == "request_not_allowed" || code == "scope_not_granted";
         return APERRLL(
             ServiceObjectStore, Ec::RequestFailed, _location,
             _ts("The egress proxy refused the request (HTTP ",
                 _cast<int>(e.GetResponseCode()),
-                detail ? _ts(", ", detail) : Text{},
-                "). The node reaches only what its S3 connection in Settings "
-                "> Agent Connections allows",
-                bucketName
-                    ? _ts(": check that it lists the bucket '", bucketName, "'")
+                detail ? _ts(", ", detail) : Text{}, ")",
+                aboutScope
+                    ? _ts(". The node reaches only what its S3 connection in "
+                          "Settings > Agent Connections allows",
+                          bucketName ? _ts(": check that it lists the bucket '",
+                                           bucketName, "'")
+                                     : Text{})
                     : Text{}));
     }
 
@@ -337,8 +348,15 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
             errorCode = Ec::RequestFailed;
         }
 
-        // If it is a sig problem, it is probably an issue with the secret key
-        if (exceptionName == "SignatureDoesNotMatch") msg = "InvalidSecretKey";
+        // The store refused the signature the proxy made with the
+        // connection's values: a wrong secret, or a region other than the
+        // one the store checks, so both are named (R344 O3)
+        if (exceptionName == "SignatureDoesNotMatch")
+            msg =
+                "SignatureDoesNotMatch (the store refused the signature: "
+                "check the access key and secret of the node's S3 "
+                "connection, and its region, which the store checks the "
+                "signature against)";
     }
 
     // Add the message text

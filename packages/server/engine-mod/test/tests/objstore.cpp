@@ -737,6 +737,74 @@ TEST_CASE("objstore: a proxy refusal is named as the proxy's") {
     REQUIRE(proxy.requests().size() == 1);
 }
 
+TEST_CASE(
+    "objstore: only a refusal about scope points at the bucket, and a "
+    "refused signature names key and region") {
+    // R344 O16 and O3: an unreachable store, a refused destination or a
+    // timeout is the proxy's sentence alone; the store's own
+    // SignatureDoesNotMatch names the region as well as the key
+    using namespace objstoreTest;
+    test::StandInProxy proxy{s3Reply};
+    REQUIRE(proxy);
+    auto installed = installProxy(proxy.port());
+    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+
+    auto scan = [&] {
+        engine::store::Path path{"docs"};
+        return (*endpoint)->scanObjects(path,
+                                        [](Entry &) -> Error { return {}; });
+    };
+    auto proxyRefusal = [](int status, TextView code) {
+        return [status, code = Text{code}](const test::StandInRequest &) {
+            return test::StandInReply{
+                status,
+                {{"Content-Type", "application/json"},
+                 {"x-rr-proxy", "refused"}},
+                _ts(R"({"error": ")", code, R"(", "message": "said so"})")};
+        };
+    };
+
+    for (const auto &[status, code] :
+         std::vector<std::pair<int, Text>>{{502, "upstream_unreachable"},
+                                           {504, "upstream_timeout"},
+                                           {403, "destination_refused"}}) {
+        INFO(code);
+        proxy.reply(proxyRefusal(status, code));
+        auto ccode = scan();
+        REQUIRE(ccode);
+        REQUIRE(ccode.message().find(_ts("(HTTP ", status, ", said so)").c_str()) !=
+                Text::npos);
+        REQUIRE(ccode.message().find("check that it lists the bucket") ==
+                Text::npos);
+    }
+
+    // A refusal about scope still names the bucket
+    proxy.reply(proxyRefusal(403, "request_not_allowed"));
+    auto scoped = scan();
+    REQUIRE(scoped);
+    REQUIRE(scoped.message().find("check that it lists the bucket 'docs'") !=
+            Text::npos);
+
+    // The store's own refusal of the signature
+    proxy.reply([](const test::StandInRequest &) {
+        return test::StandInReply{
+            403,
+            {{"Content-Type", "application/xml"}},
+            R"(<?xml version="1.0" encoding="UTF-8"?><Error>)"
+            R"(<Code>SignatureDoesNotMatch</Code>)"
+            R"(<Message>The request signature we calculated does not match)"
+            R"(</Message></Error>)"};
+    });
+    auto signature = scan();
+    REQUIRE(signature);
+    REQUIRE(signature.message().find("SignatureDoesNotMatch") != Text::npos);
+    REQUIRE(signature.message().find("access key and secret") != Text::npos);
+    REQUIRE(signature.message().find("its region") != Text::npos);
+    REQUIRE(signature.message().find("InvalidSecretKey") == Text::npos);
+}
+
 TEST_CASE("objstore: gets an object through the proxy") {
     using namespace objstoreTest;
     test::StandInProxy proxy{s3Reply};
