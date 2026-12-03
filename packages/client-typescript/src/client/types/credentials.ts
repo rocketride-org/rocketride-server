@@ -121,6 +121,13 @@ export interface UpdateCredentialParams {
 	secretFields?: Record<string, string>;
 	/** Enable or disable it (`auth_required` is the keyring's to set). */
 	status?: 'active' | 'disabled';
+	/**
+	 * With `scopes` among the fields: the scopes as read before this edit (what
+	 * a form loaded). Then only this edit's removals and additions are applied,
+	 * to the scopes stored when the server writes, so a scope allowed meanwhile
+	 * by someone else is kept.
+	 */
+	scopesLoaded?: string[];
 }
 
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */

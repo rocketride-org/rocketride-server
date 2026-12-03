@@ -186,7 +186,7 @@ export class CredentialsApi {
 	 * @returns The credential as it now is; it never carries a secret.
 	 */
 	async update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord> {
-		const { name, fields, secretFields, status } = changes;
+		const { name, fields, secretFields, status, scopesLoaded } = changes;
 		return this.client.call<CredentialRecord>('rrext_credentials', {
 			subcommand: 'update',
 			credentialId,
@@ -194,6 +194,7 @@ export class CredentialsApi {
 			...(fields !== undefined && { fields }),
 			...(secretFields !== undefined && { secretFields }),
 			...(status !== undefined && { status }),
+			...(scopesLoaded !== undefined && { scopesLoaded: [...scopesLoaded] }),
 		});
 	}
 

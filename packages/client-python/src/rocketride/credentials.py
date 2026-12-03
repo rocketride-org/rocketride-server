@@ -264,6 +264,7 @@ class CredentialsApi:
         fields: Mapping[str, Any] | None = None,
         secret_fields: Mapping[str, str] | None = None,
         status: Literal['active', 'disabled'] | None = None,
+        scopes_loaded: Sequence[str] | None = None,
     ) -> CredentialRecord:
         """
         Change a credential: rename it, seal new secret fields, change its fields, or enable or disable it.
@@ -280,6 +281,11 @@ class CredentialsApi:
             secret_fields: New secret fields, replacing the old, each
                 non-empty; the keyring seals them together.
             status: ``active`` or ``disabled``.
+            scopes_loaded: With ``scopes`` among the fields: the scopes as
+                they were read before this edit (what a form loaded). Then
+                only this edit's removals and additions are applied, to the
+                scopes stored when the server writes, so a scope allowed
+                meanwhile by someone else is kept.
 
         Returns:
             The credential as it now is; it never carries a secret.
@@ -293,6 +299,8 @@ class CredentialsApi:
             kwargs['secretFields'] = dict(secret_fields)
         if status is not None:
             kwargs['status'] = status
+        if scopes_loaded is not None:
+            kwargs['scopesLoaded'] = list(scopes_loaded)
         return await self._client.call('rrext_credentials', **kwargs)
 
     async def delete(self, credential_id: str) -> None:

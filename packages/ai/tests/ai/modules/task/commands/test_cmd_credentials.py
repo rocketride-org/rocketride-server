@@ -50,7 +50,7 @@ from ai.account.models import AccountInfo
 from ai.egress.credential_types import CredentialTypes, credential_types
 from ai.egress.credentials_file import FileKeyringBackend
 from ai.egress.http_relay import render_auth
-from ai.egress.keyring import AccountRef, KeyringAdmin, keyring_backend, secret_fields, set_keyring_backend
+from ai.egress.keyring import AccountRef, KeyringAdmin, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
 from ai.egress.rules import target_refusal
 from ai.egress.task_identity import KeyringAccountStore
 from ai.modules.task.commands import cmd_credentials
@@ -340,15 +340,38 @@ class _AdminKeyring(_Keyring):
         )
         return SimpleNamespace(id=row_id)
 
-    def update(self, row_id, *, org_id, name=None, secret=None, origin=None, fields=None, scopes=None, status=None):
-        given = {'name': name, 'secret': secret, 'origin': origin, 'fields': fields, 'scopes': scopes, 'status': status}
+    def update(
+        self,
+        row_id,
+        *,
+        org_id,
+        name=None,
+        secret=None,
+        origin=None,
+        fields=None,
+        scopes=None,
+        status=None,
+        scope_edit=None,
+    ):
+        given = {
+            'name': name,
+            'secret': secret,
+            'origin': origin,
+            'fields': fields,
+            'scopes': scopes,
+            'status': status,
+            'scope_edit': scope_edit,
+        }
         self.updated.append({'row_id': row_id, 'org_id': org_id, **{k: v for k, v in given.items() if v is not None}})
         row = self.rows.get(row_id)
         if row is None or row.org_id != org_id:
             raise KeyError(row_id)
-        changes = {k: v for k, v in given.items() if v is not None and k != 'secret'}
+        changes = {k: v for k, v in given.items() if v is not None and k not in ('secret', 'scope_edit')}
         if 'scopes' in changes:
             changes['scopes'] = tuple(changes['scopes'])
+        if scope_edit is not None:
+            # As the protocol has it: applied to the scopes held now, in this write
+            changes['scopes'] = tuple(scope_edit.apply(row.scopes))
         if secret is not None:
             self.secrets[row_id] = secret
         row = dataclasses.replace(row, updated_at=ADDED + timedelta(hours=1), **changes)
@@ -2923,6 +2946,137 @@ async def test_the_limit_is_held_inside_the_keyrings_write_whatever_was_added_me
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'scopes')
     assert file_keyring.get(row_id).scopes == ('a', 'b', 'docs')
+
+
+# ==== A form's save applies only its own scope changes (R254) ==========================
+
+
+@pytest.mark.asyncio
+async def test_a_form_save_keeps_a_scope_allowed_after_the_form_loaded(file_keyring, monkeypatch):
+    # The form loaded docs and payroll; a run's allow adds invoices after the
+    # form loaded it (between the command's read and its write, here); the
+    # form saves docs and reports: payroll removed, reports added
+    row_id = _scoped_row(file_keyring, ['docs', 'payroll'])
+    _after_the_read(monkeypatch, file_keyring, row_id, lambda: file_keyring.add_scopes(ORG, row_id, ['invoices']))
+
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId=row_id,
+        fields={'url': 'https://q.example.com', 'scopes': ['docs', 'reports']},
+        scopesLoaded=['docs', 'payroll'],
+    )
+
+    assert sorted(body['scopes']) == ['docs', 'invoices', 'reports']
+    assert file_keyring.get(row_id).scopes == ('docs', 'invoices', 'reports')
+
+
+@pytest.mark.asyncio
+async def test_a_form_save_never_brings_back_a_scope_removed_after_the_form_loaded(file_keyring):
+    row_id = _scoped_row(file_keyring, ['docs', 'payroll'])
+    # Another save takes payroll away after this form loaded it
+    file_keyring.update(row_id, org_id=ORG, scopes=['docs'])
+
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId=row_id,
+        fields={'url': 'https://q.example.com', 'scopes': ['docs', 'payroll']},
+        scopesLoaded=['docs', 'payroll'],
+    )
+
+    assert body['scopes'] == ['docs']
+
+
+@pytest.mark.asyncio
+async def test_without_scopes_loaded_the_saved_scopes_replace_the_stored_as_before(file_keyring):
+    row_id = _scoped_row(file_keyring, ['docs'])
+    file_keyring.add_scopes(ORG, row_id, ['invoices'])
+
+    body = await _call(
+        _conn(), 'update', credentialId=row_id, fields={'url': 'https://q.example.com', 'scopes': ['docs']}
+    )
+
+    assert body['scopes'] == ['docs']
+
+
+@pytest.mark.asyncio
+async def test_a_form_save_holds_the_limit_inside_the_write_and_writes_nothing(file_keyring, monkeypatch):
+    monkeypatch.setattr(cmd_credentials, '_MAX_SCOPES', 3)
+    row_id = _scoped_row(file_keyring, ['docs'])
+    _after_the_read(monkeypatch, file_keyring, row_id, lambda: file_keyring.add_scopes(ORG, row_id, ['a', 'b']))
+
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(),
+            'update',
+            credentialId=row_id,
+            name='renamed',
+            fields={'url': 'https://q.example.com', 'scopes': ['docs', 'reports']},
+            scopesLoaded=['docs'],
+        )
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'scopes')
+    row = file_keyring.get(row_id)
+    assert (row.name, row.scopes) == ('work', ('a', 'b', 'docs'))
+
+
+@pytest.mark.asyncio
+async def test_a_stale_scope_the_form_loaded_does_not_refuse_its_save(file_keyring):
+    # Stored before the proxy's target check: the form loaded it and drops it now
+    row_id = _scoped_row(file_keyring, ['docs'])
+    content = json.loads(open(file_keyring._path, encoding='utf-8').read())
+    content['accounts'][0]['scopes'] = ['a%62', 'docs']
+    with open(file_keyring._path, 'w', encoding='utf-8') as out:
+        json.dump(content, out)
+
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId=row_id,
+        fields={'url': 'https://q.example.com', 'scopes': ['docs']},
+        scopesLoaded=['a%62', 'docs'],
+    )
+
+    assert body['scopes'] == ['docs']
+
+
+@pytest.mark.asyncio
+async def test_the_keyring_is_handed_the_edit_not_a_replacement(keyring):
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('docs', 'old'))
+
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own',
+        fields={'url': 'https://q2.example.com', 'scopes': ['docs', 'new']},
+        scopesLoaded=['docs', 'old'],
+    )
+
+    [given] = keyring.updated
+    assert 'scopes' not in given
+    assert given['scope_edit'] == ScopeEdit(added=('new',), removed=('old',), limit=cmd_credentials._MAX_SCOPES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('arguments', 'reason'),
+    [
+        ({'name': 'renamed', 'scopesLoaded': ['docs']}, 'goes with the scopes among the fields'),
+        (
+            {'fields': {'url': 'https://q2.example.com'}, 'scopesLoaded': ['docs']},
+            'goes with the scopes among the fields',
+        ),
+        ({'fields': {'url': 'https://q2.example.com', 'scopes': []}, 'scopesLoaded': 'docs'}, 'is a list of names'),
+        ({'fields': {'url': 'https://q2.example.com', 'scopes': []}, 'scopesLoaded': ['']}, 'is a list of names'),
+    ],
+)
+async def test_scopes_loaded_alone_or_malformed_is_refused_and_nothing_changes(keyring, arguments, reason):
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own', **arguments)
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'scopesLoaded')
+    assert reason in str(refused.value)
+    assert keyring.updated == []
 
 
 # =============================================================================

@@ -151,7 +151,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .keyring import AccountRef, secret_fields
+from .keyring import AccountRef, ScopeEdit, secret_fields
 from .rules import target_refusal, usable_target
 
 if os.name == 'nt':
@@ -497,6 +497,38 @@ def _check_given_scopes(value: Any) -> List[str]:
     if not all(usable_target(scope) for scope in scopes):
         raise CredentialsInvalid('scopes', target_refusal('scopes'))
     return scopes
+
+
+def _check_scope_edit(edit: Any, scopes: Any) -> Optional[ScopeEdit]:
+    """
+    Check an edit of an account's scopes (R254) before the write that applies it.
+
+    What it adds is checked as any scope given is (:func:`_check_given_scopes`).
+    What it removes needs only to be names: removing a scope stored before
+    that check (one the proxy never matches) is how it goes.
+
+    Args:
+        edit: The edit given, or None.
+        scopes: The ``scopes`` given beside it, or None: never both.
+
+    Returns:
+        The edit, its lists checked and without repeats; None for none.
+
+    Raises:
+        CredentialsInvalid: Both are given, the edit is not a :class:`ScopeEdit`,
+            its limit is not a whole number, or a name is not well formed.
+    """
+    if edit is None:
+        return None
+    if scopes is not None:
+        raise CredentialsInvalid('scopes', 'Scopes are replaced or edited, not both at once')
+    if not isinstance(edit, ScopeEdit) or type(edit.limit) is not int or edit.limit < 0:
+        raise CredentialsInvalid('scopes', "The edit of an account's scopes is not well formed")
+    return ScopeEdit(
+        added=tuple(_check_given_scopes(edit.added)),
+        removed=tuple(_check_scopes(edit.removed)),
+        limit=edit.limit,
+    )
 
 
 def _check_file_scopes(value: Any) -> List[str]:
@@ -1567,6 +1599,7 @@ class FileKeyringBackend:
         fields: Optional[Mapping[str, Any]] = None,
         scopes: Optional[Iterable[str]] = None,
         status: Optional[str] = None,
+        scope_edit: Optional[ScopeEdit] = None,
     ) -> StoredAccount:
         """
         Change an account. Each argument left as None keeps its value.
@@ -1586,12 +1619,16 @@ class FileKeyringBackend:
             fields: New fields, replacing the old; ``{}`` clears them.
             scopes: New scopes, replacing the old; ``()`` clears them.
             status: A new status, one of :data:`STATUSES`.
+            scope_edit: An edit of the scopes, applied inside this write to
+                the scopes the file holds then (R254); never with ``scopes``.
 
         Returns:
             The account as it is now, without its secret.
 
         Raises:
-            CredentialsInvalid: An argument is not well formed.
+            CredentialsInvalid: An argument is not well formed, ``scopes`` and
+                ``scope_edit`` are both given, or the edit would hold more
+                than its limit (``field`` ``scopes``). Nothing is written.
             AccountExists: The new name is taken in the account's scope.
             AccountNotFound: No account has this id.
             CredentialsFileError: A file cannot be read, written or locked, the
@@ -1610,6 +1647,8 @@ class FileKeyringBackend:
             changes['status'] = _check_status(status)
         if secret is not None:
             secret = _check_secret(secret)
+        # An edit's names checked as given scopes are, before the lock
+        edit = _check_scope_edit(scope_edit, scopes)
 
         def change(doc: _Doc) -> Tuple[_Doc, StoredAccount]:
             old = doc.by_id.get(row_id)
@@ -1617,6 +1656,12 @@ class FileKeyringBackend:
                 raise AccountNotFound(f'No account has the id {row_id!r}')
             row = copy.deepcopy(old)
             row.update(changes)
+            if edit is not None:
+                # Applied to the scopes the file holds now, in its canonical order
+                try:
+                    row['scopes'] = sorted(edit.apply(old['scopes']))
+                except ValueError as error:
+                    raise CredentialsInvalid('scopes', str(error)) from None
             row['updated_at'] = _now()
             renamed = row['name'] != old['name']
             if renamed and _identity(row) in doc.by_identity:

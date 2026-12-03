@@ -68,9 +68,11 @@ says what to do, for the caller of the connection:
     the workspace's), whatever its status, with whether they may change it
     (``canEdit``), how many choices name it (``usedBy``) and, for one the
     proxy will not serve as it was saved, why (``problem``);
-  - ``update`` ``{credentialId, name?, fields?, secretFields?, status?}``:
-    rename it, seal new secret fields, change its fields, or set it
-    ``active`` or ``disabled``;
+  - ``update`` ``{credentialId, name?, fields?, secretFields?, status?,
+    scopesLoaded?}``: rename it, seal new secret fields, change its fields,
+    or set it ``active`` or ``disabled``; with ``scopesLoaded`` (what the
+    form loaded) the scopes among the fields change only by this save's own
+    removals and additions, applied to what the keyring holds then (R254);
   - ``delete`` ``{credentialId}``: remove it, and every choice of it.
 
 Where a connection's requests go is its type's: a fixed origin, or the
@@ -138,7 +140,15 @@ from ai.egress.credential_types import (
     load_credential_types,
     normalize_connection_fields,
 )
-from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
+from ai.egress.keyring import (
+    AccountRef,
+    KeyringAdmin,
+    KeyringBackend,
+    ScopeEdit,
+    StoredRow,
+    keyring_backend,
+    secret_fields,
+)
 from ai.egress.login.lane import rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
@@ -214,7 +224,10 @@ _UPDATABLE = ('name', 'fields', 'secretFields', 'status')
 
 #: The keyring changes an ``update`` makes that the egress proxy must hear of
 #: (``TaskServer.egress_forget_row``): everything but a new name.
-_EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'status'})
+_EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'scope_edit', 'status'})
+
+#: The refusal of a ``scopesLoaded`` with no scopes saved beside it.
+_LOADED_ALONE = 'scopesLoaded goes with the scopes among the fields: what the form loaded beside what it saves'
 
 
 # =============================================================================
@@ -384,7 +397,7 @@ def _agent_key(value: Any) -> str:
     return value
 
 
-def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[str]:
+def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0, usable: bool = True) -> List[str]:
     """
     Scopes from a request: catalog short names and targets (a collection's name), each once, in the order given.
 
@@ -397,6 +410,9 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
         value: The request's list.
         field: The argument the refusal names.
         least: The fewest it must hold.
+        usable: Whether each must be one the proxy can match. False for a
+            list that only says what a form loaded (``scopesLoaded``): a
+            scope stored before that check may be among them.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not a list of that many texts
@@ -409,7 +425,7 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
         or not all(isinstance(scope, str) and 0 < len(scope) <= _MAX_SCOPE and scope.isprintable() for scope in value)
     ):
         raise _refuse(field, f'{field} is a list of names, each 1 to {_MAX_SCOPE} printable characters')
-    if not all(usable_target(scope) for scope in value):
+    if usable and not all(usable_target(scope) for scope in value):
         raise _refuse(field, target_refusal(field))
     return list(dict.fromkeys(value))
 
@@ -1689,7 +1705,12 @@ class CredentialsCommands(DAPConn):
                 the old, every required one included: ``{}`` clears a key
                 its type does not require, and is refused for one it does;
                 omitted keeps the secret); ``status`` (``active`` or
-                ``disabled``). What is not given is kept.
+                ``disabled``). What is not given is kept. Beside ``fields``
+                holding ``scopes``, ``scopesLoaded`` (R254): the scopes the
+                form loaded. Then only what this save changed (the loaded
+                scopes it dropped, the ones it added) is applied, to the
+                scopes stored at the write, in the same write: a scope
+                another call allowed since the form loaded stays allowed.
 
         Returns:
             The credential as it is now, as ``list`` shows it.
@@ -1730,6 +1751,12 @@ class CredentialsCommands(DAPConn):
             _apart(changes.get('fields') or {}, secrets)
         if not changes:
             raise TaskError(TaskError.INVALID_ARGUMENT, f'update changes at least one of {", ".join(_UPDATABLE)}')
+        # What the form loaded, only beside the fields that carry what it saves
+        loaded = None
+        if args.get('scopesLoaded') is not None:
+            loaded = _scope_list(args['scopesLoaded'], 'scopesLoaded', usable=False)
+            if 'fields' not in changes:
+                raise _refuse('scopesLoaded', _LOADED_ALONE)
 
         # Step 2: only a credential the caller may change, whatever else it is
         backend = _admin('change', 'list', 'update')
@@ -1754,8 +1781,13 @@ class CredentialsCommands(DAPConn):
         await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, normalized)
-            if scopes is not None:
+            if scopes is not None and loaded is not None:
+                # Only this save's changes, applied in the keyring's write to what it holds then (R254)
+                changes['scope_edit'] = ScopeEdit.between(loaded, scopes, _MAX_SCOPES)
+            elif scopes is not None:
                 changes['scopes'] = scopes
+            elif loaded is not None:
+                raise _refuse('scopesLoaded', _LOADED_ALONE)
 
         # Step 3: a field is secret or not, never both, as the credential will
         # be: the fields given, else those it keeps; the secret fields given,

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-03T06:38:29.668Z
-// Source commit: 0d97be290afa74d588e7935b8f876fe793009bf7
+// Generated:     2026-12-03T16:11:25.163Z
+// Source commit: 3b3c6561dacc081a019abafddd4603543324b772
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1773,6 +1773,13 @@ export interface UpdateCredentialParams {
     secretFields?: Record<string, string>;
     /** Enable or disable it (`auth_required` is the keyring's to set). */
     status?: "active" | "disabled";
+    /**
+     * With `scopes` among the fields: the scopes as read before this edit (what
+     * a form loaded). Then only this edit's removals and additions are applied,
+     * to the scopes stored when the server writes, so a scope allowed meanwhile
+     * by someone else is kept.
+     */
+    scopesLoaded?: string[];
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
