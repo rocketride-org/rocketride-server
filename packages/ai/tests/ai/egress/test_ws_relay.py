@@ -789,6 +789,8 @@ def cut(stack):
     origin = stack['origin']
     gate = threading.Event()
     gate.set()
+    # set once a grant lookup has begun, so a test cuts only after the handshake took its epoch
+    asking = threading.Event()
 
     class Identity:
         async def engine_for(self, token, peer):
@@ -798,6 +800,7 @@ def cut(stack):
             return EngineRef(engines[token])
 
         async def grant(self, engine, label, provider):
+            asking.set()
             while not gate.is_set():
                 await asyncio.sleep(0.01)
             if label.control not in ROWS:
@@ -827,7 +830,13 @@ def cut(stack):
         assert done.wait(10)
 
     try:
-        yield {'proxy': f'http://127.0.0.1:{proxy.port}', 'cuts': cuts, 'gate': gate, 'on_loop': on_loop}
+        yield {
+            'proxy': f'http://127.0.0.1:{proxy.port}',
+            'cuts': cuts,
+            'gate': gate,
+            'asking': asking,
+            'on_loop': on_loop,
+        }
     finally:
         gate.set()
         core.call(client.aclose(), 5)
@@ -876,7 +885,7 @@ def test_a_cut_while_the_handshake_is_checked_refuses_it_before_the_provider(sta
 
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         opening = pool.submit(open_socket)
-        assert _wait_for(lambda: not opening.done(), 0.3)
+        assert cut['asking'].wait(10) and not opening.done()
         cut['on_loop'](cut['cuts'].close_row, 'row-A')
         cut['gate'].set()
         with pytest.raises(WebSocketUpgradeError) as refused:
@@ -937,14 +946,6 @@ def test_a_cut_while_the_engine_streams_frames_closes_it_as_revoked(stack, cut):
             sender.join(5)
     assert (closed.value.code, closed.value.reason) == (1008, 'revoked')
     assert cut['cuts'].open_sockets() == 0
-
-
-def _wait_for(condition, seconds):
-    """Whether ``condition()`` still holds after ``seconds`` (a short settle, for a call that must still be waiting)."""
-    import time
-
-    time.sleep(seconds)
-    return condition()
 
 
 def test_the_cuts_remembered_are_bounded_and_an_empty_key_cuts_nothing():
