@@ -26,9 +26,8 @@
 
 /**
  * What the run's retry and meter policy knows about a model. Nothing here knows pipelines, nodes or
- * how Variables are stored: that is modelEngine.ts, and the only part client.process() replaces.
- * This file has no runtime imports, so settings code in any realm can read its defaults; the
- * client's turn types come in as types only.
+ * connections: that is modelEngine.ts. This file has no runtime imports, so settings code in any
+ * realm can read its defaults; the client's turn types come in as types only.
  */
 
 import type { AssistantMessage, Message, StopReason, Tool } from 'rocketride';
@@ -46,11 +45,11 @@ export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 /**
  * Which model a conversation uses. Saved with the session and read when a turn starts; a turn
- * holds its copy to the end. The ids are the `company` values of client.process()'s mockups.
+ * holds its copy to the end.
  */
 export interface ModelChoice {
 	readonly provider: ProviderId;
-	/** The model as its provider's catalog and the price table name it. */
+	/** The model as its node's `model` field and the price table name it. */
 	readonly model: string;
 }
 
@@ -87,13 +86,13 @@ export function modelSetting(choice: ModelChoice): string {
 // THE SEAM
 // =============================================================================
 
-/** The user has to do something about a key before this model can answer. */
+/** The user has to choose or fix the agent's connection before this model can answer. */
 export interface KeyTrouble {
 	readonly state: 'missing' | 'rejected';
 	/** The provider, as the user knows it ("Anthropic"). */
 	readonly provider: string;
-	/** Where the user fixes it. */
-	readonly variable: string;
+	/** The Settings section where the agent's connection is chosen (its Agent Connections page). */
+	readonly section: string;
 }
 
 /**
@@ -168,8 +167,10 @@ export interface ChatModel {
 export interface ProviderOffer {
 	readonly provider: ProviderId;
 	readonly title: string;
-	/** 'unknown': the names could not be read, and the turn finds out. */
-	readonly key: 'set' | 'missing' | 'unknown';
+	/** Whether the user chose a connection for the provider's agent. 'unknown': it could not be read, or the agent never ran; the turn finds out. */
+	readonly connection: 'chosen' | 'missing' | 'unknown';
+	/** Where the picker's link goes: the agent's Agent Connections page. */
+	readonly section: string;
 	readonly models: readonly ModelOffer[];
 }
 

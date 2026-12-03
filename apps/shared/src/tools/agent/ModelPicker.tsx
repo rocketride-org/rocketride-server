@@ -30,6 +30,7 @@ import { Check, ChevronDown, TriangleAlert } from 'lucide-react';
 import { AnchoredPopup, Button, commonStyles, PopupRow, ToggleGroup, useLatest } from 'shell';
 import type { AgentSession } from '../../modules/agent/agent';
 import type { ProviderId, ProviderOffer } from '../../modules/agent/model';
+import { CHOOSE_CONNECTIONS } from '../pipelines/authRequired';
 
 // =============================================================================
 // STYLES
@@ -64,16 +65,18 @@ export interface ModelPickerProps {
 	/** A turn is running: its model is held, so the next one must be picked after it. */
 	disabled: boolean;
 	offers: () => Promise<ProviderOffer[]>;
-	/** Offers are read on mount, on each open, and when this changes, so a fixed key clears the warning. */
+	/** Offers are read on mount, on each open, and when this changes, so a chosen connection clears the warning. */
 	refreshKey: unknown;
-	onOpenVariables: () => void;
+	/** Opens Settings at an offer's section, where its agent's connection is chosen. */
+	onChooseConnections: (section: string) => void;
 }
 
 /**
  * The conversation's model: a ghost button showing its title (its id until the offers are read), with a
- * warning mark when its key is missing. The popup's toggle only changes the list; choosing a row picks.
+ * warning mark when its provider has no connection chosen. The popup's toggle only changes the list;
+ * choosing a row picks.
  */
-export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, offers, refreshKey, onOpenVariables }) => {
+export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, offers, refreshKey, onChooseConnections }) => {
 	const subscribe = useCallback((listener: () => void) => session.subscribe(listener), [session]);
 	const model = useSyncExternalStore(subscribe, () => session.model);
 	const [offered, setOffered] = useState<readonly ProviderOffer[] | null>(null);
@@ -110,13 +113,13 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, off
 
 	const current = offered?.find((offer) => offer.provider === model.provider);
 	const title = current?.models.find((offer) => offer.model === model.model)?.title ?? model.model;
-	const keyMissing = current?.key === 'missing';
+	const connectionMissing = current?.connection === 'missing';
 	const listed = offered?.find((offer) => offer.provider === viewed) ?? offered?.[0];
 
 	return (
 		<div ref={anchorRef} style={styles.anchor}>
-			<Button variant="ghost" small disabled={disabled} ariaExpanded={open} title={keyMissing ? `Requires your ${current.title} key` : 'The model this chat uses'} onClick={toggle}>
-				{keyMissing && <TriangleAlert size={12} style={styles.warning} />}
+			<Button variant="ghost" small disabled={disabled} ariaExpanded={open} title={connectionMissing ? `Needs an ${current.title} connection` : 'The model this chat uses'} onClick={toggle}>
+				{connectionMissing && <TriangleAlert size={12} style={styles.warning} />}
 				<span style={styles.label}>{title}</span>
 				<ChevronDown size={12} />
 			</Button>
@@ -142,20 +145,20 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ session, disabled, off
 								);
 							})}
 						</div>
-						{listed.key === 'set' && <div style={styles.status}>Uses your {listed.title} key</div>}
-						{listed.key === 'missing' && (
+						{listed.connection === 'chosen' && <div style={styles.status}>Uses your {listed.title} connection</div>}
+						{listed.connection === 'missing' && (
 							<div style={styles.status}>
 								<TriangleAlert size={12} style={styles.warning} />
-								Requires your {listed.title} key
+								Needs an {listed.title} connection
 								<Button
 									variant="ghost"
 									small
 									onClick={() => {
 										setOpen(false);
-										onOpenVariables();
+										onChooseConnections(listed.section);
 									}}
 								>
-									Open Variables
+									{CHOOSE_CONNECTIONS}
 								</Button>
 							</div>
 						)}

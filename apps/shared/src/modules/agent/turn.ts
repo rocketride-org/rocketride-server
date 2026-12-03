@@ -39,6 +39,7 @@
 import type { StopReason } from 'rocketride';
 import type { ChatCard } from 'shell/src/components/chat/types';
 
+import { CHOOSE_CONNECTIONS } from '../../tools/pipelines/authRequired';
 import type { ApprovalMode } from './host';
 import type { KeyTrouble } from './model';
 import { redactText } from './toolkits/common';
@@ -108,13 +109,13 @@ export interface TurnUsage {
 
 /**
  * What a needs_input turn asks of the user. `question` and `variable` come
- * from ask_user, and `variable` also from a key the model needs; `continue` is
- * the kind a turn paused by a limit uses.
+ * from ask_user; `connection` from a model whose agent has no usable
+ * connection; `continue` is the kind a turn paused by a limit uses.
  */
 export interface NeedsInputRequest {
 	/** A short id; the reply that answers it says "(answering request <id>)" to the model. */
 	id: string;
-	kind: 'question' | 'variable' | 'continue';
+	kind: 'question' | 'variable' | 'connection' | 'continue';
 	/** What the user is asked, as the turn's answer shows it. */
 	question: string;
 	/** For a question: the answers offered, each a button that sends it. */
@@ -123,6 +124,8 @@ export interface NeedsInputRequest {
 	variable?: string;
 	/** For a variable: whether its name is among the account's Variables when asked. Unset when that could not be read. */
 	variableSet?: boolean;
+	/** For a connection: the Settings section where the agent's connection is chosen. */
+	section?: string;
 	/** The id of the turn whose user message answered it. Unset while it is open. */
 	answeredBy?: string;
 }
@@ -432,6 +435,9 @@ export class TurnError extends Error {
 /** The button that opens the Variables overlay. */
 export const OPEN_VARIABLES = 'open-variables';
 
+/** The button that opens Settings where the agent's connection is chosen. */
+export const OPEN_CONNECTIONS = 'open-connections';
+
 /** The button that answers a continue request. */
 export const CONTINUE = 'continue';
 
@@ -455,7 +461,8 @@ export function choiceAction(index: number): string {
  * - done: "Done", the changed files and every check.
  * - failed and incomplete: "Not finished", the failing checks or the error.
  * - needs_input: "Needs you", with a button per choice, Open Variables and
- *   Continue for a variable, or Continue. An answered request's buttons are disabled. A turn
+ *   Continue for a variable, Choose connections and Continue for a connection,
+ *   or Continue. An answered request's buttons are disabled. A turn
  *   a limit paused says so in its title ("Paused after 60 steps").
  * - stopped: "Stopped", the files changed so far.
  *
@@ -519,12 +526,11 @@ export function undoParts(state: 'ready' | 'waiting' | { unavailable: string }):
 }
 
 /**
- * The request for a key the model needs. The turn's answer row shows its question.
+ * The request for a connection the model needs. The turn's answer row shows its question.
  */
-export function keyRequest(trouble: KeyTrouble): NeedsInputRequest {
-	const { provider, variable, state } = trouble;
-	const question = state === 'missing' ? `Your ${provider} key is not set. Add ${variable} in Variables, then press Continue.` : `${provider} refused the key in ${variable}. Fix it in Variables, then press Continue.`;
-	return { id: crypto.randomUUID().slice(0, 8), kind: 'variable', question, variable, variableSet: state === 'rejected' };
+export function keyRequest({ provider, section, state }: KeyTrouble): NeedsInputRequest {
+	const question = state === 'missing' ? `The agent has no ${provider} connection to use. Choose one in Agent Connections, then press Continue.` : `${provider} refused the key in the agent's connection. Fix it in Agent Connections, then press Continue.`;
+	return { id: crypto.randomUUID().slice(0, 8), kind: 'connection', question, section };
 }
 
 /** A request's lines and buttons. */
@@ -538,6 +544,8 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 			const known = request.variableSet === undefined ? '' : request.variableSet ? ' is set in Variables' : ' is not set in Variables';
 			return { lines: [`${request.variable ?? 'A Variable'}${known}`], actions: [{ id: OPEN_VARIABLES, label: 'Open Variables' }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
 		}
+		case 'connection':
+			return { actions: [{ id: OPEN_CONNECTIONS, label: CHOOSE_CONNECTIONS }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
 		case 'continue':
 			return { actions: [{ id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
 	}

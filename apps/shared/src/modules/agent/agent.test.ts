@@ -37,7 +37,7 @@ import type { ChatTurn } from 'shell/src/components/chat/types';
 import { CachedVfs } from 'shell/src/modules/explorer/CachedVfs';
 import type { IVirtualFileSystem } from 'shell/src/modules/explorer/types';
 
-import type { Question } from 'rocketride';
+import { agentConnectionsSection, PipeException } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession } from './agent';
 import { grantsFrom, setAgentHost, type AgentHost, type AgentLimits, type ApprovalSettings } from './host';
@@ -47,7 +47,7 @@ import { PRICES } from './usage';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
-import { CONTINUE, CONTINUE_TEXT, OPEN_VARIABLES, UNDO, usageMeta } from './turn';
+import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, UNDO, usageMeta } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -56,14 +56,23 @@ import { CONTINUE, CONTINUE_TEXT, OPEN_VARIABLES, UNDO, usageMeta } from './turn
 /** What a node without native tool calling answers a turn question with, before any provider call. */
 const TOOLS_UNSUPPORTED = { answers: [{ error: { code: 'tools_unsupported', message: 'this node has no native tool calling' } }] };
 
-/** Whether a question is a turn (native tool calling) rather than a text question. */
-const isTurn = (question: Question): boolean => question.messages.length > 0;
+/** What a model send hands submit(). */
+interface Submitted {
+	pipeline: { project_id: string; parameters?: Record<string, string>; components: Array<{ id: string; provider: string; config: Record<string, unknown> }> };
+	params: { model: string };
+	data: string;
+	mimetype: string;
+}
+
+/** Whether a submit carries a turn (native tool calling) rather than a text question. */
+const isTurn = (o: Submitted): boolean => 'messages' in JSON.parse(o.data);
 
 /** Session ids of the stored conversations. */
 const TEAM_A_SESSION = '11111111-1111-4111-8111-111111111111';
 const OLD_SESSION = '22222222-2222-4222-8222-222222222222';
 const SAVED_SESSION = '55555555-5555-4555-8555-555555555555';
 const MODEL_SESSION = '66666666-6666-4666-8666-666666666666';
+const DROPPED_MODEL_SESSION = '88888888-8888-4888-8888-888888888888';
 const OPEN_SESSION = '77777777-7777-4777-8777-777777777777';
 
 /** Where a conversation is saved. */
@@ -94,7 +103,7 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 			written.set(path, value);
 			files.set(path, JSON.stringify(value));
 		},
-		use: async () => {
+		submit: async () => {
 			throw new Error('no engine in this test');
 		},
 		...engine,
@@ -106,11 +115,10 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 /** An engine whose model has no native tool calling and answers text questions from `replies`, taking each in turn; once they run out, a model call never returns. */
 function scripted(replies: string[]): Record<string, unknown> {
 	return {
-		use: async () => ({ token: 'tk_model' }),
-		chat: async ({ question }: { question: Question }) => {
-			if (isTurn(question)) return TOOLS_UNSUPPORTED;
+		submit: async (o: Submitted) => {
+			if (isTurn(o)) return { token: 'tk_model', ...TOOLS_UNSUPPORTED };
 			const next = replies.shift();
-			return next === undefined ? new Promise(() => undefined) : { answers: [next] };
+			return next === undefined ? new Promise(() => undefined) : { token: 'tk_model', answers: [next] };
 		},
 	};
 }
@@ -290,7 +298,7 @@ test("Undo on the latest turn's card outlives a refused message, puts the file b
 	await until(() => chat.snapshot().phase === 'idle' && chat.snapshot().messages.some((m) => m.isError));
 	assert.ok(closingRows(session, chat)[0].card?.actions, 'the refused message took the Undo');
 	const notes: string[] = [];
-	const press = { openFile: () => undefined, openVariables: () => undefined, send: () => undefined, note: (text: string) => void notes.push(text) };
+	const press = { openFile: () => undefined, openVariables: () => undefined, openSettings: () => undefined, send: () => undefined, note: (text: string) => void notes.push(text) };
 	// step: after a team switch the host has another workspace, and the turn's changes are not in it
 	setAgentHost(hostOver(workspace({}).vfs));
 	assert.equal(closingRows(session, chat)[0].card?.actions, undefined);
@@ -402,101 +410,118 @@ test("auto: a teammate's server edit to a file the agent created refuses the Und
 });
 
 // =============================================================================
-// THE MODEL'S KEY — no key, a refused key, and the one Variable each provider names
+// THE MODEL'S CONNECTION — none chosen, a refused key, and one pipeline per provider
 // =============================================================================
 
 /**
- * An engine as keys behave on it: a task holds the key its Variable had when it started, and asking
- * for a running task hands it back. A key that is not 'good' is refused. Its model has no native
- * tool calling, which the node decides before the key is used.
+ * An engine as connections behave on it: a control holds the key its connection had when it started,
+ * and a submit of a running pipeline is answered by its control. A key that is not 'good' is refused.
+ * Its models have no native tool calling, which the node decides before the key is used.
  */
-function keyedEngine(key: { now: string }, names: string[], replies: string[]): Record<string, unknown> & { started: unknown[] } {
-	const tasks = new Map<string, string>();
-	const started: unknown[] = [];
+function connectedEngine(key: { now: string }, replies: string[]): Record<string, unknown> & { started: Submitted[] } {
+	const controls = new Map<string, string>();
+	const started: Submitted[] = [];
 	return {
 		started,
-		account: { getEnvironmentKeys: async () => names },
-		use: async ({ pipeline }: { pipeline: { project_id: string } }) => {
-			const token = `tk_${pipeline.project_id}`;
-			if (!tasks.has(token)) {
-				tasks.set(token, key.now);
-				started.push(pipeline);
+		submit: async (o: Submitted) => {
+			const token = `tk_${o.pipeline.project_id}`;
+			if (!controls.has(token)) {
+				controls.set(token, key.now);
+				started.push(o);
 			}
-			return { token };
+			if (isTurn(o)) return { token, ...TOOLS_UNSUPPORTED };
+			return { token, answers: [controls.get(token) === 'good' ? replies.shift() : "**LLM error** — AuthenticationError: Error code: 401 - {'error': {'message': 'invalid x-api-key'}}"] };
 		},
-		terminate: async (token: string) => void tasks.delete(token),
-		chat: async ({ token, question }: { token: string; question: Question }) => (isTurn(question) ? TOOLS_UNSUPPORTED : { answers: [tasks.get(token) === 'good' ? replies.shift() : "**LLM error** — AuthenticationError: Error code: 401 - {'error': {'message': 'invalid x-api-key'}}"] }),
+		terminate: async (token: string) => void controls.delete(token),
 	};
 }
 
-test('with no key nothing starts, and the turn ends on the Variable card, whose Continue sends the reply', async () => {
-	const engine = keyedEngine({ now: 'good' }, [], []);
-	store(engine);
+/** What submit() throws when the run's node has no connection to use. */
+const authRequired = (pipelineKey?: string): PipeException => new PipeException({ message: 'llm_1 has no connection to use', code: 'TASK_AUTH_REQUIRED', ...(pipelineKey ? { pipelineKey } : {}) });
+
+test("with no connection the turn ends on the connection card: Choose connections opens the agent's page, and Continue sends the reply", async () => {
+	let submits = 0;
+	store({
+		submit: async () => {
+			submits++;
+			throw authRequired('dev:rocket-agent-anthropic');
+		},
+	});
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
 	const chat = new TurnController({ initialMessages: session.messages, request: () => async (text, sink, turn) => (await session.execute(text, sink, turn)).results, now: () => '12:00', stopGraceMs: 0 });
 	chat.send('Build it.');
 	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
 	const [row] = closingRows(session, chat);
-	assert.deepEqual(engine.started, [], 'nothing started');
-	assert.equal(row.text, 'Your Anthropic key is not set. Add ROCKETRIDE_ANTHROPIC_KEY in Variables, then press Continue.');
+	assert.equal(submits, 1, 'a refused start is not tried again');
+	assert.equal(row.text, 'The agent has no Anthropic connection to use. Choose one in Agent Connections, then press Continue.');
 	assert.deepEqual(
-		row.card?.actions?.map((action) => action.id),
-		[OPEN_VARIABLES, CONTINUE]
+		row.card?.actions?.map((action) => [action.id, action.label]),
+		[
+			[OPEN_CONNECTIONS, 'Choose connections'],
+			[CONTINUE, 'Continue'],
+		]
 	);
-	assert.deepEqual({ outcome: session.turns[0].outcome, requests: session.turns[0].usage.modelRequests }, { outcome: 'needs_input', requests: 0 });
+	assert.equal(session.turns[0].outcome, 'needs_input');
+	const opened: string[] = [];
 	const sent: string[] = [];
-	assert.equal(session.cardAction(row.id, { kind: 'action', id: CONTINUE }, { openFile: () => undefined, openVariables: () => undefined, send: (text) => void sent.push(text) }), true);
+	const press = { openFile: () => undefined, openVariables: () => undefined, openSettings: (section: string) => void opened.push(section), send: (text: string) => void sent.push(text) };
+	assert.equal(session.cardAction(row.id, { kind: 'action', id: OPEN_CONNECTIONS }, press), true);
+	assert.deepEqual(opened, [agentConnectionsSection('dev:rocket-agent-anthropic')]);
+	assert.equal(session.cardAction(row.id, { kind: 'action', id: CONTINUE }, press), true);
 	assert.deepEqual(sent, [CONTINUE_TEXT]);
 });
 
-test('a refusal a fresh task repeats ends on the Variable card, and after the fix Continue starts a task that answers', async () => {
+test('a refusal a fresh control repeats ends on the refused card, and after the fix Continue starts a control that answers', async () => {
 	const key = { now: 'wrong' };
-	const engine = keyedEngine(key, ['ROCKETRIDE_ANTHROPIC_KEY'], [doneReply('Answered.')]);
+	const engine = connectedEngine(key, [doneReply('Answered.')]);
 	store(engine);
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
 	const { turn: refused } = await session.execute('Build it.', undefined, turn());
-	assert.equal(engine.started.length, 2, 'the refusal was tried once more on a fresh task');
-	assert.deepEqual({ outcome: refused.outcome, kind: refused.request?.kind, variable: refused.request?.variable, requests: refused.usage.modelRequests }, { outcome: 'needs_input', kind: 'variable', variable: 'ROCKETRIDE_ANTHROPIC_KEY', requests: 0 });
-	assert.match(refused.finalText, /^Anthropic refused the key in ROCKETRIDE_ANTHROPIC_KEY\./);
-	// step: the running task still holds the wrong key, so the fix only shows once the fresh try starts another
+	assert.equal(engine.started.length, 2, 'the refusal was tried once more on a fresh control');
+	assert.deepEqual({ outcome: refused.outcome, kind: refused.request?.kind, section: refused.request?.section }, { outcome: 'needs_input', kind: 'connection', section: agentConnectionsSection('dev:rocket-agent-anthropic') });
+	assert.match(refused.finalText, /^Anthropic refused the key in the agent's connection\. Fix it in Agent Connections, then press Continue\.$/);
+	// step: the running control still holds the wrong key, so the fix only shows once the fresh try starts another
 	key.now = 'good';
 	const { turn: fixed } = await session.execute(CONTINUE_TEXT, undefined, turn());
 	assert.equal(engine.started.length, 3);
 	assert.deepEqual({ outcome: fixed.outcome, finalText: fixed.finalText }, { outcome: 'done', finalText: 'Answered.' });
 });
 
-test('each provider asks for its key by the Variable its missing-key failure names', async () => {
+test("a provider's models share one pipeline that holds no key and takes the model per call; a refusal naming no agent points at the provider's", async () => {
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
-	for (const provider of PROVIDER_IDS) {
-		const ask = (client: unknown) =>
-			openChatModel({ provider, model: 'model.1' }, 'chat', () => client as never)
-				.send({ kind: 'text', spec: question })
-				.catch((error: unknown) => error);
-		const failure = await ask({ account: { getEnvironmentKeys: async () => [] } });
-		assert.ok(failure instanceof ModelFailure && failure.key);
-		const { variable } = failure.key;
-		let pipeline: { project_id: string; components: Array<{ provider: string; config: Record<string, { apikey?: string }> }> } | undefined;
-		await ask({
-			account: { getEnvironmentKeys: async () => [variable] },
-			use: async (o: { pipeline: typeof pipeline }) => {
-				pipeline = o.pipeline;
-				throw new Error('no engine in this test');
-			},
-		});
-		assert.equal(pipeline?.project_id, `chat-${provider}-model_1`, 'the id holds no dot');
-		assert.equal(pipeline.components[1].config['model.1'].apikey, `\${${variable}}`, 'the browser only ever names the key');
+	for (const { provider, title, models } of await readModelOffers(() => ({ credentials: { agents: async () => [] } }) as never)) {
+		const picked = models.slice(0, 2).map(({ model }) => model);
+		const sent: Submitted[] = [];
+		const client = { submit: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: ['Hello.'] }) };
+		for (const model of picked) await openChatModel({ provider, model }, () => client as never).send({ kind: 'text', spec: question });
+		const [first, second] = sent;
+		assert.deepEqual(
+			sent.map((o) => o.params),
+			picked.map((model) => ({ model }))
+		);
+		assert.deepEqual(second.pipeline, first.pipeline, 'a model switch sends the same pipeline');
+		assert.deepEqual({ project: first.pipeline.project_id, parameters: first.pipeline.parameters }, { project: `rocket-agent-${provider}`, parameters: { model: `llm_${provider}_1.model` } });
+		assert.doesNotMatch(JSON.stringify(first.pipeline), /apikey|ROCKETRIDE_/, 'the pipeline names no key');
+		assert.deepEqual({ mimetype: first.mimetype, questions: JSON.parse(first.data).questions }, { mimetype: 'application/rocketride-question', questions: [{ text: 'Hi.' }] });
+		const failure = await openChatModel({ provider, model: picked[0] }, () => ({ submit: async () => Promise.reject(authRequired()) }) as never)
+			.send({ kind: 'text', spec: question })
+			.catch((error: unknown) => error);
+		assert.ok(failure instanceof ModelFailure);
+		assert.deepEqual({ retryable: failure.retryable, billed: failure.billed, key: failure.key }, { retryable: false, billed: false, key: { state: 'missing', provider: title, section: agentConnectionsSection(`dev:rocket-agent-${provider}`) } });
 	}
 });
 
 test('a model that refuses tools is asked in text, and its next turn skips the native try', async () => {
 	const asked: string[] = [];
 	const engine = scripted([doneReply('First.'), doneReply('Second.')]);
-	const answer = engine.chat as (o: { question: Question }) => Promise<unknown>;
-	store({ ...engine, chat: async (o: { question: Question }) => (asked.push(isTurn(o.question) ? 'turn' : 'text'), answer(o)) });
+	const answer = engine.submit as (o: Submitted) => Promise<unknown>;
+	store({ ...engine, submit: async (o: Submitted) => (asked.push(isTurn(o) ? 'turn' : 'text'), answer(o)) });
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
+	// step: a refusal holds for the page, so this test asks a model no other test does
+	session.setModel({ provider: 'anthropic', model: 'claude-fable-5-1' });
 	const { turn: first } = await session.execute('Build it.', undefined, turn());
 	const { turn: second } = await session.execute('And again.', undefined, turn());
 	assert.deepEqual([first.finalText, second.finalText], ['First.', 'Second.']);
@@ -505,17 +530,28 @@ test('a model that refuses tools is asked in text, and its next turn skips the n
 	assert.match(usageMeta(first), /1 request not counted/);
 });
 
-test('every model the picker offers is a profile of its node, with a price', async () => {
-	const offers = await readModelOffers(() => ({ account: { getEnvironmentKeys: async () => [] } }) as never);
+test("the picker reads each provider's connection from the agents list, and offers only the node's own models, each with a price", async () => {
+	const agent = (provider: string, choices: Record<string, unknown>) => ({ key: `dev:rocket-agent-${provider}`, name: `rocket-agent-${provider}`, nodes: [{ nodeId: `llm_${provider}_1`, title: 'LLM', type: provider, scopes: [], choices: { teams: {}, ...choices } }] });
+	const read = (agents: () => Promise<unknown[]>) => readModelOffers(() => ({ credentials: { agents } }) as never);
+	const connections = async (agents: () => Promise<unknown[]>) => Object.fromEntries((await read(agents)).map((offer) => [offer.provider, offer.connection]));
+	assert.deepEqual(await connections(async () => [agent('anthropic', { user: 'c1' }), agent('openai', {})]), { anthropic: 'chosen', openai: 'missing' });
+	assert.deepEqual(await connections(async () => [agent('openai', { teams: { t1: 'c2' } })]), { anthropic: 'unknown', openai: 'chosen' }, 'an agent that never ran is not listed');
 	assert.deepEqual(
-		offers.map((offer) => offer.provider),
-		[...PROVIDER_IDS]
+		await connections(async () => {
+			throw new Error('offline');
+		}),
+		{ anthropic: 'unknown', openai: 'unknown' }
+	);
+	const offers = await read(async () => []);
+	assert.deepEqual(
+		offers.map((offer) => [offer.provider, offer.section]),
+		PROVIDER_IDS.map((provider) => [provider, agentConnectionsSection(`dev:rocket-agent-${provider}`)])
 	);
 	for (const { provider, models } of offers) {
 		const services = readFileSync(path.join(__dirname, `../../../../../nodes/src/nodes/llm_${provider}/services.json`), 'utf8');
 		assert.ok(models.length > 0, provider);
 		for (const { model } of models) {
-			assert.ok(services.includes(`"${model}": {`), `${model} is a profile of llm_${provider}`);
+			assert.ok(services.includes(`"${model}": {`), `${model} is a model of llm_${provider}`);
 			assert.ok(
 				PRICES.some((row) => row.model === model),
 				`${model} has a price`
@@ -528,13 +564,17 @@ test('every model the picker offers is a profile of its node, with a price', asy
 // THE CONVERSATION'S MODEL
 // =============================================================================
 
-test("a conversation keeps its model: a turn asks it, it is saved with it, and another conversation's pick does not move it", async () => {
-	const openai = { provider: 'openai', model: 'openai-5-4' } as const;
+test("a conversation keeps its model: a turn asks it, it is saved with it, and another conversation's pick does not move it; a model no longer offered reads as the default", async () => {
+	const openai = { provider: 'openai', model: 'gpt-5.4' } as const;
 	const opus = { provider: 'anthropic', model: 'claude-opus-5' } as const;
-	const engine = keyedEngine({ now: 'good' }, ['ROCKETRIDE_OPENAI_KEY'], [doneReply('Answered.')]);
-	const written = store(engine, [{ version: 2, sessionId: MODEL_SESSION, title: 'Old save', date: 1, contextRefs: [], messages: [], scopeKey: 'team-a', model: openai }]);
+	const engine = connectedEngine({ now: 'good' }, [doneReply('Answered.')]);
+	const written = store(engine, [
+		{ version: 2, sessionId: MODEL_SESSION, title: 'Old save', date: 1, contextRefs: [], messages: [], scopeKey: 'team-a', model: openai },
+		{ version: 2, sessionId: DROPPED_MODEL_SESSION, title: 'Older save', date: 1, contextRefs: [], messages: [], scopeKey: 'team-a', model: { provider: 'openai', model: 'gpt-6-1-sol' } },
+	]);
 	let last = { ...DEFAULT_MODEL };
 	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => last, write: (choice) => void (last = choice as typeof last) } });
+	assert.deepEqual((await AgentSession.getSession(DROPPED_MODEL_SESSION)).model, DEFAULT_MODEL);
 	const stored = await AgentSession.getSession(MODEL_SESSION);
 	// step: a pick in one conversation is what the next new one starts from, and nothing else
 	AgentSession.newSession().setModel(opus);
@@ -542,8 +582,8 @@ test("a conversation keeps its model: a turn asks it, it is saved with it, and a
 	assert.deepEqual(AgentSession.newSession().model, opus);
 	assert.equal(written.size, 0, 'a conversation with no file gets none from a pick');
 	const { turn: ended } = await stored.execute('Build it.', undefined, turn());
-	const [pipeline] = engine.started as Array<{ components: Array<{ provider: string; config: { profile?: string } }> }>;
-	assert.deepEqual({ node: pipeline.components[1].provider, profile: pipeline.components[1].config.profile, asked: ended.model }, { node: 'llm_openai', profile: 'openai-5-4', asked: 'openai-5-4' });
+	const [sent] = engine.started;
+	assert.deepEqual({ node: sent.pipeline.components[1].provider, model: sent.params.model, asked: ended.model }, { node: 'llm_openai', model: 'gpt-5.4', asked: 'gpt-5.4' });
 	await stored.save(stored.messages);
 	assert.deepEqual((written.get(sessionPath(MODEL_SESSION)) as AgentSessionFile).model, openai);
 	// step: a stored conversation saves its own pick at once
@@ -558,9 +598,9 @@ test("a conversation keeps its model: a turn asks it, it is saved with it, and a
 test('a turn reports its end, each model request and each tool call, priced from real counts, with no user content', async () => {
 	const events: Array<[string, Record<string, unknown>]> = [];
 	const engine = scripted([planReply(['read_file', { path: 'secret-plan.txt' }]), doneReply('Read it.')]);
-	const answer = engine.chat as (o: { question: Question }) => Promise<object>;
+	const answer = engine.submit as (o: Submitted) => Promise<object>;
 	// step: each text answer carries the response node's `tokens` key
-	store({ ...engine, chat: async (o: { question: Question }) => (isTurn(o.question) ? answer(o) : { ...(await answer(o)), tokens: { input: 1000, output: 100, cache_read: 0, cache_creation: 0 } }) });
+	store({ ...engine, submit: async (o: Submitted) => (isTurn(o) ? answer(o) : { ...(await answer(o)), tokens: { input: 1000, output: 100, cache_read: 0, cache_creation: 0 } }) });
 	setAgentHost({ ...hostOver(workspace({ 'secret-plan.txt': 'launch codes' }).vfs), report: (event, props) => void events.push([event, props]) });
 	const session = AgentSession.newSession();
 	const { turn: ended } = await session.execute('Read secret-plan.txt for me.', undefined, turn());

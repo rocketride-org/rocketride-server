@@ -43,14 +43,14 @@ import type { TurnController } from 'shell/src/components/chat/turns/turnControl
 import type { ChatCard, ChatCardAction, ChatTurn } from 'shell/src/components/chat/types';
 import { findAgentHost, getAgentHost } from './host';
 import { DEFAULT_MODEL, parseModelChoice, type ModelChoice } from './model';
-import { openChatModel } from './modelEngine';
+import { offeredModel, openChatModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
 import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, isNotFound, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { looksLikeCredential, redactDeep, redactText } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
-import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, OPEN_VARIABLES, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, OPEN_CONNECTIONS, OPEN_VARIABLES, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
 import type { AppPrompts } from './wave/plan';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
@@ -71,7 +71,7 @@ export interface AgentOptions {
 	prompts?: AppPrompts;
 	/** The model that answers (default: DEFAULT_MODEL). */
 	model?: ModelChoice;
-	/** The conversation the request belongs to; scopes its model's task, and owns the runs the request starts. */
+	/** The conversation the request belongs to; it owns the runs the request starts. */
 	conversationId?: string;
 	/** The turn's id (default: a new one). */
 	turnId?: string;
@@ -93,7 +93,7 @@ export interface AgentOptions {
  */
 export async function agent(request: string, callback: AgentCallback, options: AgentOptions): Promise<TurnResult> {
 	const { turn, prompts = BUILDER_PROMPTS, model: choice = DEFAULT_MODEL, conversationId = crypto.randomUUID(), turnId, runs, undo, report } = options;
-	const chatModel = openChatModel(choice, conversationId, getClient);
+	const chatModel = openChatModel(choice, getClient);
 	return runAgent(request, callback, { history: [...turn.history], prompts, chatModel, signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), turnId, conversationId, runs, undo, report }, { host: getAgentHost(), client: getClient });
 }
 
@@ -162,11 +162,13 @@ const closing = new Map<string, Promise<void>>();
  */
 const open = new Map<string, { session: AgentSession | null; loading: Promise<AgentSession> }>();
 
-/** What a card press may do outside the session: open a file, open Variables, send a message, or add a note. */
+/** What a card press may do outside the session: open a file, open Variables or Settings, send a message, or add a note. */
 export interface CardActionHandlers {
 	/** Opens a workspace file in its editor. */
 	openFile(path: string): void;
 	openVariables(): void;
+	/** Opens Settings at a section: where the agent's connection is chosen. */
+	openSettings(section: string): void;
 	/** Sends a message as the user, as the composer does. */
 	send(text: string): void;
 	/** Adds a note row to the chat (what an Undo did). */
@@ -234,7 +236,7 @@ export class AgentSession {
 	 * @param date - Epoch-ms creation stamp.
 	 * @param contextRefs - Workspace-relative context paths.
 	 * @param messages - The stored conversation.
-	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one.
+	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one. A model no longer offered takes the default.
 	 * @param group - The session's group, if any.
 	 */
 	private constructor(sessionId: string, title: string, date: number, contextRefs: string[], messages: ChatMessage[], scopeKey?: string, turns: TurnRecord[] = [], runsStarted: RunRecord[] = [], model?: unknown, group?: string) {
@@ -246,7 +248,8 @@ export class AgentSession {
 		this.scopeKey = scopeKey;
 		this.turns = turns;
 		this.runsStarted = runsStarted;
-		this.chosen = parseModelChoice(model) ?? findAgentHost()?.lastModel?.read() ?? DEFAULT_MODEL;
+		const read = parseModelChoice(model) ?? findAgentHost()?.lastModel?.read();
+		this.chosen = read ? offeredModel(read) : DEFAULT_MODEL;
 		this.group = group;
 	}
 
@@ -801,7 +804,8 @@ export class AgentSession {
 
 	/**
 	 * Handles a press on a turn's card: a file link opens the file, Open Variables opens Variables,
-	 * and a choice or Continue sends its text as the reply, once, to the open request only.
+	 * Choose connections opens Settings at the agent's connection, and a choice or Continue sends its
+	 * text as the reply, once, to the open request only.
 	 *
 	 * @returns Whether the press did anything.
 	 */
@@ -816,6 +820,11 @@ export class AgentSession {
 		}
 		if (action.id === UNDO) return this.undoFrom(messageId, handlers);
 		const request = this.turns.find((t) => t.messageId === messageId)?.request;
+		if (action.id === OPEN_CONNECTIONS) {
+			if (request?.section === undefined) return false;
+			handlers.openSettings(request.section);
+			return true;
+		}
 		if (!request || request.answeredBy !== undefined || this.claimed === request.id) return false;
 		const reply = request.kind === 'question' ? request.choices?.find((_, i) => choiceAction(i) === action.id) : action.id === CONTINUE ? CONTINUE_TEXT : undefined;
 		if (reply === undefined) return false;

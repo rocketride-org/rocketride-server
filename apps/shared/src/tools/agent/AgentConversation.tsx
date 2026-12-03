@@ -60,6 +60,7 @@ import { AgentSession } from '../../modules/agent/agent';
 import { findAgentHost, type ApprovalControls, type ApprovalMode } from '../../modules/agent/host';
 import { readModelOffers } from '../../modules/agent/modelEngine';
 import { buttonize } from '../../utils/buttonize';
+import { openSettingsAt } from '../pipelines/authRequired';
 import { AgentIcon } from './AgentIcon';
 import { ModelPicker } from './ModelPicker';
 
@@ -199,8 +200,11 @@ const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls
 	);
 };
 
-/** Opens the Variables overlay, from a card or the model picker. */
+/** Opens the Variables overlay, from an ask_user card. */
 const openVariables = (): void => ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'environment' });
+
+/** Opens Settings at a section (the agent's Agent Connections page), from a card or the model picker. */
+const openSettings = (section: string): void => openSettingsAt(ConnectionManager.getInstance(), section);
 
 /** What the model picker shows. */
 const readOffers = () => readModelOffers(getClient);
@@ -322,7 +326,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		[session, sendMessage, addSystemMessage, isTyping]
 	);
 
-	/** A press on a turn's card: a file opens in its editor, Open Variables opens the overlay, a choice or Continue is sent as the reply, and Undo adds a note row saying what it did. */
+	/** A press on a turn's card: a file opens in its editor, Open Variables opens the overlay, Choose connections opens Settings, a choice or Continue is sent as the reply, and Undo adds a note row saying what it did. */
 	const handleCardAction = useCallback(
 		(messageId: number, action: ChatCardAction) => {
 			const done = session.cardAction(messageId, action, {
@@ -330,6 +334,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 					void findAgentHost()?.openFile?.(path);
 				},
 				openVariables,
+				openSettings,
 				send: handleSend,
 				note: addSystemMessage,
 			});
@@ -361,7 +366,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	const beforeComposer = (
 		<>
 			{approvals && <ApprovalModeSwitch controls={approvals} />}
-			<ModelPicker session={session} disabled={isTyping} offers={readOffers} refreshKey={`${ends}:${isConnected}`} onOpenVariables={openVariables} />
+			<ModelPicker session={session} disabled={isTyping} offers={readOffers} refreshKey={`${ends}:${isConnected}`} onChooseConnections={openSettings} />
 		</>
 	);
 
