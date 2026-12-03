@@ -110,11 +110,11 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 16> TypeKeys{
+static constexpr std::array<const char *, 18> TypeKeys{
     "label",      "description", "properties",  "origin",   "auth",
     "allow",      "deny",        "bodyTargets", "usage",    "includeUsage",
     "clientBase", "authorize",   "token",       "refresh",  "protocol",
-    "tiers"};
+    "tiers",      "regions",     "hostLabels"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -215,11 +215,110 @@ static Text checkTemplate(const json::Value &value, std::vector<Text> &refs) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The most regions a type offers, and the most labels a host
+///		template's field may hold ("hostLabels")
+//-------------------------------------------------------------------------
+static constexpr size_t MaxRegions = 16;
+static constexpr int MaxHostLabels = 4;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The field the engine adds to a type with regions: the connection's
+///		choice among them
+//-------------------------------------------------------------------------
+static constexpr const char *RegionField = "region";
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is text one or more lowercase DNS labels joined by "."? Each label
+///		is 1 to 63 of a-z, 0-9 and "-", and neither starts nor ends with
+///		"-"
+///	@param[in] text
+///		The labels
+///	@param[in] least
+///		The fewest labels it must hold
+//-------------------------------------------------------------------------
+static bool isDnsLabels(const std::string &text, size_t least) {
+    size_t count = 0;
+    for (size_t start = 0;; ++count) {
+        const auto end = std::min(text.find('.', start), text.size());
+        const auto label = text.substr(start, end - start);
+        if (label.empty() || label.size() > 63 || label.front() == '-' ||
+            label.back() == '-')
+            return false;
+        for (const auto c : label)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  c == '-'))
+                return false;
+        if (end == text.size()) return count + 1 >= least;
+        start = end + 1;
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a host template origin, "https://$field.<suffix>": the
+///		connection's field as the host's leftmost labels, then a fixed
+///		suffix of at least two lowercase DNS labels. https only, with no
+///		port, path, query or user information, and one "$field", the whole
+///		of the host's leftmost part. The proxy always appends the suffix,
+///		so no value of the field leaves the provider's domain
+///	@param[in] origin
+///		The origin as authored, holding a "$" that does not start it
+///	@param[out] refs
+///		The field it reads
+//-------------------------------------------------------------------------
+static Text checkHostTemplate(const std::string &origin,
+                              std::vector<Text> &refs) {
+    if (origin.rfind("https://", 0) != 0)
+        return "is a host template, which is https only";
+    const auto host = origin.substr(8);
+    for (const auto c : host)
+        if (c == '/' || c == '?' || c == '#' || c == '@' || c == ':' ||
+            c == '\\' || static_cast<unsigned char>(c) <= ' ')
+            return "is a host template with a port, path, query or user "
+                   "information - it is https://$field.<suffix> alone";
+    if (std::count(host.begin(), host.end(), '$') != 1)
+        return "is a host template that names more than one \"$field\"";
+    if (host[0] != '$')
+        return "is a host template whose \"$field\" is not the host's "
+               "leftmost part";
+    size_t end = 1;
+    if (end >= host.size() || !isNameStart(host[end]))
+        return "is a host template whose \"$\" names no field";
+    while (end < host.size() && isNameChar(host[end])) ++end;
+    if (end >= host.size() || host[end] != '.')
+        return "is a host template whose \"$field\" is not a whole label "
+               "before the suffix";
+    if (!isDnsLabels(host.substr(end + 1), 2))
+        return "is a host template whose suffix is not two or more "
+               "lowercase DNS labels";
+    refs.push_back(Text{host.substr(1, end - 1)});
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Does a type's origin build its host from a connection's field (a
+///		host template)? An origin holding a "$" that does not start it,
+///		once checkOrigin has read it
+///	@param[in] decl
+///		The type as authored
+//-------------------------------------------------------------------------
+static bool isHostTemplate(const json::Value &decl) {
+    if (!decl["origin"].isString()) return false;
+    const std::string origin = decl["origin"].asString();
+    return !origin.empty() && origin[0] != '$' &&
+           origin.find('$') != std::string::npos;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a type's "origin": a fixed https://host[:port] (plain http
-///		on loopback only, for a local server or a test's stand-in), or
-///		one "$field" whose value the connection holds. No path, query,
-///		fragment or user information: the node never chooses where its
-///		credential goes
+///		on loopback only, for a local server or a test's stand-in), one
+///		"$field" whose value the connection holds, or a host template
+///		over one (checkHostTemplate). No path, query, fragment or user
+///		information: the node never chooses where its credential goes
 ///	@param[in] value
 ///		The origin as authored
 ///	@param[out] refs
@@ -239,6 +338,10 @@ static Text checkOrigin(const json::Value &value, std::vector<Text> &refs) {
         refs.push_back(Text{origin.substr(1)});
         return {};
     }
+
+    // A host template: one "$field" as the host's leftmost labels
+    if (origin.find('$') != std::string::npos)
+        return checkHostTemplate(origin, refs);
 
     // A fixed origin: scheme://host[:port] and nothing else
     std::string scheme, authority;
@@ -477,6 +580,121 @@ static bool hasPythonSpace(const std::string &text) noexcept {
             return true;
     }
     return false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a region's "origin": a fixed origin (checkOrigin) and an
+///		optional base path ("https://qianfan.baidubce.com/v2"). Nothing in
+///		it is a "?", "#", "$" or space; the fixed part takes no user
+///		information, and plain http only on loopback
+///	@param[in] value
+///		The origin as authored
+//-------------------------------------------------------------------------
+static Text checkRegionOrigin(const json::Value &value) {
+    const Text wrong =
+        "is not https://host[:port][/base path] holding no ?, #, $ or space";
+    if (!value.isString()) return wrong;
+    const std::string origin = value.asString();
+    if (origin.find_first_of("?#$") != std::string::npos ||
+        hasPythonSpace(origin))
+        return wrong;
+    const auto scheme = origin.find("://");
+    const auto slash = scheme == std::string::npos
+                           ? std::string::npos
+                           : origin.find('/', scheme + 3);
+    std::vector<Text> none;
+    return checkOrigin(json::Value{origin.substr(0, slash)}, none);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "regions", in place of its origin: the places a
+///		connection may pick its provider's API at.
+///			[{"id": <built-in name>, "label": <text>,
+///			  "origin": "https://host[:port][/base path]"}, ...]
+///		1 to MaxRegions of them, each id unique, each label text. The
+///		first is the default: the type's origin before it had regions
+///	@param[in] regions
+///		The list as authored
+//-------------------------------------------------------------------------
+static Text checkRegions(const json::Value &regions) {
+    if (!regions.isArray() || regions.empty() || regions.size() > MaxRegions)
+        return _ts("is not a list of 1 to ", MaxRegions, " regions");
+    std::vector<std::string> ids;
+    for (const auto &region : regions) {
+        if (!region.isObject())
+            return "has a region that is not {id, label, origin}";
+        for (const auto &member : region.getMemberNames())
+            if (member != "id" && member != "label" && member != "origin")
+                return _ts("has a region with the unknown member \"", member,
+                           "\"");
+        if (!isBuiltinName(region["id"]))
+            return "has a region whose id is not 1 to 64 lowercase letters, "
+                   "digits, \"_\" or \"-\"";
+        const auto id = region["id"].asString();
+        if (std::find(ids.begin(), ids.end(), id) != ids.end())
+            return _ts("has the region id \"", id, "\" twice");
+        ids.push_back(id);
+        if (!region["label"].isString() || region["label"].asString().empty())
+            return _ts("has the region ", id, " with no label");
+        if (auto wrong = checkRegionOrigin(region["origin"]))
+            return _ts("has the region ", id, " whose origin ", wrong);
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads what a type with regions or a host template may not hold
+///		beside them: a frame (its socket opens at a fixed origin, before
+///		any connection is chosen) for either; a signer for a host
+///		template, and a region with a base path for a type that signs (its
+///		signer refuses a pathed endpoint at every request); and
+///		"hostLabels" (1 to MaxHostLabels) anywhere but beside a host
+///		template
+///	@param[in] decl
+///		The type as authored, its origin, regions and auth already read
+//-------------------------------------------------------------------------
+static Text checkRegionsAndTemplate(const json::Value &decl) {
+    const bool templated = isHostTemplate(decl);
+    size_t frames = 0, signs = 0;
+    for (const auto &entry : decl["auth"]) {
+        if (entry["type"].asString() == "frame") ++frames;
+        if (entry["type"].asString() == "sign") ++signs;
+    }
+    if (frames && decl.isMember("regions"))
+        return "takes its credential in a frame, so its origin is a fixed "
+               "https://host[:port], not regions";
+    if (templated && (frames || signs))
+        return "has a host template origin, which takes no sign or frame "
+               "placement";
+    if (signs && decl.isMember("regions"))
+        for (const auto &region : decl["regions"]) {
+            // The path is what follows the authority, as checkRegionOrigin
+            // splits it
+            const std::string origin = region["origin"].asString();
+            const auto scheme = origin.find("://");
+            const auto slash = scheme == std::string::npos
+                                   ? std::string::npos
+                                   : origin.find('/', scheme + 3);
+            if (slash != std::string::npos && origin.substr(slash) != "/")
+                return _ts("has the region ", region["id"].asString(),
+                           " whose origin has a base path, which a signing "
+                           "type's requests cannot carry (the signer refuses "
+                           "a pathed endpoint)");
+        }
+    if (decl.isMember("hostLabels")) {
+        const auto &labels = decl["hostLabels"];
+        if (!templated)
+            return "has \"hostLabels\" but no host template origin";
+        const bool integer = labels.type() == json::ValueType::intValue ||
+                             labels.type() == json::ValueType::uintValue;
+        if (!integer || !labels.isInt() || labels.asInt() < 1 ||
+            labels.asInt() > MaxHostLabels)
+            return _ts("has \"hostLabels\" that is not 1 to ", MaxHostLabels);
+    }
+    return {};
 }
 
 //-------------------------------------------------------------------------
@@ -1244,16 +1462,33 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             return "has \"properties\" that are not property definition names";
 
     // A login type - one with a "protocol" - is read on its own from here;
-    // a read tier is a login type's alone
-    if (decl.isMember("protocol")) return checkLoginType(decl, inNode, refs);
+    // a read tier is a login type's alone. The login lane resolves a login
+    // type's origin itself, so it takes no regions and no host template
+    if (decl.isMember("protocol")) {
+        if (decl.isMember("regions") || decl.isMember("hostLabels") ||
+            isHostTemplate(decl))
+            return "is a login type (one with a \"protocol\"), whose login "
+                   "lane resolves its origin itself - it takes no "
+                   "\"regions\", host template or \"hostLabels\"";
+        return checkLoginType(decl, inNode, refs);
+    }
     if (decl.isMember("tiers"))
         return "has \"tiers\", which only a login type (one with a "
                "\"protocol\") takes";
 
-    // Where its requests go, and where the credential goes in them
-    if (!decl.isMember("origin")) return "has no \"origin\"";
-    if (auto wrong = checkOrigin(decl["origin"], refs))
-        return _ts("has an origin that ", wrong);
+    // Where its requests go (an origin, or the regions a connection picks
+    // among), and where the credential goes in them
+    if (decl.isMember("regions")) {
+        if (decl.isMember("origin"))
+            return "has both \"origin\" and \"regions\" - a type with regions "
+                   "has no origin: each region names its own";
+        if (auto wrong = checkRegions(decl["regions"]))
+            return _ts("has \"regions\" that ", wrong);
+    } else {
+        if (!decl.isMember("origin")) return "has no \"origin\"";
+        if (auto wrong = checkOrigin(decl["origin"], refs))
+            return _ts("has an origin that ", wrong);
+    }
     const auto &auth = decl["auth"];
     if (!auth.isArray() || auth.empty())
         return "lists no \"auth\" (where the credential goes)";
@@ -1277,6 +1512,9 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
     if (frames && decl["origin"].asString().rfind("$", 0) == 0)
         return "takes its credential in a frame, so its origin is a fixed "
                "https://host[:port], not a \"$field\"";
+
+    // What regions and a host template take beside them
+    if (auto wrong = checkRegionsAndTemplate(decl)) return wrong;
 
     // What it may reach
     for (const auto *key : {"allow", "deny"})
@@ -1461,6 +1699,109 @@ static Text checkOptionalPlacements(const json::Value &decl,
                            "placement reads only fields it does not");
     }
     return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A credential type's expanded fields of one short name, where
+///		collectFieldNames finds them
+///	@param[in] properties
+///		The expanded fields
+///	@param[in] name
+///		The short name
+///	@param[out] found
+///		The fields
+//-------------------------------------------------------------------------
+static void collectFieldsNamed(const json::Value &properties, const Text &name,
+                               std::vector<const json::Value *> &found) {
+    for (const auto &property : properties) {
+        if (property.isMember("path") && property.lookup<Text>("name") == name)
+            found.push_back(&property);
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectFieldsNamed(property["properties"], name, found);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectFieldsNamed(fields, name, found);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads the fields a type with regions or a host template relies on,
+///		once they are expanded: a type with regions declares no "region"
+///		field (the engine adds it, regionField), nor anything else of that
+///		name at its top level (a group), and a host template's
+///		field is one field at the type's top level (a connection's fields
+///		are kept by path, and the proxy reads it at its name), a plain
+///		string, never a secret
+///	@param[in] decl
+///		The type as authored
+///	@param[in] fields
+///		Its expanded fields
+//-------------------------------------------------------------------------
+static Text checkHostFields(const json::Value &decl, const json::Value &fields) {
+    std::vector<const json::Value *> found;
+    if (decl.isMember("regions")) {
+        // A field of that name anywhere, or anything at the top level the
+        // added field would share its name with: a group has no path, but
+        // its name is in the same namespace
+        collectFieldsNamed(fields, Text{RegionField}, found);
+        bool named = false;
+        for (const auto &field : fields)
+            if (field.lookup<Text>("name") == RegionField) named = true;
+        if (!found.empty() || named)
+            return "has regions and declares a \"region\" field - the engine "
+                   "adds that field to a type with regions";
+    }
+    if (isHostTemplate(decl)) {
+        const std::string origin = decl["origin"].asString();
+        const auto end = origin.find('.');
+        const Text name{origin.substr(9, end - 9)};
+        collectFieldsNamed(fields, name, found);
+        bool topLevel = false;
+        if (found.size() == 1)
+            for (const auto &field : fields)
+                if (&field == found[0] && field.lookup<Text>("path") == name)
+                    topLevel = true;
+        if (!topLevel)
+            return _ts("has a host template that reads $", name,
+                       ", which is not one top-level field of the type");
+        for (const auto *field : found)
+            if (field->lookup<Text>("type") != "string" ||
+                ((*field)["secret"].isBool() && (*field)["secret"].asBool()))
+                return _ts("has a host template that reads $", name,
+                           ", which is not a plain string field");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The field the engine adds to a type with regions: the connection's
+///		choice among them, a string enum of their ids by label in order,
+///		defaulting to the first. Neither secret nor required: empty is the
+///		first region
+///	@param[in] regions
+///		The type's regions, checked by checkRegions
+//-------------------------------------------------------------------------
+static json::Value regionField(const json::Value &regions) {
+    json::Value options{json::arrayValue};
+    for (const auto &region : regions) {
+        json::Value option{json::arrayValue};
+        option.append(region["id"]);
+        option.append(region["label"]);
+        options.append(option);
+    }
+    json::Value field;
+    field["name"] = RegionField;
+    field["path"] = RegionField;
+    field["type"] = "string";
+    field["title"] = "Region";
+    field["enum"] = _mv(options);
+    field["default"] = regions[0u]["id"];
+    return field;
 }
 
 //-------------------------------------------------------------------------
@@ -1697,11 +2038,37 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			itself and not in a group or branch, is what the connection
 //			allows: empty allows nothing. It is a list of names, an
 //			"array" whose item (when it declares one) is a "string".
-//		"origin" (required):
+//		"origin" (required, unless "regions"):
 //			Where its requests go: a fixed https://host[:port] (plain http
-//			on loopback only) or "$field", a field of the connection. The
-//			node never chooses it. A type with a frame has a fixed one. A
-//			login type's is its own (see "protocol").
+//			on loopback only), "$field", a field of the connection, or a
+//			host template "https://$field.<suffix>": the connection's
+//			field (one field at the type's top level, a plain string,
+//			never secret) as the host's leftmost labels and a fixed suffix
+//			of two or more lowercase DNS labels,
+//			https only, with no port, path, query or user information and
+//			no sign or frame placement beside it. The proxy always appends
+//			the suffix, so no value leaves the provider's domain. The node
+//			never chooses it. A type with a frame has a fixed one. A
+//			login type's is its own (see "protocol"), never regions or a
+//			host template.
+//		"hostLabels" (optional, beside a host template only):
+//			How many labels the template's field may hold: 1 to 4, 1 when
+//			left out.
+//		"regions" (in place of "origin"):
+//			The places a connection may pick its provider's API at:
+//			[{"id": <built-in name>, "label": <text>,
+//			  "origin": "https://host[:port][/base path]"}], 1 to 16, each
+//			id unique. A region's origin is a fixed one with an optional
+//			base path holding no "?", "#", "$" or space. The first is the
+//			default, the type's origin before it had regions. The engine
+//			adds the connection's "region" field to the resolved type (a
+//			string enum of the ids by label, defaulting to the first, not
+//			secret, not required), so the type declares none of its own;
+//			"region" is reserved on a type with regions only. A type with
+//			regions takes no frame placement, and one that signs has no
+//			base path in any region (its signer refuses a pathed
+//			endpoint). "clientBase" is the part of the path every region
+//			shares.
 //		"auth" (required):
 //			Where the credential goes, one or more of
 //				{"type": "header", "name": <header>, "value": <template>,
@@ -2714,9 +3081,10 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
 ///	@param[in] inNode
 ///		A node's block, which also carries "type" and "scopes"
 ///	@returns
-///		{type, label, description, properties, origin, auth, and the
-///		optional members it declares (a login type's protocol and
-///		tiers)}, properties expanded and the description joined
+///		{type, label, description, properties, origin or regions, auth,
+///		and the optional members it declares (a login type's protocol and
+///		tiers)}, properties expanded (with the "region" field a type with
+///		regions gets) and the description joined
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
                                                       const Text &name,
@@ -2746,8 +3114,12 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
 
     // Every "$name" reads one of them: an HTTP type's origin and auth
     // templates, a login type's origin, login placement and read tier
+    // A type with regions also has the region field the engine adds below,
+    // which a placement may read like any other ($region); one the type
+    // declares itself is refused by checkHostFields
     std::vector<Text> names;
     collectFieldNames(*fields, names);
+    if (decl.isMember("regions")) names.push_back(Text{RegionField});
     for (const auto &ref : refs)
         if (std::find(names.begin(), names.end(), ref) == names.end())
             return refuse(_ts("reads $", ref, ", which is none of its fields"));
@@ -2760,6 +3132,10 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     if (decl.isMember("protocol"))
         if (auto wrong = checkLoginSecrets(decl, *fields))
             return refuse(wrong);
+
+    // The region field is the engine's to add; a host template reads a
+    // plain string
+    if (auto wrong = checkHostFields(decl, *fields)) return refuse(wrong);
 
     // A rule's "$scopes", and a body target, need the connection's scopes
     // where the egress proxy reads them (credential_types.py): a field of
@@ -2809,6 +3185,10 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
         if (decl.isMember(key)) type[key] = decl[key];
     if (type.isMember("description")) resolveString(type["description"]);
     type["properties"] = _mv(*fields);
+
+    // A type with regions: the field the connection picks one with
+    if (decl.isMember("regions"))
+        type["properties"].append(regionField(decl["regions"]));
     return type;
 }
 

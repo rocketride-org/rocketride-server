@@ -914,7 +914,8 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(type["type"] == name);
             CHECK(type["label"].isString());
             CHECK(type["description"].isString());
-            CHECK(type["origin"].isString());
+            // An origin, or the regions a connection picks among
+            CHECK((type["origin"].isString() || type["regions"].isArray()));
             CHECK(type["auth"].isArray());
             REQUIRE(type["properties"].isArray());
             for (const auto &field : type["properties"])
@@ -981,8 +982,70 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(gateway["pointer"] == "/d/token");
         CHECK(gateway["when"]["/op"] == R"js([2, 6])js"_json);
 
-        CHECK((*types)["pipedrive"]["auth"][0]["type"] == "query");
-        CHECK((*types)["pipedrive"]["auth"][0]["name"] == "api_token");
+        // Pipedrive's token goes in a header, never the URL (R269)
+        CHECK((*types)["pipedrive"]["auth"] ==
+              R"js([{ "type": "header", "name": "x-api-token", "value": "$apikey" }])js"_json);
+    }
+
+    SECTION("the shared types with regions and host templates (R269)") {
+        // Two regions each, the first the type's origin before it had them
+        const auto &qianfan = (*types)["qianfan"];
+        CHECK_FALSE(qianfan.isMember("origin"));
+        CHECK_FALSE(qianfan.isMember("clientBase"));
+        CHECK(qianfan["regions"] == R"js([
+            { "id": "china", "label": "China (mainland)", "origin": "https://qianfan.baidubce.com/v2" },
+            { "id": "global", "label": "International", "origin": "https://api.baiduqianfan.ai/v1" }
+        ])js"_json);
+        REQUIRE(qianfan["properties"].size() == 2u);
+        CHECK(qianfan["properties"][0]["path"] == "apikey");
+        CHECK(qianfan["properties"][1] == R"js({
+            "name": "region", "path": "region", "type": "string", "title": "Region",
+            "enum": [["china", "China (mainland)"], ["global", "International"]], "default": "china"
+        })js"_json);
+        for (const auto &[name, first, second] :
+             std::vector<std::tuple<const char *, const char *, const char *>>{
+                 {"zai", "https://api.z.ai", "https://open.bigmodel.cn"},
+                 {"moonshot", "https://api.moonshot.ai", "https://api.moonshot.cn"},
+                 {"minimax", "https://api.minimax.io", "https://api.minimaxi.com"}}) {
+            INFO(name);
+            const auto &type = (*types)[name];
+            REQUIRE(type["regions"].size() == 2u);
+            CHECK(type["regions"][0u]["id"] == "global");
+            CHECK(type["regions"][0u]["origin"] == first);
+            CHECK(type["regions"][1u]["id"] == "china");
+            CHECK(type["regions"][1u]["origin"] == second);
+            CHECK(type["properties"][1]["default"] == "global");
+        }
+        CHECK((*types)["zai"]["clientBase"] == "/api/paas/v4");
+
+        // A company's own subdomain, and a deployment's host of up to three labels
+        const auto &pipedrive = (*types)["pipedrive"];
+        CHECK(pipedrive["origin"] == "https://$company.pipedrive.com");
+        CHECK(pipedrive["hostLabels"] == 1);
+        CHECK(pipedrive["clientBase"] == "/api");
+        REQUIRE(pipedrive["properties"].size() == 2u);
+        CHECK(pipedrive["properties"][0]["path"] == "company");
+        CHECK(pipedrive["properties"][0]["default"] == "api");
+        CHECK(pipedrive["properties"][0]["title"] == "Company domain");
+        const auto &gmi = (*types)["gmi"];
+        CHECK(gmi["origin"] == "https://$deployment.gmi-serving.com");
+        CHECK(gmi["hostLabels"] == 3);
+        CHECK(gmi["properties"][0]["path"] == "deployment");
+        CHECK(gmi["properties"][0]["default"] == "api");
+
+        // "region" is the engine's on a type with regions only: S3's own
+        // region field, the one requests are signed for, is untouched
+        const auto &s3 = (*types)["s3"];
+        CHECK_FALSE(s3.isMember("regions"));
+        CHECK(s3["origin"] == "$endpoint");
+        bool found = false;
+        for (const auto &field : s3["properties"])
+            if (field["path"] == "region") {
+                found = true;
+                CHECK(field["default"] == "us-east-1");
+                CHECK_FALSE(field.isMember("enum"));
+            }
+        CHECK(found);
     }
 
     SECTION("the shared login types load: PostgreSQL, MySQL and MariaDB") {
@@ -1592,6 +1655,18 @@ TEST_CASE("store::Services::credentialTypes") {
              "has no \"scopes\" field at its top level"},
             {R"js({ "scopes": "write" })js"_json,
              "\"scopes\" that are not a list"},
+            // No regions and no host template: the login lane resolves a
+            // login type's origin itself (R269)
+            {R"js({ "regions": [{ "id": "eu", "label": "Europe", "origin": "https://eu.example.com" }] })js"_json,
+             "is a login type (one with a \"protocol\"), whose login lane "
+             "resolves its origin itself - it takes no \"regions\", host "
+             "template or \"hostLabels\""},
+            {R"js({ "hostLabels": 1 })js"_json,
+             "whose login lane resolves its origin itself"},
+            {R"js({ "origin": "https://$host.example.com" })js"_json,
+             "whose login lane resolves its origin itself"},
+            {R"js({ "origin": "https://$host.example.com", "hostLabels": 2 })js"_json,
+             "whose login lane resolves its origin itself"},
         };
         for (const auto &[change, expected] : loginBroken) {
             auto type = loginType();
@@ -1755,6 +1830,294 @@ TEST_CASE("store::Services::credentialTypes") {
             { "type": "header", "name": "authorization", "value": "Bearer $key", "optional": false }
         ])js"_json;
         REQUIRE_NO_ERROR(resolveDefinition(node));
+    }
+
+    SECTION("regions: in place of an origin, checked, the first the default") {
+        const auto regions = R"js([
+            { "id": "china", "label": "China (mainland)", "origin": "https://cn.example.com/v2" },
+            { "id": "global", "label": "International", "origin": "https://api.example.com/v1" }
+        ])js"_json;
+        auto regional = ownType();
+        regional.removeMember("origin");
+        regional["regions"] = regions;
+
+        // Accepted as authored, and the engine adds the field the connection
+        // picks one with: last, a string enum of the ids by label, in order,
+        // defaulting to the first, neither secret nor required
+        auto def = resolveDefinition(credentialNode(regional));
+        REQUIRE_NO_ERROR(def);
+        const auto &block = def->serviceSchema["credentials"];
+        CHECK(block["regions"] == regions);
+        CHECK_FALSE(block.isMember("origin"));
+        REQUIRE(block["properties"].size() == 4u);
+        CHECK(block["properties"][3] == R"js({
+            "name": "region", "path": "region", "type": "string", "title": "Region",
+            "enum": [["china", "China (mainland)"], ["global", "International"]], "default": "china"
+        })js"_json);
+
+        // One region; sixteen; plain http on loopback with a base path
+        auto one = regional;
+        one["regions"] = R"js([{ "id": "local-1", "label": "Here", "origin": "http://127.0.0.1:8080/api/v1/" }])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(one)));
+        auto sixteen = regional;
+        sixteen["regions"] = json::Value{json::arrayValue};
+        for (size_t count = 0; count < 16; ++count)
+            sixteen["regions"].append(json::Value{});
+        for (size_t count = 0; count < 16; ++count) {
+            auto &region = sixteen["regions"][static_cast<int>(count)];
+            region["id"] = _ts("r", count);
+            region["label"] = _ts("R", count);
+            region["origin"] = _ts("https://r", count, ".example.com");
+        }
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(sixteen)));
+
+        // Seventeen are too many
+        auto seventeen = sixteen;
+        seventeen["regions"].append(regions[0u]);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(seventeen)),
+                      Ec::InvalidParam, "is not a list of 1 to 16 regions");
+
+        // Each breaks one member of a valid type with regions
+        const std::vector<std::pair<json::Value, const char *>> broken{
+            {R"js({ "origin": "https://api.example.com" })js"_json,
+             "has both \"origin\" and \"regions\""},
+            {R"js({ "regions": [] })js"_json, "is not a list of 1 to 16 regions"},
+            {R"js({ "regions": {} })js"_json, "is not a list of 1 to 16 regions"},
+            {R"js({ "regions": ["china"] })js"_json,
+             "has a region that is not {id, label, origin}"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com", "name": "x" }] })js"_json,
+             "has a region with the unknown member \"name\""},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com" },
+                                { "id": "china", "label": "D", "origin": "https://d.example.com" }] })js"_json,
+             "has the region id \"china\" twice"},
+            {R"js({ "regions": [{ "id": "China", "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has a region whose id is not 1 to 64 lowercase letters"},
+            {R"js({ "regions": [{ "id": "cn east", "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has a region whose id is not"},
+            {R"js({ "regions": [{ "id": "", "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has a region whose id is not"},
+            {R"js({ "regions": [{ "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has a region whose id is not"},
+            {R"js({ "regions": [{ "id": "china", "label": "", "origin": "https://cn.example.com" }] })js"_json,
+             "has the region china with no label"},
+            {R"js({ "regions": [{ "id": "china", "label": 7, "origin": "https://cn.example.com" }] })js"_json,
+             "has the region china with no label"},
+            {R"js({ "regions": [{ "id": "china", "label": "C" }] })js"_json,
+             "has the region china whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "$url" }] })js"_json,
+             "whose origin is not https://host[:port][/base path] holding no ?, #, $ or space"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://$url.example.com" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com/v2/$path" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com/v2?x=1" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com/v2#top" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com/v 2" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://user@cn.example.com/v2" }] })js"_json,
+             "has the region china whose origin is neither a fixed"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://user:pw@cn.example.com" }] })js"_json,
+             "whose origin is neither a fixed"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "cn.example.com/v2" }] })js"_json,
+             "whose origin is neither a fixed"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "http://cn.example.com/v2" }] })js"_json,
+             "whose origin is plain http"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }] })js"_json,
+             "takes its credential in a frame, so its origin is a fixed "
+             "https://host[:port], not regions"},
+        };
+        for (const auto &[change, expected] : broken) {
+            auto type = regional;
+            for (const auto &member : change.getMemberNames()) type[member] = change[member];
+            INFO(_ts(change.toStyledString(), " -> ", expected));
+            auto refused = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(refused);
+            CHECK(refusal(refused.ccode()).contains(expected));
+        }
+
+        // The region field is the engine's to add: a type with regions
+        // declares none, at its top or in a group
+        auto declared = credentialNode(regional);
+        declared["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region" })js"_json;
+        declared["credentials"]["properties"].append("fx.region");
+        REQUIRE_ERROR(resolveDefinition(declared), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+        auto grouped = credentialNode(regional);
+        grouped["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region" })js"_json;
+        grouped["propertyDefinitions"]["fx.more"] =
+            R"js({ "title": "More", "properties": ["fx.region"] })js"_json;
+        grouped["credentials"]["properties"].append("fx.more");
+        REQUIRE_ERROR(resolveDefinition(grouped), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+
+        // ... and only there: a type with an origin keeps its own "region"
+        auto own = credentialNode(ownType());
+        own["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region", "default": "us-east-1" })js"_json;
+        own["credentials"]["properties"].append("fx.region");
+        auto ownDef = resolveDefinition(own);
+        REQUIRE_NO_ERROR(ownDef);
+        REQUIRE(ownDef->serviceSchema["credentials"]["properties"].size() == 4u);
+        CHECK(ownDef->serviceSchema["credentials"]["properties"][3]["default"] == "us-east-1");
+        CHECK_FALSE(ownDef->serviceSchema["credentials"]["properties"][3].isMember("enum"));
+
+        // Nor a group named "region" at its top level: a group has no path,
+        // but the added field would share its name
+        auto group = credentialNode(regional);
+        group["propertyDefinitions"]["fx.region"] =
+            R"js({ "title": "Region", "properties": ["fx.collection"] })js"_json;
+        group["credentials"]["properties"].append("fx.region");
+        REQUIRE_ERROR(resolveDefinition(group), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+
+        // A placement may read the region the engine adds, as any field
+        auto reading = regional;
+        reading["auth"].append(
+            R"js({ "type": "header", "name": "x-region", "value": "$region" })js"_json);
+        auto readingDef = resolveDefinition(credentialNode(reading));
+        REQUIRE_NO_ERROR(readingDef);
+        CHECK(readingDef->serviceSchema["credentials"]["auth"][1]["value"] == "$region");
+        // ... but not one the type declares itself, read or not
+        auto readingOwn = credentialNode(reading);
+        readingOwn["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region" })js"_json;
+        readingOwn["credentials"]["properties"].append("fx.region");
+        REQUIRE_ERROR(resolveDefinition(readingOwn), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+        // and a type without regions has no region field to read
+        auto unregioned = ownType();
+        unregioned["auth"].append(
+            R"js({ "type": "header", "name": "x-region", "value": "$region" })js"_json);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(unregioned)),
+                      Ec::InvalidParam, "reads $region, which is none of its fields");
+
+        // A type that signs reaches a service's root in every region: its
+        // signer refuses a pathed endpoint at every request, so the type is
+        // refused when it loads
+        auto signing = regional;
+        signing["auth"] = R"js([
+            { "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" } }
+        ])js"_json;
+        signing["regions"] = R"js([
+            { "id": "eu", "label": "Europe", "origin": "https://s3.eu.example.com" },
+            { "id": "us", "label": "United States", "origin": "https://s3.us.example.com/" }
+        ])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(signing)));
+        auto pathed = signing;
+        pathed["regions"][1]["origin"] = "https://s3.us.example.com/v1";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(pathed)), Ec::InvalidParam,
+                      "has the region us whose origin has a base path, which a "
+                      "signing type's requests cannot carry (the signer "
+                      "refuses a pathed endpoint)");
+    }
+
+    SECTION("host templates: one plain field as the host's leftmost labels") {
+        // The connection's url field (a plain string) before a fixed suffix
+        auto templated = ownType();
+        templated["origin"] = "https://$url.example.com";
+        auto def = resolveDefinition(credentialNode(templated));
+        REQUIRE_NO_ERROR(def);
+        CHECK(def->serviceSchema["credentials"]["origin"] == "https://$url.example.com");
+        CHECK_FALSE(def->serviceSchema["credentials"].isMember("hostLabels"));
+        for (const int labels : {1, 4}) {
+            auto counted = templated;
+            counted["hostLabels"] = labels;
+            auto countedDef = resolveDefinition(credentialNode(counted));
+            REQUIRE_NO_ERROR(countedDef);
+            CHECK(countedDef->serviceSchema["credentials"]["hostLabels"] == labels);
+        }
+        auto deep = templated;
+        deep["origin"] = "https://$url.eu.api-1.example.co.uk";
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(deep)));
+
+        // Each breaks one member of a valid type with a host template
+        const std::vector<std::pair<json::Value, const char *>> broken{
+            {R"js({ "origin": "http://$url.example.com" })js"_json,
+             "is a host template, which is https only"},
+            {R"js({ "origin": "https://$url.example.com:8443" })js"_json,
+             "is a host template with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url.example.com/v1" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url.example.com?x=1" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url.example.com#top" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://user@$url.example.com" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url@example.com" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url.$apikey.example.com" })js"_json,
+             "is a host template that names more than one \"$field\""},
+            {R"js({ "origin": "https://api.$url.example.com" })js"_json,
+             "is a host template whose \"$field\" is not the host's leftmost part"},
+            {R"js({ "origin": "https://x$url.example.com" })js"_json,
+             "is not the host's leftmost part"},
+            {R"js({ "origin": "https://$url-eu.example.com" })js"_json,
+             "is not a whole label before the suffix"},
+            {R"js({ "origin": "https://$.example.com" })js"_json,
+             "is a host template whose \"$\" names no field"},
+            {R"js({ "origin": "https://$url.com" })js"_json,
+             "is a host template whose suffix is not two or more lowercase DNS "
+             "labels"},
+            {R"js({ "origin": "https://$url.Example.com" })js"_json,
+             "whose suffix is not two or more lowercase DNS labels"},
+            {R"js({ "origin": "https://$url.example..com" })js"_json,
+             "whose suffix is not two or more lowercase DNS labels"},
+            {R"js({ "origin": "https://$url.-x.example.com" })js"_json,
+             "whose suffix is not two or more lowercase DNS labels"},
+            {R"js({ "origin": "https://$nope.example.com" })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "origin": "https://$apikey.example.com" })js"_json,
+             "has a host template that reads $apikey, which is not a plain "
+             "string field"},
+            {R"js({ "origin": "https://$scopes.example.com" })js"_json,
+             "reads $scopes, which is not a plain string field"},
+            {R"js({ "origin": "$url", "hostLabels": 1 })js"_json,
+             "has \"hostLabels\" but no host template origin"},
+            {R"js({ "origin": "https://api.example.com", "hostLabels": 1 })js"_json,
+             "has \"hostLabels\" but no host template origin"},
+            {R"js({ "hostLabels": 0 })js"_json,
+             "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "hostLabels": 5 })js"_json, "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "hostLabels": "2" })js"_json, "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "hostLabels": true })js"_json, "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "hostLabels": 2.5 })js"_json, "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has both \"origin\" and \"regions\""},
+            {R"js({ "auth": [{ "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" } }] })js"_json,
+             "has a host template origin, which takes no sign or frame placement"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }] })js"_json,
+             "has a host template origin, which takes no sign or frame placement"},
+        };
+        for (const auto &[change, expected] : broken) {
+            auto type = templated;
+            for (const auto &member : change.getMemberNames()) type[member] = change[member];
+            INFO(_ts(change.toStyledString(), " -> ", expected));
+            auto refused = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(refused);
+            CHECK(refusal(refused.ccode()).contains(expected));
+        }
+
+        // The field is one at the type's top level: a connection's fields
+        // are kept by path, so one in a group would never be read
+        auto grouped = credentialNode(templated);
+        grouped["propertyDefinitions"]["fx.host"] =
+            R"js({ "type": "string", "title": "Host" })js"_json;
+        grouped["propertyDefinitions"]["fx.more"] =
+            R"js({ "title": "More", "properties": ["fx.host"] })js"_json;
+        grouped["credentials"]["origin"] = "https://$host.example.com";
+        grouped["credentials"]["properties"].append("fx.more");
+        REQUIRE_ERROR(resolveDefinition(grouped), Ec::InvalidParam,
+                      "has a host template that reads $host, which is not one "
+                      "top-level field of the type");
+
+        // ... as the shared types' fields are
+        CHECK((*types)["pipedrive"]["properties"][0]["path"] == "company");
+        CHECK((*types)["gmi"]["properties"][0]["path"] == "deployment");
     }
 
     SECTION("body targets are checked, and pass through as authored") {

@@ -57,12 +57,14 @@ import threading
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, Sequence, Tuple
 
 from .credential_types import (
+    REGION_FIELD,
     CredentialType,
     CredentialTypes,
     FieldMissing,
     allowed_scopes,
     check_connection_origin,
     credential_types,
+    host_labels,
 )
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
@@ -247,9 +249,65 @@ def _plain_fields(fields: Mapping[str, Any]) -> Dict[str, str]:
     return plain
 
 
+def _region_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
+    """
+    Where a connection of a type with regions sends its requests: the origin of the region its ``region`` field names.
+
+    Args:
+        ctype: The connection's type, which has regions.
+        fields: The connection's plain fields.
+
+    Returns:
+        The region's origin, its base path included; the first region's
+        when the field is empty or missing.
+
+    Raises:
+        IdentityError: 403 ``bad_region`` for an id the type does not offer,
+            naming the type, never the id.
+    """
+    region = ctype.region(fields.get(REGION_FIELD))
+    if region is None:
+        raise IdentityError(403, 'bad_region', f'The {ctype.name} connection names a region its type does not offer')
+    return region.origin
+
+
+def _template_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
+    """
+    Where a connection of a type with a host template sends its requests: ``https://<its labels>.<suffix>``.
+
+    Args:
+        ctype: The connection's type, which has a host template.
+        fields: The connection's plain fields.
+
+    Returns:
+        The origin. The suffix is always appended, so no value leaves the provider's domain.
+
+    Raises:
+        IdentityError: 403 ``no_origin`` when the field is empty and declares
+            no default, ``bad_origin`` when it is not 1 to ``hostLabels``
+            labels (``credential_types.host_labels``); each names the field,
+            never what it holds.
+    """
+    template = ctype.host_template
+    held = fields.get(template.field)
+    value = held if held is not None and held.strip() else template.default
+    if not value:
+        raise IdentityError(
+            403, 'no_origin', f'The {ctype.name} connection has no {template.field}, so there is nowhere to send it'
+        )
+    labels = host_labels(template, value)
+    if labels is None:
+        raise IdentityError(
+            403,
+            'bad_origin',
+            f"The {ctype.name} connection's {template.field} is not 1 to {template.labels} host name labels",
+        )
+    return f'https://{labels}.{template.suffix}'
+
+
 def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     """
-    Where a connection's requests go: the type's fixed origin, or the connection's field that holds one.
+    Where a connection's requests go: the type's fixed origin, its region's, its host template's, or the connection's field that holds one.
 
     Args:
         ctype: The connection's type.
@@ -261,10 +319,16 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     Raises:
         IdentityError: 403 ``no_origin`` when the field is empty or missing,
             ``bad_origin`` when it is not an http(s) URL; each names the field,
-            never what it holds.
+            never what it holds. ``bad_region`` for a region the type does
+            not offer (:func:`_region_origin`); ``no_origin`` or
+            ``bad_origin`` for a host template's field (:func:`_template_origin`).
     """
     if getattr(ctype, 'protocol', None):
         return _login_origin(ctype, fields)
+    if ctype.regions:
+        return _region_origin(ctype, fields)
+    if ctype.host_template is not None:
+        return _template_origin(ctype, fields)
     if ctype.origin:
         return ctype.origin
     held = fields.get(ctype.origin_field)
@@ -328,7 +392,9 @@ class KeyringAccountStore:
                 connection allows (:func:`granted_scopes`); 403
                 ``unsupported_credential`` for a secret not in the keyring's
                 form; 403 ``no_origin`` or ``bad_origin`` for a connection
-                whose own origin cannot be used; 403 ``saved_origin`` for a
+                whose own origin (or host template's field) cannot be used;
+                403 ``bad_region`` for a region its type does not offer;
+                403 ``saved_origin`` for a
                 row saved with an origin of its own that its type's fixed
                 origin is not (:func:`~ai.egress.origins.origin_problem`).
         """
@@ -368,7 +434,8 @@ class KeyringAccountStore:
 
         # Step 5: a row saved with its own origin before the types existed
         # (R198): refused where its type's origin is fixed and another, read
-        # into its type's origin field where that is empty (ai.egress.origins)
+        # into its type's origin field where that is empty, mapped to a region
+        # or a host template's labels where it is one of them (ai.egress.origins)
         problem = origin_problem(row, ctype)
         if problem is not None:
             raise IdentityError(403, 'saved_origin', problem)

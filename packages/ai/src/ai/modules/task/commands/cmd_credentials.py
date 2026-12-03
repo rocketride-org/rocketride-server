@@ -132,7 +132,12 @@ from typing import (
 from ai.account import account
 from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
-from ai.egress.credential_types import credential_types, load_credential_types
+from ai.egress.credential_types import (
+    ConnectionFieldError,
+    credential_types,
+    load_credential_types,
+    normalize_connection_fields,
+)
 from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
 from ai.egress.login.lane import rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
@@ -609,7 +614,8 @@ def _check_declared(
     secrets: Optional[Mapping[str, Any]],
     *,
     field: str = 'type',
-) -> None:
+    kept: Optional[Mapping[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
     """
     Refuse fields a connection of a type does not declare, by the paths the type's fields have.
 
@@ -621,22 +627,42 @@ def _check_declared(
     of its kind the type requires; one not given is kept (an update that
     sends only a rotation keeps the fields).
 
+    The one door both keyrings are written through (create and update): the
+    fields given are then normalized as the proxy reads them
+    (``credential_types.normalize_connection_fields``): a region the type
+    offers, and a host template's field reduced to its labels from what a
+    person pasted (``https://acme.pipedrive.com/`` keeps ``acme``).
+
     Args:
         kind: The credential type.
         fields: The non-secret fields given, by path, or None when not given.
         secrets: The secret fields given, by path, or None when not given.
         field: The argument a type the proxy does not serve is refused as
             (``type`` for a create, ``credentialId`` for an update).
+        kept: For an update, the fields the connection holds now, as list
+            shows them (``effective_fields``: a row saved before regions
+            shows its saved origin's region or host labels). A field
+            given with exactly the value it holds is kept as it is, never
+            normalized again: the form sends back what it loaded, and a host
+            template's stored labels can end with the suffix themselves
+            (gmi's ``a.gmi-serving.com``), which a second pass would strip,
+            retargeting the connection. Only a value the update changes is
+            normalized.
+
+    Returns:
+        The fields to keep, normalized; None when ``fields`` was not given.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT`` for a type the proxy does not
             serve; a name ``fields`` holds that is no non-secret field of the
             type, or one ``secretFields`` holds that is no secret field; or
             a required field of either kind left out or empty. The message
-            names the fields, never a value.
+            names the fields, never a value. As ``fields.<path>``, a region
+            the type does not offer, or a host template's field that is no
+            host labels on its suffix.
     """
     if fields is None and secrets is None:
-        return
+        return None
     resolved = _served_types().get(kind)
     if resolved is None:
         raise _refuse(field, f'{kind} is no credential type this server serves')
@@ -672,6 +698,21 @@ def _check_declared(
         problem = rootcert_problem(rootcert)
         if problem is not None:
             raise _refuse('fields', problem)
+
+    # A region the type offers; a host template's field as its labels, from what a person pasted.
+    # On an update, a field resent with the value the connection holds is kept as it is
+    ctype = credential_types().get(kind)
+    if fields is None or ctype is None:
+        return None if fields is None else dict(fields)
+    held = kept or {}
+    unchanged = {name for name, value in fields.items() if name in held and held[name] == value}
+    try:
+        normalized = normalize_connection_fields(
+            ctype, {name: value for name, value in fields.items() if name not in unchanged}
+        )
+    except ConnectionFieldError as error:
+        raise _refuse(f'fields.{error.field}', str(error)) from None
+    return {name: fields[name] if name in unchanged else normalized[name] for name in fields}
 
 
 async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
@@ -1502,7 +1543,7 @@ class CredentialsCommands(DAPConn):
         # declares, under its path, and every required one is there; a scoped
         # type's scopes are the row's, not a field
         _apart(fields, secrets)
-        _check_declared(kind, fields, secrets)
+        fields = _check_declared(kind, fields, secrets)
         fields, scopes = _split_scopes(kind, fields)
 
         # Step 3: whose it becomes: the caller, a team of their session or their org
@@ -1672,10 +1713,18 @@ class CredentialsCommands(DAPConn):
         # Only fields its type declares, under their paths: new fields or
         # secret fields replace those held, so each holds the required ones;
         # one not given is kept. A scoped type's scopes are the row's, not a field
-        _check_declared(row.provider, changes.get('fields'), secrets, field='credentialId')
+        # kept is what list showed: a row saved before regions shows its saved origin's region or labels
+        ctype = credential_types().get(row.provider)
+        normalized = _check_declared(
+            row.provider,
+            changes.get('fields'),
+            secrets,
+            field='credentialId',
+            kept=effective_fields(row, ctype) if ctype is not None else row.fields or {},
+        )
         await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
-            changes['fields'], scopes = _split_scopes(row.provider, changes['fields'])
+            changes['fields'], scopes = _split_scopes(row.provider, normalized)
             if scopes is not None:
                 changes['scopes'] = scopes
 

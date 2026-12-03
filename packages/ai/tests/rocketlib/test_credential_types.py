@@ -131,7 +131,8 @@ def test_every_ported_provider_is_a_type():
         kind = types[name]
         assert kind['type'] == name
         assert kind['label'] and isinstance(kind['description'], str)
-        assert kind['origin'] and kind['auth']
+        # An origin, or the regions a connection picks among (R269)
+        assert (kind.get('origin') or kind.get('regions')) and kind['auth']
         # Every field is expanded: a name and the path its value is kept under
         assert all(field['name'] and field['path'] for field in kind['properties'])
 
@@ -174,7 +175,9 @@ def test_a_type_comes_back_resolved():
     assert types['discord_gateway']['auth'] == [
         {'type': 'frame', 'pointer': '/d/token', 'value': '$token', 'when': {'/op': [2, 6]}}
     ]
-    assert types['pipedrive']['auth'] == [{'type': 'query', 'name': 'api_token', 'value': '$apikey'}]
+    # Pipedrive's token goes in a header, never the URL; its host is the company's own (R269)
+    assert types['pipedrive']['auth'] == [{'type': 'header', 'name': 'x-api-token', 'value': '$apikey'}]
+    assert (types['pipedrive']['origin'], types['pipedrive']['hostLabels']) == ('https://$company.pipedrive.com', 1)
     assert types['anthropic']['auth'] == [{'type': 'header', 'name': 'x-api-key', 'value': '$apikey'}]
 
 
@@ -222,6 +225,35 @@ def test_an_optional_placement_reading_a_required_field_is_refused_by_the_engine
     loose = _declared('types_loose', 'types_loose')
     loose['credentials']['auth'][0]['optional'] = True
     assert _types([loose])['types_loose']['auth'][0]['optional'] is True
+
+
+def test_a_type_with_regions_carries_the_region_field_the_engine_adds():
+    """R269: the regions in place of an origin, and the connection's region field after the type's own."""
+    regions = [
+        {'id': 'eu', 'label': 'Europe', 'origin': 'https://eu.example.com/v1'},
+        {'id': 'us', 'label': 'United States', 'origin': 'https://us.example.com/v1'},
+    ]
+    regional = _custom(
+        'types_regional',
+        {
+            'type': 'types_regional',
+            'label': 'Regional',
+            'properties': ['types_regional.apikey'],
+            'regions': regions,
+            'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+        },
+    )
+    kind = _types([regional])['types_regional']
+    assert 'origin' not in kind and kind['regions'] == regions
+    assert [field['path'] for field in kind['properties']] == ['apikey', 'region']
+    assert kind['properties'][1] == {
+        'name': 'region',
+        'path': 'region',
+        'type': 'string',
+        'title': 'Region',
+        'enum': [['eu', 'Europe'], ['us', 'United States']],
+        'default': 'eu',
+    }
 
 
 def test_a_custom_service_that_redeclares_a_shared_type_is_refused():
