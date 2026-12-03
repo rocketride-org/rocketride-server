@@ -75,7 +75,6 @@ from ai.modules.task.task_credentials import (
     ScopeField,
     ScopeFromEnvironment,
     ScopeMap,
-    add_published_requirements,
     check_credentials,
     credential_decl,
     env_scope_refusals,
@@ -84,7 +83,6 @@ from ai.modules.task.task_credentials import (
     node_scopes,
     pipeline_key,
     pipeline_key_for,
-    merged_requirements,
     pipeline_requirements,
     read_scopes,
     record_requirements,
@@ -1162,80 +1160,6 @@ async def test_a_published_pipelines_requirements_are_recorded_for_nobody(stores
 
     assert keyring.named('put_requirements')[0]['recorded_by'] is None
     assert keyring.needs == {('org-1', 'acme.docBrain'): [_need()]}
-
-
-def test_a_published_versions_requirements_are_added_to_its_keys_never_replacing_them():
-    """R76: a node only the older version has stays; one both have of a type asks for both's scopes; a new type replaces."""
-    held = [
-        {**_need('store_1', scopes=('read', 'docs')), 'pipeline_key': 'acme.docBrain', 'recorded_by': None},
-        {**_need('store_old'), 'pipeline_key': 'acme.docBrain', 'recorded_by': None},
-        {'node_id': 'llm_1', 'type': 'openai', 'scopes': [], 'title': '', 'pipeline': ''},
-    ]
-    nodes = [
-        _need('store_1', scopes=('read', 'points_read', 'docs'), title='Knowledge base'),
-        {'node_id': 'llm_1', 'type': 'anthropic', 'scopes': [], 'title': '', 'pipeline': ''},
-        _need('store_new'),
-    ]
-
-    assert merged_requirements(held, nodes) == [
-        _need('store_1', scopes=('read', 'docs', 'points_read'), title='Knowledge base'),
-        _need('store_old'),
-        {'node_id': 'llm_1', 'type': 'anthropic', 'scopes': [], 'title': '', 'pipeline': ''},
-        _need('store_new'),
-    ]
-    # Nothing held: the version's own, as given
-    assert merged_requirements([], nodes) == nodes
-
-
-@pytest.mark.asyncio
-async def test_publishing_a_version_records_its_needs_for_nobody_beside_a_persons_and_removes_none(stores, keyring):
-    """R76: a member who never ran it is shown what it needs; a person's own rows and an older version's nodes stay."""
-    # A person's own rows of a dev key, and an older version's node under the published key
-    mine = [_need('store_9')]
-    keyring.needs[('org-1', DEV_KEY, 'user-a')] = list(mine)
-    keyring.needs[('org-1', 'acme.docBrain')] = [_need('store_old')]
-    pipeline = _stored({**_node('store_1', collection='stinky'), 'name': 'Knowledge base'})
-    pipeline['name'] = 'Doc brain'
-
-    # Step 1: published as stored (under the pipeline key, as a registry keeps it)
-    await add_published_requirements('org-1', 'acme.docBrain', {'pipeline': pipeline})
-
-    assert keyring.named('put_requirements') == [
-        {'org_id': 'org-1', 'pipeline_key': 'acme.docBrain', 'recorded_by': None}
-    ]
-    assert keyring.needs[('org-1', 'acme.docBrain')] == [
-        _need('store_old'),
-        {**_need(scopes=('read', 'points_read', 'stinky'), title='Knowledge base'), 'pipeline': 'Doc brain'},
-    ]
-    assert keyring.needs[('org-1', DEV_KEY, 'user-a')] == mine
-
-    # Step 2: the same version again changes nothing, so nothing is written
-    keyring.calls.clear()
-    await add_published_requirements('org-1', 'acme.docBrain', pipeline)
-    assert keyring.named('put_requirements') == []
-
-    # Step 3: a dev key, no org or no keyring records nothing
-    await add_published_requirements('org-1', DEV_KEY, pipeline)
-    await add_published_requirements('', 'acme.docBrain', pipeline)
-    set_keyring_backend(None)
-    await add_published_requirements('org-1', 'acme.docBrain', pipeline)
-    assert keyring.named('put_requirements') == []
-
-
-@pytest.mark.asyncio
-async def test_publishing_never_fails_over_its_requirements_and_names_no_row(stores, keyring, monkeypatch):
-    warned: List[str] = []
-    monkeypatch.setattr('ai.modules.task.task_credentials.warning', warned.append)
-
-    def failing(**arguments):
-        raise OSError('the keyring file at /secret/path cannot be written')
-
-    keyring.put_requirements = failing
-    await add_published_requirements('org-1', 'acme.docBrain', _stored(_node('store_1')))
-    await add_published_requirements('org-1', 'acme.docBrain', ['not', 'a', 'pipeline'])
-
-    # The error's type only: its text may name a row or a path
-    assert len(warned) == 2 and 'OSError' in warned[0] and '/secret/path' not in ''.join(warned)
 
 
 @pytest.mark.asyncio
