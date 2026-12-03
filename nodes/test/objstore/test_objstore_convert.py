@@ -1,0 +1,169 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+A saved objstore or aws pipe converts onto an S3 connection: its keys go, its store or region is named, its buckets listed.
+
+Both services now reach their store through the egress proxy on an ``s3``
+connection, which holds the endpoint, the region and the access key. A pipe's
+``parameters`` group (``url``, ``accessKey``, ``secretKey``, ``region``) is
+dropped, and the conversion names the store (objstore's ``url``) or the region
+(aws's ``region``) it held (``legacy.warn``), so the person who picks the
+node's connection picks one for that store. The buckets the pipe read, the
+first segments of its include paths, fill the node's new ``buckets`` field,
+its credential scope (``legacy.scopeFromPaths``), with a warning naming them;
+an include path outside a listed bucket, or one whose bucket is a pattern, is
+refused. These run the real converter over the nodes' real schemas and
+definitions (the engine's, read from this tree's services files).
+"""
+
+import pytest
+import rocketlib
+
+from ai.modules.task.task_convert import convert_pipeline
+
+#: The two services, both on the one library.
+_SERVICES = ('objstore', 'aws')
+
+
+@pytest.fixture(autouse=True)
+def _registered():
+    """The engine serves this tree's definitions of the nodes."""
+    for logical_type in _SERVICES:
+        definition = rocketlib.getServiceDefinition(logical_type)
+        assert definition is not None, f'{logical_type} is not registered with the engine'
+        assert definition.get('credentials') == {'type': 's3', 'scopes': [{'field': 'buckets'}]}, (
+            'the engine reads another tree'
+        )
+
+
+def _convert(provider, config):
+    """Convert one component through the engine's schema: ``(result, its config as it stands)``."""
+    pipe = {
+        'name': 'Test',
+        'project_id': 'test',
+        'components': [{'id': 'source_1', 'provider': provider, 'name': 'Store', 'config': config}],
+    }
+    result = convert_pipeline(pipe)
+    return result, result.pipeline['components'][0]['config']
+
+
+def _messages(entries):
+    return [entry['message'] for entry in entries]
+
+
+def _saved(provider, parameters, include):
+    """A pipe as the old editor saved one: the source markers, the parameters group, the include paths."""
+    return {'type': provider, 'mode': 'Source', 'parameters': parameters, 'include': include}
+
+
+# -----------------------------------------------------------------------------
+# objstore: the store's URL is named, the keys go
+# -----------------------------------------------------------------------------
+
+
+def test_an_objstore_pipe_names_its_store_and_lists_its_buckets():
+    config = _saved(
+        'objstore',
+        {'url': 'http://127.0.0.1:9000', 'accessKey': 'minio-id', 'secretKey': 'minio-secret'},
+        ['photos/2024/*', 'docs/*', 'photos/2025/*'],
+    )
+    result, kept = _convert('objstore', config)
+
+    assert not result.errors, result.errors
+    messages = _messages(result.warnings)
+    assert any('used the S3-compatible store http://127.0.0.1:9000:' in message for message in messages)
+    assert any('reads the buckets docs, photos,' in message for message in messages)
+    # The keys and the URL are gone, the buckets derived, sorted, without repeats
+    assert 'parameters' not in kept
+    assert 'minio-secret' not in str(kept) and 'minio-id' not in str(kept)
+    assert kept['buckets'] == ['docs', 'photos']
+    assert kept['include'] == ['photos/2024/*', 'docs/*', 'photos/2025/*']
+
+
+def test_the_store_is_named_without_its_userinfo():
+    # The warning is shown and may be logged: a URL's userinfo never is
+    config = _saved(
+        'objstore', {'url': 'https://user:pa55@minio.lan:9000', 'accessKey': 'k', 'secretKey': 's'}, ['b/*']
+    )
+    result, _ = _convert('objstore', config)
+
+    assert not result.errors, result.errors
+    messages = ' '.join(_messages(result.warnings))
+    assert 'https://minio.lan:9000' in messages
+    assert 'pa55' not in messages and 'user:' not in messages
+
+
+def test_a_url_written_at_the_root_is_named_too():
+    result, kept = _convert(
+        'objstore', {'url': 'http://minio.lan:9000', 'accessKey': 'k', 'secretKey': 's', 'include': ['b/*']}
+    )
+
+    assert not result.errors, result.errors
+    assert any('used the S3-compatible store http://minio.lan:9000:' in m for m in _messages(result.warnings))
+    assert 'url' not in kept and kept['buckets'] == ['b']
+
+
+# -----------------------------------------------------------------------------
+# aws: the region is named
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('region', ['us-east-1', 'eu-west-2'])
+def test_an_aws_pipe_names_its_region(region):
+    config = _saved('aws', {'accessKey': 'AKIA-ID', 'secretKey': 'aws-secret', 'region': region}, ['logs/*'])
+    result, kept = _convert('aws', config)
+
+    assert not result.errors, result.errors
+    assert any(
+        f'used the region {region}: choose an S3 connection whose endpoint is https://s3.{region}.amazonaws.com'
+        in message
+        for message in _messages(result.warnings)
+    )
+    assert 'parameters' not in kept and 'aws-secret' not in str(kept)
+    assert kept['buckets'] == ['logs']
+
+
+# -----------------------------------------------------------------------------
+# The buckets: listed ones are the person's, a pattern is never one
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('provider', _SERVICES)
+def test_a_listed_bucket_list_is_kept(provider):
+    config = {'buckets': ['photos', 'docs'], 'include': ['photos/*', 'docs/a/*']}
+    result, kept = _convert(provider, config)
+
+    assert not result.errors, result.errors
+    assert kept == config and not result.touched
+
+
+@pytest.mark.parametrize('provider', _SERVICES)
+def test_an_include_path_outside_the_listed_buckets_is_refused(provider):
+    config = {'buckets': ['photos'], 'include': ['photos/*', 'private/*']}
+    result, kept = _convert(provider, config)
+
+    assert len(result.errors) == 1
+    assert 'private' in result.errors[0]['message'] and 'does not list' in result.errors[0]['message']
+    assert kept == config and not result.touched
+
+
+@pytest.mark.parametrize('path', ['*', '*/folder/*', 'logs-*/x', '${ROCKETRIDE_BUCKET}/*'])
+def test_a_pattern_bucket_is_refused(path):
+    # A pattern names no single bucket, so no connection could grant it
+    config = _saved('objstore', {'url': 'http://minio.lan:9000', 'accessKey': 'k', 'secretKey': 's'}, [path])
+    result, kept = _convert('objstore', config)
+
+    assert result.errors, path
+    assert any('names no single one of its buckets' in m for m in _messages(result.errors))
+    assert kept == config
+
+
+def test_a_pipe_with_no_include_paths_derives_no_buckets():
+    result, kept = _convert('objstore', {'parameters': {'url': 'http://m:9000', 'accessKey': 'k', 'secretKey': 's'}})
+
+    assert not result.errors, result.errors
+    assert 'buckets' not in kept
+    assert not any('reads the buckets' in m for m in _messages(result.warnings))

@@ -23,16 +23,25 @@
  * as its pressed-state buttons; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
- * region; the section-source registry as a no-op),
+ * region),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
- * serves and no copy can drift), serves the tool-channel plumbing the
- * explorer bridge drives (`typedToolChannel` as the shell's identity cast,
- * the op client and server from the shell's pure toolOps source, and
- * `ConnectionManager` as a realm with no connected client), and leaves every
- * other export undefined,
- * matching what the tests already tolerate. Loaded via `--require` before
- * tsx starts resolving test files.
+ * serves and no copy can drift) and its README image rule the same way,
+ * serves the tool-channel plumbing the explorer bridge drives
+ * (`typedToolChannel` as the shell's identity cast, the op client and server
+ * from the shell's pure toolOps source, and `ConnectionManager` as a realm
+ * with no connected client),
+ * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
+ * the same way (the form, its OAuth environment, the model, the validator
+ * and the rest of its barrel members this package imports,
+ * each loaded from its source under packages/shell on first use: the
+ * form's own modules import the shell's controls relatively, never through
+ * 'shell', so inside the form the real Button, InputField, Modal, Chip and
+ * commonStyles draw, while a screen around it keeps the stand-ins above;
+ * React is set as a global for those sources, which compile outside this
+ * package's tsconfig and so under the classic JSX transform), and leaves
+ * every other export undefined, matching what the tests already tolerate.
+ * Loaded via `--require` before tsx starts resolving test files.
  *
  * 'rocketride' is NOT stubbed: it is a workspace dependency (the SDK's own
  * build), and pure modules under test (the Assets model's path and README
@@ -52,6 +61,34 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 
 /** The shell's op client and server source: pure, so the stub serves the real one. */
 const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/toolOps.ts');
+
+/** The shell's artifact-URL rules (the README image rule): pure, so the stub serves the real one. */
+const ARTIFACT_URL_SOURCE = path.join(__dirname, '../../../packages/shell/src/util/artifactUrl.ts');
+/** The shell's node-config form sources: the stub serves the real form. */
+const NODE_CONFIG_DIR = path.join(__dirname, '../../../packages/shell/src/components/node-config');
+
+/** The node-config components the barrel names after a module's default export: member, then its source. */
+const NODE_CONFIG_DEFAULTS = {
+	NodeConfigForm: 'NodeConfigForm.tsx',
+};
+
+/** The node-config members the barrel names as their modules do: source, then its members. */
+const NODE_CONFIG_NAMED = {
+	'OAuthEnvContext.tsx': ['OAuthEnvProvider'],
+	'model.ts': [
+		'getAtPath',
+		'setAtPath',
+		'deleteAtPath',
+		'dottedNames',
+		'flattenLeaves',
+		'hasConfigurableSchema',
+		'constantMarkers',
+	],
+	'validate.ts': ['validateConfig', 'withoutStaleCredentialValues'],
+	'credentialFields.ts': ['credentialsDeclOf', 'withoutCredentialFields'],
+	'pipelineSchema.ts': ['PIPELINE_SCHEMA_VERSION', 'validationProblemFromResponse'],
+	'widgets/ExposeNameDialog.tsx': ['PUBLIC_NAME_PATTERN', 'publicNameProblem'],
+};
 
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
@@ -115,8 +152,6 @@ const stub = {
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
-	// Nor one for rich section sources (Agent Connections registers one).
-	registerSettingsSections: () => () => {},
 	// An open record panel, drawn in place (the real one portals and slides):
 	// its title, subtitle, body and footer; closed draws nothing.
 	DetailPanel: ({ open, title, subtitle, children, footer }) =>
@@ -187,7 +222,54 @@ const stub = {
 	get createToolOpClient() {
 		return require(TOOL_OPS_SOURCE).createToolOpClient;
 	},
+	/**
+	 * The shell's README image rule, read from its source on first use (pure),
+	 * so the catalog's README tests apply the rule the shell serves.
+	 *
+	 * @returns The real readmeImageAllowed.
+	 */
+	get readmeImageAllowed() {
+		return require(ARTIFACT_URL_SOURCE).readmeImageAllowed;
+	},
+	/**
+	 * The curated accessor, for modules that take ConnectionManager from it at
+	 * load: a connection that is never up (no client, a fixed local server URL, events
+	 * dropped), so a smoke render reaches nothing.
+	 *
+	 * @returns The stand-in API.
+	 */
+	getShellApi: () => ({
+		ConnectionManager: { getInstance: () => ({ getClient: () => null, emit: () => {}, getHttpUrl: () => 'http://localhost:5565' }) },
+	}),
 };
+
+/**
+ * Serves one node-config member from the shell's source, read on first use.
+ *
+ * @param {string} member - The name the barrel exports it under.
+ * @param {string} source - Its module, relative to node-config/.
+ * @param {string} exported - The module's export that holds it.
+ */
+function serveNodeConfig(member, source, exported) {
+	Object.defineProperty(stub, member, {
+		enumerable: true,
+		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts/.tsx source
+		get: () => require(path.join(NODE_CONFIG_DIR, source))[exported],
+	});
+}
+
+// step: React as a global for the shell's sources. They sit outside this
+// package's tsconfig, so tsx compiles them with esbuild's classic JSX
+// transform (React.createElement on a free `React`) instead of the tsconfig's
+// automatic runtime, and the node-config modules import only named bindings
+// from 'react'. The global is the same React every test renders with.
+globalThis.React = React;
+
+// step: the real node-config form, member by member, as the barrel names it
+for (const [member, source] of Object.entries(NODE_CONFIG_DEFAULTS)) serveNodeConfig(member, source, 'default');
+for (const [source, members] of Object.entries(NODE_CONFIG_NAMED)) {
+	for (const member of members) serveNodeConfig(member, source, member);
+}
 
 // step: intercept CJS loads of the shell specifier before tsx resolves it
 const origLoad = Module._load;

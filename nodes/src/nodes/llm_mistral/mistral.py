@@ -26,6 +26,11 @@ Mistral AI binding for the ChatLLM.
 
 This node provides access to Mistral AI's advanced language models,
 supporting a wide range of models from large (128K context) to small (32K context).
+
+The node reaches Mistral AI through the egress proxy, on the connection its
+caller's levels chose (its service declares a ``mistral`` credential): the
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
 """
 
 import os
@@ -39,13 +44,12 @@ depends(requirements)
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import EgressChat
 from ai.common.llm_adapter import report_llm_tokens
 from ai.common.validation import validate_prompt
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 
-try:
-    from mistralai.client import Mistral  # 2.x layout
-except ImportError:
-    from mistralai import Mistral  # 1.x layout
+from mistralai.client import Mistral
 
 
 def _report_mistral_usage(response: Any, model: str) -> None:
@@ -63,41 +67,44 @@ def _report_mistral_usage(response: Any, model: str) -> None:
     report_llm_tokens(getattr(usage, 'prompt_tokens', None), getattr(usage, 'completion_tokens', None), model=model)
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Create a Mistral AI chat bot.
     """
 
     _client: Mistral
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the Mistral AI chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the nodes configuration
-        config = self._config
-
-        # Get the API key, don't save it
-        api_key = config.get('apikey')
-
-        # API key validation with specific error messages
-        if not api_key:
-            raise ValueError('Missing Mistral AI API key. Please check your configuration.')
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using an OpenAI API key. Please provide a Mistral AI API key.'
-            )
-        if api_key.startswith('AI'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using a Google AI/Gemini API key. Please provide a Mistral AI API key.'
-            )
+        # The client sends to the proxy's URL for the connection; the type has
+        # no clientBase, so the URL is the origin's root and the SDK's own
+        # paths (/v1/chat/completions) follow it. The SDK requires a key, so
+        # it gets a placeholder, which the proxy replaces with the
+        # connection's own. mistralai 3 is built on httpx2. No timeout is set
+        # on the clients: the SDK sends its own with each request (300 s
+        # unless a call names one), as it did on its own client
+        self._egress_begin(credential, http2=True)
 
         # Initialize the client with error handling
         try:
-            self._client = Mistral(api_key=api_key)
+            self._client = Mistral(
+                api_key=PLACEHOLDER_KEY,
+                server_url=credential.url,
+                client=self._http_client,
+                async_client=self._http_async_client,
+            )
         except Exception as e:
             raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
 
@@ -190,7 +197,7 @@ class Chat(ChatBase):
 
         # Authentication errors
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
-            return 'Authentication failed. Please check your Mistral AI API key.'
+            return "Authentication failed. Please check the Mistral AI API key of the node's Mistral connection."
 
         # Rate limiting
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429']):

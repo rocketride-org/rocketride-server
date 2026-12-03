@@ -81,5 +81,7 @@ def test_a_custom_model_id_resolves_through_the_engine(service_file, logical_typ
     assert view['customModel'] == 'my-own-model'
     assert view['modelTotalTokens'] > 0
 
-    with pytest.raises(ConfigError, match="'my-own-model'"):
+    # The field and its options are named, never the rejected value (rocketlib's rule)
+    with pytest.raises(ConfigError, match='"model" is set to a value that is not one of its options') as raised:
         resolveConfig(schema, {**credentials, 'model': 'my-own-model'})
+    assert 'my-own-model' not in str(raised.value)

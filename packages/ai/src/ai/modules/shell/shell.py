@@ -591,6 +591,31 @@ async def _version_dirs_for(
     return await _subscribed_dirs(entry, artifact_id, want, path)
 
 
+async def serving_dirs(token: str, kind: str, artifact_id: str, want: Optional[int] = None) -> dict:
+    """
+    Registry version -> servable dir of every version of one artifact this caller may be served now: the bundle route's own answer.
+
+    The one entitlement a by-reference app pipe run asks (R252,
+    ``ai.modules.task.app_pipe``): the same cached verdict the versioned
+    serving route reads (``_version_dirs_for``), with its hard expiry, its
+    invalidation on every deploy change (``invalidate_app_serving``) and its
+    subscription asked on the way out. SaaS resolves the caller's entitled
+    set; OSS every servable version (open serving: plan decision R252.5).
+    Known gap, the bundle route's too: a team-membership change raises no
+    deploy event and waits out the hard expiry.
+
+    Args:
+        token: The caller's credential, as the serving cookie carries it.
+        kind: ``'app'`` or ``'pipe'``.
+        artifact_id: The registry name.
+        want: The version about to be used (a warm map lacking it re-resolves).
+
+    Returns:
+        version -> serving dir.
+    """
+    return await _version_dirs_for(token, kind, artifact_id, want=want)
+
+
 async def _subscribed_dirs(
     entry: dict, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
 ) -> dict:

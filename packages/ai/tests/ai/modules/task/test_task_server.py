@@ -1257,8 +1257,8 @@ def _launch_pipeline():
         'source': 'src',
         'components': [
             {'id': 'src', 'provider': 'webhook', 'config': {}},
-            # apikey: the resolver requires it, and a spec that cannot be keyed is refused at start
-            {'id': 'llm', 'provider': 'llm_openai', 'config': {'apikey': 'sk-test'}},
+            # A node that declares no credential: one that does (an LLM's) needs the egress proxy to start
+            {'id': 'out', 'provider': 'response_answers', 'config': {}},
         ],
     }
 

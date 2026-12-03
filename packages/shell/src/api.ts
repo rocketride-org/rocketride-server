@@ -413,6 +413,7 @@ import { ChatView } from './components/chat/ChatView';
 import { MessageList } from './components/chat/components/MessageList';
 import { ChatInputField } from './components/chat/components/ChatInputField';
 import { MarkdownRenderer } from './components/chat/components/MarkdownRenderer';
+import { readmeImageAllowed } from './util/artifactUrl';
 import { useChatMessages } from './components/chat/hooks/useChatMessages';
 import { ConnectionCard, ConnectionCardAdd } from './components/connection-card/ConnectionCard';
 import { ConnectionManagerView } from './components/connection-manager/ConnectionManagerView';
@@ -445,6 +446,26 @@ import { formatCategory } from './modules/desktop/formatCategory';
 // (never subscribed, past due, canceled, first payment not made): the one
 // test the shell's load, its checkout gate and the catalog's action share.
 import { awaitsSubscription } from './util/appServing';
+// The node-config form: the one form handler over a service's resolved
+// property model (plan §5.6.5) — a recursive render over get/set/delete(path),
+// ghost defaults, selector recursion, descriptor validation, secret masking,
+// `${ROCKETRIDE_*}` autocomplete, upload and OAuth widgets, the expose chip.
+// MULTI-TOOL by design: the pipeline canvas's config panel, sql-ui's
+// connection editor and Agent Connections all render service configs
+// through it. It depends on no tool code; hosts that support consent flows
+// provide the OAuth environment through OAuthEnvProvider. Its pure model and
+// validator ride with it (the canvas's red-gear check and the API Params page
+// read the same model), and so do the field frame and the select widget, for
+// a container that draws a field of its own beside the form.
+import NodeConfigForm from './components/node-config/NodeConfigForm';
+import { OAuthEnvProvider } from './components/node-config/OAuthEnvContext';
+import { getAtPath, setAtPath, deleteAtPath, dottedNames, flattenLeaves, effectiveValue, hasConfigurableSchema, constantMarkers, isFlagged, selectorBranches, isReachable } from './components/node-config/model';
+import { validateConfig, withoutStaleCredentialValues } from './components/node-config/validate';
+import { credentialsDeclOf, withoutCredentialFields } from './components/node-config/credentialFields';
+import { PIPELINE_SCHEMA_VERSION, validationProblemFromResponse } from './components/node-config/pipelineSchema';
+import { PUBLIC_NAME_PATTERN, publicNameProblem } from './components/node-config/widgets/ExposeNameDialog';
+import PropertyField from './components/node-config/widgets/PropertyField';
+import EnumWidget from './components/node-config/widgets/EnumWidget';
 
 export {
 	Button, StatusBadge, StatusDot, EmptyState, Banner, InputField,
@@ -475,6 +496,17 @@ export {
 	commonStyles,
 	applyTheme, isInVSCode, OAUTH_ROOT_URL,
 	ITaskState, IServiceCapabilities, DEFAULT_TOOLCHAIN_STATE,
+	// The node-config form, its OAuth environment, the field frame and select
+	// widget, the form model, the validator, the credentials block, the
+	// validate-payload stamp and response reader, and the expose-name rules
+	NodeConfigForm, OAuthEnvProvider, PropertyField, EnumWidget,
+	getAtPath, setAtPath, deleteAtPath, dottedNames, flattenLeaves,
+	effectiveValue, hasConfigurableSchema, constantMarkers,
+	isFlagged, selectorBranches, isReachable,
+	validateConfig, withoutStaleCredentialValues,
+	credentialsDeclOf, withoutCredentialFields,
+	PIPELINE_SCHEMA_VERSION, validationProblemFromResponse,
+	PUBLIC_NAME_PATTERN, publicNameProblem,
 };
 
 // Prop/config types for the kept components, plus platform data types —
@@ -519,6 +551,14 @@ export type { IGridFilterDef, IGridFilterOption, IFilterStripProps } from './com
 export type { IDataGridPersistence, DataGridLayout } from './components/data-grid/persistence';
 export type { IGridConfigGetDetail, IGridConfigSetDetail, IGridConfigClearDetail } from './components/data-grid/gridConfigChannel';
 export type { Announcement } from './hooks/useAnnouncements';
+// The node-config form's props, handle and exposure contract, the OAuth
+// environment, the model's config/schema/leaf types, a validation problem,
+// the credentials block, the OAuth brokers, and the field frame's and select
+// widget's props.
+export type { INodeConfigFormHandle, INodeConfigExposure } from './components/node-config/NodeConfigForm';
+export type { IOAuthEnv } from './components/node-config/OAuthEnvContext';
+export type { IConfigTree, INodeSchema } from './components/node-config/model';
+export type { IConfigProblem } from './components/node-config/validate';
 // =============================================================================
 // PLATFORM VIEW MODULES — the shared partition's shell half, now in-package
 // =============================================================================
@@ -791,6 +831,33 @@ export const shellApi = {
 	get useOptionalWorkspace() { return useOptionalWorkspace; },
 	// Whether a subscription app's bundle is withheld until the account subscribes
 	get awaitsSubscription() { return awaitsSubscription; },
+	// The node-config form, its OAuth environment, the field frame and select
+	// widget, the form model, the validator, the credentials block, the
+	// validate-payload stamp and response reader, and the expose-name rules
+	get NodeConfigForm() { return NodeConfigForm; },
+	get OAuthEnvProvider() { return OAuthEnvProvider; },
+	get PropertyField() { return PropertyField; },
+	get EnumWidget() { return EnumWidget; },
+	get getAtPath() { return getAtPath; },
+	get setAtPath() { return setAtPath; },
+	get deleteAtPath() { return deleteAtPath; },
+	get dottedNames() { return dottedNames; },
+	get flattenLeaves() { return flattenLeaves; },
+	get effectiveValue() { return effectiveValue; },
+	get hasConfigurableSchema() { return hasConfigurableSchema; },
+	get constantMarkers() { return constantMarkers; },
+	get isFlagged() { return isFlagged; },
+	get selectorBranches() { return selectorBranches; },
+	get isReachable() { return isReachable; },
+	get validateConfig() { return validateConfig; },
+	get withoutStaleCredentialValues() { return withoutStaleCredentialValues; },
+	get credentialsDeclOf() { return credentialsDeclOf; },
+	get withoutCredentialFields() { return withoutCredentialFields; },
+	get PIPELINE_SCHEMA_VERSION() { return PIPELINE_SCHEMA_VERSION; },
+	get validationProblemFromResponse() { return validationProblemFromResponse; },
+	get PUBLIC_NAME_PATTERN() { return PUBLIC_NAME_PATTERN; },
+	get publicNameProblem() { return publicNameProblem; },
+	get readmeImageAllowed() { return readmeImageAllowed; },
 } as const;
 
 // =============================================================================
@@ -845,6 +912,8 @@ export {
 	useOptionalWorkspace,
 	// Whether a subscription app's bundle is withheld until the account subscribes
 	awaitsSubscription,
+	// Whether a published document's image may load (our artifact store or an inline data:image)
+	readmeImageAllowed,
 };
 
 /**

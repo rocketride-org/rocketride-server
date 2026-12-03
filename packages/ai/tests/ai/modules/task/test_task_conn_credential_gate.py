@@ -415,8 +415,10 @@ def _team_run(address, task_id):
         # No end told yet: a running snapshot lists it (TaskControl.run_ended)
         run_ended=False,
         task=SimpleNamespace(get_status=lambda: status, is_task_complete=lambda: False, shared=False),
-        # A private engine's status passes through the projection unchanged
-        project_status=lambda body, shared: body,
+        # A private engine's status passes through the projection unchanged,
+        # its tokens with it: no share of its own to show (R107)
+        project_status=lambda body, shared, tokens=None: body,
+        own_tokens=lambda: None,
         status_view=lambda: {'state': status.state, 'name': status.name},
     )
 

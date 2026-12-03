@@ -71,7 +71,7 @@
 	"description": [
 		"A source component that reads data from Amazon S3 buckets. It enables ",
 		"ingestion of files and documents stored in S3 for further processing within ",
-		"the pipeline. Configurable with AWS credentials and bucket settings, the ",
+		"the pipeline, through an S3 connection in Settings > Agent Connections. The ",
 		"component supports secure and scalable access to cloud-hosted data across ",
 		"various formats."
 	],
@@ -108,20 +108,17 @@
 	],
 	//
 	// Optional:
-	//		Local property definitions. The account credentials live in the
-	//		"parameters" group, which is where the C++ node reads them; the
-	//		keys are secrets the account variables supply.
+	//		Local property definitions. The store's endpoint, its region and
+	//		its keys are the node's S3 connection's (see "credentials"), not
+	//		the node's. The node lists the buckets it reads: its credential
+	//		scope, which the connection must grant.
 	//
 	"propertyDefinitions": {
-		"objstore.aws.accessKey": {
-			"base": "aws.accessKey",
-			"env": "ROCKETRIDE_AWS_ACCESS_KEY",
-			"required": true
-		},
-		"objstore.aws.secretKey": {
-			"base": "aws.secretKey",
-			"env": "ROCKETRIDE_AWS_SECRET_KEY",
-			"required": true
+		"objstore.buckets": {
+			"type": "array",
+			"title": "Buckets",
+			"description": "The buckets this node reads. Each include path starts with one of them, and the node's S3 connection must list each one.",
+			"item": { "name": "bucket", "type": "string", "title": "Bucket" }
 		}
 	},
 	//
@@ -132,14 +129,7 @@
 		"type",
 		"actions",
 		"source.mode",
-		{
-			"name": "parameters",
-			"properties": [
-				"objstore.aws.accessKey",
-				"objstore.aws.secretKey",
-				"aws.region"
-			]
-		},
+		"objstore.buckets",
 		{
 			"name": "include",
 			"type": "array",
@@ -153,11 +143,42 @@
 			"item": "Pipe.exclude.path"
 		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches the store with: an Agent
+	//		Connections connection of the shared "s3" type
+	//		(core/services.credentials.json), which holds the store's endpoint
+	//		(https://s3.<region>.amazonaws.com on AWS), its region, its
+	//		access key and the buckets it may reach. Every request goes
+	//		through the egress proxy, which signs it with the key; the node
+	//		holds none. The buckets are the node's scope: configuration, and
+	//		the connection must list each one.
+	//
+	"credentials": {
+		"type": "s3",
+		"scopes": [{ "field": "buckets" }]
+	},
 	"legacy": {
 		"profiles": {},
-		"dropped": [
-			"exclude.path",
-			"include.path"
-		]
+		// The endpoint, the keys and the region are the connection's now: the whole parameters group goes
+		"dropped": ["exclude.path", "include.path", "parameters", "url", "accessKey", "secretKey", "region", "useSSL"],
+		// The region a pipe used is the connection's endpoint now: it is named, so the connection is made for it.
+		// The node read it from its parameters group; an old editor wrote it at the root too
+		"warn": [
+			{
+				"key": "parameters.region",
+				"message": "this pipe used the region {value}: choose an S3 connection whose endpoint is https://s3.{value}.amazonaws.com in Settings > Agent Connections"
+			},
+			{
+				"key": "region",
+				"message": "this pipe used the region {value}: choose an S3 connection whose endpoint is https://s3.{value}.amazonaws.com in Settings > Agent Connections"
+			}
+		],
+		// The buckets a pipe read were the first segments of its include paths: they are the node's scope now
+		"scopeFromPaths": {
+			"field": "buckets",
+			"from": "include",
+			"message": "this pipe reads the buckets {value}, now listed in its buckets: its S3 connection in Settings > Agent Connections must list them too"
+		}
 	}
 }

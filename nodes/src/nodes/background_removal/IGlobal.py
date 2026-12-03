@@ -31,7 +31,6 @@ remover sees it.
 """
 
 from rocketlib import IGlobalBase
-from ai.common.models.base import make_device_lock
 from ai.common.models.vision.background import BackgroundRemover
 
 
@@ -51,8 +50,9 @@ class IGlobal(IGlobalBase):
         # device=None -> model server when --modelserver is set, else local.
         self.remover = BackgroundRemover(model_name=config.model, device=None, revision=config.revision)
 
-        # Local inference must serialize GPU access
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op
+        self.device_lock = self.remover.lock
 
     def endGlobal(self):
         """Disconnect the facade and release shared state on teardown."""

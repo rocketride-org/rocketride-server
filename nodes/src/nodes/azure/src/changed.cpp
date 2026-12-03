@@ -85,10 +85,9 @@ Error IFilterInstance::checkChanged(Entry &object) noexcept {
             return {};
         });
 
-    if (ccode)
-        return APERR(Ec::Unexpected, _location,
-                     "Azure blob check for existance: blob '", pathName,
-                     "' doesn't exist");
+    // The failure as it came (a refusal, a transport failure or a 404, its
+    // status in the message): never read as the blob being gone
+    if (ccode) return ccode;
     return {};
 }
 

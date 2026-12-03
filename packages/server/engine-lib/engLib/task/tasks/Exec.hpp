@@ -331,8 +331,8 @@ public:
             if (saveTasks && savePath)
                 file::put(savePath, jobConfig().stringify(true));
 
-            // Log it
-            LOGT("Execute config", jobConfig());
+            // Log it, every egress secret and env value redacted
+            LOGT("Execute config", egress::redacted(jobConfig()));
 
             // Execute the task
             if (auto ccode = engine::task::executeTask(taskPath, jobConfig()))

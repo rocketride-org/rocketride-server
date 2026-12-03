@@ -2016,7 +2016,7 @@ def _load_endpoint_class():
     rocketlib = types.ModuleType('rocketlib')
     # A real ProcessApi, as IEndpointBase.process gives: it starts threads normally and charges nothing without a meter
     rocketlib.IEndpointBase = type('IEndpointBase', (), {'process': ProcessApi()})
-    for name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
+    for name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
         setattr(rocketlib, name, mock.Mock(name=name))
     rocketlib.getObject = mock.Mock(name='getObject')
     rocketlib.isCancelled = mock.Mock(name='isCancelled', return_value=False)

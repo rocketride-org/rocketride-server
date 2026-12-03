@@ -37,7 +37,9 @@ import { useShellConnection } from '../connection/ConnectionContext';
  * ```
  *
  * The returned client is guaranteed to be connected when non-null.
- * Re-renders when connection state changes.
+ * Re-renders when connection state changes. Inside an app it is the app's
+ * view of the client, exactly as `useShellConnection().client` is: spec runs
+ * that set no `appId` carry the app's.
  *
  * @returns The connected RocketRideClient, or null.
  *

@@ -57,15 +57,17 @@ says what to do, for the caller of the connection:
     level needs the right to set it, and takes only its own connections;
   - ``allow`` ``{credentialId, scopes}``: add scopes or targets (a
     collection) to a connection the caller may change;
-  - ``create`` ``{type, scope, teamId?, name, fields?, secretFields}``: add
+  - ``create`` ``{type, scope, teamId?, name, fields?, secretFields?}``: add
     a connection at the caller's own level, a team's they administer or the
-    workspace's; its secret fields are sealed together as one JSON object;
+    workspace's; its secret fields are sealed together as one JSON object
+    (``{}`` for none, where its type requires none);
   - ``test`` ``{credentialId}``: run a connection's test, answering
     ``available: False`` while its type has none;
   - ``list`` ``{type?, scope?, status?}``: every connection the caller can
     see (their own, their home team's, those of the teams they administer,
     the workspace's), whatever its status, with whether they may change it
-    (``canEdit``) and how many choices name it (``usedBy``);
+    (``canEdit``), how many choices name it (``usedBy``) and, for one the
+    proxy will not serve as it was saved, why (``problem``);
   - ``update`` ``{credentialId, name?, fields?, secretFields?, status?}``:
     rename it, seal new secret fields, change its fields, or set it
     ``active`` or ``disabled``;
@@ -130,12 +132,20 @@ from typing import (
 from ai.account import account
 from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
-from ai.egress.credential_types import credential_types, load_credential_types
+from ai.egress.credential_types import (
+    ConnectionFieldError,
+    credential_types,
+    load_credential_types,
+    normalize_connection_fields,
+)
 from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
+from ai.egress.login.lane import rootcert_problem
+from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
+from rocketlib import warning
 
 from ..address import validate_segment
-from ..task_credentials import SHORT_NAME, is_dev_key
+from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, is_dev_key
 from ..types import TaskError
 
 if TYPE_CHECKING:
@@ -178,8 +188,9 @@ _MAX_ID = 256
 
 #: The longest agent key (``task_credentials.pipeline_key``) and node id a
 #: choice is kept under: the tightest a keyring keeps (the SaaS store's
-#: columns hold 255 and 128; the file keyring's, 512 and 256)
-_MAX_AGENT_KEY = 255
+#: columns hold 255 and 128; the file keyring's, 512 and 256). The key's
+#: limit is the run's own, so a key the run refuses is one no one can choose for
+_MAX_AGENT_KEY = MAX_PIPELINE_KEY
 _MAX_NODE_ID = 128
 
 #: The request's argument for each field a keyring names in a refusal (the
@@ -200,6 +211,10 @@ _MAX_SCOPES = 256
 
 #: What ``update`` may change, as the request names it.
 _UPDATABLE = ('name', 'fields', 'secretFields', 'status')
+
+#: The keyring changes an ``update`` makes that the egress proxy must hear of
+#: (``TaskServer.egress_forget_row``): everything but a new name.
+_EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'status'})
 
 
 # =============================================================================
@@ -503,6 +518,9 @@ def _sealed_secret(value: Any) -> str:
     """
     A credential's secret fields as the one form every keyring keeps them in: one JSON object's text.
 
+    ``{}`` seals ``{}``: a connection holding no secret, which its type
+    allows only when it requires none (:func:`_check_declared`).
+
     Args:
         value: The request's ``secretFields``: each secret field's name to its value.
 
@@ -601,7 +619,8 @@ def _check_declared(
     secrets: Optional[Mapping[str, Any]],
     *,
     field: str = 'type',
-) -> None:
+    kept: Optional[Mapping[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
     """
     Refuse fields a connection of a type does not declare, by the paths the type's fields have.
 
@@ -613,22 +632,42 @@ def _check_declared(
     of its kind the type requires; one not given is kept (an update that
     sends only a rotation keeps the fields).
 
+    The one door both keyrings are written through (create and update): the
+    fields given are then normalized as the proxy reads them
+    (``credential_types.normalize_connection_fields``): a region the type
+    offers, and a host template's field reduced to its labels from what a
+    person pasted (``https://acme.pipedrive.com/`` keeps ``acme``).
+
     Args:
         kind: The credential type.
         fields: The non-secret fields given, by path, or None when not given.
         secrets: The secret fields given, by path, or None when not given.
         field: The argument a type the proxy does not serve is refused as
             (``type`` for a create, ``credentialId`` for an update).
+        kept: For an update, the fields the connection holds now, as list
+            shows them (``effective_fields``: a row saved before regions
+            shows its saved origin's region or host labels). A field
+            given with exactly the value it holds is kept as it is, never
+            normalized again: the form sends back what it loaded, and a host
+            template's stored labels can end with the suffix themselves
+            (gmi's ``a.gmi-serving.com``), which a second pass would strip,
+            retargeting the connection. Only a value the update changes is
+            normalized.
+
+    Returns:
+        The fields to keep, normalized; None when ``fields`` was not given.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT`` for a type the proxy does not
             serve; a name ``fields`` holds that is no non-secret field of the
             type, or one ``secretFields`` holds that is no secret field; or
             a required field of either kind left out or empty. The message
-            names the fields, never a value.
+            names the fields, never a value. As ``fields.<path>``, a region
+            the type does not offer, or a host template's field that is no
+            host labels on its suffix.
     """
     if fields is None and secrets is None:
-        return
+        return None
     resolved = _served_types().get(kind)
     if resolved is None:
         raise _refuse(field, f'{kind} is no credential type this server serves')
@@ -656,6 +695,56 @@ def _check_declared(
         missing = [name for name, required in declared.items() if required and given.get(name) in (None, '', [], {})]
         if missing:
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
+
+    # A database login's own root certificate (E6): PEM that loads, refused
+    # here so the form says so, not at the first login
+    rootcert = (fields or {}).get('sslrootcert')
+    if rootcert not in (None, ''):
+        problem = rootcert_problem(rootcert)
+        if problem is not None:
+            raise _refuse('fields', problem)
+
+    # A region the type offers; a host template's field as its labels, from what a person pasted.
+    # On an update, a field resent with the value the connection holds is kept as it is
+    ctype = credential_types().get(kind)
+    if fields is None or ctype is None:
+        return None if fields is None else dict(fields)
+    held = kept or {}
+    unchanged = {name for name, value in fields.items() if name in held and held[name] == value}
+    try:
+        normalized = normalize_connection_fields(
+            ctype, {name: value for name, value in fields.items() if name not in unchanged}
+        )
+    except ConnectionFieldError as error:
+        raise _refuse(f'fields.{error.field}', str(error)) from None
+    return {name: fields[name] if name in unchanged else normalized[name] for name in fields}
+
+
+async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
+    """
+    Refuse secret fields the type's token flow could never mint with (a service account's key file).
+
+    A type whose token flow reads its secret's structure refuses one it could
+    never mint with here, not at every request. Asked once the caller is
+    known to be allowed the change (a key is never parsed for a caller who
+    may not save it), and on a worker thread: reading a key takes some CPU,
+    and the server's loop is not the place for it.
+
+    Args:
+        kind: The credential type.
+        secrets: The secret fields given, by path, or None when not given.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` naming ``secretFields`` and the
+            rule, never a value.
+    """
+    served = credential_types().get(kind)
+    flow = served.token_flow if served is not None else None
+    if secrets is None or flow is None:
+        return
+    problem = await asyncio.to_thread(flow.check, secrets)
+    if problem:
+        raise _refuse('secretFields', f"A {kind} connection's {problem}")
 
 
 def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[List[str]]]:
@@ -818,11 +907,21 @@ def _listed(row: StoredRow, reach: _Reach, used_by: Optional[int] = None) -> Dic
 
     Returns:
         ``{id, scope, scopeId, scopeName, type, name, origin, fields, scopes,
-        status, createdAt, updatedAt, canEdit}`` and ``usedBy`` when counted;
+        status, createdAt, updatedAt, canEdit}``, ``usedBy`` when counted,
+        and ``problem`` for a row the proxy will not serve as it was saved;
         the fields and scopes are copies. For a type with scopes, the fields
         also hold them as ``scopes``, as the form sent them.
+
+        A row saved with an origin of its own before the types existed
+        (R198) is read as the proxy reads it (``ai.egress.origins``): its
+        fields hold that origin in the type's origin field when that is
+        empty, so the form shows the address the connection uses; where its
+        type's origin is fixed and another, ``problem`` says why it is not
+        served. Such a row is listed, and may be changed or deleted, as any.
     """
-    fields = copy.deepcopy(dict(row.fields or {}))
+    ctype = credential_types().get(row.provider)
+    fields = copy.deepcopy(dict(effective_fields(row, ctype) if ctype is not None else row.fields or {}))
+    problem = origin_problem(row, ctype) if ctype is not None else None
     scopes = list(row.scopes or ())
     if _scoped(row.provider):
         fields[SCOPES_FIELD] = list(scopes)
@@ -843,6 +942,8 @@ def _listed(row: StoredRow, reach: _Reach, used_by: Optional[int] = None) -> Dic
     }
     if used_by is not None:
         listed['usedBy'] = used_by
+    if problem is not None:
+        listed['problem'] = problem
     return listed
 
 
@@ -852,7 +953,10 @@ def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
 
     A dev pipeline is one person's unpublished work: its rows are shown to
     the person they were recorded for and to nobody else, one recorded for
-    nobody included. A published pipeline's are shown to everyone in the org.
+    nobody included. A published pipeline's are shown to everyone in the org,
+    and so, on purpose, are an app's own pipe's (``app:<appId>/<project id>``,
+    R252): they were recorded from the bytes the server loaded from the
+    app's version, and the org chooses the app's connections together.
 
     Args:
         row: The keyring's requirement row (``pipeline_key``, ``recorded_by``).
@@ -1053,6 +1157,30 @@ class CredentialsCommands(DAPConn):
                     return row
                 break
         raise PermissionError(NOT_YOURS_TO_CHANGE)
+
+    async def _egress_forget_row(self, row_id: str) -> None:
+        """
+        Tell the egress proxy a keyring row was deleted or changed, so it drops what it kept from it.
+
+        Its cached grants, token flows' tokens and open database sessions on
+        the row go (``TaskServer.egress_forget_row``), and that is done when
+        this returns. The call waits on the proxy's loop, so it runs on a
+        worker thread rather than stalling the server's loop. A server with
+        no egress proxy (OSS without one) has nothing to drop. It never
+        fails the command: the keyring's write is already done, and the
+        proxy's cache still lets the row go within its TTL.
+
+        Args:
+            row_id: The row's id.
+        """
+        server = getattr(self, '_server', None)
+        forget = getattr(server, 'egress_forget_row', None)
+        if forget is None:
+            return
+        try:
+            await asyncio.to_thread(forget, row_id)
+        except Exception as error:  # noqa: BLE001 - logged by its type; the write stands
+            warning(f'The egress proxy was not told keyring row {row_id} changed: {type(error).__name__}')
 
     # =========================================================================
     # THE SCREENS: context, types, agents
@@ -1319,24 +1447,31 @@ class CredentialsCommands(DAPConn):
         scopes = _scope_list(args.get('scopes'), least=1)
 
         # Step 1: only a connection the caller may change, whatever else it is
-        backend = _admin('change', 'list', 'update')
+        backend = _admin('change', 'list', 'add_scopes')
         reach = await self._credentials_reach(caller)
         row = await self._credentials_changeable(backend, reach, row_id)
         if not _scoped(row.provider):
             raise _refuse('credentialId', f'A {row.provider} connection holds no scopes to add to')
 
-        # Step 2: its scopes and the new ones, within the limit ``update``
-        # holds a list to, so what ``list`` answers can be sent back whole;
-        # over it, nothing is added. Changed only while the session is still the caller's
+        # Step 2: within the limit ``update`` holds a list to, so what
+        # ``list`` answers can be sent back whole. Refused here, saying how
+        # many, from the row as read; the keyring holds the limit again
+        # inside its write, where a change made meanwhile counts too
         merged = list(dict.fromkeys([*(row.scopes or ()), *scopes]))
         if len(merged) > _MAX_SCOPES:
             raise _refuse(
                 'scopes', f'A connection allows at most {_MAX_SCOPES} scopes, and this would make it {len(merged)}'
             )
+
+        # Step 3: added in one keyring write, merged there with the scopes it
+        # holds then, so a scope removed meanwhile stays removed and two
+        # allows at once both land. Only while the session is still the caller's
         if not self._credentials_acts_for(caller):
             raise PermissionError(NOT_YOURS_TO_CHANGE)
         try:
-            updated = await asyncio.to_thread(backend.update, row.id, org_id=caller.org_id, scopes=merged)
+            updated = await asyncio.to_thread(
+                backend.add_scopes, org_id=caller.org_id, row_id=row.id, scopes=scopes, max_scopes=_MAX_SCOPES
+            )
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
         except ValueError as error:
@@ -1391,8 +1526,10 @@ class CredentialsCommands(DAPConn):
                 scopes, ``scopes`` among them is what the connection
                 allows); ``secretFields`` (the secret fields by path, every
                 required one included, each non-empty text, sealed together
-                as one JSON object; one field for now, the one key the proxy
-                places).
+                as one JSON object; one field at most for now, the one key
+                the proxy places; omitted or ``{}`` seals ``{}``, which only
+                a type requiring no secret field takes: a keyless local
+                server's).
 
         Returns:
             The new connection's summary: ``{id, scope, scopeId, scopeName,
@@ -1423,14 +1560,19 @@ class CredentialsCommands(DAPConn):
             team_id = _team_id(args['teamId'])
         name = _name(args.get('name'))
         fields = _fields(args.get('fields') or {})
+        # A connection with no secret sends none or {}: either seals {}. Made
+        # {} here, before the checks, so a type that requires a secret field
+        # still refuses it as missing (_check_declared reads no secret as "not given")
         secrets = args.get('secretFields')
+        if secrets is None:
+            secrets = {}
         sealed = _sealed_secret(secrets)
 
         # Step 2: a field is secret or not, never both; each is one the type
         # declares, under its path, and every required one is there; a scoped
         # type's scopes are the row's, not a field
         _apart(fields, secrets)
-        _check_declared(kind, fields, secrets)
+        fields = _check_declared(kind, fields, secrets)
         fields, scopes = _split_scopes(kind, fields)
 
         # Step 3: whose it becomes: the caller, a team of their session or their org
@@ -1444,6 +1586,14 @@ class CredentialsCommands(DAPConn):
         if refusal:
             raise PermissionError(refusal)
         # The check read the session: it speaks for the caller only while that is still theirs
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(SESSION_CHANGED)
+
+        # A secret the type's token flow reads (a key file), checked once the
+        # caller may add it: never parsed for a caller who may not
+        await _check_flow_secret(kind, secrets)
+        # The key check awaited on a worker thread: the write goes ahead only
+        # while the session is still the caller's
         if not self._credentials_acts_for(caller):
             raise PermissionError(SESSION_CHANGED)
 
@@ -1536,8 +1686,10 @@ class CredentialsCommands(DAPConn):
                 ``scopes`` among them replaces what the connection allows,
                 and without it that is kept); ``secretFields`` (new secret
                 fields by path, sealed as ``create`` seals them, replacing
-                the old, every required one included); ``status``
-                (``active`` or ``disabled``). What is not given is kept.
+                the old, every required one included: ``{}`` clears a key
+                its type does not require, and is refused for one it does;
+                omitted keeps the secret); ``status`` (``active`` or
+                ``disabled``). What is not given is kept.
 
         Returns:
             The credential as it is now, as ``list`` shows it.
@@ -1583,13 +1735,25 @@ class CredentialsCommands(DAPConn):
         backend = _admin('change', 'list', 'update')
         reach = await self._credentials_reach(caller)
         row = await self._credentials_changeable(backend, reach, row_id)
+        # The row lookup awaited: no key is parsed for a session that is no longer the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(NOT_YOURS_TO_CHANGE)
 
         # Only fields its type declares, under their paths: new fields or
         # secret fields replace those held, so each holds the required ones;
         # one not given is kept. A scoped type's scopes are the row's, not a field
-        _check_declared(row.provider, changes.get('fields'), secrets, field='credentialId')
+        # kept is what list showed: a row saved before regions shows its saved origin's region or labels
+        ctype = credential_types().get(row.provider)
+        normalized = _check_declared(
+            row.provider,
+            changes.get('fields'),
+            secrets,
+            field='credentialId',
+            kept=effective_fields(row, ctype) if ctype is not None else row.fields or {},
+        )
+        await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
-            changes['fields'], scopes = _split_scopes(row.provider, changes['fields'])
+            changes['fields'], scopes = _split_scopes(row.provider, normalized)
             if scopes is not None:
                 changes['scopes'] = scopes
 
@@ -1613,6 +1777,12 @@ class CredentialsCommands(DAPConn):
         except ValueError as error:
             # A new name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
+
+        # Step 6: a change to what the row opens (its secret, fields, scopes
+        # or status) reaches the egress proxy before the answer: what it kept
+        # from the row goes. A new name alone changes nothing it uses
+        if _EGRESS_CHANGES & changes.keys():
+            await self._egress_forget_row(row.id)
         return self.build_response(request, body=_listed(updated, reach))
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1646,4 +1816,7 @@ class CredentialsCommands(DAPConn):
             await asyncio.to_thread(backend.delete, row.id, org_id=caller.org_id)
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
+
+        # Step 4: the egress proxy drops what it kept from the row before the answer
+        await self._egress_forget_row(row.id)
         return self.build_response(request, body={'id': row.id})

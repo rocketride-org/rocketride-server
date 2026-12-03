@@ -499,9 +499,15 @@ async def _through(provider, path, *, auth, origin, headers=None, content=None, 
     """
     seen = []
 
-    async def upstream(request):
-        seen.append(str(request.url))
-        return await provider(request)
+    class Upstream(httpx.AsyncBaseTransport):
+        """The provider as a real transport has it: a refusal before connecting reads none of the body."""
+
+        async def handle_async_request(self, request):
+            seen.append(str(request.url))
+            response = await provider(request)
+            # Answered: the request body was on the wire before the answer came
+            await request.aread()
+            return response
 
     class Identity:
         async def engine_for(self, token, peer):
@@ -511,7 +517,7 @@ async def _through(provider, path, *, auth, origin, headers=None, content=None, 
             return Grant(label.control_id, label.account, name, origin, {'apikey': SECRET})
 
     metered = []
-    client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    client = httpx.AsyncClient(transport=Upstream())
     app = create_http_app(
         identity=Identity(),
         types=types_of(acme=kind(auth, usage='openai', includeUsage=include_usage)),
@@ -635,3 +641,31 @@ def test_a_prepared_body_refused_before_sending_counts_no_bytes_out():
     assert response.status_code == 403
     (traffic,) = metered
     assert traffic.bytes_out == 0
+
+
+def test_a_prepared_body_the_upstream_took_before_failing_is_counted():
+    # Read whole, then the provider hangs up before answering: the body went out all the same
+    body = b'{"model": "gpt-4o", "messages": []}'
+
+    async def provider(request):
+        await request.aread()
+        raise httpx.RemoteProtocolError('the server hung up before answering')
+
+    response, metered, _ = asyncio.run(
+        _through(
+            provider,
+            '/h/acme/v1/chat/completions',
+            auth=BEARER,
+            origin='https://provider.example',
+            headers={
+                'x-rr-credential': str(Label(HEX, 'work')),
+                'x-rr-engine': TOKEN,
+                'content-type': 'application/json',
+            },
+            content=body,
+            include_usage=True,
+        )
+    )
+    assert response.status_code == 502
+    (traffic,) = metered
+    assert traffic.bytes_out == len(body)
