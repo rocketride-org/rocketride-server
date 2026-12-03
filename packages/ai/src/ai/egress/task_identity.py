@@ -245,11 +245,15 @@ def _plain_fields(fields: Mapping[str, Any]) -> Dict[str, str]:
         fields: The row's fields as its type reads them.
 
     Returns:
-        The fields by short name; one that is no text or number (a list, an object, a flag) is left out.
+        The fields by short name; a flag as ``"true"`` or ``"false"`` (a
+        store's ``verifyCertificate``, O7, which the relay reads); one that is
+        no text, number or flag (a list, an object) is left out.
     """
     plain: Dict[str, str] = {}
     for name, value in fields.items():
-        if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+        if isinstance(value, bool):
+            plain[str(name)] = 'true' if value else 'false'
+        elif isinstance(value, (str, int, float)):
             plain[str(name)] = str(value)
     return plain
 
