@@ -234,8 +234,8 @@ class ProxyCore:
         uvicorn runs with ``proxy_headers`` off: the proxy recognises a calling
         engine by the address its connection comes from, so an
         ``X-Forwarded-For`` header must never stand in for that address. Its
-        HTTP parser is h11, whatever else is installed, so the app sees every
-        request target as the client sent it.
+        HTTP parser is h11, whatever else is installed: the parser production
+        runs, on every machine.
 
         Args:
             name: What the listener serves.
@@ -268,10 +268,18 @@ class ProxyCore:
         # installs no handler off the main thread), and so does logging
         # (_ServerLoggingConfig): a request line through the proxy goes to the
         # server's own uvicorn.access setup, redaction included, when it has one.
-        # The parser is h11 wherever httptools is installed too: h11 hands the
-        # app the request target as sent, while httptools keeps only an
-        # absolute target's path and drops its scheme and authority, which the
-        # target guard must judge (ai.egress.target, R310)
+        #
+        # The parser is pinned to h11, the one production runs (R310): the
+        # server's requirements name plain `uvicorn` (ai/web/requirements.txt),
+        # httptools is installed only by the ai test task (from
+        # packages/ai/tests/requirements.txt), and uvicorn's default
+        # http='auto' takes h11 wherever httptools is absent
+        # (uvicorn.protocols.http.auto: ImportError -> H11Protocol). Pinned,
+        # every dev and CI machine parses exactly what production parses,
+        # and a node whose dependencies bring httptools at run time
+        # (uvicorn[standard], via chromadb) cannot change the parser under a
+        # running deployment. h11 also hands the app an absolute target as
+        # sent, where httptools drops its scheme and authority
         config = _ServerLoggingConfig(
             app,
             http='h11',

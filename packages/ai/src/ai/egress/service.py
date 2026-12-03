@@ -121,7 +121,7 @@ def _engine_host(host: str) -> str:
 
 def own_authorities(engine_host: str, port: int) -> FrozenSet[Tuple[str, int]]:
     """
-    The HTTP listener's own authorities under spawn: the only ones an absolute-form request target may name (R310).
+    The HTTP listener's own authorities under spawn: the only ones an absolute-form target or a Host header may name (R310).
 
     An explicit set of ``(host, port)`` pairs, never a pattern or an "any
     loopback" test: the engine host (:func:`_engine_host`: the loopback bind
@@ -373,7 +373,7 @@ class EgressService:
                 # Step 3: the HTTP listener, the HTTP and WebSocket relays on one
                 # app behind the target guard (R310). Its own authorities are
                 # given once the listener is bound, since only then is its port
-                # known; until then every absolute-form target is refused
+                # known; until then every absolute-form target and Host is refused
                 app = create_http_app(identity=self._identity, types=self._types, client=http_client, meter=self._meter)
                 install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client)
                 guard = TargetGuard(app)

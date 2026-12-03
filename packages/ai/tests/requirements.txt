@@ -21,10 +21,11 @@ time_machine
 pillow
 cryptography
 
-# uvicorn's second HTTP parser. The egress proxy serves with uvicorn's default,
-# httptools where it is installed and h11 where it is not, and the two hand the
-# app different paths for a raw "#": the relay tests run under both, and import
-# it outright so a missing parser fails the run instead of skipping half of it.
+# uvicorn's second HTTP parser. The egress proxy pins h11, the parser production
+# runs (ProxyCore.add_http_app, R310); the two hand the app different paths for
+# a raw "#" and an absolute target, so the relay and target-guard tests still run
+# under both, and import it outright so a missing parser fails the run instead
+# of skipping half of it.
 # Pinned to the version the SaaS dist ships.
 httptools==0.9.0
 
