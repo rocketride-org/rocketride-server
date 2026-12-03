@@ -37,6 +37,13 @@
 // so one stand-in plays both the proxy's relay (/h/<type>/...) and its
 // open-egress listener with the destination behind it.
 //
+// The relay's requests pass R310's target guard first, copied rule for rule
+// (ai.egress.target): an absolute-form http target at the stand-in's own
+// authority (127.0.0.1:<port> or localhost:<port>) is rewritten to origin
+// form, and any other target, or a Host header naming anything else, is
+// refused 400 bad_target with x-rr-proxy: refused, never reaching the
+// handler (the request is recorded with `refusal` set).
+//
 //     test::StandInProxy proxy{[](const test::StandInRequest &request) {
 //         return test::StandInReply{200, {{"Content-Type", "application/xml"}},
 //                                   "<ListBucketResult/>"};
@@ -56,6 +63,9 @@
     #include <sys/socket.h>
     #include <unistd.h>
 #endif
+
+#include <optional>
+#include <set>
 
 namespace engine::test {
 
@@ -84,6 +94,17 @@ struct StandInRequest {
 
     /// Whether it came inside a CONNECT tunnel
     bool tunnelled = false;
+
+    /// The target exactly as sent: an absolute-form one before the stand-in
+    /// rewrote it to origin form in target, path and query (R310)
+    Text sent;
+
+    /// How many Host headers it carried (headers keeps the last)
+    size_t hostHeaders = 0;
+
+    /// Why the stand-in refused it as R310's target guard does (400
+    /// bad_target, the handler never asked), or empty when it was served
+    Text refusal;
 
     /// A header's value, or empty when it was not sent
     Text header(TextView name) const {
@@ -179,6 +200,17 @@ struct StandInReply {
 class StandInProxy {
 public:
     using Handler = std::function<StandInReply(const StandInRequest &)>;
+
+    /// R310's refusal sentences (target.py FOREIGN_TARGET, HOST_DISAGREES,
+    /// FOREIGN_HOST)
+    static constexpr const char *ForeignTarget =
+        "The request target is not one of this proxy's own paths: the proxy "
+        "is not a forward proxy";
+    static constexpr const char *HostDisagrees =
+        "The request's Host header names another authority than its target "
+        "does";
+    static constexpr const char *ForeignHost =
+        "The request's Host header does not name this proxy";
 
 #if ROCKETRIDE_PLAT_WIN
     using Socket = SOCKET;
@@ -454,6 +486,7 @@ private:
         if (space == Text::npos || last == space) return false;
         request.method = line.substr(0, space);
         request.target = line.substr(space + 1, last - space - 1);
+        request.sent = request.target;
         auto question = request.target.find('?');
         request.path = request.target.substr(0, question);
         if (question != Text::npos)
@@ -474,6 +507,7 @@ private:
             request.headers[name] = first == Text::npos
                                         ? Text{}
                                         : Text{value.substr(first, end - first + 1)};
+            if (name == "host") ++request.hostHeaders;
         }
 
         // A client waiting for leave to send its body gets it
@@ -504,6 +538,146 @@ private:
                 return false;
         }
         return true;
+    }
+
+    //---------------------------------------------------------------------
+    // R310's target guard (packages/ai/src/ai/egress/target.py), copied
+    // rule for rule so the stand-in never accepts more than the proxy:
+    // an origin-form target passes when its Host (if any) names this
+    // listener; an absolute-form http target at this listener's own
+    // authority, with no userinfo, is rewritten to origin form when its
+    // Host (if any) names that same authority; anything else is refused
+    // 400 bad_target with the proxy's refusal header. The listener's own
+    // authorities are those R310 gives a spawn listener: the engine's host
+    // (127.0.0.1) and localhost, each at the bound port. A CONNECT and the
+    // requests inside its tunnel are the open-egress listener's and the
+    // destination's, never judged by it
+    //---------------------------------------------------------------------
+
+    /// An authority as (host, port), as an http authority (port 80
+    /// when none is written)
+    using Authority = std::pair<Text, int>;
+
+    /// The listener's own authorities
+    std::set<Authority> own() const {
+        return {{"127.0.0.1", m_port}, {"localhost", m_port}};
+    }
+
+    /// target.py _split_authority: (host lower case, port or -1 when none
+    /// is written), or nothing when it does not parse or has userinfo
+    static std::optional<std::pair<Text, int>> splitAuthority(TextView view) {
+        const Text text{view};
+
+        // Step 1: userinfo is never accepted, so it never parses
+        if (text.empty() || text.find('@') != Text::npos) return {};
+
+        // Step 2: the host, bracketed for IPv6
+        Text host;
+        Text rest;
+        if (text.front() == '[') {
+            auto end = text.find(']');
+            if (end == Text::npos) return {};
+            host = text.substr(1, end - 1);
+            rest = text.substr(end + 1);
+            in6_addr address{};
+            if (::inet_pton(AF_INET6, host.c_str(), &address) != 1) return {};
+        } else {
+            auto colon = text.find(':');
+            host = text.substr(0, colon);
+            if (colon != Text::npos) rest = text.substr(colon);
+            if (host.empty()) return {};
+            for (unsigned char chr : host)
+                if (!std::isalnum(chr) &&
+                    Text{"-._~!$&'()*+,;="}.find((char)chr) == Text::npos)
+                    return {};
+        }
+        std::transform(host.begin(), host.end(), host.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+
+        // Step 3: the port, when one is written: 1 to 5 digits, 1 to 65535
+        if (rest.empty()) return std::pair<Text, int>{host, -1};
+        auto digits = rest.substr(1);
+        if (rest.front() != ':' || digits.empty() || digits.size() > 5)
+            return {};
+        for (unsigned char chr : digits)
+            if (!std::isdigit(chr)) return {};
+        int port = std::stoi(Text{digits});
+        if (port <= 0 || port >= 65536) return {};
+        return std::pair<Text, int>{host, port};
+    }
+
+    /// target.py parse_authority: http's 80 when no port is written
+    static std::optional<Authority> parseAuthority(TextView text) {
+        auto split = splitAuthority(text);
+        if (!split) return {};
+        return Authority{split->first, split->second < 0 ? 80 : split->second};
+    }
+
+    /// target.py _host_agrees: no Host agrees; more than one does not; one
+    /// with a port names one of the authorities exactly; one with none
+    /// names one of their hosts (the port being the socket's)
+    static bool hostAgrees(const StandInRequest &request,
+                           const std::set<Authority> &authorities) {
+        if (!request.hostHeaders) return true;
+        if (request.hostHeaders > 1) return false;
+        auto split = splitAuthority(request.header("host"));
+        if (!split) return false;
+        if (split->second < 0) {
+            for (const auto &[host, port] : authorities)
+                if (host == split->first) return true;
+            return false;
+        }
+        return authorities.count(Authority{split->first, split->second}) != 0;
+    }
+
+    /// TargetGuard: rewrites an own absolute-form target to origin form in
+    /// place, and returns why the request is refused, or nothing when it
+    /// goes on
+    std::optional<Text> guardTarget(StandInRequest &request) const {
+        // Step 1: origin form goes on as it is, when its Host names this proxy
+        if (!request.path.empty() && request.path.front() == '/') {
+            if (!hostAgrees(request, own())) return Text{ForeignHost};
+            return {};
+        }
+
+        // Step 2: http (any case), at one of the own authorities, with no
+        // userinfo; authority and asterisk form match no scheme
+        const Text &target = request.path;
+        size_t at = 0;
+        if (target.empty() || !std::isalpha((unsigned char)target[0]))
+            return Text{ForeignTarget};
+        while (at < target.size() &&
+               (std::isalnum((unsigned char)target[at]) || target[at] == '+' ||
+                target[at] == '.' || target[at] == '-'))
+            ++at;
+        if (target.compare(at, 3, "://") != 0) return Text{ForeignTarget};
+        Text scheme{target.substr(0, at)};
+        std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+        if (scheme != "http") return Text{ForeignTarget};
+        Text rest{target.substr(at + 3)};
+        auto slash = rest.find('/');
+        Text authorityText{rest.substr(0, slash == Text::npos ? rest.size() : slash)};
+        Text path{slash == Text::npos ? std::string{"/"} : rest.substr(slash)};
+        auto authority = parseAuthority(authorityText);
+        if (!authority || !own().count(*authority)) return Text{ForeignTarget};
+
+        // Step 3: a Host names that same authority, or it is refused
+        if (!hostAgrees(request, {*authority})) return Text{HostDisagrees};
+
+        // Step 4: origin form, the path as sent, the query kept
+        request.path = path;
+        request.target =
+            request.query.empty() ? path : _ts(path, "?", request.query);
+        return {};
+    }
+
+    /// R310's refusal (http_relay._error(400, 'bad_target', sentence))
+    static StandInReply badTarget(const Text &sentence) {
+        return StandInReply{
+            400,
+            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
+            _ts(R"({"error":"bad_target","message":")", sentence, R"("})")};
     }
 
     /// The reason phrase for a status
@@ -538,8 +712,16 @@ private:
             if (!readRequest(client, buffer, request)) return;
             request.tunnelled = tunnelled;
 
+            // R310's target guard, on the relay's requests only: a CONNECT
+            // is the open-egress listener's, a tunnelled request the
+            // destination's
+            if (!tunnelled && request.method != "CONNECT")
+                if (auto refused = guardTarget(request))
+                    request.refusal = _mv(*refused);
+
             // Record it, and ask the handler what to answer (outside the
-            // lock, so a handler may read requests())
+            // lock, so a handler may read requests()); a refused request
+            // never reaches it, as R310 refuses before any routing
             Handler handler;
             {
                 std::lock_guard guard{m_lock};
@@ -547,7 +729,10 @@ private:
                 handler = m_handler;
             }
             StandInReply reply;
-            if (handler) reply = handler(request);
+            if (request.refusal)
+                reply = badTarget(request.refusal);
+            else if (handler)
+                reply = handler(request);
 
             // A CONNECT answered 2xx opens the tunnel: what follows on this
             // connection is the destination's, plain HTTP here

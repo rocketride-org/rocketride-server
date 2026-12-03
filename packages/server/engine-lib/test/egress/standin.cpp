@@ -35,7 +35,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <future>
+#include <tuple>
 
 namespace {
 
@@ -279,7 +281,9 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     address.sin_port = htons((unsigned short)proxy->port());
     REQUIRE(::connect(client.socket, _reCast<sockaddr *>(&address),
                       sizeof(address)) == 0);
-    _const TextView request = "GET /huge HTTP/1.1\r\nHost: x\r\n\r\n"_tv;
+    // Host names the stand-in, as R310's guard requires
+    const Text request =
+        _ts("GET /huge HTTP/1.1\r\nHost: 127.0.0.1:", proxy->port(), "\r\n\r\n");
     REQUIRE(::send(client.socket, request.data(), (int)request.size(), 0) ==
             (int)request.size());
 
@@ -307,4 +311,149 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     }
     stopping.get();
     REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
+}
+
+namespace {
+
+//-------------------------------------------------------------------------
+/// @details
+///		One request sent as written (a client library would rewrite a
+///		request line or a Host), its reply read to the close: the status
+///		and the body
+//-------------------------------------------------------------------------
+struct StandInRaw {
+    int status = 0;
+    Text reply;
+};
+
+StandInRaw standInRaw(int port, const Text &request) {
+    using Proxy = test::StandInProxy;
+    StandInRaw result;
+    auto socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    REQUIRE(socket != Proxy::NoSocket);
+#if ROCKETRIDE_PLAT_WIN
+    DWORD wait = 5000;
+#else
+    timeval wait{5, 0};
+#endif
+    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&wait,
+                 sizeof(wait));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons((unsigned short)port);
+    bool sent = ::connect(socket, _reCast<sockaddr *>(&address),
+                          sizeof(address)) == 0 &&
+                ::send(socket, request.data(), (int)request.size(), 0) ==
+                    (int)request.size();
+    if (sent) {
+        char chunk[4096];
+        for (;;) {
+            auto got = ::recv(socket, chunk, (int)sizeof(chunk), 0);
+            if (got <= 0) break;
+            result.reply.append(TextView{chunk, (size_t)got});
+        }
+    }
+#if ROCKETRIDE_PLAT_WIN
+    ::closesocket(socket);
+#else
+    ::close(socket);
+#endif
+    REQUIRE(sent);
+    if (result.reply.starts_with("HTTP/1.1 "))
+        result.status = std::atoi(result.reply.c_str() + 9);
+    return result;
+}
+
+}  // namespace
+
+TEST_CASE("egress: the stand-in takes R310's target rule exactly") {
+    // Every refusal is R310's: 400 bad_target with the proxy's refusal
+    // header, before the handler (target.py; http_relay._error)
+    std::atomic<int> asked{0};
+    test::StandInProxy proxy{[&](const test::StandInRequest &) {
+        ++asked;
+        return test::StandInReply{200, {}, "served"};
+    }};
+    REQUIRE(proxy);
+    const auto port = proxy.port();
+    const Text self = _ts("127.0.0.1:", port);
+
+    const auto send = [&](const Text &target, const std::vector<Text> &hosts) {
+        Text request = _ts("GET ", target, " HTTP/1.1\r\n");
+        for (const auto &host : hosts) request += _ts("Host: ", host, "\r\n");
+        request += "Connection: close\r\n\r\n";
+        return standInRaw(port, request);
+    };
+
+    SECTION("an absolute-form target at its own authority is served in origin form") {
+        for (const auto &[target, host] : std::vector<std::pair<Text, Text>>{
+                 {_ts("http://", self, "/h/azure_blob/docs?restype=container"),
+                  self},
+                 {_ts("http://localhost:", port, "/h/azure_blob/docs?restype=container"),
+                  _ts("localhost:", port)},
+                 {_ts("HTTP://", self, "/h/azure_blob/docs?restype=container"),
+                  self}}) {
+            INFO(target);
+            proxy.clear();
+            auto reply = send(target, {host});
+            REQUIRE(reply.status == 200);
+            auto requests = proxy.requests();
+            REQUIRE(requests.size() == 1);
+            REQUIRE(!requests[0].refusal);
+            REQUIRE(requests[0].sent == target);
+            REQUIRE(requests[0].path == "/h/azure_blob/docs");
+            REQUIRE(requests[0].query == "restype=container");
+            REQUIRE(requests[0].target == "/h/azure_blob/docs?restype=container");
+        }
+
+        // With no Host, and with a portless Host naming its own host
+        REQUIRE(send(_ts("http://", self, "/h/x"), {}).status == 200);
+        REQUIRE(send("/h/x", {"127.0.0.1"}).status == 200);
+        REQUIRE(send("/h/x", {self}).status == 200);
+    }
+
+    SECTION("each refusal") {
+        const Text foreign = test::StandInProxy::ForeignTarget;
+        const Text disagrees = test::StandInProxy::HostDisagrees;
+        const Text foreignHost = test::StandInProxy::ForeignHost;
+        for (const auto &[target, hosts, sentence] :
+             std::vector<std::tuple<Text, std::vector<Text>, Text>>{
+                 // Another authority, and this host on another port
+                 {"http://example.com/h/x", {"example.com"}, foreign},
+                 {_ts("http://127.0.0.1:", port + 1, "/h/x"),
+                  {_ts("127.0.0.1:", port + 1)},
+                  foreign},
+                 // Userinfo
+                 {_ts("http://user@", self, "/h/x"), {self}, foreign},
+                 {_ts("http://user:pass@", self, "/h/x"), {self}, foreign},
+                 // Any scheme but http
+                 {_ts("https://", self, "/h/x"), {self}, foreign},
+                 {_ts("ftp://", self, "/h/x"), {self}, foreign},
+                 // Authority form and asterisk form
+                 {self, {self}, foreign},
+                 {"*", {self}, foreign},
+                 // A Host that disagrees with the target, even another of
+                 // its own authorities
+                 {_ts("http://", self, "/h/x"), {_ts("localhost:", port)}, disagrees},
+                 {_ts("http://", self, "/h/x"), {"example.com"}, disagrees},
+                 // Origin form whose Host names another, or two Hosts
+                 {"/h/x", {"example.com"}, foreignHost},
+                 {"/h/x", {_ts("127.0.0.1:", port + 1)}, foreignHost},
+                 {"/h/x", {self, self}, foreignHost},
+                 {"/h/x", {"user@127.0.0.1"}, foreignHost}}) {
+            INFO(target << " Host " << (hosts.empty() ? Text{} : hosts[0]));
+            proxy.clear();
+            auto reply = send(target, hosts);
+            REQUIRE(reply.status == 400);
+            REQUIRE(reply.reply.find("x-rr-proxy: refused") != Text::npos);
+            REQUIRE(reply.reply.find(R"("error":"bad_target")") != Text::npos);
+            REQUIRE(reply.reply.find(sentence) != Text::npos);
+            auto requests = proxy.requests();
+            REQUIRE(requests.size() == 1);
+            REQUIRE(requests[0].refusal == sentence);
+        }
+        // None reached the handler
+        REQUIRE(asked == 0);
+    }
 }
