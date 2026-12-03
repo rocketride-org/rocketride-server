@@ -109,10 +109,13 @@ LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 #: The types added since: object stores signed at the proxy, and Microsoft Graph through a token trade.
 ADDED = {'s3', 'azure_blob', 'microsoft'}
 
+#: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
+API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
 
-def test_the_engines_types_are_the_22_providers_those_added_since_and_the_login_types_and_all_parse():
+
+def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
     types = fixture_types()
-    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES
+    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS
     assert {t.name for t in types if t.protocol} == LOGIN_TYPES
 
 
@@ -159,6 +162,7 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         'qdrant',
         'pipedrive',
         *ADDED,
+        *API_KEY_TOOLS,
     }
 
 
@@ -172,6 +176,95 @@ def test_the_object_stores_are_signed_at_the_proxy_and_microsoft_trades_its_secr
     assert microsoft.token_flow.name == 'microsoft-client-credentials' and microsoft.signing is None
     assert microsoft.origin == 'https://graph.microsoft.com' and microsoft.client_base == '/v1.0'
     assert microsoft.auth[0].value.names == ('accessToken',)
+
+
+#: Each API-key tool type as the engine resolves it: origin, key header and value, clientBase, and its allow rules.
+API_KEY_TOOL_TYPES = {
+    'exa': ('https://api.exa.ai', 'x-api-key', '$apikey', '', [('^/search$', {'POST'})]),
+    'tavily': ('https://api.tavily.com', 'authorization', 'Bearer $apikey', '', [('^/search$', {'POST'})]),
+    'crustdata': (
+        'https://api.crustdata.com',
+        'authorization',
+        'Bearer $apikey',
+        '',
+        [('^/(company|person)/search$', {'POST'})],
+    ),
+    'firecrawl': (
+        'https://api.firecrawl.dev',
+        'authorization',
+        'Bearer $apikey',
+        '',
+        [('^/v2/(scrape|map)$', {'POST'})],
+    ),
+    'apify': (
+        'https://api.apify.com',
+        'authorization',
+        'Bearer $apikey',
+        '/v2',
+        [
+            ('^/v2/actors/[^/]+/runs$', {'POST'}),
+            ('^/v2/actors/[^/]+$', {'GET'}),
+            ('^/v2/actor-runs/[^/]+(/log)?$', {'GET'}),
+            ('^/v2/datasets/[^/]+/items$', {'GET'}),
+        ],
+    ),
+    'reducto': (
+        'https://platform.reducto.ai',
+        'authorization',
+        'Bearer $apikey',
+        '',
+        [('^/(upload|parse)$', {'POST'})],
+    ),
+    'twelvelabs': (
+        'https://api.twelvelabs.io',
+        'x-api-key',
+        '$apikey',
+        '/v1.3',
+        [
+            ('^/v1\\.3/(indexes|tasks|analyze)$', {'POST'}),
+            ('^/v1\\.3/tasks/[^/]+$', {'GET'}),
+            ('^/v1\\.3/indexes/[^/]+$', {'DELETE'}),
+        ],
+    ),
+    # the raw key, with no Bearer: what Bland's API takes
+    'bland': (
+        'https://api.bland.ai',
+        'authorization',
+        '$apikey',
+        '/v1',
+        [('^/v1/calls$', {'POST'}), ('^/v1/calls/[^/]+$', {'GET'}), ('^/v1/calls/[^/]+/analyze$', {'POST'})],
+    ),
+    'v0': (
+        'https://api.v0.dev',
+        'authorization',
+        'Bearer $apikey',
+        '/v1',
+        [('^/v1/chats$', {'POST'}), ('^/v1/chats/[^/]+/messages$', {'POST'})],
+    ),
+}
+
+
+@pytest.mark.parametrize('name', sorted(API_KEY_TOOL_TYPES))
+def test_each_api_key_tool_type_loads_with_its_origin_header_base_and_rules(name):
+    origin, header, value, base, allow = API_KEY_TOOL_TYPES[name]
+    ctype = fixture_types().get(name)
+    assert (ctype.origin, ctype.origin_field, ctype.client_base) == (origin, '', base)
+    (placement,) = ctype.auth
+    assert (placement.kind, placement.name, placement.value.text, placement.optional) == (
+        'header',
+        header,
+        value,
+        False,
+    )
+    assert ctype.fields == ('apikey',)
+    # a key, no scopes, no usage parser, no body targets, no signer or token trade
+    assert not ctype.scoped and not ctype.usage and not ctype.include_usage and not ctype.body_targets
+    assert ctype.signing is None and ctype.token_flow is None
+    # only the calls its node makes: an allow list, each rule a path and its method, and no deny list
+    assert ctype.rules.enforced and ctype.rules.deny == ()
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in ctype.rules.allow
+    ] == [(url, methods, (), (), None) for url, methods in allow]
 
 
 def test_only_openai_has_stream_usage_asked_for():

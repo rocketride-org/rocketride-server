@@ -1098,6 +1098,81 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK((*types)["mariadb"]["label"] == "MariaDB");
     }
 
+    SECTION(
+        "the shared file loads: the API-key tool types (R290), each with its "
+        "origin, key header, client base and allow rules") {
+        struct Tool {
+            const char *name;
+            const char *origin;
+            const char *header;
+            const char *value;
+            const char *clientBase;  // "" for none
+            json::Value allow;       // the allow list, as authored
+        };
+        const Tool tools[] = {
+            {"exa", "https://api.exa.ai", "x-api-key", "$apikey", "",
+             R"js([{ "url": "^/search$", "method": "POST" }])js"_json},
+            {"tavily", "https://api.tavily.com", "authorization",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/search$", "method": "POST" }])js"_json},
+            {"crustdata", "https://api.crustdata.com", "authorization",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/(company|person)/search$", "method": "POST" }])js"_json},
+            {"firecrawl", "https://api.firecrawl.dev", "authorization",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/v2/(scrape|map)$", "method": "POST" }])js"_json},
+            {"apify", "https://api.apify.com", "authorization",
+             "Bearer $apikey", "/v2",
+             R"js([{ "url": "^/v2/actors/[^/]+/runs$", "method": "POST" },
+                   { "url": "^/v2/actors/[^/]+$", "method": "GET" },
+                   { "url": "^/v2/actor-runs/[^/]+(/log)?$", "method": "GET" },
+                   { "url": "^/v2/datasets/[^/]+/items$", "method": "GET" }])js"_json},
+            {"reducto", "https://platform.reducto.ai", "authorization",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/(upload|parse)$", "method": "POST" }])js"_json},
+            {"twelvelabs", "https://api.twelvelabs.io", "x-api-key", "$apikey",
+             "/v1.3",
+             R"js([{ "url": "^/v1\\.3/(indexes|tasks|analyze)$", "method": "POST" },
+                   { "url": "^/v1\\.3/tasks/[^/]+$", "method": "GET" },
+                   { "url": "^/v1\\.3/indexes/[^/]+$", "method": "DELETE" }])js"_json},
+            // The raw key, with no Bearer: what Bland's API takes
+            {"bland", "https://api.bland.ai", "authorization", "$apikey", "/v1",
+             R"js([{ "url": "^/v1/calls$", "method": "POST" },
+                   { "url": "^/v1/calls/[^/]+$", "method": "GET" },
+                   { "url": "^/v1/calls/[^/]+/analyze$", "method": "POST" }])js"_json},
+            {"v0", "https://api.v0.dev", "authorization", "Bearer $apikey",
+             "/v1",
+             R"js([{ "url": "^/v1/chats$", "method": "POST" },
+                   { "url": "^/v1/chats/[^/]+/messages$", "method": "POST" }])js"_json},
+        };
+        for (const auto &tool : tools) {
+            INFO(tool.name);
+            REQUIRE(types->isMember(tool.name));
+            const auto &type = (*types)[tool.name];
+            CHECK(type["type"] == tool.name);
+            CHECK(type["label"].isString());
+            CHECK(type["description"].isString());
+            CHECK(type["origin"] == tool.origin);
+            REQUIRE(type["auth"].size() == 1u);
+            CHECK(type["auth"][0]["type"] == "header");
+            CHECK(type["auth"][0]["name"] == tool.header);
+            CHECK(type["auth"][0]["value"] == tool.value);
+            if (*tool.clientBase)
+                CHECK(type["clientBase"] == tool.clientBase);
+            else
+                CHECK_FALSE(type.isMember("clientBase"));
+            CHECK(type["allow"] == tool.allow);
+            CHECK_FALSE(type.isMember("deny"));
+            CHECK_FALSE(type.isMember("usage"));
+
+            // The one shared API key field, secret and required
+            REQUIRE(type["properties"].size() == 1u);
+            CHECK(type["properties"][0]["path"] == "apikey");
+            CHECK(type["properties"][0]["secret"] == true);
+            CHECK(type["properties"][0]["required"] == true);
+        }
+    }
+
     SECTION("a node that references a shared type carries it resolved") {
         auto def = resolveDefinition(credentialNode(
             R"js({ "type": "qdrant", "scopes": [{ "field": "collection" }] })js"_json));
