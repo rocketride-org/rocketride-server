@@ -60,6 +60,8 @@ from ai.modules.task import task_engine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
+    PER_CALL_SCOPE,
+    REASON_LISTS_NOTHING,
     REASON_NEEDS_ACCESS,
     REASON_NO_KEYRING,
     REASON_CHOICE_UNUSABLE,
@@ -81,6 +83,7 @@ from ai.modules.task.task_credentials import (
     is_dev_key,
     ladder_account,
     node_scopes,
+    requirement,
     pipeline_key,
     pipeline_key_for,
     pipeline_requirements,
@@ -469,6 +472,89 @@ def test_a_scope_field_under_a_selector_that_is_a_parameter_is_refused(schema, s
 @pytest.mark.parametrize('schema', [_selected([]), _selected([], nested=True)], ids=['one selector', 'nested'])
 def test_a_scope_field_under_selectors_that_are_configuration_is_read(schema):
     assert credential_decl(_breaking(scopes=[{'field': 'collection'}]), schema).scopes == (ScopeField('collection'),)
+
+
+# ==== Per-call scopes (D3 amended) ======================================================
+
+#: The schema with collection a parameter (the caller chooses it per call) and a second plain field.
+PER_CALL_SCHEMA = {
+    **SCHEMA,
+    'properties': [*SCHEMA['properties'], {'name': 'second', 'path': 'second', 'type': 'string', 'default': 'x'}],
+    'params': [{'field': 'k'}, {'field': 'collection'}],
+}
+
+
+def test_a_per_call_scope_may_read_a_parameter_and_without_per_call_d3_still_refuses_it():
+    decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
+    assert decl.scopes == ('read', ScopeField('collection', True))
+    with pytest.raises(ValueError, match='"collection", which is a parameter'):
+        credential_decl(_breaking(scopes=['read', {'field': 'collection'}]), PER_CALL_SCHEMA)
+
+
+@pytest.mark.parametrize(
+    'changes, error',
+    [
+        ({'scopes': [{'field': 'collection', 'perCall': 'yes'}]}, 'takes "perCall": true or false'),
+        (
+            {'scopes': [{'field': 'access', 'perCall': True, 'map': {'readonly': ['points_read']}}]},
+            'never with a map',
+        ),
+        (
+            {'scopes': [{'field': 'collection', 'perCall': True}, {'field': 'second'}]},
+            'A per-call scope is the only scope a node reads from a field',
+        ),
+        ({'type': 'openai', 'scopes': [{'field': 'collection', 'perCall': True}]}, 'holds no scopes'),
+    ],
+    ids=['not a boolean', 'with a map', 'beside another field', 'a type with no scopes'],
+)
+def test_a_per_call_scope_that_breaks_a_rule_is_refused(changes, error):
+    with pytest.raises(ValueError, match=error):
+        credential_decl(_breaking(**changes), PER_CALL_SCHEMA)
+
+
+def test_a_per_call_scope_reads_no_value_so_one_from_the_environment_is_no_refusal():
+    decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
+    scopes = node_scopes(decl, {'collection': '${ROCKETRIDE_BUCKET}'}, 'store_1', env_keys=['collection'])
+    assert scopes == NodeScopes(('read',), (), True)
+
+
+def test_a_per_call_nodes_requirement_and_refusal_say_any_target_its_connection_lists():
+    decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
+    scopes = NodeScopes(('read',), (), True)
+    assert requirement('store_1', decl, scopes, 'Store', 'Pipe')['scopes'] == ['read', PER_CALL_SCOPE]
+    entry = CredentialMissing('store_1', 'qdrant', REASON_NOT_CHOSEN).asking(scopes)
+    assert entry['scopes'] == ['read', PER_CALL_SCOPE]
+
+
+@pytest.mark.asyncio
+async def test_a_per_call_node_starts_and_the_proxy_reads_no_targets_of_its_own(
+    catalog, engines, stores, keyring, monkeypatch
+):
+    """Its targets are None: the proxy grants every target its connection lists."""
+    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
+    ts = _proxied()
+    control = await _start(ts, _stored())
+    assert control.credentials['store_1'].scopes == NodeScopes(('read',), (), True)
+    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read',), None)
+
+
+@pytest.mark.asyncio
+async def test_a_per_call_node_whose_connection_lists_no_target_is_refused_with_its_own_reason(
+    catalog, engines, stores, keyring, monkeypatch
+):
+    """Not "needs additional access": no target to allow for; the connection's owner must list one."""
+    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read',))
+    ts = _proxied()
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _stored())
+
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_LISTS_NOTHING, 'scopes': [PER_CALL_SCOPE]}
+    assert refused.value.wire_fields() == {'missing': [{**entry, 'credentialId': 'row-1'}], 'pipelineKey': DEV_KEY}
+    assert REASON_LISTS_NOTHING in str(refused.value)
+    assert len(ts._task_control) == 0
 
 
 def test_a_block_with_no_scopes_or_an_empty_list_has_none():

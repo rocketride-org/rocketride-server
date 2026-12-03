@@ -530,6 +530,14 @@ def check_request(
         permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings)
     except RuleError:
         permitted = False
+    # On an object path, a bucket the grant does not hold is named, so a tool's
+    # caller (often a model) can act on it: the name it sent, never the list
+    if not permitted and verdict is not None and verdict.fits and targets is not None and verdict.scope not in targets:
+        raise Refused(
+            403,
+            'request_not_allowed',
+            f'The {ctype.name} connection does not list "{verdict.scope}": name one it lists, or ask its owner to add it',
+        )
     if not permitted:
         raise Refused(403, 'request_not_allowed', f'The {ctype.name} credential does not allow this request')
 

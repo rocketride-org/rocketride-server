@@ -85,7 +85,7 @@ Holds = Callable[[str, str], bool]
 #: targets)`` the live control resolved for that node, or None when the
 #: control is gone or the node has none. The names travel in the label; the
 #: targets (collections read from its config) never do.
-CredentialOf = Callable[[str, str], Optional[Tuple[AccountRef, Tuple[str, ...], Tuple[str, ...]]]]
+CredentialOf = Callable[[str, str], Optional[Tuple[AccountRef, Tuple[str, ...], Optional[Tuple[str, ...]]]]]
 
 
 class AccountStore(Protocol):
@@ -188,7 +188,7 @@ def granted_scopes(
     ctype: CredentialType,
     allowed: Iterable[str],
     names: Sequence[str],
-    targets: Sequence[str],
+    targets: Optional[Sequence[str]],
     asked: Sequence[str] = (),
 ) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     """
@@ -202,7 +202,9 @@ def granted_scopes(
         ctype: The connection's type.
         allowed: The connection's scopes, as the row holds them now.
         names: The scope names the node declares (fixed names and its map's).
-        targets: The targets the node's config names.
+        targets: The targets the node's config names; None for a per-call
+            node, which is granted every target its connection lists (less
+            the names it asks for): the owner's list, never a request's value.
         asked: The scope names the label asks for; none asks for the node's own.
 
     Returns:
@@ -225,6 +227,8 @@ def granted_scopes(
     beyond = [name for name in asking if name not in allows]
     if beyond:
         raise IdentityError(403, 'scope_not_granted', f'The {ctype.name} connection does not allow {", ".join(beyond)}')
+    if targets is None:
+        return asking, tuple(sorted(scope for scope in allows if scope not in names))
     return asking, tuple(target for target in targets if target in allows)
 
 

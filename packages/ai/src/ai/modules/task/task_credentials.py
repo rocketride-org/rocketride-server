@@ -144,6 +144,14 @@ REASON_CHOICE_UNUSABLE = 'chosen connection no longer usable'
 REASON_NONE = 'no credential of this type'
 REASON_NO_KEYRING = 'no keyring on this server'
 REASON_NEEDS_ACCESS = 'needs additional access'
+REASON_LISTS_NOTHING = 'chosen connection lists no target for a per-call scope'
+
+#: What a per-call node's requirement and its refusal's scopes hold in place of
+#: its targets: "any target its connection lists". It can never be a target
+#: (every target is refused with a "/", ``rules.usable_target``), so an
+#: ``allow`` handed it adds nothing; a client shows it as "any <bucket> its
+#: connection lists".
+PER_CALL_SCOPE = '/per-call'
 
 #: ``(control_id, node_id, credential type, label scopes) -> the node's
 #: resolved value``: the server's egress service computes it (``credential_value``).
@@ -173,9 +181,16 @@ class ScopeField:
 
     Attributes:
         field: The field's short name, as ``self.config`` reads it.
+        per_call: Declared ``"perCall": true``: the field is a parameter
+            the caller sets on each call (a bucket an agent chooses), so its
+            value takes no part in the grant: the node is granted every
+            target its connection lists, and the egress proxy judges each
+            request's target against that list (D3 amended). Never a value
+            from the request widens the grant.
     """
 
     field: str
+    per_call: bool = False
 
 
 @dataclass(frozen=True)
@@ -310,7 +325,9 @@ def _known(name: str, rule: Optional[ScopeRule], kind: str, what: str) -> str:
     return name
 
 
-def _check_field(field: str, schema: Mapping[str, Any], *, needs_enum: Optional[Iterable[str]] = None) -> None:
+def _check_field(
+    field: str, schema: Mapping[str, Any], *, needs_enum: Optional[Iterable[str]] = None, per_call: bool = False
+) -> None:
     """
     Check a field a scope names against the node's resolved schema (spec §2 rules 1 and 4).
 
@@ -319,6 +336,8 @@ def _check_field(field: str, schema: Mapping[str, Any], *, needs_enum: Optional[
         schema: The node's engine-resolved schema.
         needs_enum: For a field map, the values it lists: the field must be an
             enum whose every value is among them.
+        per_call: A per-call scope's field: it must exist, and may be a
+            parameter (its value takes no part in the grant).
 
     Raises:
         ValueError: The node has no such field, the field or a selector
@@ -329,8 +348,11 @@ def _check_field(field: str, schema: Mapping[str, Any], *, needs_enum: Optional[
     leaves = [leaf for leaf in index.leaves.values() if leaf.name == field]
     if not leaves:
         raise ValueError(f'a scope names "{field}", which is no field of the node')
+    if per_call:
+        return
 
-    # Step 2: a scope cannot change per call, so its field is no parameter (D3)
+    # Step 2: a scope cannot change per call, so its field is no parameter (D3),
+    # unless it is declared per call, when its value takes no part in the grant
     params = _param_paths(schema.get('params'))
     if any(leaf.path in params for leaf in leaves):
         raise ValueError(f'a scope names "{field}", which is a parameter: a scope field must be configuration')
@@ -432,6 +454,9 @@ def credential_decl(
         if not isinstance(scope, Mapping) or not isinstance(scope.get('field'), str) or not scope['field']:
             raise ValueError(f'A "{CREDENTIALS_BLOCK}.scopes" entry is a name or names a "field", not {scope!r}')
         field = scope['field']
+        per_call = scope.get('perCall', False)
+        if not isinstance(per_call, bool) or (per_call and 'map' in scope):
+            raise ValueError(f'The scope of "{field}" takes "perCall": true or false, and never with a map')
         if 'map' not in scope:
             # A target no connection of the type could hold: every run and
             # validation would ask for access nothing can allow
@@ -439,9 +464,19 @@ def credential_decl(
                 raise ValueError(
                     f'A scope reads the field "{field}", but the {kind} type holds no scopes for its value to be one of'
                 )
-            if schema is not None:
+            if per_call:
+                # D3 amended: a per-call scope's field may be a parameter, since
+                # its value takes no part in the grant (the connection's whole list)
+                if bool(getattr(table.get(kind), 'protocol', None)):
+                    raise ValueError(
+                        f'The scope of "{field}" is per call, which a database login type cannot take: '
+                        'its scopes hold its tiers beside its databases'
+                    )
+                if schema is not None:
+                    _check_field(field, schema, per_call=True)
+            elif schema is not None:
                 _check_field(field, schema)
-            scopes.append(ScopeField(field))
+            scopes.append(ScopeField(field, per_call))
             continue
         listed = scope['map']
         if not isinstance(listed, Mapping) or not listed:
@@ -464,6 +499,11 @@ def credential_decl(
         if schema is not None:
             _check_field(field, schema, needs_enum=[value for value, _ in pairs])
         scopes.append(ScopeMap(field, tuple(pairs)))
+    # A per-call scope is the node's only field scope: its grant is the
+    # connection's whole list, which another field's targets would only narrow
+    fields_read = [scope for scope in scopes if isinstance(scope, ScopeField)]
+    if any(scope.per_call for scope in fields_read) and len(fields_read) > 1:
+        raise ValueError('A per-call scope is the only scope a node reads from a field')
     login = bool(getattr(table.get(kind), 'protocol', None))
     return CredentialDecl(kind, tuple(scopes), rule, login)
 
@@ -508,10 +548,13 @@ class NodeScopes:
         targets: Names read from the node's config (a collection): never in
             the label; kept on the control, where the egress proxy reads them
             for the type's rules (``$scopes``).
+        per_call: The node's target is chosen per call: it is granted every
+            target its connection lists (``targets`` is empty).
     """
 
     names: Tuple[str, ...] = ()
     targets: Tuple[str, ...] = ()
+    per_call: bool = False
 
 
 #: The rule a field a scope reads breaks when the ``.pipe`` sets it from the environment (spec §2 rule 6).
@@ -559,6 +602,9 @@ def _env_scope_refusal(
     """
     from_env = frozenset(env_keys)
     for scope in decl.scopes:
+        # A per-call scope's value takes no part in the grant: it may come from anywhere
+        if isinstance(scope, ScopeField) and scope.per_call:
+            continue
         if not isinstance(scope, str) and (scope.field in from_env or _placeholder(values.get(scope.field))):
             return ScopeFromEnvironment(
                 TaskError.INVALID_ARGUMENT,
@@ -592,7 +638,11 @@ def _stored_scope_values(decl: CredentialDecl, provider: str, stored: Mapping[st
     indexed = _index_schema(dict(schema))
     by_path: Dict[str, Any] = {}
     _flatten_conn_config(dict(stored), '', indexed, by_path, [])
-    fields = {scope.field for scope in decl.scopes if not isinstance(scope, str)}
+    fields = {
+        scope.field
+        for scope in decl.scopes
+        if not isinstance(scope, str) and not (isinstance(scope, ScopeField) and scope.per_call)
+    }
     values: Dict[str, Any] = {}
     for path, leaf in indexed.leaves.items():
         if leaf.name in fields and path in by_path and (leaf.name not in values or _placeholder(by_path[path])):
@@ -689,7 +739,12 @@ def node_scopes(
     if refusal is not None:
         raise refusal
 
+    per_call = False
     for scope in decl.scopes:
+        # A per-call scope: no value read; the grant is the connection's whole list
+        if isinstance(scope, ScopeField) and scope.per_call:
+            per_call = True
+            continue
         # Step 2: a fixed name is itself
         if isinstance(scope, str):
             found, into = [scope], names
@@ -728,7 +783,7 @@ def node_scopes(
         for name in found:
             if name not in into:
                 into.append(name)
-    return NodeScopes(tuple(names), tuple(targets))
+    return NodeScopes(tuple(names), tuple(targets), per_call)
 
 
 # ==== The choice ================================================================
@@ -783,7 +838,7 @@ class CredentialMissing(Exception):
             The entry (a ``needs additional access`` one keeps what its connection does not allow).
         """
         if 'scopes' not in self.entry:
-            self.entry['scopes'] = [*scopes.names, *scopes.targets]
+            self.entry['scopes'] = [*scopes.names, *scopes.targets, *([PER_CALL_SCOPE] if scopes.per_call else [])]
         return self.entry
 
 
@@ -823,6 +878,27 @@ def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScop
         if need not in allows and need not in beyond:
             beyond.append(need)
     return beyond
+
+
+def lists_no_target(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScopes) -> bool:
+    """
+    Whether a per-call node's connection lists no target at all, so every call would be refused.
+
+    Such a node is granted every target its connection lists
+    (``task_identity.granted_scopes``); with none, it is refused at start
+    (:data:`REASON_LISTS_NOTHING`), never left to fail at each call.
+
+    Args:
+        ctype: The connection's type.
+        allowed: The connection's scopes.
+        scopes: The node's resolved scopes.
+
+    Returns:
+        True for a per-call node whose connection lists nothing beyond the names it asks for.
+    """
+    if not scopes.per_call:
+        return False
+    return not [scope for scope in allowed_scopes(ctype, allowed) if scope not in scopes.names]
 
 
 def pipeline_key_for(project_id: Optional[str], publisher: Optional[str] = None) -> str:
@@ -1062,7 +1138,8 @@ def requirement(node_id: str, decl: CredentialDecl, scopes: NodeScopes, title: A
     return {
         'node_id': node_id,
         'type': decl.type,
-        'scopes': [*scopes.names, *scopes.targets],
+        # A per-call node needs "any target its connection lists" (PER_CALL_SCOPE)
+        'scopes': [*scopes.names, *scopes.targets, *([PER_CALL_SCOPE] if scopes.per_call else [])],
         'title': _display(title),
         'pipeline': _display(pipeline),
     }
@@ -1384,6 +1461,10 @@ async def check_credentials(
         if not current():
             return check
         ctype = types.get(decl.type)
+        if ctype is not None and lists_no_target(ctype, account.scopes, scopes):
+            entry = CredentialMissing(node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE]).entry
+            found.append({'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(entry)}'})
+            continue
         beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
         if beyond:
             entry = CredentialMissing(node_id, decl.type, REASON_NEEDS_ACCESS, scopes=beyond).entry
@@ -1540,6 +1621,13 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         ctype = types.get(decl.type)
         if ctype is None:
             raise ValueError(f'Node "{node_id}" needs a {decl.type} credential, which the egress proxy does not serve')
+        if lists_no_target(ctype, account.scopes, scopes):
+            missing.append(
+                CredentialMissing(
+                    node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE], credential_id=account.row_id
+                ).entry
+            )
+            continue
         beyond = needs_beyond(ctype, account.scopes, scopes)
         if beyond:
             missing.append(
