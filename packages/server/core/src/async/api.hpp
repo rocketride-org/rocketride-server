@@ -40,7 +40,7 @@ inline bool sleepCheck(time::Duration wait, bool global) noexcept {
 
     auto start = time::now();
     time::Duration totalWaited;
-    _forever() {
+    while (true) {
         if (totalWaited >= wait) return false;
 
         // Sleep from the first step, never yield-spin: callers poll in a
@@ -68,7 +68,7 @@ inline Error sleepCheck(Location location, time::Duration wait,
 
     auto start = time::now();
     time::Duration totalWaited;
-    _forever() {
+    while (true) {
         if (totalWaited >= wait) return {};
 
         // Same ladder as above, with no yield spin.

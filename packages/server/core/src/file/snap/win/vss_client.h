@@ -68,7 +68,7 @@ private:
         m_type = std::exchange(client.m_type, {});
         m_backup = std::move(client.m_backup);
         ASSERT(!client.m_backup);
-        m_setId = _mvOpt(client.m_setId);
+        m_setId = *std::exchange(client.m_setId, std::nullopt);
         ASSERT(!client.m_setId);
         return *this;
     }

@@ -1130,7 +1130,7 @@ bool IPythonGlobalBase::stopSweep(std::chrono::milliseconds wait) noexcept {
     // timed join, so the thread is taken for the join only once it has left:
     // that join is short. Asked again on each wake: a global built meanwhile
     // may have started another thread
-    Opt<async::Thread> retire;
+    std::optional<async::Thread> retire;
     bool ended = false;
     _block() {
         std::unique_lock<std::mutex> guard(s_registryLock);

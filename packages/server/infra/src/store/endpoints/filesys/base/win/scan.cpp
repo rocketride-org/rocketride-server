@@ -286,7 +286,7 @@ ErrorOr<std::wstring> getFinalPath(const Path &objectPath) noexcept {
     util::Guard guard([hFile] { CloseHandle(hFile); });
 
     std::wstring finalPath;
-    _forever() {
+    while (true) {
         finalPath.resize(finalPath.size() + MAX_PATH);
 
         DWORD dwRet = GetFinalPathNameByHandleW(hFile, finalPath.data(),

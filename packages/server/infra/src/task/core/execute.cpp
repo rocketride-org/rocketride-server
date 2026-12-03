@@ -678,7 +678,7 @@ Error executeArgument(file::Path &path) noexcept {
                           "Invalid argument, could not find", parentPath,
                           ccode);
 
-        _forever() {
+        while (true) {
             // Get the next file
             auto entry = scanner.next();
             if (!entry) return {};

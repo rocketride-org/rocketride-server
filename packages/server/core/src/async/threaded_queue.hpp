@@ -42,7 +42,7 @@ public:
     // replace it (setStarter) to make a chosen thread's start fail
     using StarterType = std::function<Error(async::Thread &, uint32_t)>;
 
-    ThreadedQueue(size_t maxDepth = MaxValue<size_t>) : Parent(maxDepth) {};
+    ThreadedQueue(size_t maxDepth = std::numeric_limits<size_t>::max()) : Parent(maxDepth) {};
     ~ThreadedQueue() noexcept {
         // Same as stop
         stop();

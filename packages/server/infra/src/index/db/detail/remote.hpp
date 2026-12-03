@@ -442,7 +442,7 @@ private:
             std::vector<WordId> fullDocStruct;
             fullDocStruct.resize(iter->second.count);
 
-            _forever() {
+            while (true) {
                 compressedSize = chunkLeadingBlock[0] / sizeof(WordId);
                 uncompressedSize = chunkLeadingBlock[1] / sizeof(WordId);
                 LOGT("Found chunk: compressed={}, uncompressed={}",
@@ -556,7 +556,7 @@ private:
                 OutputData{reinterpret_cast<uint8_t *>(chunkLeadingBlock.data()),
                            chunkLeadingBlock.size() * sizeof(WordId)};
 
-            _forever() {
+            while (true) {
                 // jump right to needed offset in the worddb file and read the
                 // chunk leading block
                 if (auto res =

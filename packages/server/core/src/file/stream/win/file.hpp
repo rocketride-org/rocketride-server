@@ -223,7 +223,7 @@ public:
         // Ignore a request to map a 0 byte file, mapping just 'works'
         if (requestedSize == 0) return {};
 
-        auto mapSize = alignUp(requestedSize, plat::pageSize());
+        auto mapSize = memory::alignUp(requestedSize, plat::pageSize());
 
         // Cap it if the file has a size already and we're in read mode
         if (isReadMode(mode)) {
@@ -257,7 +257,7 @@ public:
 
     ErrorOr<MappedCtx> map(Mode mode, uint64_t requestedOffset,
                            uint64_t requestedSize) noexcept {
-        auto offset = alignUp(requestedOffset, plat::pageSize());
+        auto offset = memory::alignUp(requestedOffset, plat::pageSize());
 
         // Just return an empty context if the size requested is zero we
         // can't actually map a zero length file (nor does it make sense)
@@ -272,8 +272,8 @@ public:
 
         // If in write mode, align up to page boundary
         if (isWriteMode(mode)) {
-            mapSize = alignUp(requestedSize, plat::pageSize());
-            mapOffset = alignUp(requestedOffset, plat::pageSize());
+            mapSize = memory::alignUp(requestedSize, plat::pageSize());
+            mapOffset = memory::alignUp(requestedOffset, plat::pageSize());
         }
         // Read mode, verify we're not beyond the file length
         else {
