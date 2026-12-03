@@ -68,6 +68,7 @@ PORTED = (
     'discord_gateway',
     'qdrant',
     'pipedrive',
+    'milvus',
 )
 
 

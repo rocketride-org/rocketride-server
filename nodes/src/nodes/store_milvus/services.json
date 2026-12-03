@@ -60,7 +60,7 @@
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
 	//
-	"tile": ["Host/Port: ${parameters.milvus.${profile}.host}:${parameters.milvus.${profile}.port}", "Collection: ${parameters.milvus.collection}"],
+	"tile": ["Collection: ${parameters.milvus.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -74,7 +74,14 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none): the local test Milvus, which
+		// takes no key, so the connection holds none
+		//
+		"connection": {
+			"fields": { "url": "http://localhost:19530" }
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -126,36 +133,10 @@
 	},
 	//
 	// Optional:
-	//     Local property definitions. The host type is the selector: host,
-	//     port and the cloud-only token are branch-specific; the score,
-	//     collection and tool name are referenced by both branches, so they
-	//     are shared and stored flat.
+	//     Local property definitions. Where the server is and its key are
+	//     the node's connection's (see "credentials"), never its config.
 	//
 	"propertyDefinitions": {
-		"milvus.cloud.host": {
-			"base": "vector.host",
-			"description": "Enter the server address e.g. <your-instance-name>.<region>.zillizcloud.com",
-			"required": true
-		},
-		"milvus.cloud.port": {
-			"base": "vector.port",
-			"type": "integer",
-			"default": 443
-		},
-		"milvus.local.host": {
-			"base": "vector.host",
-			"default": "localhost"
-		},
-		"milvus.local.port": {
-			"base": "vector.port",
-			"type": "integer",
-			"default": 19530
-		},
-		"milvus.apikey": {
-			"base": "vector.apikey",
-			"env": "ROCKETRIDE_MILVUS_APIKEY",
-			"required": true
-		},
 		"milvus.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
@@ -170,25 +151,20 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": [
-		{
-			"name": "profile",
-			"title": "Type of Milvus host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "cloud",
-			"enum": {
-				"cloud": {
-					"title": "Milvus cloud server",
-					"properties": ["milvus.cloud.host", "milvus.cloud.port", "milvus.apikey", { "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "milvus.serverName"]
-				},
-				"local": {
-					"title": "Your own Milvus server",
-					"properties": ["milvus.local.host", "milvus.local.port", { "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "milvus.serverName"]
-				}
-			}
-		}
-	],
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "milvus.serverName"],
+	//
+	// Optional:
+	//     The connection this node reaches Milvus with: a keyring connection
+	//     of the shared "milvus" type (core/services.credentials.json), which
+	//     holds the cluster's URL (a Zilliz Cloud cluster or your own Milvus)
+	//     and its key, if it takes one. The node's config names none and
+	//     holds no key: each level (a person, a team, the workspace) chooses
+	//     a connection for the node, and the egress proxy's gRPC listener
+	//     writes its key into each call. The type has no scopes: the proxy
+	//     cannot read a collection's name inside a gRPC message, so the
+	//     collection stays a per-call parameter.
+	//
+	"credentials": { "type": "milvus" },
 	"legacy": {
 		"selector": "profile",
 		"default": "cloud",
@@ -211,9 +187,29 @@
 				"serverName": "milvus"
 			}
 		},
+		// The server and its key are the connection's now. The key goes without a
+		// word; where the pipe connected is named, so the connection is made for it:
+		// the host type too, since a local pipe that kept the defaults stored no host
 		"dropped": [
 			"mode",
-			"provider"
+			"provider",
+			"host",
+			"port",
+			"apikey"
+		],
+		"warn": [
+			{
+				"key": "profile",
+				"message": "this pipe used the Milvus host type {value} (local: your own server, at localhost:19530 unless it named another; cloud: a Zilliz Cloud cluster): choose a Milvus connection to that server in Settings > Agent Connections"
+			},
+			{
+				"key": "host",
+				"message": "this pipe connected to the Milvus server {value}: choose a Milvus connection to that server in Settings > Agent Connections"
+			},
+			{
+				"key": "port",
+				"message": "this pipe connected to Milvus on port {value}: the Milvus connection's URL names that port"
+			}
 		]
 	}
 }

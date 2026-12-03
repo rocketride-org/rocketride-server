@@ -108,8 +108,9 @@ PORTED = {
 #: The database login types (plan §18 R75): one per protocol the login lane serves.
 LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 
-#: The types added since: object stores signed at the proxy, and Microsoft Graph through a token trade.
-ADDED = {'s3', 'azure_blob', 'microsoft'}
+#: The types added since: object stores signed at the proxy, Microsoft Graph through a token trade,
+#: and Milvus over the gRPC relay.
+ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus'}
 
 #: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
 API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
@@ -153,7 +154,21 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         ('header', 'authorization', 'Bearer $apikey', True)
     ]
     assert compatible.fields == ('url', 'apikey')
-    assert [t.name for t in types if any(p.optional for p in t.auth)] == ['openai_compatible']
+    # ... and a Milvus may take none either
+    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == ['milvus', 'openai_compatible']
+    # Milvus is served over gRPC: its key base64 in the authorization metadata,
+    # the one service it lists, its allow list held to the calls store_milvus makes
+    milvus = types.get('milvus')
+    assert (milvus.transport, milvus.grpc_services, milvus.origin_field) == (
+        'grpc',
+        ('milvus.proto.milvus.MilvusService',),
+        'url',
+    )
+    assert [(p.kind, p.name, p.value.text, p.encoding, p.optional) for p in milvus.auth] == [
+        ('header', 'authorization', '$apikey', 'base64', True)
+    ]
+    assert types.for_grpc_service('milvus.proto.milvus.MilvusService') is milvus
+    assert milvus.rules.allow is not None and milvus.rules.deny == ()
     # bytes only, as before, and the types added since (a login type reads no request)
     assert {t.name for t in types if not t.usage and not t.protocol} == {
         'cohere',
@@ -1923,9 +1938,12 @@ def test_a_service_two_types_claim_leaves_both_out_naming_the_other():
 
 
 def test_the_engines_table_answers_for_a_grpc_service(monkeypatch):
-    schemas = {**fixture_schemas(), 'milvusish': _grpc()}
+    # a service of its own: the shipped milvus type claims MilvusService, and a
+    # second claim would leave both out (test_a_service_two_types_claim_...)
+    schemas = {**fixture_schemas(), 'echoish': _grpc(grpcServices=['test.echo.EchoService'])}
     monkeypatch.setattr(module, 'load_credential_types', lambda: schemas)
     monkeypatch.setattr(module, '_built', None)
     held = module.credential_types()
-    assert held.for_grpc_service('milvus.proto.milvus.MilvusService').name == 'milvusish'
+    assert held.for_grpc_service('test.echo.EchoService').name == 'echoish'
+    assert held.for_grpc_service('milvus.proto.milvus.MilvusService').name == 'milvus'
     assert held.for_grpc_service('grpc.health.v1.Health') is None
