@@ -108,7 +108,7 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
-from .engine_key import IndexMap, index_map_of, pipeline_stack, shape_spec, stack_order
+from .engine_key import IndexMap, index_map_of, key_control, pipeline_stack, shape_spec, stack_order
 from .interfaces import source_kind
 from .pipeline import references_env, resolve_pipeline_env, substituted_env
 from .types import LAUNCH_TYPE, EngineState, TaskError
@@ -1703,6 +1703,12 @@ class TaskEngine(DAPBase):
         stripped (``engine_key.shape_spec``), so no project, name, parameters
         map, environment or author text of whoever started it is written.
 
+        The one exception is a self-driven source's engine (a ``scan`` or a
+        ``listener``, ``self_driven``): no open ever reaches its own work, so
+        its file carries its ONE holding control's config, credential
+        included (``_self_driven_configs``, which refuses an engine it
+        cannot name exactly one such control for).
+
         Args:
             pipeline: The pipeline dict as the engine runs it: ``${ROCKETRIDE_*}``
                       placeholders KEPT (plan 6.2). Must not be stored.
@@ -1718,6 +1724,12 @@ class TaskEngine(DAPBase):
 
         Returns:
             Complete subprocess task configuration
+
+        Raises:
+            RuntimeError: A self-driven source's engine that cannot name
+                exactly one holding control whose spec it runs.
+            CallerConfigError: A value of its control's config does not fit
+                its typed leaf.
         """
         data_path = data_path or CONST_TASK_DATA_PATH
 
@@ -1731,6 +1743,19 @@ class TaskEngine(DAPBase):
         if stack is not None:
             debug(f'Engine "{self.engine_key}" shape {stack.get("hash")}')
 
+        # The configs written: none where every binding's open carries its
+        # control's (C.22); a self-driven source's own work gets no open, so
+        # its one control's, by component id
+        configs = self._self_driven_configs(pipeline, env) if self.self_driven else None
+
+        def _written(component: Any) -> Any:
+            """One component as the file carries it: its shape, and its config only on a self-driven engine."""
+            if not isinstance(component, dict):
+                return component
+            if configs is None:
+                return {**component, 'config': {}}
+            return {**component, 'config': configs[str(component.get('id') or '')]}
+
         config = {
             'keystore': 'kvsfile://data/keystore.json',
             'pipeline': {
@@ -1742,12 +1767,9 @@ class TaskEngine(DAPBase):
                 # The shape: provider and wiring per component, in STACK
                 # ORDER (engine_key.stack_order, the one rule every control's
                 # config follows, so the engine's index i is the same component
-                # for every holder); the configs themselves never enter the
-                # task file
-                'components': [
-                    {**component, 'config': {}} if isinstance(component, dict) else component
-                    for component in stack_order(pipeline.get('components', []), stack)
-                ],
+                # for every holder); the configs themselves enter the task
+                # file only for a self-driven source's engine (above)
+                'components': [_written(component) for component in stack_order(pipeline.get('components', []), stack)],
                 # The public-name map of the pipeline's per-call params
                 # (plan 5.2). Not part of the engine key: specs differing only
                 # here run on one engine.
@@ -1783,6 +1805,75 @@ class TaskEngine(DAPBase):
         if egress is not None:
             task['egress'] = egress
         return task
+
+    def _self_driven_configs(self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]]) -> Dict[str, Any]:
+        """
+        The config of every component of a self-driven source's engine, by id: its ONE holding control's.
+
+        A ``scan`` or ``listener`` source drives itself: its endpoint is built
+        from the task file (``Pipeline.cpp``), and the IGlobals its own work
+        runs on from each component's config there (the default slot,
+        ``IPythonGlobalBase::acquireSlot``); no open ever brings them one. So
+        the file carries what an open would have: the control's
+        ``caller_config``, its credential value included, its placeholders
+        filled with the values this start loaded, the file's own ``env``
+        (``started_env``: the values a self-driven engine runs its own work on).
+
+        That the engine is ONE control's is checked here, never assumed: its
+        key names one control (``hash~control:owner``, ``EngineContent.key``);
+        exactly one control holds it, that control (the start gate takes the
+        starter's hold before it starts the engine, ``_acquire_engine``); the
+        control is registered; and its spec has every component the engine
+        runs. Anything else refuses the start, logged: written with no config
+        a scan finds nothing and a listener runs unconfigured, and written
+        with the config of a control the engine is not alone to would run one
+        control's values and credential for another.
+
+        Args:
+            pipeline: The spec the task file is written from.
+            env: The values this start loaded (the file's ``env``).
+
+        Returns:
+            ``{component id: config}``, an entry for every component of ``pipeline``.
+
+        Raises:
+            RuntimeError: The engine names no one holding control whose spec it runs.
+            CallerConfigError: A value does not fit its typed leaf.
+        """
+
+        def refuse(reason: str) -> RuntimeError:
+            """The refusal of this start, logged with the engine it names."""
+            self.debug_message(f'Self-driven engine "{self.engine_key}": {reason}; refusing to write its task file')
+            return RuntimeError(f"Refusing to run: the source's engine {reason}, so it has no configuration to run on")
+
+        # Step 1: the one control its key names (a self-driven key always names one)
+        named = key_control(self.engine_key)
+        if not named:
+            raise refuse('names no control in its key')
+
+        # Step 2: exactly one hold, and it is that control's
+        holds = list(self._holds)
+        if len(holds) != 1:
+            raise refuse(f'is held by {len(holds)} controls, not one')
+        if holds[0].rpartition('/')[2] != named:
+            raise refuse('is held by a control its key does not name')
+
+        # Step 3: that control, registered
+        try:
+            control = self._server.control_by_key(holds[0])
+        except TaskError:
+            raise refuse('is held by a control that is not registered') from None
+
+        # Step 4: its config, for every component this engine runs
+        configs = control.caller_config_by_id(dict(env or {}))
+        missing = sorted(
+            str(component.get('id') or '')
+            for component in pipeline.get('components', [])
+            if isinstance(component, dict) and str(component.get('id') or '') not in configs
+        )
+        if missing:
+            raise refuse(f"runs components its control's spec does not have ({', '.join(missing)})")
+        return configs
 
     def _task_file_bytes(
         self,

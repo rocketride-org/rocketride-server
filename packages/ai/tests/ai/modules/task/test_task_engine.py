@@ -3001,6 +3001,27 @@ async def test_a_self_driven_engines_started_values_are_the_ones_its_start_loade
     assert t.started_env == ({'ROCKETRIDE_TONE': 'warm'} if self_driven else None)
 
 
+async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(monkeypatch):
+    """MUST 1 (R57): with no one control to take its config from, the start fails and ends its run; nothing launches.
+
+    A scan or a listener launched on an empty config would find nothing or
+    run unconfigured; the writer (``_self_driven_configs``) refuses instead.
+    """
+    # An engine whose key names its owner but no control, with the real task-file writer
+    t, launches = _startable_task(monkeypatch)
+    t.self_driven = True
+    t.started_env = {}
+    t._default_env = AsyncMock(return_value={})
+    del t._task_file_bytes
+
+    with pytest.raises(RuntimeError, match="^Refusing to run: the source's engine names no control in its key"):
+        await TaskEngine.start_task(t)
+
+    # The start failed and ended its run before any process was launched
+    assert launches == [] and t._start_failed
+    t._terminated.assert_awaited_once()
+
+
 async def test_data_connection_presents_the_token(monkeypatch):
     """The parent dials /task/data with its run's token on the handshake."""
     from ai.modules.task import task_engine

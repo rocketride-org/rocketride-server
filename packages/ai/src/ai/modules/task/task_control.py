@@ -1227,7 +1227,7 @@ class TaskControl:
             body['pipes'] = pipes[:1] + [names.author(name) for name in pipes[1:]]
         return body
 
-    def caller_config(self) -> List[Dict[str, Any]]:
+    def caller_config(self, env: Optional[Mapping[str, str]] = None) -> List[Dict[str, Any]]:
         """
         The config a binding's first frame carries to the engine: ``config`` by stack index, expanded for THIS control (plan 5.3).
 
@@ -1238,13 +1238,19 @@ class TaskControl:
         resolved value under ``credential``; the engine builds this control's
         IGlobal set from it and keeps nothing it cannot rebuild from the next open.
 
+        Args:
+            env: The values to fill the placeholders from instead of the
+                control's own: a self-driven source's engine writes its one
+                control's config with the values it started with
+                (``caller_config_by_id``). None, as every open, fills in ``env``.
+
         Returns:
             A new list, one config per component in stack order.
 
         Raises:
             CallerConfigError: An env value does not fit its typed leaf.
         """
-        expanded = list(resolve_pipeline_env({'config': self.config}, self.env)['config'])
+        expanded = list(resolve_pipeline_env({'config': self.config}, self.env if env is None else env)['config'])
         components = self.index_map.order((self.pipeline or {}).get('components', []) or [])
         for index, (component, stored) in enumerate(zip(components, self.config)):
             if index >= len(expanded) or not isinstance(stored, dict):
@@ -1263,6 +1269,32 @@ class TaskControl:
 
         # The credentialed nodes' values, which the stored config never holds
         return self._with_credentials(expanded, components)
+
+    def caller_config_by_id(self, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+        """
+        ``caller_config`` by component id: what a self-driven source's engine writes for each component in its task file.
+
+        A ``listener`` or ``scan`` source drives itself: its endpoint, and the
+        IGlobals its own work runs on, are built from the task file, never
+        from an open (``TaskEngine._build_task``). Keyed by id, so the writer
+        puts each config on the very component it was resolved for.
+
+        Args:
+            env: The values to fill the placeholders from (see ``caller_config``).
+
+        Returns:
+            ``{component id: config}``, one entry per component of the spec.
+
+        Raises:
+            CallerConfigError: An env value does not fit its typed leaf.
+        """
+        # The same stack order caller_config follows, so entry i is component i's
+        components = self.index_map.order((self.pipeline or {}).get('components', []) or [])
+        return {
+            str(component.get('id') or ''): entry
+            for component, entry in zip(components, self.caller_config(env))
+            if isinstance(component, dict)
+        }
 
     def resolved_caller_config(self) -> List[Dict[str, Any]]:
         """

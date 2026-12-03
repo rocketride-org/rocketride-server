@@ -532,6 +532,27 @@ def key_owner(key: str) -> str:
     return owner if qualified else ''
 
 
+def key_control(key: str) -> str:
+    """
+    The control an engine key names (``hash~control:owner``), or '' for a key that names none.
+
+    Only a self-driven source's engine is keyed by its one control
+    (``EngineContent.key``); every other key names none.
+
+    Args:
+        key: An engine key.
+
+    Returns:
+        The control's 32 hex (the last part of its ``=control/<32 hex>`` id);
+        '' when the key has no owner or no control qualifier.
+    """
+    head, qualified, _ = str(key or '').rpartition(CONST_OWNER_SEPARATOR)
+    if not qualified:
+        return ''
+    _, named, control = head.partition(CONST_CONTROL_SEPARATOR)
+    return control if named else ''
+
+
 def engine_key(
     types: Mapping[str, str],
     connections: Mapping[str, Mapping[str, List[Dict[str, str]]]],

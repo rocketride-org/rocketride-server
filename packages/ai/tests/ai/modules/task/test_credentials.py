@@ -40,6 +40,7 @@ share.
 from __future__ import annotations
 
 import copy
+import json
 import re
 import threading
 from typing import Any, Dict, List
@@ -53,6 +54,7 @@ from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.egress.label import Label
 from ai.egress.rules import target_refusal
+from ai.modules.task import task_engine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     REASON_NEEDS_ACCESS,
@@ -1129,6 +1131,52 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     assert all('credential' not in entry for i, entry in enumerate(control.caller_config()) if i != index)
     assert control.config[index] == {'collection': 'stinky'}
     assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
+
+
+#: The secret of the tests' keyring row: what no task file may ever hold.
+SECRET = 'qdrant-api-key-5ec7e7-never-in-a-task-file'
+
+
+@pytest.mark.asyncio
+async def test_a_self_driven_engines_task_file_carries_the_credential_value_and_never_the_secret(
+    catalog, engines, stores, keyring, monkeypatch, tmp_path
+):
+    """MUST 2 (R57): the file on disk holds the node's resolved value, what the proxy URL and label are built from; never a secret.
+
+    The keyring row has a known secret, readable by anyone who asks; the
+    bytes the runtime writes to disk are checked for it, and nobody asked.
+    The launch's own token rides the ``egress`` block as it always did.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+    read: List[str] = []
+
+    def secret(row_id):
+        read.append(row_id)
+        return SECRET
+
+    keyring.secret = secret
+    ts = _proxied()
+    control = await _start(ts, _stored(_node(collection='stinky')), source='prompt_1')
+    engine = control.task
+    assert engine.self_driven and engine.holds == {control.key}
+
+    # The bytes the subprocess runtime writes to its 0600 task file
+    egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress)
+    task = json.loads(data)
+    written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
+
+    # The node's config carries its resolved value: the proxy's address, and the control, node and scope
+    # names its label is built from (with the launch token, which only the egress block holds)
+    value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
+    assert written['store_1'] == {'collection': 'stinky', 'credential': value}
+    assert set(value) == {'node', 'control', 'url', 'host', 'port', 'user', 'verify', 'scopes'}
+    assert all('credential' not in config for node, config in written.items() if node != 'store_1')
+    assert task['egress'] == egress
+
+    # The secret is nowhere in the file, in any encoding json.dumps could give it, and was never read
+    assert SECRET.encode('utf-8') not in data and SECRET not in json.dumps(task)
+    assert read == []
 
 
 @pytest.mark.asyncio
