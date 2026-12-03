@@ -57,12 +57,20 @@ the dictionaries instead.
 
 ## Authentication
 
-Set **API Key** to a Reducto API key, or to the
-`${ROCKETRIDE_REDUCTO_APIKEY}` reference and supply the key through the
-environment. Configuration validation performs a minimal in-memory upload of
-`ping.txt`; a failure is reported as the warning `Reducto API key validation
-failed` and the configuration still saves. An unfilled reference is reported
-as such and skips the upload.
+The node has no `api_key` field and holds no key. Its service declares a `reducto`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Reducto type: add one in Settings → Agent Connections with your Reducto API key, then
+choose it for the node (for yourself, your team or the workspace). The node's Reducto
+client reaches Reducto through the egress proxy, which writes the connection's key into
+each request; the client carries only a placeholder key, and its base URL is the
+connection's, whatever `REDUCTO_BASE_URL` says. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
+chosen"). A pipe saved before connections existed still opens: the `api_key` it stored is
+dropped when it is converted. Configuration validation checks the option dictionaries
+only; it sends nothing to Reducto.
+
+The node pins `reductoai` 0.27.0. Each request keeps the SDK's own timeout: one hour,
+with five seconds to connect.
 
 ## Notes
 
@@ -70,9 +78,14 @@ as such and skips the upload.
 
 The node performs a remote parse only when processing a buffered document.
 It writes text or tables only when their respective output lane has a listener.
-If the API key is missing, upload or parsing fails, or the response cannot be
+If the upload or parsing fails, or the response cannot be
 read, the parser returns empty text and no tables; the instance logs the
 condition and emits no replacement error document.
+
+### Redirects
+
+The node's Reducto client follows no redirect: a 3xx answer fails the request,
+where the SDK's default client followed it.
 
 ### Markdown reconstruction
 

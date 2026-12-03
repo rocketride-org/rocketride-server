@@ -804,7 +804,7 @@ class _RecordingReducto:
 
     runs = []
 
-    def __init__(self, api_key):
+    def __init__(self, **kwargs):
         self.parse = SimpleNamespace(run=lambda **kwargs: type(self).runs.append(kwargs) or SimpleNamespace())
 
     def upload(self, file):
@@ -814,8 +814,8 @@ class _RecordingReducto:
 def test_reducto_parses_each_call_by_its_own_mode(monkeypatch):
     monkeypatch.setitem(sys.modules, 'reducto', _stub_module('reducto', Reducto=_RecordingReducto))
     _RecordingReducto.runs = []
-    config = control_config('reducto', {'api_key': 'k1'})
-    parser = importlib.import_module('nodes.reducto.parser').Parser('reducto', config, {})
+    config = control_config('reducto', {})
+    parser = importlib.import_module('nodes.reducto.parser').Parser('reducto', {}, egress_credential(), None)
     glb = SimpleNamespace(config=config, parser=parser)
     calls = (
         {},
@@ -835,7 +835,7 @@ def test_reducto_parses_each_call_by_its_own_mode(monkeypatch):
 
 
 def test_reducto_refuses_a_call_whose_option_is_not_a_dictionary():
-    glb = SimpleNamespace(config=control_config('reducto', {'api_key': 'k1'}))
+    glb = SimpleNamespace(config=control_config('reducto', {}))
     instance = _call('nodes.reducto', glb, {'parse_mode': True, 'options': '[1]'})
     with pytest.raises(ValueError, match='options must be a Python dictionary'):
         instance.beginInstance()

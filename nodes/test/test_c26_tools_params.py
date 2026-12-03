@@ -306,7 +306,7 @@ SCHEMAS = {
         ['parse_mode', 'Contains_Handwritten_Text', 'Contains_Non_English_Text', 'Summarize_Text']
         + ['options', 'advanced_options', 'experimental_options'],
         [],
-        {'api_key': 'k1'},
+        {},
     ),
     **{
         f'response_{lane}': (_RESPONSE, _RESPONSE, {})
