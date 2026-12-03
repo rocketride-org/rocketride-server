@@ -3634,6 +3634,12 @@ class TaskServer(DAPBase):
         hosted, where the network is its operator's own, and refused on the
         hosted one, where it is the provider's. Link-local and metadata
         addresses are refused either way (``ai.egress.destination``).
+
+        ``refused_ranges`` lists the cluster's own ranges (its pods and
+        services) as CIDR blocks, refused on every lane even where private
+        addresses are allowed (R98 item 32). The hosted server must name
+        them, and says so when it does not; a value that is not a list of
+        CIDR blocks starts no proxy.
         """
         # Step 1: the operator's settings; turned off, there is nothing to start
         settings = self._config.get('egress') or {}
@@ -3649,6 +3655,22 @@ class TaskServer(DAPBase):
         elif not isinstance(allow_private, bool):
             warning('The egress proxy did not start: the "egress.allow_private" setting must be true or false')
             return
+        # The cluster's own ranges (its pods and services), refused on every
+        # lane even where private addresses are allowed (R98 item 32). The
+        # hosted server must name them; checked as CIDR blocks when the service is built
+        # Left out or null is none; any other value that is not a list (an
+        # empty string, false, 0, an object) is refused, never read as none
+        refused_ranges = settings.get('refused_ranges')
+        if refused_ranges is None:
+            refused_ranges = []
+        if not isinstance(refused_ranges, list):
+            warning('The egress proxy did not start: the "egress.refused_ranges" setting must be a list of CIDR blocks')
+            return
+        if _is_saas_engine() and not refused_ranges:
+            warning(
+                'The egress proxy runs on the hosted server without "egress.refused_ranges": '
+                "set the cluster's pod and service ranges so no connection can name them"
+            )
 
         # Step 2: build and start it. Imported here, so its libraries load only
         # when it starts and one that is missing is a proxy that does not
@@ -3671,6 +3693,7 @@ class TaskServer(DAPBase):
                 allow_private=allow_private,
                 # On the hosted server a database on a public host is reached over verify-full TLS only (E6, R75)
                 hosted=_is_saas_engine(),
+                extra_refused=refused_ranges,
             )
             service.start()
         except Exception as e:

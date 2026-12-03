@@ -218,6 +218,23 @@ async def test_a_private_upstream_is_refused_where_private_addresses_are_not_all
     assert info.value.code == 'bad_destination'
 
 
+async def test_the_clusters_own_ranges_are_refused_even_where_private_addresses_are_allowed():
+    # R98 item 32: the lane hands its extra_refused to the destination check
+    lane = LoginLane(
+        _Identity(),
+        _Types(_ctype()),
+        allow_private=True,
+        hosted=False,
+        extra_refused=['127.0.0.0/8'],
+        resolver=_resolver('127.0.0.1'),
+    )
+    with pytest.raises(LoginRefused) as info:
+        await lane.authorize('postgres', f'postgres/{_label()}', 'sales', ENGINE)
+    assert info.value.code == 'bad_destination'
+    # ... and without them the same upstream is reached
+    await _lane().authorize('postgres', f'postgres/{_label()}', 'sales', ENGINE)
+
+
 async def test_a_metadata_address_is_refused_even_where_private_ones_are_allowed():
     lane = _lane(_Identity(origin='postgres://db.internal:5432'), resolver=_resolver('169.254.169.254'))
     with pytest.raises(LoginRefused) as info:
