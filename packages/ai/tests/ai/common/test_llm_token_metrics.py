@@ -171,6 +171,32 @@ class _FakeRejectsUsageFlag422(_FakeRejectsUsageFlag):
     REJECT_STATUS = 422
 
 
+class _FakeModelAsksUsage(_FakeChatOpenAI):
+    """A ChatOpenAI aimed at the egress proxy, before an endpoint that rejects the usage flag.
+
+    Its own ``stream_usage`` is on (``ai.egress.sdk.chat_openai_kwargs``), and
+    like langchain-openai it reads the call's value first and falls back to its
+    own when the call names none.
+    """
+
+    model = 'vllm-behind-the-proxy'
+    stream_usage = True
+
+    def __init__(self, chunks):
+        super().__init__(chunks)
+        self.calls = []
+
+    def stream(self, messages, **kwargs):
+        self.kwargs = kwargs
+        self.calls.append(dict(kwargs))
+        asks = kwargs['stream_usage'] if kwargs.get('stream_usage') is not None else self.stream_usage
+        if asks:
+            err = RuntimeError('stream_options.include_usage unsupported')
+            err.status_code = 400
+            raise err
+        yield from self._chunks
+
+
 class _FakeRaises401(_FakeChatOpenAI):
     """A bad key: the failure carries status_code 401, so the flag retry must NOT fire."""
 
@@ -250,7 +276,19 @@ def test_stream_retries_without_the_usage_flag_when_the_endpoint_rejects_it(cls)
     # Streamed on the retry, with the flag dropped. That endpoint goes unmetered (no usage
     # chunk without the flag) but reasoning/text still flows.
     assert ''.join(e.text for e in events if e.type == 'text') == 'Hi there'
-    assert 'stream_usage' not in llm.kwargs
+    assert llm.kwargs == {'stream_usage': False}
+
+
+def test_the_retry_turns_the_usage_flag_off_though_the_model_itself_asks_for_it():
+    # A client aimed at the egress proxy has its own stream_usage on. Leaving the flag out
+    # of the retry would fall back to that and send include_usage again: the retry must say
+    # off, or the stream fails twice and the call goes unstreamed
+    llm = _FakeModelAsksUsage([_Chunk('Hi'), _Chunk(' there')])
+
+    events = list(LangChainAdapter(llm).stream('q'))
+
+    assert ''.join(e.text for e in events if e.type == 'text') == 'Hi there'
+    assert llm.calls == [{'stream_usage': True}, {'stream_usage': False}]
 
 
 @pytest.mark.parametrize('cls', [_FakeRaises401, _FakeRaises429])

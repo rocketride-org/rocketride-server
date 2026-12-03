@@ -730,25 +730,20 @@ def test_begin_instance_publishes_the_open_tool_note_once_per_control(monkeypatc
     """The first binding of a control publishes rocketride.sql for this node;
     later bindings of the same control (new instances, same IGlobal) stay quiet.
     """
-    import json
-
     from ai.common.database import db_instance_base
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorOther', lambda key, payload: sent.append((key, json.loads(payload))))
+    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda notes: sent.append(notes))
     glb = _open_tool_global('postgres_1')
     _sql_instance(glb).beginInstance()
     _sql_instance(glb).beginInstance()
     assert sent == [
-        (
-            'usr',
-            [{'button-text': 'Explore', 'open-tool': 'rocketride.sql', 'nodeId': 'postgres_1', 'address': '{address}'}],
-        )
+        [{'button-text': 'Explore', 'open-tool': 'rocketride.sql', 'nodeId': 'postgres_1', 'address': '{address}'}],
     ]
     # Another control (its own IGlobal) announces its own node
     other = _open_tool_global('mysql_1')
     _sql_instance(other).beginInstance()
-    assert sent[1][1][0]['nodeId'] == 'mysql_1'
+    assert sent[1][0]['nodeId'] == 'mysql_1'
 
 
 def test_begin_instance_without_an_identity_publishes_nothing(monkeypatch):
@@ -756,7 +751,7 @@ def test_begin_instance_without_an_identity_publishes_nothing(monkeypatch):
     from ai.common.database import db_instance_base
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorOther', lambda *a: sent.append(a))
+    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
     _sql_instance(_FakeGlobal()).beginInstance()
     _sql_instance(_open_tool_global('')).beginInstance()
     assert sent == []
@@ -770,7 +765,7 @@ def test_begin_instance_marks_the_control_announced_only_after_the_note_went_out
     from ai.common.database import db_instance_base
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorOther', lambda *a: sent.append(a))
+    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
     # No identity: nothing sent, nothing marked
     bare = _FakeGlobal()
     _sql_instance(bare).beginInstance()
@@ -781,11 +776,11 @@ def test_begin_instance_marks_the_control_announced_only_after_the_note_went_out
     def refuse(*a):
         raise RuntimeError('no monitor')
 
-    monkeypatch.setattr(db_instance_base, 'monitorOther', refuse)
+    monkeypatch.setattr(db_instance_base, 'monitorUser', refuse)
     _sql_instance(glb).beginInstance()
     assert not getattr(glb, 'open_tool_announced', False)
     # The next binding publishes and marks; the one after is a duplicate and stays quiet
-    monkeypatch.setattr(db_instance_base, 'monitorOther', lambda *a: sent.append(a))
+    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
     _sql_instance(glb).beginInstance()
     _sql_instance(glb).beginInstance()
     assert len(sent) == 1 and glb.open_tool_announced is True
@@ -1412,11 +1407,21 @@ def test_create_table_from_data_non_dict_first_row_returns_none(base):
         assert base._createTableFromData(conn, 'badshape', [['a', 'b']]) is None
 
 
-def test_create_table_from_data_returns_none_when_the_ddl_fails(base):
-    """A connection that cannot run the DDL yields None, logged, not an exception."""
+def test_create_table_from_data_returns_none_when_the_ddl_fails(base, monkeypatch):
+    """A connection that cannot run the DDL yields None and a warning with its reason, not an exception.
+
+    A warning, not an error (R97): the insert lane looks again, and a table another pipe created meanwhile
+    serves the batch; one that still does not exist fails it with its own error.
+    """
+    import ai.common.database.db_global_base as db_global_base
+
+    warned = []
+    monkeypatch.setattr(db_global_base, 'warning', warned.append)
     conn = base.engine.connect()
     conn.close()
     assert base._createTableFromData(conn, 'x', [{'a': 1}]) is None
+    assert len(warned) == 1 and warned[0].startswith('Could not create table "x" (')
+    assert 'checking whether another pipe created it' in warned[0]
 
 
 def test_create_table_from_data_returns_the_column_map_and_publishes_nothing(base):

@@ -25,8 +25,8 @@ transcription, or speech generation. There is no agent-tool interface.
 
 ## Configuration
 
-Set the API key and add instructions only when the default description prompt
-is not enough. The node has one `default` profile, so profile selection itself
+Choose a TwelveLabs connection for the node (see Authentication), and add
+instructions only when the default description prompt is not enough. The node has one `default` profile, so profile selection itself
 does not change its behavior.
 
 ### Instructions
@@ -39,9 +39,22 @@ in the configuration panel.
 
 ## Authentication
 
-Set `apikey` to the API key accepted by the TwelveLabs client. The key and
-instructions are loaded once when the pipeline starts and shared by the node's
-instances.
+The node has no `apikey` field and holds no key. Its service declares a
+`twelvelabs` credential, so the key is the one held by an **Agent Connections**
+connection of the TwelveLabs type: add one in Settings → Agent Connections with
+your TwelveLabs API key, then choose it for the node (for yourself, your team or
+the workspace). The node's TwelveLabs client, built once when the pipeline
+starts and shared by its instances, reaches TwelveLabs through the egress proxy,
+which writes the connection's key into each request; the client carries only a
+placeholder key. A pipeline started with no connection chosen for the node is
+refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
+pipe saved before connections existed still opens: the `apikey` it stored is
+dropped when it is converted.
+
+The node refuses to start while `TWELVELABS_BASE_URL` is set in the engine's
+environment, since the TwelveLabs SDK would send its requests there instead of
+through the connection. Each request, the video upload included, keeps the
+SDK's own 600-second timeout.
 
 ## Notes
 
@@ -62,6 +75,13 @@ AVI, WebM, Matroska, and MPEG video. Any other MIME type is written with an
 `.mp4` suffix. This only determines the temporary filename; choose a MIME type
 that accurately describes the input so the upload is not mislabeled.
 
+### SDK version and redirects
+
+The node pins `twelvelabs` 1.3.1, the last release whose `analyze` takes the
+indexed video's id, as the node calls it; 1.3.2 and later name a video only by
+URL, asset id or base64. The node's TwelveLabs client follows no redirect: a 3xx
+answer fails the request, where the SDK's default client followed it.
+
 ## Upstream docs
 
 - [TwelveLabs documentation](https://docs.twelvelabs.io)
@@ -74,13 +94,11 @@ that accurately describes the input so the upload is not mislabeled.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `twelvelabs.apikey` | `string` | **API Key**<br/>TwelveLabs API key. |  |
-| `twelvelabs.instructions` | `array` | **Instructions**<br/>Instructions to guide TwelveLabs when analyzing the video. |  |
-| `twelvelabs.profile` | `string` |  | `"default"` |
+| `instructions` | `array<string>` | **Instructions**<br/>Instructions to guide TwelveLabs when analyzing the video. | `[]` |
 
 ## Dependencies
 
-- `twelvelabs`
+- `twelvelabs` `==1.3.1`
 
 ## Source
 

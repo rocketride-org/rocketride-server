@@ -6,7 +6,7 @@ A RocketRide node that sends images to Mistral AI's vision-capable models and re
 
 Accepts either a single image (via the `image` lane) or a stream of image documents (via the `documents` lane, e.g. from a frame grabber), calls the configured Mistral vision model, and returns the model's response as text or as text documents.
 
-Uses the official **mistralai** Python SDK with a custom `httpx` client (120 s timeout, redirects followed) to handle large image payloads. Token counting uses the **mistral-common** tokenizer, with per-model tokenizers loaded strictly; the v3 tokenizer is used as a fallback when no model-specific tokenizer is available.
+Uses the official **mistralai** Python SDK (3.x, built on httpx2), reaching Mistral AI through the egress proxy; each request carries the SDK's own timeout (300 s), long enough for large image payloads. Token counting uses the **mistral-common** tokenizer, with per-model tokenizers loaded strictly; the v3 tokenizer is used as a fallback when no model-specific tokenizer is available.
 
 All requests are sent with **temperature 0.0** for deterministic output. Transient failures (timeouts, connection errors, 5xx responses) are retried up to 3 times with exponential backoff. The base delay scales with model size: 2.0 s for `large` models, 1.5 s for `medium`, 1.0 s for all others. API errors are translated into user-friendly messages covering authentication failures, rate limits, quota exhaustion, content-policy violations, and image-processing errors.
 
@@ -20,7 +20,7 @@ All requests are sent with **temperature 0.0** for deterministic output. Transie
 ## Configuration
 
 Choose a model from the **Model** selector for the quality, latency, and context window
-the task needs, then set the API key and prompts. Each listed model pins its model id
+the task needs, then choose a connection (see Authentication) and set the prompts. Each listed model pins its model id
 and token limit. The default is **Mistral Large 3 - Premier Vision (256k tokens)**
 (`mistral-large-2512`).
 
@@ -78,7 +78,15 @@ describe what to extract or explain from every image; it defaults to
 
 ## Authentication
 
-Provide a Mistral AI API key in the `apikey` field. The node validates the key format at startup: if you supply an OpenAI key (starting with `sk-`) or a Google AI/Gemini key (starting with `AI`), initialization fails immediately with a specific error message pointing to the wrong provider.
+The node has no `apikey` field and holds no key. Its service declares a `mistral`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Mistral AI type: add one in Settings → Agent Connections with your Mistral AI API key,
+then choose it for the node (for yourself, your team or the workspace). The node
+reaches Mistral AI through the egress proxy, which writes the connection's key into
+each request; the node's client carries only a placeholder key. A pipeline started
+with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
+node ("no connection chosen"). A pipe saved before connections existed still opens:
+the `apikey` it stored is dropped when it is converted.
 
 ## Notes
 

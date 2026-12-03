@@ -39,7 +39,11 @@ Per component, in order:
        (when the new selector has another name), a profile-named block, a key
        the legacy block lists, an old editor stamp with no leaf, or a branch
        leaf written flat at the root. Anything else is a current config with a
-       mistake, which stays the resolver's error.
+       mistake, which stays the resolver's error. A config that resolves once
+       its ``legacy.dropped`` keys are removed (bare or profile-qualified) is
+       CURRENT too, written before the node lost those keys (a pipe saved
+       while an LLM node still took its ``apikey``): those keys go, with one
+       warning naming them, and nothing else is converted.
     2. FLATTEN the old way. The profile is the stored ``profile`` key, else the
        old default; its values come first, overlaid by the profile-named block
        and then the top-level keys (the old ``overlay_top_level`` rule). A
@@ -72,6 +76,17 @@ Per component, in order:
        naming the component, the key and the candidates. The converted config
        must resolve; a resolver error is reported as the component's error.
 
+Before any of that, ``legacy.refuse`` (E3a): a node that now reaches only its
+provider's own API refuses, with its own fixed message, a stored config saved
+against another endpoint (a self-hosted profile, a custom server URL), current
+or old, rather than dropping the endpoint and running on the provider.
+
+After it, ``legacy.scopeFromPaths`` (E5 D2): a store node whose credential
+scope is a field of its own (``containers``, ``buckets``) has that field
+filled from the first segment of each of its paths when the pipe sets none,
+with a warning naming what was derived; a path outside a scope the pipe does
+set is refused, and so is every path when that scope cannot be read as names.
+
 Pipeline level: a string component id must be one dot-free segment (B5);
 deleted providers (``autopipe``, ``remote``, ``vectorizer``) are errors; an
 unknown provider is the engine's structural error and is left alone; missing
@@ -91,6 +106,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from .address import SEGMENT_PATTERN
 
@@ -186,6 +202,7 @@ class _Plan:
 
     root_leaves: Dict[str, _Leaf]
     selectors: List[_Selector]  # the first is the PRIMARY one (the first at the root)
+    groups: Set[str] = field(default_factory=set)  # the root block each root-level group is stored in
 
     @property
     def primary(self) -> Optional[_Selector]:
@@ -257,9 +274,10 @@ def _resolves(schema: Mapping[str, Any], config: Any) -> Optional[str]:
 
 
 def _index_schema(schema: Mapping[str, Any]) -> _Plan:
-    """Index the resolved schema: root leaves and every selector with its branches' leaves."""
+    """Index the resolved schema: root leaves, every selector with its branches' leaves, and the root groups."""
     root_leaves: Dict[str, _Leaf] = {}
     selectors: List[_Selector] = []
+    groups: Set[str] = set()
 
     def collect(props: Iterable[Any], into: Dict[str, _Leaf]) -> None:
         for prop in props or []:
@@ -280,6 +298,9 @@ def _index_schema(schema: Mapping[str, Any]) -> _Plan:
                 continue
             members = prop.get('properties')
             if isinstance(members, list) and prop.get('type') != 'array':
+                # A group at the root, with members or none (an open group): the block it is stored in
+                if into is root_leaves and isinstance(path or name, str):
+                    groups.add(str(path or name).split('.')[0])
                 if members:
                     collect(members, into)  # a group: its members are the leaves
                 elif isinstance(name, str):
@@ -289,7 +310,9 @@ def _index_schema(schema: Mapping[str, Any]) -> _Plan:
                 into[name] = _Leaf(name, path, prop)
 
     collect(schema.get('properties') or [], root_leaves)
-    return _Plan(root_leaves, selectors)
+    # A root leaf stored at a dotted path sits in a block too (parameters.account names parameters)
+    groups.update(leaf.path.split('.')[0] for leaf in root_leaves.values() if '.' in leaf.path)
+    return _Plan(root_leaves, selectors, groups)
 
 
 # ============================================================================
@@ -309,6 +332,39 @@ def _set_path(tree: Dict[str, Any], path: str, value: Any) -> None:
     node[parts[-1]] = value
 
 
+def _get_path(tree: Mapping[str, Any], path: str) -> Any:
+    """The value at a dotted ``path`` of ``tree``, or None when any part is missing."""
+    node: Any = tree
+    for part in path.split('.'):
+        if not isinstance(node, Mapping) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+#: What a path's first segment cannot hold to be derived as a scope name: a
+#: wildcard (``*``, ``?``, ``[``), a placeholder (``${...}``), a scheme or a
+#: drive (``s3://``, ``C:\``), or whitespace at either edge; nor can it be
+#: ``.`` or ``..``.
+_NOT_A_NAME = re.compile(r'[*?\[:]|\$\{|^\s|\s$|^\.\.?$')
+
+#: What a component gives when its node's ``legacy.scopeFromPaths`` rule is malformed.
+_MALFORMED_SCOPE_RULE = (
+    'the legacy.scopeFromPaths rule of {provider} is malformed, so the scope of its paths cannot be checked: '
+    'the node must be fixed before this pipe converts'
+)
+
+#: What a scope field set to something other than names gives instead of a list.
+_UNREADABLE_PATH = (
+    '{source} holds an entry that is not a path (a path string or an object with a path string), so it '
+    'cannot be checked against {field}: write every {source} entry as a path'
+)
+_UNCHECKABLE_SCOPE = (
+    '{field} is set to a value that is not a list of names (a ${{...}} placeholder or another value that '
+    'cannot be read here), so the {source} paths cannot be checked against it: write {field} as a list of names'
+)
+
+
 def _is_default(value: Any, descriptor: Mapping[str, Any]) -> bool:
     return 'default' in descriptor and value == descriptor['default']
 
@@ -326,6 +382,187 @@ def _coerce(value: Any, descriptor: Mapping[str, Any]) -> Tuple[Any, Optional[st
         if isinstance(minimum, (int, float)) and value < minimum:
             return minimum, f'clamped {value!r} to the minimum {minimum!r}'
     return value, None
+
+
+def _endpoint_text(value: Any) -> str:
+    """A value as ``legacy.refuse`` compares it: text trimmed, lower case, no trailing slash."""
+    return str(value).strip().rstrip('/').lower() if value is not None else ''
+
+
+def _named_value(value: Any) -> str:
+    """
+    A stored value as a ``legacy.warn`` message names it: trimmed, and a URL without what could be a secret.
+
+    The message is shown to the person and may be logged, so a URL loses its
+    userinfo, query and fragment (``https://user:secret@host/v1?key=x`` is
+    named ``https://host/v1``). A value that is URL-like but cannot be parsed
+    as one (an unmatched ``[``, or userinfo or a query with no scheme and
+    host) is named by a fixed marker instead, since what in it is a secret
+    cannot be told. An object or a list is named by a fixed marker too,
+    never by its contents. Any other value (a region, a ``${...}``) is named
+    as written.
+
+    Args:
+        value: The stored value.
+
+    Returns:
+        The text to name.
+    """
+    if isinstance(value, Mapping):
+        return _OBJECT_VALUE
+    if isinstance(value, (list, tuple, set)):
+        return _LIST_VALUE
+    text = str(value).strip() if value is not None else ''
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return _UNPARSABLE_URL
+    if parts.scheme and parts.netloc:
+        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+    if '@' in text or '?' in text or '#' in text:
+        return _UNPARSABLE_URL
+    return text
+
+
+#: What a warning names in place of a URL-like value that cannot be parsed (and so cannot be redacted).
+_UNPARSABLE_URL = '(a URL that could not be parsed; open the pipe to see it)'
+
+#: What a warning names in place of an object or a list value, whose contents it never prints.
+_OBJECT_VALUE = '<object>'
+_LIST_VALUE = '<list>'
+
+
+def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List[Any]:
+    """
+    Every value the stored config holds under ``key``, where it takes effect.
+
+    Read as a dropped key is: the key itself or a dotted key ending in it at
+    the root, and the key inside a block (a profile- or branch-named group),
+    but only a block in ``active``. A block no selector names is inactive: a
+    switch of the selector writes one key and leaves the other branch's block
+    in the file, never read, so its values say nothing about where the pipe
+    runs.
+
+    A dotted ``key`` (``parameters.url``) is a path instead: read at exactly
+    that path of the stored config, segment by segment through objects only,
+    whatever the node's schema declares now (a C++ node whose ``parameters``
+    all moved to its connection has no group left to read them through). A
+    missing segment, or one that is no object, holds no value.
+
+    Args:
+        config: The stored config.
+        key: The key's short name, or a dotted path.
+        active: The names of the blocks that take effect (``_Component.active_blocks``).
+
+    Returns:
+        The values found, in no particular order.
+    """
+    if '.' in key:
+        value = _get_path(config, key)
+        return [] if value is None else [value]
+    found: List[Any] = []
+    for name, value in config.items():
+        if not isinstance(name, str):
+            continue
+        if name == key or name.split('.')[-1] == key:
+            found.append(value)
+        elif isinstance(value, dict) and name in active:
+            found.extend(inner for inner_name, inner in value.items() if inner_name == key)
+    return found
+
+
+#: The members a ``legacy.scopeFromPaths`` rule has.
+SCOPE_RULE_MEMBERS = frozenset({'field', 'from', 'message'})
+
+
+def _readable_name(name: Any) -> bool:
+    """Whether a scope field's entry is a name a path can be checked against: non-blank text, no ``${...}``."""
+    return isinstance(name, str) and bool(name.strip()) and '${' not in name
+
+
+def _root_array_leaf(plan: _Plan, name: Any) -> Optional[_Leaf]:
+    """
+    The root leaf stored at exactly ``name`` (no group around it) whose type is ``array``, or None.
+
+    ``root_leaves`` holds a group's members too (``parameters.containers``): a
+    dotted name is one of them, never a root array, and writing it as a key
+    would make a literal root key of that name.
+    """
+    if not isinstance(name, str) or not name or '.' in name:
+        return None
+    return next(
+        (leaf for leaf in plan.root_leaves.values() if leaf.path == name and leaf.descriptor.get('type') == 'array'),
+        None,
+    )
+
+
+def _takes_strings(item: Any) -> bool:
+    """Whether an array's ``item`` descriptor takes a string: untyped (no item, or no type), ``string``, or a list naming it."""
+    if item is None:
+        return True
+    if not isinstance(item, dict):
+        return False
+    kind = item.get('type')
+    if kind is None or kind == 'string':
+        return True
+    return isinstance(kind, list) and 'string' in kind
+
+
+def scope_rule_problems(rule: Any, plan: _Plan, dropped: Iterable[Any] = ()) -> List[str]:
+    """
+    What is wrong with a ``legacy.scopeFromPaths`` rule, read against the node's schema.
+
+    A well-formed rule has exactly ``field``, ``from`` and a ``message`` naming
+    ``{value}``, and its ``field`` and ``from`` each name a different array
+    the schema stores at the root (not inside a group, not inside a branch),
+    the field's items taking a string (or untyped), since names are written
+    to it. Neither array may declare a non-empty default nor be named (by
+    its short name) in ``legacy.dropped``: the check reads the stored values
+    while the node reads the effective ones, so a default the node falls
+    back to, or a value the converter drops, would hide from the check. An
+    explicit ``null`` rule is malformed, not absent.
+    The converter refuses a component whose node's rule has any problem
+    (the scope cannot be checked, so it fails closed) and never writes
+    through it; CI runs this same check over every shipped services file
+    (test_task_convert's ``_refuse_rule_problems``), so a shipped node never
+    carries one.
+
+    Args:
+        rule: The rule as the services file holds it.
+        plan: The node's schema, indexed (``_index_schema``).
+        dropped: The node's ``legacy.dropped``.
+
+    Returns:
+        The problems, one line each; empty when the rule is well formed.
+    """
+    if not isinstance(rule, dict):
+        return ['not an object']
+    problems: List[str] = []
+    if set(rule) - SCOPE_RULE_MEMBERS:
+        problems.append(f'unknown members {sorted(set(rule) - SCOPE_RULE_MEMBERS)}')
+    message = rule.get('message')
+    if not isinstance(message, str) or '{value}' not in message:
+        problems.append('no message naming {value}')
+    for member in ('field', 'from'):
+        if _root_array_leaf(plan, rule.get(member)) is None:
+            problems.append(f'{member} {rule.get(member)!r} is no array the schema stores at the root')
+    # The field is written with names, so its items must take a string; the from side is read
+    # only, as path strings or {path} objects, so its item type is not checked
+    target = _root_array_leaf(plan, rule.get('field'))
+    if target is not None and not _takes_strings(target.descriptor.get('item')):
+        problems.append(f'field {rule["field"]!r} is an array whose items are no strings')
+    if rule.get('field') == rule.get('from'):
+        problems.append('field and from name the same array')
+    # The check reads the stored values, the node the effective ones: an array with a default
+    # the node reads when the key is absent, or one the converter drops, would hide from it
+    dropped_names = {name.split('.')[-1] for name in dropped if isinstance(name, str)}
+    for member in ('field', 'from'):
+        leaf = _root_array_leaf(plan, rule.get(member))
+        if leaf is not None and leaf.descriptor.get('default') not in (None, '', []):
+            problems.append(f'{member} {rule[member]!r} declares a default, which the scope check cannot see')
+        if isinstance(rule.get(member), str) and rule[member] in dropped_names:
+            problems.append(f'{member} {rule[member]!r} is dropped by legacy.dropped')
+    return problems
 
 
 # ============================================================================
@@ -350,12 +587,273 @@ class _Component:
         self.selector_key = legacy.get('selector') or 'profile'
         self.dropped: Set[str] = set(legacy.get('dropped') or [])
 
+    # ---- refusal ------------------------------------------------------------
+
+    def active_blocks(self, config: Mapping[str, Any]) -> Set[str]:
+        """
+        The names of the config's blocks that take effect: the ones a selector names.
+
+        A block is a profile- or branch-named group. It takes effect when a
+        value at the root names it (``"profile": "cloud-chat"`` in an old
+        config, ``"model": "custom"`` in a current one), or when it is the
+        legacy default profile of an old config that stores no selector. A
+        group the schema declares (the ``parameters`` a C++ node reads its
+        settings from) always takes effect. Any other block was left by an
+        earlier selection and is never read.
+
+        Fail closed: when a stored selector's value cannot be resolved (not one
+        of the legacy profiles or of the schema selector's branches: an
+        unknown name, a case mismatch, a ``${...}``), which block takes effect
+        is unknown, so EVERY block counts, and an endpoint in any of them is
+        read.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The block names.
+        """
+        if self._selector_unresolved(config):
+            return {name for name, value in config.items() if isinstance(name, str) and isinstance(value, dict)}
+        names = {value for value in config.values() if isinstance(value, str)}
+        default = self.legacy.get('default')
+        if self.selector_key not in config and isinstance(default, str):
+            names.add(default)
+        # A group of the schema (a C++ node's ``parameters``) is no selection:
+        # it always takes effect, so a key inside it is read. Taken from the
+        # schema's own group declarations, so a group with no members counts too
+        names.update(self.plan.groups)
+        return names
+
+    def _selector_unresolved(self, config: Mapping[str, Any]) -> bool:
+        """
+        Whether a selector the config stores holds a value that names no profile or branch.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            True when the legacy selector's value is not a legacy profile, or a
+            schema selector's value is not one of its branches.
+        """
+        if self.selector_key in config:
+            value = config[self.selector_key]
+            if not isinstance(value, str) or value not in self.profiles:
+                return True
+        for selector in self.plan.selectors:
+            if selector.path in config:
+                value = config[selector.path]
+                if not isinstance(value, str) or value not in selector.branches:
+                    return True
+        return False
+
+    def refusal(self, config: Mapping[str, Any]) -> Optional[str]:
+        """
+        The fixed message of the first ``legacy.refuse`` rule the stored config meets, or None.
+
+        A node that now reaches only its provider's own API (its service
+        declares the provider's credential) refuses a pipe saved against any
+        other endpoint, a self-hosted profile or a custom server URL, instead
+        of converting it onto the provider: such a pipe never silently runs
+        somewhere else. Each rule names a ``key``, matched as a dropped key is
+        (at the root, by its short name, or inside a profile- or branch-named
+        block; a dotted key is a path, see ``_values_named``), and either the
+        values that are refused (``in``) or the only ones that are not
+        (``notIn``; an empty value, the default, is never refused by it). Strings compare trimmed, case-insensitive and without a
+        trailing slash. Applies to a current config and an old one alike.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The rule's ``message``, or None when no rule matches.
+        """
+        # A malformed rule is skipped, never raised on: a refuse block or a value list that is
+        # not a list (a string would be read a character at a time). The shipped rules are
+        # checked well formed in CI (test_every_shipped_refuse_rule_is_well_formed).
+        # Only the blocks that take effect are read: one an earlier selection left
+        # behind never refuses the pipe
+        active = self.active_blocks(config)
+        rules = self.legacy.get('refuse')
+        for rule in rules if isinstance(rules, list) else []:
+            if not isinstance(rule, dict):
+                continue
+            key, message = rule.get('key'), rule.get('message')
+            if not isinstance(key, str) or not isinstance(message, str):
+                continue
+            refused_values, allowed_values = rule.get('in', []), rule.get('notIn', [])
+            if not isinstance(refused_values, list) or not isinstance(allowed_values, list):
+                continue
+            refused = {_endpoint_text(value) for value in refused_values}
+            allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
+            for value in _values_named(config, key, active):
+                text = _endpoint_text(value)
+                if text in refused or (allowed is not None and text and text not in allowed):
+                    return message
+        return None
+
+    def notices(self, config: Mapping[str, Any]) -> List[str]:
+        """
+        The ``legacy.warn`` messages for the values the stored config holds, each naming its value.
+
+        A key the node dropped whose value said WHERE requests went (a region, a
+        server's URL) is never dropped silently: the conversion reports the
+        value it held, so the person who picks the node's connection picks one
+        for that place. Each rule names a ``key``, matched as a dropped key is
+        (a dotted key is a path, see ``_values_named``),
+        and a ``message`` in which ``{value}`` stands for the stored value
+        (trimmed; a URL without its userinfo, query or fragment, see
+        ``_named_value``). One message per distinct non-empty value. Applies
+        to a current config and an old one alike, reading only the blocks
+        that take effect (``active_blocks``).
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The messages, in rule order.
+        """
+        # A malformed rule is skipped, as a refuse rule is; the shipped ones are checked in CI
+        active = self.active_blocks(config)
+        found: List[str] = []
+        rules = self.legacy.get('warn')
+        for rule in rules if isinstance(rules, list) else []:
+            if not isinstance(rule, dict):
+                continue
+            key, message = rule.get('key'), rule.get('message')
+            if not isinstance(key, str) or not isinstance(message, str) or '{value}' not in message:
+                continue
+            for value in _values_named(config, key, active):
+                text = _named_value(value)
+                notice = message.replace('{value}', text)
+                if text and notice not in found:
+                    found.append(notice)
+        return found
+
+    # ---- scope from paths ---------------------------------------------------
+
+    def scope_from_paths(self, config: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
+        """
+        A scope field read from the first segment of each path, per ``legacy.scopeFromPaths`` (E5 D2).
+
+        A store node whose paths start with the bucket or container they read
+        (``container/folder/*``) declares its credential scope on a field of
+        its own (``containers``), which the connection must allow. A pipe
+        saved before that field existed holds the names in its paths only, so
+        the rule ``{"field": ..., "from": ..., "message": ...}`` fills the field
+        from them: the first segment of each ``from`` item (a path string, or
+        ``{"path": ...}`` as older pipes store one), without repeats, sorted,
+        and a warning whose ``{value}`` names what was derived.
+
+        A field that is set (anything but absent, None, ``''`` or ``[]``) is
+        the person's and is never overwritten: every path must start with one
+        of its names, and one that does not is refused. A string is one name
+        (``"alpha"`` lists ``alpha``). A ``${...}`` placeholder, any other
+        value that is no list of names, or a list with any entry that is no
+        readable name (``["alpha", 7]``), cannot be checked here, so every path
+        is refused (fail closed) with one fixed message. ``convert`` keeps a
+        stored scope even when it equals the schema's default, so this check
+        reads the scope the pipe was saved with.
+
+        A first segment that is no single name (a wildcard, a ``${...}``, a
+        scheme or a drive with its ``:``, ``.`` or ``..``, or whitespace at
+        either edge, refused rather than trimmed, since a trimmed name may not
+        be the one the node reads) cannot be derived and is refused, as is a
+        path with a ``..`` segment anywhere, which climbs out of its first.
+        No paths, nothing derived.
+
+        A rule that is malformed against the node's schema
+        (:func:`scope_rule_problems`) means the scope cannot be checked, so
+        the component is refused with a fixed message naming the node (fail
+        closed), paths or none; it is never written through. CI checks the
+        shipped rules, but a node the node store serves is not in the
+        repository. Unlike a malformed refuse or warn rule, which is skipped.
+
+        Args:
+            config: The component's config as it will be written.
+
+        Returns:
+            ``(the config with the field filled, or None when nothing changed;
+            the warnings; the errors)``. With errors the config is None.
+        """
+        # Only an absent rule is no rule: an explicit null is a malformed one, refused below
+        if 'scopeFromPaths' not in self.legacy:
+            return None, [], []
+        rule = self.legacy['scopeFromPaths']
+        if scope_rule_problems(rule, self.plan, self.dropped):
+            return None, [], [_MALFORMED_SCOPE_RULE.format(provider=self.provider)]
+        # Well formed: field and from are arrays the schema stores at the root
+        field_name, source, message = rule['field'], rule['from'], rule['message']
+
+        # Step 1: the first segment of every path, a path string or {path}
+        items = config.get(source)
+        segments: List[Tuple[str, str]] = []
+        for item in items if isinstance(items, list) else []:
+            path = item.get('path') if isinstance(item, dict) else item
+            if not isinstance(path, str):
+                # An entry that is no path cannot be checked, and skipping it would let whatever the
+                # node makes of it run unscoped: refuse rather than read the rest
+                return None, [], [_UNREADABLE_PATH.format(field=field_name, source=source)]
+            if not path.strip():
+                continue
+            first = re.split(r'[/\\]', path.lstrip('/\\'), maxsplit=1)[0]
+            if first:
+                segments.append((path, first))
+        if not segments:
+            return None, [], []
+
+        # Step 2: a segment that is no single name cannot be a scope, nor can a path that climbs out of it
+        errors = []
+        for path, first in segments:
+            if _NOT_A_NAME.search(first):
+                errors.append(
+                    f'the {source} path {_named_value(path)} starts with {_named_value(first)}, which names no '
+                    f'single one of its {field_name}: name each in its own path'
+                )
+            elif '..' in re.split(r'[/\\]', path):
+                errors.append(
+                    f'the {source} path {_named_value(path)} has a .. segment, so its first segment is not the '
+                    f'one of its {field_name} it reads: write it without ..'
+                )
+        if errors:
+            return None, [], errors
+
+        # Step 3: a set field is the person's, never overwritten; every path must start with one of its names
+        listed = config.get(field_name)
+        if listed is not None and listed != '' and listed != []:
+            if isinstance(listed, str) and '${' not in listed:
+                listed = [listed]
+            # Every entry must be a readable name: one that is not (a number, an empty
+            # string, a ${...}) could be anything, so no path can be checked against the list
+            if not isinstance(listed, list) or not all(_readable_name(name) for name in listed):
+                return None, [], [_UNCHECKABLE_SCOPE.format(field=field_name, source=source)]
+            names = set(listed)
+            errors = [
+                f'the {source} path {_named_value(path)} starts with {_named_value(first)}, which {field_name} '
+                f'does not list: add it to {field_name} or remove the path'
+                for path, first in segments
+                if first not in names
+            ]
+            return None, [], errors
+
+        # Step 4: none listed, so derive them, and say what was derived
+        derived = sorted({first for _, first in segments})
+        out = copy.deepcopy(dict(config))
+        out[field_name] = derived
+        named = ', '.join(_named_value(name) for name in derived)
+        return out, [message.replace('{value}', named)], []
+
     # ---- detection ----------------------------------------------------------
 
     def is_old_shape(self, config: Mapping[str, Any]) -> bool:
         # A config the resolver accepts is current, whatever its keys are
         # named (a new branch block may share a name with an old profile)
         if _resolves(self.schema, dict(config)) is None:
+            return False
+        # So is one the resolver accepts once its dropped keys are gone: a
+        # current config written before the node lost them, which
+        # convert_pipeline drops those keys from (current_less_dropped)
+        if self._less_dropped(config) is not None:
             return False
         # Not resolvable as written: it is OLD only when it carries a signal of
         # the old format; otherwise it is a current config with a mistake, which
@@ -382,6 +880,75 @@ class _Component:
             if key in branch_only and not isinstance(value, dict):
                 return True
         return False
+
+    def _without_dropped(self, config: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        """
+        The config less the keys its legacy block drops, and their names.
+
+        A key goes at the root when it is dropped bare or by its short name,
+        and inside a block when it is dropped bare, by its short name or
+        qualified by the block's name (``<profile>.<key>``), as
+        :meth:`_is_dropped` reads a key.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            ``(the config without those keys, their names as paths)``.
+        """
+        kept: Dict[str, Any] = {}
+        gone: List[str] = []
+        for key, value in config.items():
+            if isinstance(key, str) and self._is_dropped(key, None):
+                gone.append(key)
+                continue
+            if isinstance(key, str) and isinstance(value, dict):
+                inner: Dict[str, Any] = {}
+                for name, item in value.items():
+                    if isinstance(name, str) and self._is_dropped(name, key):
+                        gone.append(f'{key}.{name}')
+                    else:
+                        inner[name] = item
+                value = inner
+            kept[key] = value
+        return kept, gone
+
+    def _less_dropped(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], List[str]]]:
+        """
+        The config less its dropped keys, when it carries some and resolves without them.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            ``(the config without those keys, their names)``, or None.
+        """
+        kept, gone = self._without_dropped(config)
+        if gone and _resolves(self.schema, kept) is None:
+            return kept, gone
+        return None
+
+    def current_less_dropped(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], List[str]]]:
+        """
+        A current config that carries keys the node dropped: the config without them, and their names.
+
+        The config as written does not resolve, and does once those keys are
+        removed. It is current, written before the node lost the keys (a v3
+        LLM pipe's ``apikey``, which is its connection's now): nothing is
+        derived from an old profile, so a custom model's windows and every
+        other value stay as written.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            ``(the config without those keys, their names)``, or None when the
+            config resolves as written or is not current without them.
+        """
+        less = self._less_dropped(config)
+        if less is None or _resolves(self.schema, dict(config)) is None:
+            return None
+        return less
 
     # ---- flatten ------------------------------------------------------------
 
@@ -572,6 +1139,14 @@ class _Component:
         leaves = self.plan.leaves_for(choices)
         selector_names = {s.name for s in self.plan.selectors}
         out: Dict[str, Any] = {}
+        # The two arrays legacy.scopeFromPaths reads, its scope field and the paths checked
+        # against it: each is kept even when it equals the default, so the check reads the
+        # scope and the paths the pipe was saved with, never deriving a scope in place of the
+        # saved one nor finding no paths where the pipe has some. Other defaults still go.
+        # A second, different value landing on one of them is refused (scope_written)
+        rule = self.legacy.get('scopeFromPaths')
+        scope_arrays = {rule.get('field'), rule.get('from')} - {None} if isinstance(rule, dict) else set()
+        scope_written: Dict[str, Any] = {}
 
         # Every selector whose chosen branch is not its default
         for selector in self.plan.selectors:
@@ -658,8 +1233,18 @@ class _Component:
             value, note = _coerce(value, leaf.descriptor)
             if note:
                 self.warnings.append(f'{leaf.name}: {note}')
-            if _is_default(value, leaf.descriptor):
+            if _is_default(value, leaf.descriptor) and leaf.path not in scope_arrays:
                 continue
+            if leaf.path in scope_arrays and leaf.path in scope_written and scope_written[leaf.path] != value:
+                # Two keys (a root key, a group member, a renamed key) land on an array the
+                # scope check reads: the last would win silently, so neither is chosen here
+                self.errors.append(
+                    f'the config sets {leaf.path} twice with different values (again from {key!r}): '
+                    f'keep one, since the scope check reads only one'
+                )
+                continue
+            if leaf.path in scope_arrays:
+                scope_written[leaf.path] = value
             _set_path(out, leaf.path, value)
 
         # The result must be what the node will run
@@ -679,6 +1264,42 @@ def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: s
     if component_id is not None:
         entry['id'] = component_id
     entries.append(entry)
+
+
+def _settle(
+    result: ConvertResult,
+    component: Dict[str, Any],
+    component_id: str,
+    worker: _Component,
+    config: Dict[str, Any],
+    messages: List[str],
+) -> None:
+    """
+    Write one component's converted config, with the scope its paths name (``legacy.scopeFromPaths``).
+
+    The warnings of the conversion so far are noted whatever happens. A path
+    the scope refuses is an error, and the component keeps its config as
+    saved, as a component whose conversion failed does.
+
+    Args:
+        result: The conversion's result, noted on and marked touched.
+        component: The component, its config replaced when it changed.
+        component_id: Its id, for the notes.
+        worker: Its conversion.
+        config: Its config as converted (or as saved, when it is current).
+        messages: The warnings so far.
+    """
+    scoped, warnings, errors = worker.scope_from_paths(config)
+    for message in [*messages, *warnings]:
+        _note(result.warnings, component_id, message)
+    if errors:
+        for message in errors:
+            _note(result.errors, component_id, message)
+        return
+    final = scoped if scoped is not None else config
+    if final != component.get('config'):
+        component['config'] = final
+        result.touched = True
 
 
 def pipeline_name_for(name_hint: Any, project_id: Any) -> str:
@@ -777,16 +1398,36 @@ def convert_pipeline(
         if not isinstance(legacy, dict) or not isinstance(config, dict) or not config:
             continue
         worker = _Component(component_id, provider, schema, legacy)
+        # A pipe saved against an endpoint the node no longer reaches is refused with the
+        # node's own message, before anything is dropped: it never runs somewhere else
+        refusal = worker.refusal(config)
+        if refusal is not None:
+            _note(result.errors, component_id, refusal)
+            continue
+        # A dropped key that said where requests went is named, in either shape, never dropped silently
+        notices = worker.notices(config)
+        less = worker.current_less_dropped(config)
+        if less is not None:
+            # Current but for keys the node dropped: they go, and nothing else changes
+            kept, gone = less
+            messages = [
+                f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
+                *notices,
+            ]
+            _settle(result, component, component_id, worker, kept, messages)
+            continue
         if not worker.is_old_shape(config):
+            # Current: only a scope read from its paths can change it
+            _settle(result, component, component_id, worker, config, [])
             continue
         converted = worker.convert(config)
-        for message in worker.warnings:
-            _note(result.warnings, component_id, message)
-        for message in worker.errors:
-            _note(result.errors, component_id, message)
-        if not worker.errors and converted != config:
-            component['config'] = converted
-            result.touched = True
+        if worker.errors:
+            for message in [*worker.warnings, *notices]:
+                _note(result.warnings, component_id, message)
+            for message in worker.errors:
+                _note(result.errors, component_id, message)
+            continue
+        _settle(result, component, component_id, worker, converted, [*worker.warnings, *notices])
 
     # The names: filled in a converted pipeline, reported otherwise
     if pipeline_nameless:

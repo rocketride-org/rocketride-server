@@ -8,8 +8,9 @@ navigation guidance.
 ## About Google Gemini
 
 Google Gemini is the vision-model provider used by this node through the
-`google-genai` Python package. The node sends image bytes and its analysis
-prompt to the configured Gemini model in one content-generation request.
+`google-genai` Python package, reached through the egress proxy. The node sends
+image bytes and its analysis prompt to the configured Gemini model in one
+content-generation request.
 
 ## What it does
 
@@ -44,7 +45,7 @@ Default: **Gemini 2.5 Flash - Fast & Efficient (1M tokens)** (`gemini-2.5-flash`
 
 ## Configuration
 
-Start with the default Flash profile, provide its API key, and keep the built-in
+Start with the default Flash profile, choose a connection (see Authentication), and keep the built-in
 instructions and prompt if their safety-first structure fits the task. Adjust
 the text fields when the user needs a different description policy, then use
 the two formatting controls to make the output easier to act on. The model and
@@ -98,10 +99,16 @@ hazards can use whichever spatial convention is selected.
 
 ## Authentication
 
-Set the selected profile's Google AI API key in the node configuration. The
-node will not start without a key, and it rejects a value beginning with `sk-`
-as an OpenAI key rather than sending it to Gemini. Create the required key in
-[Google AI Studio](https://aistudio.google.com/apikey).
+The node has no `apikey` field and holds no key. Its service declares a `gemini`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Google Gemini type: add one in Settings → Agent Connections with your Google AI API
+key (create it in [Google AI Studio](https://aistudio.google.com/apikey)), then choose
+it for the node (for yourself, your team or the workspace). The node reaches Gemini
+through the egress proxy, which writes the connection's key into each request
+(`x-goog-api-key`); the node's client carries only a placeholder key. A pipeline
+started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
+naming the node ("no connection chosen"). A pipe saved before connections existed
+still opens: the `apikey` it stored is dropped when it is converted.
 
 ## Notes
 

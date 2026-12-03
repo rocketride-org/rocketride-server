@@ -22,23 +22,34 @@
 # =============================================================================
 
 """
-Bland AI HTTP client.
+Bland AI HTTP calls, through the node's connection at the egress proxy.
 
-Handles authenticated requests to the Bland AI API (https://api.bland.ai/v1).
+Each call takes the control's httpx client (``ai.egress.client.http_client``
+on ``self.server.credential()``): its base URL is the Bland AI API base at the
+proxy (the ``bland`` type's clientBase is ``/v1``), and its hook adds the
+label and the engine's token to each request. No key is sent from here: the
+proxy writes the connection's key into the ``authorization`` header, raw, as
+Bland AI takes it. Each request carries the timeout it had before the proxy.
 """
 
 from __future__ import annotations
 
 import time
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
-import requests
+#: The seconds each request may take, as before the proxy: placing or analysing a call, and reading one.
+_POST_TIMEOUT_SEC = 30
+_GET_TIMEOUT_SEC = 15
 
-BLAND_BASE_URL = 'https://api.bland.ai/v1'
+
+def _call_path(call_id: str) -> str:
+    """The path of one call under the connection's URL, its id escaped as a single segment."""
+    return f'/calls/{quote(call_id, safe="")}'
 
 
 def make_call(
-    api_key: str,
+    client: Any,
     *,
     phone_number: str,
     task: str,
@@ -75,29 +86,20 @@ def make_call(
     if request_data:
         payload['request_data'] = request_data
 
-    resp = requests.post(
-        f'{BLAND_BASE_URL}/calls',
-        headers={'authorization': api_key, 'Content-Type': 'application/json'},
-        json=payload,
-        timeout=30,
-    )
+    resp = client.post('/calls', json=payload, timeout=_POST_TIMEOUT_SEC)
     resp.raise_for_status()
     return resp.json()
 
 
-def get_call(api_key: str, call_id: str) -> Dict[str, Any]:
+def get_call(client: Any, call_id: str) -> Dict[str, Any]:
     """Get full details for a call including transcript, recording, and analysis."""
-    resp = requests.get(
-        f'{BLAND_BASE_URL}/calls/{call_id}',
-        headers={'authorization': api_key},
-        timeout=15,
-    )
+    resp = client.get(_call_path(call_id), timeout=_GET_TIMEOUT_SEC)
     resp.raise_for_status()
     return resp.json()
 
 
 def get_call_when_complete(
-    api_key: str,
+    client: Any,
     call_id: str,
     poll_interval: int = 10,
     timeout: int = 300,
@@ -105,7 +107,7 @@ def get_call_when_complete(
     """Poll get_call until completed=True or timeout is reached."""
     deadline = time.monotonic() + timeout
     while True:
-        result = get_call(api_key, call_id)
+        result = get_call(client, call_id)
         if result.get('completed'):
             return result
         if time.monotonic() >= deadline:
@@ -116,7 +118,7 @@ def get_call_when_complete(
 
 
 def analyze_call(
-    api_key: str,
+    client: Any,
     call_id: str,
     goal: str = 'Analyze the phone call',
     questions: Optional[list] = None,
@@ -129,11 +131,10 @@ def analyze_call(
             ['Were there any action items?', 'string'],
         ]
 
-    resp = requests.post(
-        f'{BLAND_BASE_URL}/calls/{call_id}/analyze',
-        headers={'authorization': api_key, 'Content-Type': 'application/json'},
+    resp = client.post(
+        f'{_call_path(call_id)}/analyze',
         json={'goal': goal, 'questions': questions},
-        timeout=30,
+        timeout=_POST_TIMEOUT_SEC,
     )
     resp.raise_for_status()
     return resp.json()

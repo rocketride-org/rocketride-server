@@ -29,7 +29,6 @@ import json
 from pathlib import Path
 import time
 from rocketlib import AVI_ACTION, IInstanceBase, debug, warning
-from rocketlib.engine import monitorSSE
 from ai.common.schema import Answer
 from .workspace import Workspace
 from .media import probe
@@ -241,13 +240,10 @@ class MediaInstance(IInstanceBase):
         return None
 
     def _status(self, stage, **data):
-        pipe = getattr(self.instance, 'pipeId', None)
-        if pipe is not None:
+        if getattr(self, 'instance', None) is not None:
             try:
-                monitorSSE(
-                    pipe,
-                    self.settings['event_type'],
-                    {'schema_version': 1, 'node': self.node, 'stage': stage, **data},
+                self.instance.sendSSE(
+                    self.settings['event_type'], schema_version=1, node=self.node, stage=stage, **data
                 )
             except Exception as exc:  # noqa: BLE001 — progress cannot invalidate media output
                 debug(f'{self.node}: progress delivery failed: {exc}')

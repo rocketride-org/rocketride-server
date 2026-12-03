@@ -22,7 +22,7 @@ model type without model-specific branching.
 from .base import BaseLoader
 
 # Audio models
-from .audio import KokoroLoader, Whisper, WhisperLoader
+from .audio import Kokoro, KokoroLoader, Whisper, WhisperLoader
 
 # GLiNER models (zero-shot NER)
 from .gliner import GLiNER, GLiNERLoader
@@ -42,6 +42,9 @@ from .vision import (
     VisionLoader,
     CLIPModel,
     ViTModel,
+    ImageEmbedding,
+    FaceDetectorLoader,
+    FaceDetector,
     DepthEstimatorLoader,
     DepthEstimator,
     DetectorLoader,
@@ -67,6 +70,7 @@ __all__ = [
     # Base
     'BaseLoader',
     # Audio
+    'Kokoro',
     'KokoroLoader',
     'Whisper',
     'WhisperLoader',
@@ -93,6 +97,9 @@ __all__ = [
     'VisionLoader',
     'CLIPModel',
     'ViTModel',
+    'ImageEmbedding',
+    'FaceDetectorLoader',
+    'FaceDetector',
     # Depth
     'DepthEstimatorLoader',
     'DepthEstimator',

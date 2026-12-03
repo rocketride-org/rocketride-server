@@ -24,12 +24,12 @@
 /**
  * Shared helper functions for the flow canvas.
  *
- * Contains lane manipulation, HTML sanitisation, and display utilities
- * used across multiple node sub-components.
+ * Contains lane manipulation and display utilities used across multiple
+ * node sub-components.
  */
 
 import { ILaneObject, IService, IServiceCapabilities, IServiceLane } from '../types';
-import { hasConfigurableSchema as hasConfigurableProperties } from 'shared/components/node-config';
+import { hasConfigurableSchema as hasConfigurableProperties } from 'shell';
 
 // =============================================================================
 // Lane Utilities
@@ -117,21 +117,6 @@ const INVOKE_TYPE_LABELS: Record<string, string> = {
  */
 export const renameInvokeType = (invokeType = ''): string => INVOKE_TYPE_LABELS[invokeType] ?? invokeType.charAt(0).toUpperCase() + invokeType.slice(1);
 
-// =============================================================================
-// HTML Sanitisation
-// =============================================================================
-
-/**
- * Sanitises an HTML string and parses it into a React node tree.
- *
- * If the input string contains no HTML tags, it is returned as-is.
- * When HTML is detected, it is sanitised with DOMPurify to prevent XSS
- * and then parsed into React elements. All `<a>` tags are rewritten to
- * open in a new tab with safe `rel` attributes.
- *
- * @param text - The raw string that may contain HTML markup.
- * @returns A plain string or a ReactNode tree.
- */
 // =============================================================================
 // Form / Inventory Utilities
 // =============================================================================
@@ -248,12 +233,3 @@ export const buildInventory = (forms: Record<string, IService> = {}) => {
 
 	return _inventory;
 };
-
-// =============================================================================
-// HTML Sanitisation
-// =============================================================================
-
-// Moved to the shared utils (multi-consumer: canvas headers + the
-// service-config form) — re-exported here so canvas callers keep their
-// import path.
-export { sanitizeAndParseHtmlToReact } from 'shared/utils/sanitizeHtml';

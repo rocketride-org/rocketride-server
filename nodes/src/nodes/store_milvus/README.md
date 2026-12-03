@@ -43,28 +43,22 @@ The configured tool-server name defaults to `milvus`.
 
 `search` accepts an optional `filter` object honoring only `objectId`, `nodeId` and `parent`; any other key is rejected. `upsert` accepts an optional `metadata` object storing `nodeId`, `parent` and `chunkId`; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the document's position among the chunks sent for its object ID in the call (0 for the first), and an explicit `chunkId` may not repeat within the call.
 
-## Profiles
-
-Default: **Milvus cloud server** (`cloud`).
-
-| Profile | Default host | Default port |
-| --- | --- | --- |
-| Milvus cloud server **(default)** | Empty | `443` |
-| Your own Milvus server | `localhost` | `19530` |
-
 ## Configuration
 
-Choose the cloud or local profile first, then configure the host, port, and collection. The profile controls how the runtime forms the connection: cloud mode uses HTTPS and the token, while local mode uses HTTP with the configured host and port. Most installations only need to name the destination collection and replace the cloud endpoint or the local defaults.
+Configure the collection, the retrieval score and the tool-server name; where the server is belongs to the connection.
 
-### Host, port, and API key
+### Connection
 
-The driver trims whitespace, removes a leading `http://` or `https://`, and removes
-trailing slashes from the host you enter. For cloud mode it always constructs an
-HTTPS URI and supplies the trimmed API key as the Milvus token; for local mode it
-constructs an HTTP URI from host and port without a token. Use the cloud profile
-only for an endpoint that accepts that HTTPS/token connection. A connection error
-at startup usually means that the selected profile does not match the endpoint,
-or that the host was entered with an incompatible port.
+The node reaches Milvus through an Agent Connections connection of the `milvus` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no server and no key; a run whose node has no Milvus connection chosen is refused at start.
+
+The connection holds:
+
+- **URL**: the cluster's address with the port it answers gRPC on, for example `https://<cluster>.zillizcloud.com` (port 443 unless the URL names another) or `http://<host>:19530` for your own Milvus. An `http://` URL is reached only on a private address (`localhost`, a LAN host) and only where the RocketRide server allows private addresses; a public host is reached over TLS only.
+- **API key or token**: a Zilliz Cloud API key, or `user:password` for a Milvus with authentication on. Leave it empty for a Milvus that takes no key; the calls then carry no `authorization` at all.
+
+The node calls Milvus over gRPC through the egress proxy's gRPC listener, which writes the connection's key into each call's metadata: the key never reaches the engine. The proxy lets through only the Milvus calls this node makes (connect, collections checked, described, created, indexed and loaded, rows queried, searched, upserted and deleted) and refuses the rest, so a key with admin rights cannot manage users, roles, databases or imports through the node. It reaches every collection the key can: the collection's name is inside the gRPC message, which the proxy does not read.
+
+A pipe saved before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, and its host type, host and port are dropped with a warning naming each, so you can make the connection for the server the pipe used.
 
 ### Collection
 
@@ -78,7 +72,7 @@ The retrieval score (`score`, default `0.7`) filters converted result scores. Th
 
 ### Write batch size and timeout
 
-The driver uses a fixed 60-second connection timeout and writes chunks in batches of 50. Neither is a node setting. A timeout at startup points at a host, port, or authentication mismatch, or a remote service too slow to answer within that window.
+The driver uses a fixed 60-second connection timeout and writes chunks in batches of 50. Neither is a node setting. The timeout bounds connecting (and reconnecting after the channel fails), and a document removal; other calls carry no deadline of their own. A timeout at startup points at a connection whose URL, port or key does not match the server, or a remote service too slow to answer within that window.
 
 ### Tool Server Name
 
@@ -86,7 +80,7 @@ The tool-server name defaults to `milvus` and labels this store in tool-response
 
 ## Authentication
 
-For a cloud profile, provide the API key; the runtime passes it as the Milvus token. The local profile connects with the configured host and port without a token.
+The key is the connection's (see Connection): the node reads none from its config, the environment or a file.
 
 ## Notes
 

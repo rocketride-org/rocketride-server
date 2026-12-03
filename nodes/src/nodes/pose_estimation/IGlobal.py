@@ -33,7 +33,6 @@ parameters: the instance reads them from its settings and passes them to
 
 from rocketlib import IGlobalBase
 
-from ai.common.models.base import make_device_lock
 from ai.common.models.vision.pose import PROFILE_TO_MODE, PoseEstimator
 
 
@@ -52,8 +51,9 @@ class IGlobal(IGlobalBase):
         # device=None -> model server when --modelserver is set, else local.
         self.pose_estimator = PoseEstimator(mode=PROFILE_TO_MODE[self.config.model], device=None)
 
-        # Local inference must serialize GPU access
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op
+        self.device_lock = self.pose_estimator.lock
 
     def endGlobal(self):
         """Disconnect the facade and release shared state on teardown."""

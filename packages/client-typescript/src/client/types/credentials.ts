@@ -93,6 +93,12 @@ export interface CredentialRecord extends CredentialSummary {
 	canEdit: boolean;
 	/** How many node choices (any level's, in any agent) name it; `list` answers it. */
 	usedBy?: number;
+	/**
+	 * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
+	 * A credential saved with an address of its own before its type had a fixed one has it. It is
+	 * still listed, and may still be changed or deleted.
+	 */
+	problem?: string;
 }
 
 /** Which of the person's credentials a list answers: each filter is optional. */
