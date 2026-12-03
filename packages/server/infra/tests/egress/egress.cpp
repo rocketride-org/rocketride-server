@@ -594,9 +594,9 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside") {
         const auto decoy = (folder / "decoy.pem").gen();
         const auto was = [](const char *name) {
             const auto *value = std::getenv(name);
-            return value ? Opt<Text>{Text{value}} : Opt<Text>{};
+            return value ? std::optional<Text>{Text{value}} : std::optional<Text>{};
         };
-        const auto saved = std::vector<std::pair<Text, Opt<Text>>>{
+        const auto saved = std::vector<std::pair<Text, std::optional<Text>>>{
             {"SSL_CERT_FILE", was("SSL_CERT_FILE")},
             {"CURL_CA_BUNDLE", was("CURL_CA_BUNDLE")}};
         //  ... and one that was UNSET is put back unset, which an empty

@@ -29,7 +29,7 @@ namespace rocketride::memory::adapter {
 template <>
 class Output<StreamPtr, AlwaysT> {
 public:
-    Output(StreamPtr stream, Opt<file::Path> path = {}) noexcept
+    Output(StreamPtr stream, std::optional<file::Path> path = {}) noexcept
         : m_stream(_mv(stream)), m_path(_mv(path)) {}
 
     Size_t offset() const noexcept { return m_offset; }
@@ -58,14 +58,14 @@ public:
 
 private:
     StreamPtr m_stream;
-    Opt<file::Path> m_path;
+    std::optional<file::Path> m_path;
     size_t m_offset{};
 };
 
 template <>
 class Input<StreamPtr, AlwaysT> {
 public:
-    Input(StreamPtr stream, Opt<file::Path> path = {}) noexcept
+    Input(StreamPtr stream, std::optional<file::Path> path = {}) noexcept
         : m_stream(_mv(stream)), m_path(_mv(path)) {}
 
     Size_t offset() const noexcept { return m_offset; }
@@ -76,7 +76,7 @@ public:
         APERR_THROW(Ec::NotSupported, "Cannot reposition stream input adapter");
     }
 
-    size_t read(OutputData data, Opt<size_t> min = {}) const noexcept(false) {
+    size_t read(OutputData data, std::optional<size_t> min = {}) const noexcept(false) {
         const auto length = m_stream->read(data);
         if (length < min.value_or(length))
             APERR_THROW(Ec::Read, "Read", length, "required", min);
@@ -97,7 +97,7 @@ public:
 
 private:
     StreamPtr m_stream;
-    Opt<file::Path> m_path;
+    std::optional<file::Path> m_path;
     mutable size_t m_offset{};
 };
 

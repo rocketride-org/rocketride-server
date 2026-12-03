@@ -42,7 +42,7 @@ struct MyAwesomeClass {
     int val1 = 0;
     int val2 = 1234;
     Text name = "Stuff";
-    Ref<int> destructCount;
+    std::reference_wrapper<int> destructCount;
 };
 
 using TestTable = HandleTable<MyAwesomeClass>;

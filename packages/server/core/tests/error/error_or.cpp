@@ -92,7 +92,7 @@ TEST_CASE("ErrorOr") {
 
     SECTION("Object") {
         SECTION("Implicit value move rvalue scope") {
-            Function<MoveCheck()> fetch{[&] {
+            std::function<MoveCheck()> fetch{[&] {
                 ErrorOr<MoveCheck> ec{MoveCheck{}};
                 g_moveCount = {};
                 return ec;
@@ -112,7 +112,7 @@ TEST_CASE("ErrorOr") {
     }
 
     SECTION("Implicit ccode cast") {
-        Function<Error()> fetch{[&]() -> Error {
+        std::function<Error()> fetch{[&]() -> Error {
             ErrorOr<MoveCheck> ec;
             ec = APERR(Ec::InvalidParam);
             return _cast<Error>(ec);

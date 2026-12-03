@@ -31,7 +31,7 @@ class Input<file::stream::Stream<StreamT>, AlwaysT> {
 public:
     using BackingT = file::stream::Stream<StreamT>;
 
-    Input(const BackingT &backing, Opt<file::Path> path = {}) noexcept
+    Input(const BackingT &backing, std::optional<file::Path> path = {}) noexcept
         : m_backing(backing), m_path(_mv(path)) {}
 
     void setOffset(uint64_t offset) const noexcept(false) {
@@ -40,7 +40,7 @@ public:
 
     uint64_t offset() const noexcept(false) { return m_backing.get().offset(); }
 
-    size_t read(OutputData data, Opt<size_t> min = {}) const noexcept(false) {
+    size_t read(OutputData data, std::optional<size_t> min = {}) const noexcept(false) {
         auto amount = *m_backing.get().read(data);
         if (amount < min.value_or(data.size()))
             APERR_THROW(Ec::Read, "Available data is < min requested");
@@ -66,8 +66,8 @@ public:
     decltype(auto) operator*() const noexcept { return m_backing.get(); }
 
 private:
-    CRef<BackingT> m_backing;
-    Opt<file::Path> m_path;
+    std::reference_wrapper<const BackingT> m_backing;
+    std::optional<file::Path> m_path;
 };
 
 template <typename StreamT>
@@ -75,7 +75,7 @@ class Output<file::stream::Stream<StreamT>, AlwaysT> {
 public:
     using BackingT = file::stream::Stream<StreamT>;
 
-    Output(BackingT &backing, Opt<file::Path> path = {}) noexcept
+    Output(BackingT &backing, std::optional<file::Path> path = {}) noexcept
         : m_backing(backing), m_path(_mv(path)) {}
 
     uint64_t offset() const noexcept(false) { return m_backing.get().offset(); }
@@ -107,8 +107,8 @@ public:
     decltype(auto) operator*() noexcept { return m_backing.get(); }
 
 private:
-    Ref<BackingT> m_backing;
-    Opt<file::Path> m_path;
+    std::reference_wrapper<BackingT> m_backing;
+    std::optional<file::Path> m_path;
 };
 
 }  // namespace rocketride::memory::adapter

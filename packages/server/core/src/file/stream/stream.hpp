@@ -84,7 +84,7 @@ public:
     // Self allocated result apis
     template <typename AllocT = std::allocator<uint8_t>>
     ErrorOr<memory::Data<uint8_t, AllocT>> read(
-        size_t length, Opt<uint64_t> offset = {},
+        size_t length, std::optional<uint64_t> offset = {},
         const AllocT &allocator = {}) const noexcept {
         m_offset = offset.value_or(m_offset);
         memory::Data<uint8_t, AllocT> data(length, allocator);
@@ -97,7 +97,7 @@ public:
 
     // View based apis
     [[nodiscard]] ErrorOr<size_t> read(
-        OutputData data, Opt<uint64_t> offset = {}) const noexcept {
+        OutputData data, std::optional<uint64_t> offset = {}) const noexcept {
         m_offset = offset.value_or(m_offset);
 
         auto lengthRead = chunkedRead(data);
@@ -105,7 +105,7 @@ public:
         return lengthRead;
     }
 
-    Error write(InputData data, Opt<uint64_t> offset = {}) noexcept {
+    Error write(InputData data, std::optional<uint64_t> offset = {}) noexcept {
         m_offset = offset.value_or(m_offset);
         if (auto ccode = chunkedWrite(data)) return ccode;
         m_offset += data.size();
@@ -154,8 +154,8 @@ public:
         return m_stream.mapInit(m_mode, size);
     }
 
-    ErrorOr<InputData> mapInputRange(Opt<uint64_t> offset = {},
-                                     Opt<uint64_t> size = {}) noexcept {
+    ErrorOr<InputData> mapInputRange(std::optional<uint64_t> offset = {},
+                                     std::optional<uint64_t> size = {}) noexcept {
         if (isClosedMode(m_mode))
             return APERRT(Ec::InvalidParam,
                           "Cannot create input range on an un-opened file");
@@ -165,8 +165,8 @@ public:
                          ctx->get().size};
     }
 
-    ErrorOr<OutputData> mapOutputRange(Opt<uint64_t> offset = {},
-                                       Opt<uint64_t> size = {}) noexcept {
+    ErrorOr<OutputData> mapOutputRange(std::optional<uint64_t> offset = {},
+                                       std::optional<uint64_t> size = {}) noexcept {
         if (!isWriteMode(m_mode))
             return APERRT(
                 Ec::InvalidParam,
@@ -177,8 +177,8 @@ public:
     }
 
     template <Mode ModeT>
-    auto mapRangeMode(Opt<uint64_t> offset = {},
-                      Opt<uint64_t> size = {}) noexcept {
+    auto mapRangeMode(std::optional<uint64_t> offset = {},
+                      std::optional<uint64_t> size = {}) noexcept {
         if constexpr (isWriteMode(ModeT))
             return mapOutputRange(offset, size);
         else
@@ -232,8 +232,8 @@ private:
         return *len - offset;
     }
 
-    ErrorOr<Ref<MappedCtx>> mapRange(Opt<uint64_t> offset = {},
-                                     Opt<uint64_t> size = {}) noexcept {
+    ErrorOr<std::reference_wrapper<MappedCtx>> mapRange(std::optional<uint64_t> offset = {},
+                                     std::optional<uint64_t> size = {}) noexcept {
         // Normalize their requests
         auto requestedOffset = offset.value_or(m_offset);
         auto availableSize = sizeAt(requestedOffset);

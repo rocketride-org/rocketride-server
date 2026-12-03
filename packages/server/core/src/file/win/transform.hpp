@@ -31,7 +31,7 @@ inline void __transform(StatInfo &info, const ::WIN32_FIND_DATAW &platInfo,
 
     // Fill in the generic stuff
     info.changeTime =
-        NullOpt;  // Windows doesn't have a direct mapping to changeTime
+        std::nullopt;  // Windows doesn't have a direct mapping to changeTime
     info.createTime = _tr<time::SystemStamp>(info.plat.ftCreationTime);
     info.accessTime = _tr<time::SystemStamp>(info.plat.ftLastAccessTime);
     info.modifyTime = _tr<time::SystemStamp>(info.plat.ftLastWriteTime);

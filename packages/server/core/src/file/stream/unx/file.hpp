@@ -214,7 +214,7 @@ public:
     }
 
     Error mapInit(Mode mode, uint64_t requestedSize,
-                  Opt<Ref<uint64_t>> adjustedMapSize = {}) noexcept {
+                  std::optional<std::reference_wrapper<uint64_t>> adjustedMapSize = {}) noexcept {
         if (requestedSize == 0) return {};
 
         if (m_map)
@@ -283,7 +283,7 @@ public:
         return MappedCtx{mode, chunk, offset, size};
     }
 
-    void unmap(Opt<Ref<MappedCtx>> ctx = {}) noexcept {
+    void unmap(std::optional<std::reference_wrapper<MappedCtx>> ctx = {}) noexcept {
         if (m_map) {
             ::munmap(m_map, 1 << 10);
             m_map.reset();

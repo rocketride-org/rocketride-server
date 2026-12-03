@@ -157,7 +157,7 @@ private:
     /// @details
     ///		ICU normalizer for NFC
     //-----------------------------------------------------------------
-    Opt<string::icu::Normalizer> m_normalizer;
+    std::optional<string::icu::Normalizer> m_normalizer;
 
     //-----------------------------------------------------------------
     /// @details
@@ -258,7 +258,7 @@ private:
     ///		The queue for tika callbacks called in tika thread
     /// 	to re-call in instance thread
     //-----------------------------------------------------------------
-    typedef Variant<std::monostate,
+    typedef std::variant<std::monostate,
                     TextData,   // to onText
                     TableData,  // to onTable
                     ImageData,  // to onImage

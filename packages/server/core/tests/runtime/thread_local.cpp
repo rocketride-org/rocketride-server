@@ -28,7 +28,7 @@ namespace rocketride {
 // On Linux the C++ runtime asks glibc's __cxa_thread_atexit_impl to run these
 // destructors; a do-nothing definition of that name in the engine would take
 // over glibc's for the whole process, and none would run
-static Atomic<int> g_threadLocalsDestroyed;
+static std::atomic<int> g_threadLocalsDestroyed;
 
 struct ThreadLocalDestroyCounter {
     ~ThreadLocalDestroyCounter() noexcept { g_threadLocalsDestroyed++; }

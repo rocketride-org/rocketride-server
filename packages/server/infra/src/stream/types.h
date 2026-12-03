@@ -36,5 +36,5 @@ using file::isReadMode;
 using file::isWriteMode;
 }  // namespace stream
 
-using StreamPtr = SharedPtr<stream::iStream>;
+using StreamPtr = std::shared_ptr<stream::iStream>;
 }  // namespace rocketride

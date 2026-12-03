@@ -47,7 +47,7 @@ public:
     // which _only_ ever unwinds one time.
     template <typename LockType, typename Predicate>
     ErrorCode wait(std::unique_lock<LockType> &guard, Predicate &&pred,
-                   Opt<time::Duration> maxWait = {},
+                   std::optional<time::Duration> maxWait = {},
                    bool global = true) noexcept {
         bool timedOut = false;
         bool wasCancelled = false;

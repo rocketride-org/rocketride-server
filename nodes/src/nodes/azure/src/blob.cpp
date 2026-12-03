@@ -114,7 +114,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         // roots, or none for the SDK's own trust (egress::connectionTrust)
         auto trusted = egress::connectionTrust(*fields);
         if (!trusted) return trusted.ccode();
-        Opt<egress::TrustBundle> held = _mv(*trusted);
+        std::optional<egress::TrustBundle> held = _mv(*trusted);
 
         auto options = clientOptions(*fields, held);
         if (!options) return options.ccode();
@@ -196,7 +196,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<Azure::Storage::Blobs::BlobClientOptions>
 IFilterEndpoint::clientOptions(const json::Value &fields,
-                              const Opt<egress::TrustBundle> &trust) noexcept {
+                              const std::optional<egress::TrustBundle> &trust) noexcept {
     using Azure::Core::Http::HttpStatusCode;
 
     Azure::Storage::Blobs::BlobClientOptions options;

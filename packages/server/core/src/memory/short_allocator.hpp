@@ -99,7 +99,7 @@ public:
     using arena_type = arena<size, alignment>;
 
 private:
-    Ref<arena_type> a_;
+    std::reference_wrapper<arena_type> a_;
 
 public:
     static arena_type &defaultArena() noexcept {

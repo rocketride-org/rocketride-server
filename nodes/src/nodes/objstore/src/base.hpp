@@ -473,7 +473,7 @@ public:
     Text m_type;
 
 protected:
-    ErrorOr<SharedPtr<Aws::S3::S3Client>> getScanClient() noexcept;
+    ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getScanClient() noexcept;
     void resetScanClient() noexcept;
 
 private:
@@ -482,7 +482,7 @@ private:
     ///    Cached client shared by the scanner threads, reset on error
     ///    so the next scan re-connects
     //-----------------------------------------------------------------
-    SharedPtr<Aws::S3::S3Client> m_scanClient;
+    std::shared_ptr<Aws::S3::S3Client> m_scanClient;
     mutable async::MutexLock m_scanClientLock;
 };
 
@@ -590,7 +590,7 @@ public:
     ///    Get a new AWS client, aimed at the egress proxy with the
     ///    node's credential
     //-----------------------------------------------------------------
-    static ErrorOr<SharedPtr<Aws::S3::S3Client>> getClient(
+    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getClient(
         const IServiceConfig &config) noexcept;
 
 protected:

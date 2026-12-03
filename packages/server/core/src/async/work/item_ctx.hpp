@@ -62,7 +62,7 @@ public:
     // Waits for an item state to occur
     template <bool Invert = false>
     Error waitState(ItemState state,
-                    Opt<time::Duration> maxWait = {}) noexcept {
+                    std::optional<time::Duration> maxWait = {}) noexcept {
         auto guard = lock();
         if constexpr (Invert)
             return APERRT(
@@ -77,7 +77,7 @@ public:
 
     // Joins on the work item until its marked complete, callback
     // is reset releasing any held objects
-    Error join(Opt<time::Duration> maxWait = {}, bool clearCb = true) noexcept {
+    Error join(std::optional<time::Duration> maxWait = {}, bool clearCb = true) noexcept {
         auto guard = lock();
         if (auto ccode = waitState(ItemState::Complete, maxWait)) return ccode;
         if (clearCb) m_callback.release();
@@ -93,7 +93,7 @@ public:
     // Gets the result, joins first
     template <typename ResultT>
     ErrorOr<ResultT> result() noexcept {
-        if (auto ccode = join(NullOpt, false)) return ccode;
+        if (auto ccode = join(std::nullopt, false)) return ccode;
         if (m_ccode) {
             m_callback.release();
             return m_ccode;
@@ -121,14 +121,14 @@ public:
 
     template <typename Predicate>
     auto wait(async::MutexLock::Guard &guard, Predicate &&pred,
-              Opt<time::Duration> amount = {}) const noexcept {
+              std::optional<time::Duration> amount = {}) const noexcept {
         return m_cond.wait(guard, amount, std::forward<Predicate>(pred),
                            amount);
     }
 
 private:
     // Change the state of this work
-    auto setState(ItemState state, Opt<Error> ccode = {}) noexcept {
+    auto setState(ItemState state, std::optional<Error> ccode = {}) noexcept {
         auto guard = lock();
 
         LOGTL(m_location, "Item state change {} => {}", m_state, state);

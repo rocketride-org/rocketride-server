@@ -37,7 +37,7 @@ inline json::Value operator""_json(const char *str,
 namespace rocketride::json {
 // Uses the schema system to render a json type
 template <typename Values, typename Paths>
-inline ErrorOr<Value> renderSchema(const Pair<Values, Paths> &schema) noexcept {
+inline ErrorOr<Value> renderSchema(const std::pair<Values, Paths> &schema) noexcept {
     Error ccode;
     Value val;
     util::tuple::forEach(schema, [&](auto &value, auto &path) noexcept {

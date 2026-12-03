@@ -293,7 +293,7 @@ private:
 
     Error init() noexcept;
     size_t countEscaped(TextView str,
-                        Opt<TextChr> additional = {}) const noexcept;
+                        std::optional<TextChr> additional = {}) const noexcept;
 
     // The mode of the glob accelerates matching as it guides us on whether
     // we have to parse the entire string or not

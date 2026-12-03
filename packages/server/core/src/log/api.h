@@ -78,6 +78,6 @@ void disableAllStrackTraces() noexcept;
 void init() noexcept;
 void deinit() noexcept;
 
-ROCKETRIDE_CORE_API Atomic<bool>& initialized() noexcept;
+ROCKETRIDE_CORE_API std::atomic<bool>& initialized() noexcept;
 
 }  // namespace rocketride::log

@@ -589,7 +589,7 @@ private:
     void capCallerSlots(const SlotKey &wanted) noexcept;
     static void forEachGlobal(
         const std::function<void(IPythonGlobalBase &)> &visit) noexcept;
-    Opt<size_t> stackIndex() noexcept;
+    std::optional<size_t> stackIndex() noexcept;
     Text componentName() noexcept;
     GlobalContext makeContext(const Text &controlId,
                               const json::Value &connConfig);
@@ -664,7 +664,7 @@ private:
     ///		pipeline did not declare): such a node runs on its own
     ///		connConfig and never takes another component's by position
     //-------------------------------------------------------------
-    Opt<size_t> m_stackIndex;
+    std::optional<size_t> m_stackIndex;
 
     //-------------------------------------------------------------
     /// @details
@@ -701,7 +701,7 @@ private:
     static std::mutex s_registryLock;
     static std::condition_variable s_registryIdle;
     static std::set<IPythonGlobalBase *> s_registry;
-    static Opt<async::Thread> s_sweeper;
+    static std::optional<async::Thread> s_sweeper;
 
     //-------------------------------------------------------------
     /// @details

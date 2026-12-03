@@ -27,7 +27,7 @@ namespace rocketride::async {
 
 // The context thread holds the thread name, and its cancellation flag.
 namespace {
-thread_local Variant<std::monostate, ThreadCtx *, ThreadCtx> g_thisCtx = {};
+thread_local std::variant<std::monostate, ThreadCtx *, ThreadCtx> g_thisCtx = {};
 }  // namespace
 
 ThreadCtx *ThreadApi::thisCtx(TextView name, bool markReady) noexcept {
@@ -54,19 +54,19 @@ bool ThreadApi::hasCtx() noexcept {
         g_thisCtx);
 }
 
-void ThreadApi::setThisCtx(Variant<std::monostate, ThreadCtx *> ctx) noexcept {
+void ThreadApi::setThisCtx(std::variant<std::monostate, ThreadCtx *> ctx) noexcept {
     _visit([&](auto &ctx) noexcept { g_thisCtx = ctx; }, ctx);
 }
 
-Opt<async::Thread> g_failsafe;
+std::optional<async::Thread> g_failsafe;
 
-Atomic<bool> &globalCancelFlag() noexcept {
-    static Atomic<bool> flag;
+std::atomic<bool> &globalCancelFlag() noexcept {
+    static std::atomic<bool> flag;
     return flag;
 }
 
-Atomic<time::Duration> &globalCancelFailsafe() noexcept {
-    static Atomic<time::Duration> duration{10s};
+std::atomic<time::Duration> &globalCancelFailsafe() noexcept {
+    static std::atomic<time::Duration> duration{10s};
     return duration;
 }
 

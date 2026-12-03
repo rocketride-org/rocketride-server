@@ -52,7 +52,7 @@ struct MultibyteCaseCollator {
         return false;
     }
 
-    SharedPtr<Collator> m_collator;
+    std::shared_ptr<Collator> m_collator;
 };
 
 }  // namespace rocketride::string::icu
