@@ -81,6 +81,7 @@ from ai.egress.login.postgres import (
     CANCEL_REQUEST,
     GSSENC_REQUEST,
     LOGIN_FAILED,
+    MAX_CANCEL_FORWARDS,
     MAX_DERIVATIONS,
     MAX_SCRAM_ITERATIONS,
     PRE_PROOF_CUT,
@@ -192,7 +193,11 @@ class FakePostgres:
     SCRAM's end), ``scram-error`` (a server-final-message of ``e=`` and
     ``scram_error``), ``refuse`` (an ErrorResponse naming the user),
     ``refuse-after-ok`` (one after AuthenticationOk), ``gss`` (a method the
-    lane does not speak) or ``close`` (gone after the startup). ``tls`` is
+    lane does not speak), ``close`` (gone after the startup),
+    ``scram-then-cleartext`` / ``scram-then-md5`` (a switch to that method
+    after the client-first-message) or ``scram-proof-then-cleartext`` (one
+    after the client's proof); a switch records in ``after_switch`` every byte
+    the client sent after it, up to its close. ``tls`` is
     None (answers ``N``), a server context, or bytes (sent right after ``S``,
     before any handshake).
     ``refusal`` replaces the two refuse modes' ErrorResponse fields.
@@ -226,6 +231,7 @@ class FakePostgres:
         self.cancels: List[Tuple[int, int]] = []
         self.passwords: List[str] = []
         self.gs2: List[str] = []
+        self.after_switch: List[bytes] = []
         self.ssl_requests = 0
         self.tls_sessions = 0
         self.ended = 0
@@ -349,6 +355,8 @@ class FakePostgres:
         client_nonce = dict(part.split('=', 1) for part in bare.split(','))['r']
         if self.auth == 'scram-early-ok':
             return True
+        if self.auth in ('scram-then-cleartext', 'scram-then-md5'):
+            return await self._switch(reader, writer, self.auth.rpartition('-')[2])
 
         # the challenge
         nonce = client_nonce + base64.b64encode(os.urandom(18)).decode()
@@ -368,6 +376,8 @@ class FakePostgres:
         client_key = bytes(a ^ b for a, b in zip(base64.b64decode(proof), signature))
         if not self._check(writer, hashlib.sha256(client_key).digest() == stored_key):
             return False
+        if self.auth == 'scram-proof-then-cleartext':
+            return await self._switch(reader, writer, 'cleartext')
         if self.auth == 'scram-error':
             writer.write(message(b'R', struct.pack('!i', 12) + b'e=' + self.scram_error.encode()))
             return False
@@ -378,6 +388,17 @@ class FakePostgres:
             server_signature = bytes(32)
         writer.write(message(b'R', struct.pack('!i', 12) + b'v=' + base64.b64encode(server_signature)))
         return True
+
+    async def _switch(self, reader, writer, method: str) -> bool:
+        # mid-SCRAM, ask for another method, and keep whatever the client sends until it closes
+        request = struct.pack('!i', 3) if method == 'cleartext' else struct.pack('!i', 5) + os.urandom(4)
+        writer.write(message(b'R', request))
+        await writer.drain()
+        try:
+            self.after_switch.append(await reader.read())
+        except (ConnectionError, OSError):
+            self.after_switch.append(b'')
+        return False
 
     def _check(self, writer, good: bool) -> bool:
         if not good:
@@ -938,6 +959,21 @@ def test_a_database_that_cannot_prove_the_password_is_refused(auth):
     run(scenario())
 
 
+@pytest.mark.parametrize('auth', ['scram-then-cleartext', 'scram-then-md5', 'scram-proof-then-cleartext'])
+def test_a_switch_to_another_method_during_scram_is_refused_with_nothing_written(auth):
+    # the database asks for the password (or its MD5) once SCRAM has started: it receives nothing more
+    async def scenario():
+        async with stack(FakePostgres(auth), login_timeout=2.0) as s:
+            _, writer, messages = await node_login(s.port)
+            assert len(messages) == 1, 'the node never got AuthenticationOk'
+            assert error_of(messages)['C'] == '28000'
+            await eventually(lambda: s.server.after_switch)
+            assert s.server.after_switch == [b'']
+            writer.close()
+
+    run(scenario())
+
+
 def test_an_authentication_method_the_lane_does_not_speak_is_refused():
     async def scenario():
         async with stack(FakePostgres('gss')) as s:
@@ -1300,6 +1336,38 @@ def test_a_database_that_never_closes_a_cancel_is_cut_at_the_login_timeout():
             assert await read_to_end(reader) == b''
             assert 0.8 < asyncio.get_running_loop().time() - started < 3
             cancel.close()
+            writer.close()
+
+    run(scenario())
+
+
+def test_cancel_forwards_are_bounded_and_one_past_the_budget_is_dropped():
+    # every forward waits for the database to close; past the budget a cancel
+    # is closed at once with nothing forwarded, and a freed place admits the next
+    async def scenario():
+        hold = asyncio.Event()
+        async with stack(FakePostgres(cancel_hold=hold), login_timeout=10.0) as s:
+            _, writer, messages = await node_login(s.port)
+            key = backend_key(messages)
+            held = []
+            for _ in range(MAX_CANCEL_FORWARDS):
+                reader, cancel = await asyncio.open_connection('127.0.0.1', s.port)
+                cancel.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *key))
+                held.append((reader, cancel))
+            await eventually(lambda: len(s.server.cancels) == MAX_CANCEL_FORWARDS)
+
+            # the budget is full: the next cancel closes at once and never reaches the database
+            assert await asyncio.wait_for(send_cancel(s.port, key), 2) == b''
+            await asyncio.sleep(0.1)
+            assert len(s.server.cancels) == MAX_CANCEL_FORWARDS
+
+            # the database closes the held cancels: each closes toward the node, and the next is forwarded
+            hold.set()
+            for reader, cancel in held:
+                assert await read_to_end(reader) == b''
+                cancel.close()
+            assert await send_cancel(s.port, key) == b''
+            await eventually(lambda: len(s.server.cancels) == MAX_CANCEL_FORWARDS + 1)
             writer.close()
 
     run(scenario())
@@ -1786,6 +1854,58 @@ READ_USER = 'postgres/' + str(Label(CONTROL, 'db_postgres_1', ('read',)))
 LONG_USER = 'postgres/' + str(Label(CONTROL, 'a' * 64, ('write', 'zzzzzzz')))
 
 
+def admin_destination(admin: Dict[str, str]) -> Tuple[str, int]:
+    """
+    The one TCP server an admin DSN reaches, which the proxy dials too.
+
+    The fixtures create their objects through libpq and the proxy dials the
+    DSN's host itself, so only a DSN where both reach the same server is
+    taken: one TCP host (127.0.0.1 when none is named) and one port.
+
+    Args:
+        admin: The admin DSN's parameters, as ``parse_dsn`` returns them.
+
+    Returns:
+        ``(host, port)``.
+
+    Raises:
+        ValueError: A form where libpq and the proxy could reach different
+            servers: ``hostaddr`` (libpq dials it, the proxy dials the host),
+            several hosts or ports, or a Unix socket.
+    """
+    if 'hostaddr' in admin or os.environ.get('PGHOSTADDR'):
+        raise ValueError('RR_TEST_PG_LOGIN_DSN may not use hostaddr: libpq would dial it while the proxy dials host')
+    host, port = admin.get('host', '127.0.0.1'), admin.get('port', '5432')
+    if ',' in host or ',' in port:
+        raise ValueError('RR_TEST_PG_LOGIN_DSN must name one host and one port')
+    if host.startswith(('/', '@')):
+        raise ValueError('RR_TEST_PG_LOGIN_DSN must name a TCP host, not a Unix socket')
+    return host, int(port)
+
+
+@pytest.mark.parametrize(
+    'dsn, destination',
+    [
+        ('host=127.0.0.1 port=5455 user=postgres dbname=postgres', ('127.0.0.1', 5455)),
+        ('host=::1 port=5455 user=postgres', ('::1', 5455)),
+        ('user=postgres dbname=postgres', ('127.0.0.1', 5432)),
+        ('hostaddr=10.1.2.3 port=5455 user=postgres', None),
+        ('host=127.0.0.1 hostaddr=10.1.2.3 port=5455 user=postgres', None),
+        ('host=127.0.0.1,10.1.2.3 port=5455 user=postgres', None),
+        ('host=127.0.0.1 port=5455,5456 user=postgres', None),
+        ('host=/var/run/postgresql user=postgres', None),
+    ],
+)
+def test_the_live_fixtures_take_only_a_dsn_whose_server_the_proxy_dials_too(dsn, destination, monkeypatch):
+    parse_dsn = pytest.importorskip('psycopg2.extensions').parse_dsn
+    monkeypatch.delenv('PGHOSTADDR', raising=False)
+    if destination is None:
+        with pytest.raises(ValueError):
+            admin_destination(parse_dsn(dsn))
+    else:
+        assert admin_destination(parse_dsn(dsn)) == destination
+
+
 class RealLane(LoginLane):
     """The test's engine and grant answers, toward a real database: write labels log in as the writer, read as the reader."""
 
@@ -1826,7 +1946,8 @@ def real():
     Every name carries a random suffix, so two runs against one server never
     meet, and each resource's undoing is registered the moment it exists: a
     setup that fails halfway undoes what it made, and nothing it did not make
-    is ever dropped.
+    is ever dropped. A DSN whose server the proxy would not dial too
+    (:func:`admin_destination`) fails before anything is created.
     """
     if not REAL_DSN:
         pytest.skip('RR_TEST_PG_LOGIN_DSN is not set (an admin DSN of a disposable Postgres)')
@@ -1836,6 +1957,10 @@ def real():
 
     admin = parse_dsn(REAL_DSN)
     admin_db = admin.get('dbname', 'postgres')
+    try:
+        host, port = admin_destination(admin)
+    except ValueError as error:
+        pytest.fail(str(error), pytrace=False)
     suffix = secrets.token_hex(4)
     db, writer, reader = f'{REAL_PREFIX}{suffix}', f'{REAL_PREFIX}{suffix}_writer', f'{REAL_PREFIX}{suffix}_reader'
     assert db != 'rocketride'
@@ -1856,6 +1981,7 @@ def real():
         # on the way out once it exists; the database first (FORCE ends only
         # sessions to this instance's own database), then the roles
         with contextlib.closing(admin_connect(admin_db)) as conn, conn.cursor() as cur:
+            server_version = conn.server_version
             cur.execute("SET password_encryption = 'scram-sha-256'")
             for role, password in passwords.items():
                 cur.execute(
@@ -1876,7 +2002,6 @@ def real():
         # Step 2: the terminator on a proxy core, as the egress service runs it;
         # the core's stop (safe on a core that never started) closes its
         # listeners too, so it is registered before the core starts
-        host, port = admin.get('host', '127.0.0.1'), int(admin.get('port', 5432))
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         infos.sort(key=lambda info: info[0] != socket.AF_INET)
         address = ipaddress.ip_address(infos[0][4][0])
@@ -1887,7 +2012,13 @@ def real():
         terminator = PostgresTerminator(lane)
         listener = core.add_tcp_listener('postgres', terminator.handle, '127.0.0.1')
         yield SimpleNamespace(
-            port=listener.port, psycopg2=psycopg2, terminator=terminator, db=db, writer=writer, reader=reader
+            port=listener.port,
+            psycopg2=psycopg2,
+            terminator=terminator,
+            db=db,
+            writer=writer,
+            reader=reader,
+            server_version=server_version,
         )
 
 
@@ -1912,10 +2043,14 @@ def test_real_select(real):
 
 
 def test_real_scram_upstream(real):
-    # system_user names the method the database authenticated the session with
+    # system_user (PostgreSQL 16 and newer) names the method the database
+    # authenticated the session with; an older server still logs the role in
     with contextlib.closing(node_connect(real)) as conn, conn.cursor() as cur:
-        cur.execute('SELECT system_user')
-        assert cur.fetchone()[0] == f'scram-sha-256:{real.writer}'
+        cur.execute('SELECT current_user')
+        assert cur.fetchone()[0] == real.writer
+        if real.server_version >= 160000:
+            cur.execute('SELECT system_user')
+            assert cur.fetchone()[0] == f'scram-sha-256:{real.writer}'
 
 
 def test_real_120_character_login_user(real):

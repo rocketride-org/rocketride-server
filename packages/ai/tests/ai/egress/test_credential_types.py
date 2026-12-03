@@ -708,6 +708,7 @@ def test_a_login_type_is_read_whole():
         '::1',
         '[::1]',
         'db_1.internal',
+        'xn--bcher-kva.example',  # an internationalised name, in punycode
         '::',
         '2001:db8::5',
         '[2001:DB8:0:0:0:0:0:5]',
@@ -870,6 +871,15 @@ def test_a_login_origin_is_a_host_and_a_port_each_a_field_or_a_literal(origin, m
         '[::1',
         '::1]',
         'db[1]',
+        # ASCII only: an internationalised name is written in punycode, and
+        # a Unicode space or look-alike would load and never log in
+        'db name.example',
+        'db　name.example',
+        'db name.example',
+        'bücher.example',
+        'db．example.com',
+        '[::１]',
+        'аpple.example',
     ],
 )
 def test_a_literal_host_is_a_host_name_or_an_ipv6_address(host):
@@ -936,6 +946,37 @@ def test_a_password_written_in_a_type_is_refused_and_never_repeated():
 )
 def test_a_login_types_tiers_are_a_read_tier_of_two_fields(tiers, match):
     _refused(login(tiers=tiers), name='acme_db', match=match)
+
+
+def _without_secret(name):
+    """The login type's fields, with ``name`` (None: none) saved in plain text, no ``secret: true``."""
+    properties = [field(each) for each in LOGIN_FIELDS] + [scopes_field()]
+    for prop in properties:
+        if prop['name'] == name:
+            del prop['secret']
+    return properties
+
+
+@pytest.mark.parametrize(
+    'plain, change, match',
+    [
+        ('password', {}, 'auth entry 1\'s password reads password, a field without "secret": true'),
+        ('readPassword', {}, 'the read tier\'s password reads readPassword, a field without "secret": true'),
+        # a field that is no password may be read as one only when it is secret
+        (None, {'auth': _login_entry(password='$user')}, 'password reads user, a field without'),
+        (None, {'tiers': {'read': {'user': '$readUser', 'password': '$host'}}}, 'password reads host, a field without'),
+    ],
+)
+def test_a_login_password_is_read_from_a_secret_field_only(plain, change, match):
+    # a field without secret: true is saved in plain text and listed with the connection
+    _refused(login(properties=_without_secret(plain), **change), name='acme_db', match=match)
+
+
+def test_a_login_password_in_a_secret_field_inside_a_group_is_read():
+    # the secret flag is found where the field is, as the engine expands it
+    group = {'name': 'login', 'properties': [{**field('password'), 'path': 'login.password'}]}
+    properties = [field(name) for name in LOGIN_FIELDS if name != 'password'] + [group, scopes_field()]
+    assert parse_type('acme_db', login(properties=properties)).login.password.names == ('password',)
 
 
 @pytest.mark.parametrize(

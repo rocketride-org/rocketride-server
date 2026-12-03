@@ -328,10 +328,16 @@ class ProxyCore:
             ProxyCoreError: The socket could not be bound.
         """
         # Step 1: each accepted connection's task, kept while it serves, so
-        # closing the listener can cancel it
+        # closing the listener can cancel it. A connection whose task first
+        # runs once the close has begun is closed unserved: the close may
+        # already have taken the tasks it cancels, and would miss this one
         serving: Set[asyncio.Task] = set()
+        closing = False
 
         async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            if closing:
+                writer.close()
+                return
             task = asyncio.current_task()
             serving.add(task)
             try:
@@ -353,10 +359,9 @@ class ProxyCore:
         # connection first, then the open ones cancelled and their cleanup
         # awaited, since wait_closed waits for every connection to end
         async def close() -> None:
+            nonlocal closing
+            closing = True
             server.close()
-            # One turn of the loop, so a connection accepted just before the
-            # close has started its task and is in the set
-            await asyncio.sleep(0)
             tasks = list(serving)
             for task in tasks:
                 task.cancel()

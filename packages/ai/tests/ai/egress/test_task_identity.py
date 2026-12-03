@@ -156,15 +156,31 @@ async def test_a_revoked_engines_digest_is_no_longer_checked():
         await identity.engine_matching('127.0.0.1', _is(TOKEN))
 
 
-async def test_the_check_runs_outside_the_identitys_lock():
-    """A check that registers an engine would deadlock if the scan held the lock."""
+def test_the_check_runs_outside_the_identitys_lock():
+    """
+    A check that registers an engine would deadlock if the scan held the lock.
+
+    The scan runs on a worker thread with its own event loop, joined with a
+    deadline, so a deadlock fails the test instead of hanging the suite.
+    """
+    import asyncio
+    import threading
+
     identity = _identity()
+    found = []
 
     def check(digest):
         identity.register('e3', 'token-of-e3')
         return _is(TOKEN)(digest)
 
-    assert await identity.engine_matching('127.0.0.1', check) == EngineRef('e1')
+    def scan():
+        found.append(asyncio.run(identity.engine_matching('127.0.0.1', check)))
+
+    worker = threading.Thread(target=scan, name='identity-scan', daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive(), 'engine_matching ran the check while it held the lock'
+    assert found == [EngineRef('e1')]
 
 
 # ==== A login connection's origin =====================================================
@@ -222,6 +238,15 @@ def test_a_login_connections_origin_is_its_protocol_host_and_port(fields, protoc
         ({'host': 'db.example[', 'port': '5432'}, 'bad_origin'),
         ({'host': 'db]example', 'port': '5432'}, 'bad_origin'),
         ({'host': '[db.example', 'port': '5432'}, 'bad_origin'),
+        # Brackets hold an IPv6 literal only: a name or IPv4 address in them is not dialled bare
+        ({'host': '[db.example.com]', 'port': '5432'}, 'bad_origin'),
+        ({'host': '[10.0.0.7]', 'port': '5432'}, 'bad_origin'),
+        ({'host': '[]', 'port': '5432'}, 'bad_origin'),
+        # A host is printable ASCII: the URL parser refuses a fullwidth colon, and a
+        # non-breaking space is no host character
+        ({'host': 'db：example', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db.exämple.com', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db example', 'port': '5432'}, 'bad_origin'),
     ],
 )
 def test_a_login_connection_without_a_usable_host_and_port_is_refused(fields, code):

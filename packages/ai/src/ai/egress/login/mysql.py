@@ -69,8 +69,9 @@ Toward the database the proxy is the client:
    they would be read as if TLS had carried them. A policy that needs TLS
    refuses a server without it.
 6. Its HandshakeResponse41 carries the driver's flags within
-   :data:`PROXY_CAPS` and the server's. A driver flag that shapes the wire
-   format (:data:`WIRE_FLAGS`) which the server lacks refuses the login: the
+   :data:`PROXY_CAPS` and the server's. A driver flag within
+   :data:`PROXY_CAPS` that shapes the wire format (:data:`WIRE_FLAGS`) which
+   the server lacks refuses the login: the
    bytes are relayed raw after the login, so both hops must agree on them.
    The driver's connect attributes and database go along.
 7. It logs in with the connection's password: ``caching_sha2_password``
@@ -175,8 +176,10 @@ PROXY_CAPS = (
     | CLIENT_DEPRECATE_EOF
 ) & ~_COMPRESSION
 
-#: Flags that change the bytes after the login: one the node asked for that the
-#: database lacks refuses the login, since the relay cannot translate
+#: Flags that change the bytes after the login: one the node negotiated (within
+#: PROXY_CAPS) that the database lacks refuses the login, since the relay cannot
+#: translate. CLIENT_SESSION_TRACK is outside PROXY_CAPS, so it is off on both
+#: sides and never refuses one
 WIRE_FLAGS: Tuple[Tuple[str, int], ...] = (
     ('CLIENT_DEPRECATE_EOF', CLIENT_DEPRECATE_EOF),
     ('CLIENT_MULTI_RESULTS', CLIENT_MULTI_RESULTS),
@@ -262,6 +265,10 @@ _GENERAL_SQLSTATE = 'HY000'
 #: What the node is told when the database refuses the login (D6), under the
 #: database's own error number and SQLSTATE
 UPSTREAM_REFUSED = "the database refused the connection's login"
+
+#: What the node is told when the database asks for an auth plugin the lane
+#: does not speak; the plugin's name goes to the server log only
+UNSUPPORTED_PLUGIN = 'The database asks for an authentication method the lane does not support'
 
 #: AuthMoreData: caching_sha2_password's fast-auth success
 _FAST_AUTH_OK = b'\x01\x03'
@@ -760,15 +767,18 @@ class _Session:
         try:
             return await self._upstream_auth(channel, upstream, login)
         except _UpstreamError as error:
+            # the SQLSTATE logged is the validated one the node gets, never
+            # the raw five bytes, which may carry control characters
+            node_error = error.for_node()
             _log.warning(
                 'The %s database at %s refused the login (%s, SQLSTATE %s): %s',
                 upstream.protocol,
                 where,
                 error.errno,
-                error.sqlstate,
+                node_error[1],
                 _scrub(error.text, upstream.password),
             )
-            raise _UpstreamRefused(error.for_node()) from None
+            raise _UpstreamRefused(node_error) from None
         except _PacketTooLarge:
             raise LoginRefused('upstream_protocol', 'The database sent a login packet that is too large') from None
         except (asyncio.IncompleteReadError, ConnectionError, OSError) as error:
@@ -1051,9 +1061,8 @@ def _proof(plugin: str, password: bytes, nonce: bytes) -> bytes:
     if plugin == NATIVE_PASSWORD:
         stage1 = hashlib.sha1(password).digest()
         return _xor(stage1, hashlib.sha1(nonce + hashlib.sha1(stage1).digest()).digest())
-    raise LoginRefused(
-        'unsupported_plugin', f'The database asks for the {plugin} authentication, which the lane does not speak'
-    )
+    _log.warning('The database asks for the %r authentication, which the lane does not speak', plugin)
+    raise LoginRefused('unsupported_plugin', UNSUPPORTED_PLUGIN)
 
 
 def _rsa_encrypt(password: bytes, nonce: bytes, pem: bytes) -> bytes:
@@ -1242,9 +1251,10 @@ def _parse_auth_switch(packet: bytes) -> Tuple[str, bytes]:
         raise LoginRefused('upstream_protocol', "The database's auth switch is malformed") from None
     plugin = raw_plugin.decode('ascii', 'replace')
     if plugin not in _CLIENT_PLUGINS:
-        raise LoginRefused(
-            'unsupported_plugin', f'The database asks for the {plugin} authentication, which the lane does not speak'
-        )
+        # the plugin's name is the database's own word: the server log has it,
+        # the node gets the fixed message
+        _log.warning('The database asks for the %r authentication, which the lane does not speak', plugin)
+        raise LoginRefused('unsupported_plugin', UNSUPPORTED_PLUGIN)
     data = packet[pos:]
     if len(data) < SCRAMBLE_LENGTH:
         raise LoginRefused('upstream_protocol', "The database's auth switch carries no nonce")
@@ -1301,11 +1311,15 @@ def _upstream_flags(login: _NodeLogin, server_caps: int) -> int:
 
     Raises:
         LoginRefused: ``missing_capability`` when the server lacks the 4.1
-            handshake, a wire-format flag the node asked for, or the database
+            handshake, a wire-format flag the node negotiated, or the database
             the node named cannot be passed on.
     """
+    # Only the wire-format flags the node negotiated are needed: its own
+    # within PROXY_CAPS. One the proxy never offered (CLIENT_SESSION_TRACK)
+    # is masked out of the database's login anyway
+    negotiated = login.flags & PROXY_CAPS
     needed = list(_SERVER_NEEDS)
-    needed.extend((name, flag) for name, flag in WIRE_FLAGS if login.flags & flag)
+    needed.extend((name, flag) for name, flag in WIRE_FLAGS if negotiated & flag)
     if login.database:
         needed.append(('CLIENT_CONNECT_WITH_DB', CLIENT_CONNECT_WITH_DB))
     for name, flag in needed:
@@ -1548,6 +1562,7 @@ __all__: List[str] = [
     'NATIVE_PASSWORD',
     'PROXY_CAPS',
     'SERVER_VERSIONS',
+    'UNSUPPORTED_PLUGIN',
     'UPSTREAM_REFUSED',
     'WIRE_FLAGS',
     'MySqlTerminator',

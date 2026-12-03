@@ -167,6 +167,42 @@ def test_stop_cancels_the_connections_still_served_and_awaits_their_cleanup():
         proxy.stop()
 
 
+def test_a_connection_whose_task_starts_after_the_close_began_is_closed_unserved(core, monkeypatch):
+    # The close cancels the tasks it finds; a connection accepted just before
+    # it whose task first runs afterwards is missed by that pass, so it must
+    # never reach the handler (where a silent client would hold wait_closed)
+    import asyncio
+
+    callbacks, served = [], []
+    real_start_server = asyncio.start_server
+
+    async def recording_start_server(callback, *args, **kwargs):
+        callbacks.append(callback)
+        return await real_start_server(callback, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, 'start_server', recording_start_server)
+
+    async def handler(reader, writer):
+        served.append(writer)
+
+    listener = core.add_tcp_listener('tcp', handler, '127.0.0.1')
+
+    class _Writer:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    async def close_then_arrive():
+        await listener._close()
+        writer = _Writer()
+        await callbacks[0](None, writer)
+        return writer
+
+    writer = core.call(close_then_arrive(), 5)
+    assert served == [] and writer.closed
+
+
 def test_a_port_already_taken_is_reported(core):
     holder = socket.socket()
     holder.bind(('127.0.0.1', 0))

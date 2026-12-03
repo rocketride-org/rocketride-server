@@ -52,6 +52,7 @@ from ai.egress.identity import Grant
 from ai.egress.label import Label
 from ai.egress.service import EgressService
 
+from .test_login_postgres import admin_destination
 from .types_fixture import login, types_of
 
 DSN = os.environ.get('RR_TEST_PG_LOGIN_DSN', '')
@@ -113,6 +114,12 @@ def database():
     from psycopg2.extensions import parse_dsn
 
     admin = parse_dsn(DSN)
+    # The grant names the server the role and database are created on: a DSN
+    # whose server the proxy would not dial too fails before anything exists
+    try:
+        host, port = admin_destination(admin)
+    except ValueError as error:
+        pytest.fail(str(error), pytrace=False)
     password = secrets.token_urlsafe(24)
     database = f'rr_login_e2e_{secrets.token_hex(6)}'
     role = f'{database}_rw'
@@ -132,7 +139,7 @@ def database():
             created.append('role')
             cur.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(sql.Identifier(database), sql.Identifier(role)))
             created.append('database')
-        yield admin.get('host', '127.0.0.1'), int(admin.get('port', 5432)), password, database, role
+        yield host, port, password, database, role
     finally:
         # Step 2: only this run's objects, the database before the role that owns it
         if created:

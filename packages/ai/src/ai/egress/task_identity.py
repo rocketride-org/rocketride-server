@@ -385,8 +385,10 @@ class KeyringAccountStore:
 
 
 #: What a login origin's host may not hold: a scheme, a path, a query, a user part, a backslash, a
-#: space, or a bracket (checked on the bare host, after an IPv6 literal's own brackets are taken off)
-_BAD_HOST = re.compile(r'[/?#@\\\s\[\]\x00-\x1f\x7f]|^$')
+#: bracket, or anything outside printable ASCII (a space, a control, or a character such as a
+#: fullwidth colon that the URL parser refuses); checked on the bare host, after an IPv6 literal's
+#: own brackets are taken off
+_BAD_HOST = re.compile(r'[/?#@\\\[\]]|[^\x21-\x7e]|^$')
 
 
 def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
@@ -420,8 +422,9 @@ def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
             403, 'no_origin', f'The {ctype.name} connection has no host and port, so there is nowhere to log in'
         )
 
-    # Step 2: a bare host (an IPv6 literal may come bracketed) and a port in range
-    bare = host[1:-1] if host.startswith('[') and host.endswith(']') else host
+    # Step 2: a bare host (an IPv6 literal may come bracketed, and only an IPv6 literal) and a port in range
+    bracketed = host.startswith('[') and host.endswith(']')
+    bare = host[1:-1] if bracketed else host
     # A number field may come back as 5432.0 (a JSON number read as a float): whole ones only
     try:
         port = int(port_text)
@@ -433,7 +436,7 @@ def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
         port = int(number) if number.is_integer() else 0
     if _BAD_HOST.search(bare) or not 1 <= port <= 65535:
         raise IdentityError(403, 'bad_origin', f"The {ctype.name} connection's host and port are not an address")
-    if ':' in bare:
+    if bracketed or ':' in bare:
         try:
             ipaddress.IPv6Address(bare)
         except ValueError:

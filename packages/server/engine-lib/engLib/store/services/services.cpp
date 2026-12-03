@@ -982,7 +982,11 @@ static bool isIpv6Address(const std::string &text) {
 /// @details
 ///		Whether a login origin's literal host is one the egress proxy can
 ///		log in to: a host name, or an IPv6 address bracketed or not. It
-///		holds no /, ?, #, @, \, $, space or control character. The proxy
+///		holds no /, ?, #, @, \, $, space or control character, and nothing
+///		outside printable ASCII (every byte of a UTF-8 sequence is above
+///		0x7e): an internationalised name is written in punycode
+///		("xn--..."), so no Unicode space or look-alike reaches the login,
+///		which would refuse it. The proxy
 ///		reads a host holding a colon as an IPv6 address, so
 ///		"db.example.com:5432" is no host; brackets stand only around a
 ///		whole IPv6 address ("[::1]"); an address with a zone
@@ -995,7 +999,8 @@ static bool isLiteralHost(const std::string &text) {
     if (text.empty()) return false;
     for (const auto c : text)
         if (c == '$' || c == '/' || c == '?' || c == '#' || c == '@' ||
-            c == '\\' || c == 0x7f || static_cast<unsigned char>(c) <= ' ')
+            c == '\\' || static_cast<unsigned char>(c) <= ' ' ||
+            static_cast<unsigned char>(c) >= 0x7f)
             return false;
     const bool bracketed =
         text.size() > 1u && text.front() == '[' && text.back() == ']';
@@ -1013,8 +1018,8 @@ static bool isLiteralHost(const std::string &text) {
 ///			{"host": <host>, "port": <port>}
 ///		each one "$field" or a literal. A literal host is a host name or
 ///		an IPv6 address, bracketed or not (isLiteralHost): no scheme, no
-///		port, and no /, ?, #, @, \, $, space or control character. A
-///		literal port is a JSON integer from 1 to 65535
+///		port, and no /, ?, #, @, \, $, space, control or non-ASCII
+///		character. A literal port is a JSON integer from 1 to 65535
 ///	@param[in] origin
 ///		The origin as authored
 ///	@param[out] refs
@@ -1040,8 +1045,8 @@ static Text checkLoginOrigin(const json::Value &origin,
             return _ts("has the host \"", host.asString(),
                        "\", which is neither one \"$field\" nor a host "
                        "name or address (a host name or an IPv6 address, "
-                       "bracketed or not: no scheme, no port, and no /, ?, "
-                       "#, @, \\, $, space or control character)");
+                       "bracketed or not, in ASCII: no scheme, no port, and "
+                       "no /, ?, #, @, \\, $, space or control character)");
     }
 
     // The port: a field, or a number from 1 to 65535 (a JSON integer: the
@@ -1367,6 +1372,64 @@ static void collectRequiredNames(const json::Value &properties,
                 if (fields.isArray()) collectRequiredNames(fields, names);
             }
     }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The short names of a credential type's expanded fields marked
+///		secret ("secret": true), found where collectFieldNames finds its
+///		fields
+//-------------------------------------------------------------------------
+static void collectSecretNames(const json::Value &properties,
+                               std::vector<Text> &names) noexcept {
+    for (const auto &property : properties) {
+        if (property.isMember("path") && property["secret"].isBool() &&
+            property["secret"].asBool())
+            names.push_back(property.lookup<Text>("name"));
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectSecretNames(property["properties"], names);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectSecretNames(fields, names);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A login type's password, and its read tier's, are each read from a
+///		field marked "secret": true. A connection's secret fields are kept
+///		in the keyring; any other is saved in plain text and listed to
+///		everyone who sees the connection, so a password read from one would
+///		be shown to them. The same rule as the proxy's
+///		(credential_types.py, _secret_password)
+///	@param[in] decl
+///		The login type as authored, its auth and tiers already read by
+///		checkLoginType
+///	@param[in] fields
+///		Its expanded fields
+//-------------------------------------------------------------------------
+static Text checkLoginSecrets(const json::Value &decl,
+                              const json::Value &fields) {
+    std::vector<Text> secret;
+    collectSecretNames(fields, secret);
+    const auto check = [&](const json::Value &password,
+                           const char *whose) -> Text {
+        std::vector<Text> reads;
+        if (!readsField(password, reads)) return {};
+        if (std::find(secret.begin(), secret.end(), reads[0]) != secret.end())
+            return {};
+        return _ts("has ", whose, " whose password reads $", reads[0],
+                   ", a field without \"secret\": true - a password is read "
+                   "from a secret field only");
+    };
+    if (auto wrong = check(decl["auth"][0]["password"], "a login placement"))
+        return wrong;
+    if (decl.isMember("tiers"))
+        if (auto wrong = check(decl["tiers"]["read"]["password"], "a read tier"))
+            return wrong;
+    return {};
 }
 
 //-------------------------------------------------------------------------
@@ -2692,6 +2755,11 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     // An optional placement reads none the type requires
     if (auto wrong = checkOptionalPlacements(decl, *fields))
         return refuse(wrong);
+
+    // A login type's passwords are read from secret fields only
+    if (decl.isMember("protocol"))
+        if (auto wrong = checkLoginSecrets(decl, *fields))
+            return refuse(wrong);
 
     // A rule's "$scopes", and a body target, need the connection's scopes
     // where the egress proxy reads them (credential_types.py): a field of

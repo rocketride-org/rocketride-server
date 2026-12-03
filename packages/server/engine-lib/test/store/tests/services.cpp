@@ -1482,6 +1482,22 @@ TEST_CASE("store::Services::credentialTypes") {
              "nor a host name or address"},
             {R"js({ "origin": { "host": "db[1]", "port": "$port" } })js"_json,
              "nor a host name or address"},
+            // ASCII only: an internationalised name is written in punycode,
+            // and a Unicode space or look-alike would load and never log in
+            {R"js({ "origin": { "host": "db name.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db　name.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db name.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "bücher.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db．example.com", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[::１]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "аpple.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
             {R"js({ "origin": { "host": "", "port": "$port" } })js"_json,
              "has a host that is neither one \"$field\" nor a host name"},
             {R"js({ "origin": { "host": 5, "port": "$port" } })js"_json,
@@ -1537,6 +1553,12 @@ TEST_CASE("store::Services::credentialTypes") {
              "whose password is not one \"$field\""},
             {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$nope" }] })js"_json,
              "reads $nope, which is none of its fields"},
+            // A password is read from a secret field only: any other is
+            // saved in plain text and listed with the connection
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$user" }] })js"_json,
+             "has a login placement whose password reads $user, a field "
+             "without \"secret\": true - a password is read from a secret "
+             "field only"},
             // Its tiers: a read tier and no other, each value a field
             {R"js({ "tiers": {} })js"_json,
              "has \"tiers\" that are not {\"read\": {\"user\": \"$field\", "
@@ -1555,6 +1577,9 @@ TEST_CASE("store::Services::credentialTypes") {
              "has a read tier whose user and password are not each one"},
             {R"js({ "tiers": { "read": { "user": "$readUser", "password": "$nope" } } })js"_json,
              "reads $nope, which is none of its fields"},
+            {R"js({ "tiers": { "read": { "user": "$readUser", "password": "$host" } } })js"_json,
+             "has a read tier whose password reads $host, a field without "
+             "\"secret\": true"},
             // Its scopes field, at its top level: without one it could never
             // log in
             {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
@@ -1599,7 +1624,8 @@ TEST_CASE("store::Services::credentialTypes") {
         // Literals for the host, the port and the user
         for (const auto *host :
              {"db.example.com", "10.0.0.5", "::1", "[::1]", "db_1.internal",
-              "::", "2001:db8::5", "[2001:DB8:0:0:0:0:0:5]",
+              "xn--bcher-kva.example", "::", "2001:db8::5",
+              "[2001:DB8:0:0:0:0:0:5]",
               "1:2:3:4:5:6:7::", "::ffff:10.0.0.5"}) {
             INFO(host);
             auto literal = loginType();
@@ -1612,6 +1638,23 @@ TEST_CASE("store::Services::credentialTypes") {
             auto edge = loginType();
             edge["origin"]["port"] = port;
             REQUIRE_NO_ERROR(resolveDefinition(credentialNode(edge)));
+        }
+
+        // The password's own field, or the read tier's, saved in plain
+        // text (no "secret": true) is refused, as the egress proxy refuses
+        // it (credential_types.py, _secret_password)
+        for (const auto &[definition, expected] :
+             std::vector<std::pair<const char *, const char *>>{
+                 {"fxdb.password",
+                  "has a login placement whose password reads $password, a "
+                  "field without \"secret\": true"},
+                 {"fxdb.readPassword",
+                  "has a read tier whose password reads $readPassword, a "
+                  "field without \"secret\": true"}}) {
+            INFO(definition);
+            auto node = credentialNode(loginType());
+            node["propertyDefinitions"][definition].removeMember("secret");
+            REQUIRE_ERROR(resolveDefinition(node), Ec::InvalidParam, expected);
         }
 
         // No read tier (and no read-only fields)

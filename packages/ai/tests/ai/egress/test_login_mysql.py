@@ -1212,6 +1212,57 @@ async def test_a_wire_flag_the_database_lacks_refuses_the_login():
     assert fake.seen == []
 
 
+@pytest.mark.parametrize(
+    'missing, expected',
+    [
+        # the node negotiated CLIENT_DEPRECATE_EOF (within PROXY_CAPS): the database must have it
+        (DEPRECATE_EOF, 'the database server lacks CLIENT_DEPRECATE_EOF'),
+        # the proxy never offered CLIENT_SESSION_TRACK: the node's asking for it needs nothing
+        (SESSION_TRACK, None),
+    ],
+)
+async def test_only_the_wire_flags_the_node_negotiated_are_needed(missing, expected):
+    fake = FakeMySql(caps=SERVER_CAPS & ~missing)
+    async with running(fake) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            nonce = (await node.greeting())['nonce']
+            flags = NODE_FLAGS | DEPRECATE_EOF | SESSION_TRACK
+            await node.send(1, handshake_response(flags=flags, auth=sha2_scramble(TOKEN.encode(), nonce)))
+            seq, answer = await node.read()
+            if expected is None:
+                assert (seq, answer) == (2, b'\x01\x03')
+                seq, ok = await node.read()
+                assert seq == 3 and ok[:1] == b'\x00'
+        finally:
+            node.close()
+    if expected is None:
+        assert fake.seen[0]['flags'] & DEPRECATE_EOF and not fake.seen[0]['flags'] & SESSION_TRACK
+    else:
+        assert seq == 2
+        assert parse_err(answer) == (1045, '28000', expected)
+        assert fake.seen == []
+
+
+async def test_an_unsupported_plugin_is_named_in_the_log_and_never_to_the_node(caplog):
+    caplog.set_level(logging.DEBUG)
+    async with running(FakeMySql(auth='ed25519')) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            await node.prove()
+            seq, error = await node.read()
+        finally:
+            node.close()
+    assert seq == 2
+    assert parse_err(error) == (
+        1045,
+        '28000',
+        'The database asks for an authentication method the lane does not support',
+    )
+    assert b'client_ed25519' not in error
+    assert 'client_ed25519' in caplog.text
+
+
 @needs_pymysql
 async def test_a_wire_flag_the_driver_did_not_ask_for_is_not_needed():
     fake = FakeMySql(caps=SERVER_CAPS & ~(DEPRECATE_EOF | SESSION_TRACK))
@@ -1234,7 +1285,7 @@ async def test_a_wire_flag_the_driver_did_not_ask_for_is_not_needed():
         (
             'unsupported_plugin',
             1045,
-            'The database asks for the client_ed25519 authentication, which the lane does not speak',
+            'The database asks for an authentication method the lane does not support',
         ),
         ('no_tls', 1045, 'The database does not offer TLS, which the connection requires'),
         ('unreachable', 1045, 'The database at localhost:{port} does not answer'),
@@ -1326,6 +1377,22 @@ async def test_the_connections_password_in_an_upstream_err_is_blanked_in_the_log
     logged = caplog.text + ' '.join(repr(record.args) for record in caplog.records)
     assert DB_PASSWORD not in logged
     assert "(1045, SQLSTATE 28000): Access denied for user 'real_db_user' (password '[redacted]'" in caplog.text
+
+
+async def test_a_malformed_sqlstate_is_logged_as_the_state_the_node_gets(caplog):
+    caplog.set_level(logging.DEBUG)
+    # five bytes after '#' that are no SQLSTATE: an escape sequence
+    async with running(FakeMySql(auth='reject', error=(1049, '\x1b[31m', 'Unknown database'))) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            await node.prove()
+            seq, error = await node.read()
+        finally:
+            node.close()
+    assert seq == 2
+    assert parse_err(error) == (1049, 'HY000', UPSTREAM_REFUSED)
+    assert '(1049, SQLSTATE HY000): Unknown database' in caplog.text
+    assert '\x1b' not in caplog.text
 
 
 @needs_pymysql
@@ -1753,6 +1820,8 @@ async def test_the_pending_login_past_the_limit_cuts_the_oldest_pending_one_and_
             # and the proven login, let on, completes
             lane.let_on()
             assert await proven.read() == (2, b'\x01\x03')
+            seq, ok = await proven.read()
+            assert seq == 3 and ok[:1] == b'\x00'
         finally:
             proven.close()
             for holder in holders:
@@ -2050,12 +2119,23 @@ def real() -> Any:
                     cursor.execute(grant + _identifier(name) + '.* TO %s@%s', (user, where))
         yield RealMySql(host, port, admin, database, unicode_database, writer, reader, unicode_user, passwords)
     finally:
-        with conn.cursor() as cursor:
-            for name in made_databases:
-                cursor.execute('DROP DATABASE ' + _identifier(name))
-            for user, where in made_users:
-                cursor.execute('DROP USER %s@%s', (user, where))
-        conn.close()
+        # Step 3: drop each one on its own, so one failed drop leaves no
+        # other object behind; the failures are reported once all are tried
+        failures: List[str] = []
+        drops = [('DROP DATABASE ' + _identifier(name), None) for name in made_databases]
+        drops.extend(('DROP USER %s@%s', (user, where)) for user, where in made_users)
+        for sql, args in drops:
+            try:
+                with conn.cursor() as cursor:
+                    cursor.execute(sql, args)
+            except Exception as error:
+                failures.append(f'{sql} {args or ""}: {error!r}')
+        try:
+            conn.close()
+        except Exception as error:
+            failures.append(f'closing the admin connection: {error!r}')
+        if failures:
+            pytest.fail('the live fixture left objects behind:\n' + '\n'.join(failures))
 
 
 @needs_real

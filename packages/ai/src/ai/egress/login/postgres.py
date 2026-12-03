@@ -50,7 +50,10 @@ Toward the node (the proxy as the server):
    only) and, once its pending place is released, forwarded with the
    database's own key to that session's database under the session's TLS
    policy (within :meth:`LoginLane.open`'s own timeout, not the pre-proof
-   window). The connection closes once the database has closed the cancel's
+   window). At most :data:`MAX_CANCEL_FORWARDS` cancels are forwarded at
+   once, a budget no login holds; one past it is dropped and its connection
+   closed, as for a key the terminator never issued. The connection closes
+   once the database has closed the cancel's
    connection, which is how Postgres says the cancel was processed, or when
    the login timeout runs out. Only protocol 3.0 is
    spoken: another version is refused ``08P01``, a ``replication`` parameter
@@ -82,7 +85,9 @@ Toward the database (the proxy as the client):
    ``replication``.
 6. Authentication as a client: trust, cleartext, MD5 and SASL
    ``SCRAM-SHA-256`` (gs2 header ``n,,``, no channel binding; the server's
-   signature is verified, and an ``AuthenticationOk`` before it is refused).
+   signature is verified, and an ``AuthenticationOk`` before it is refused;
+   once SCRAM has started, any request but its continuation and final is
+   refused ``28000`` with nothing written).
    SCRAM's PBKDF2 runs on the shared worker pool, at most
    :data:`MAX_DERIVATIONS` at once per terminator, each holding its slot
    until its worker is done; a database asking for more than
@@ -198,6 +203,10 @@ SCRAM_TOO_COSTLY = (
 
 #: PBKDF2 derivations one terminator runs at once, so its logins never take the shared pool's every worker
 MAX_DERIVATIONS = 4
+
+#: Cancel requests one terminator forwards at once, a budget apart from the
+#: login places so a busy engine can still cancel; one past it is dropped
+MAX_CANCEL_FORWARDS = 32
 
 #: An ErrorResponse's severities (its non-localized ``V`` field), the only ones passed on from a database
 _SEVERITIES = ('ERROR', 'FATAL', 'PANIC')
@@ -380,6 +389,7 @@ class PostgresTerminator:
         self._pre_proof_timeout = pre_proof_timeout
         self._cancels: Dict[Tuple[int, bytes], _CancelRoute] = {}
         self._derivations = asyncio.Semaphore(MAX_DERIVATIONS)
+        self._cancel_forwards = 0
 
     def open_cancels(self) -> int:
         """The number of sessions a CancelRequest can reach, for tests and the status."""
@@ -763,17 +773,25 @@ class PostgresTerminator:
             return
         target = route.target
 
-        # Step 2: a connection of its own to the session's database, under the
+        # Step 2: a place among the cancel forwards, which no login holds: past
+        # the budget the request is dropped, its connection closed as for an
+        # unknown key, so the upstream sockets cancels hold stay bounded
+        if self._cancel_forwards >= MAX_CANCEL_FORWARDS:
+            _log.info('A postgres cancel request was dropped: %s cancels are already forwarding', MAX_CANCEL_FORWARDS)
+            return
+
+        # Step 3: a connection of its own to the session's database, under the
         # session's TLS policy, carrying the database's own key
         forwarded = struct.pack('!I', CANCEL_REQUEST) + route.backend_key
         up_writer: Optional[asyncio.StreamWriter] = None
+        self._cancel_forwards += 1
         try:
             up_reader, up_writer = await self._lane.open(target)
             await _negotiate_tls(up_reader, up_writer, target)
             up_writer.write(struct.pack('!I', len(forwarded) + 4) + forwarded)
             await up_writer.drain()
 
-            # Step 3: the database closes the connection once it has processed
+            # Step 4: the database closes the connection once it has processed
             # the cancel; whatever it sends before that is read and dropped
             while await up_reader.read(_CHUNK):
                 pass
@@ -782,6 +800,7 @@ class PostgresTerminator:
                 'A postgres cancel request could not reach %s:%s (%s)', target.host, target.port, type(error).__name__
             )
         finally:
+            self._cancel_forwards -= 1
             if up_writer is not None:
                 up_writer.close()
 
@@ -859,7 +878,8 @@ async def _authenticate(
     Raises:
         _Fail: The database's own SQLSTATE (``28P01`` when it sent none
             usable) and the fixed message when it refused the login, its text
-            logged only; ``28000`` for a method the lane does not speak or a
+            logged only; ``28000`` for a method the lane does not speak, a
+            switch to another method once SCRAM has started, or a
             database that failed SCRAM's proof; ``08P01``/``08006`` when it
             broke the protocol or closed.
     """
@@ -880,6 +900,17 @@ async def _authenticate(
             if scram is not None and not scram.verified:
                 raise _Fail('28000', 'the database ended SCRAM before proving it holds the password')
             return
+        if scram is not None and code not in (AUTH_SASL_CONTINUE, AUTH_SASL_FINAL):
+            # Once SCRAM has started, only its own continuation and final are
+            # answered: a switch to another method gets nothing written, so no
+            # password or MD5 response leaves outside the exchange
+            _log.warning(
+                'The database at %s:%s asked for authentication method %s during SCRAM',
+                upstream.host,
+                upstream.port,
+                code,
+            )
+            raise _Fail('28000', 'the database changed its authentication method during SCRAM')
         if code == AUTH_CLEARTEXT:
             writer.write(_message(b'p', upstream.password.encode('utf-8') + b'\x00'))
         elif code == AUTH_MD5 and len(data) == 4:
@@ -1480,6 +1511,7 @@ __all__: List[str] = [
     'LOGIN_FAILED',
     'LOGIN_FAILED_SQLSTATE',
     'LOGIN_TIMEOUT',
+    'MAX_CANCEL_FORWARDS',
     'MAX_DERIVATIONS',
     'MAX_SCRAM_ITERATIONS',
     'PRE_PROOF_CUT',
