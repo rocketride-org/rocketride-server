@@ -2432,6 +2432,11 @@ class TaskEngine(DAPBase):
                 server opens with no caller.
         """
         self._bindings[correlation_id] = AdmittedBinding(control_key, caller)
+        # The metrics learn it from the server's own record: the engine's CPU
+        # while it is open is billable, its control's held-binding time runs,
+        # and it is one request of that control
+        if self._task_metrics is not None:
+            self._task_metrics.open_binding(control_key)
 
     def end_binding(self, correlation_id: str) -> None:
         """
@@ -2440,7 +2445,9 @@ class TaskEngine(DAPBase):
         Args:
             correlation_id: The binding's request id.
         """
-        self._bindings.pop(correlation_id, None)
+        binding = self._bindings.pop(correlation_id, None)
+        if binding is not None and self._task_metrics is not None:
+            self._task_metrics.close_binding(binding.control_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -4533,13 +4540,14 @@ class TaskEngine(DAPBase):
         engine key holds the app, so every control here runs for it). A
         SHARED engine has no owner: it reports no identity and writes no
         remainder debit. Its callers' cost rides their usage rows (plan 8.3):
-        each request's own tree, and at every report each control's share of
-        the engine's CPU (its own child processes' CPU, then the rest by its
-        requests' thread CPU). The CPU of the ``getPipe`` call itself (the
-        credit gate, and on a fresh slot the node module's first import and
-        the native ``beginFilterInstance``) runs before the request's
-        stopwatch: it is in that rest, split by share, when another pipe is
-        out, and unmeasured when none is (R101).
+        each request's own GPU, and at every report each control's share of
+        the engine's CPU while a binding was open, as the server measures the
+        process tree, split by the requests' thread CPU (``TaskMetrics._bill_cpu``).
+        The CPU of the ``getPipe`` call itself (the credit gate, and on a
+        fresh slot the node module's first import and the native
+        ``beginFilterInstance``) runs before the request's stopwatch, inside
+        its binding: it is in the window's unmeasured remainder, split by
+        share (R101).
 
         Returns:
             The keyword arguments naming the engine to its metrics.
@@ -4555,6 +4563,44 @@ class TaskEngine(DAPBase):
             'source_name': self._status.name or self.source or '',
             'debit_remainder': not self.shared,
         }
+
+    def _runs_own_source(self) -> bool:
+        """
+        Whether this private engine runs its own source's run: its whole run, after service-up, is busy (``TaskMetrics``).
+
+        A source that drives itself (``self_driven``) and is not a listener
+        is a ``scan``: it reads on its own from service-up until it ends, and
+        nothing of it passes through a binding the server admits, so the run
+        itself is the server's measure of work in progress. A listener waits
+        for messages between its bindings, which is idle; a request source's
+        work arrives as admitted bindings. The kind is the entry source's
+        declared ``sourceKind``, read by the one rule (``source_kind``) from
+        the same catalog ``component_facts`` reads.
+
+        Returns:
+            True for a private engine whose entry source is a ``scan``.
+        """
+        if self.shared or not self.self_driven:
+            return False
+        entry = next(
+            (
+                component
+                for component in (self._pipeline or {}).get('components', []) or []
+                if str(component.get('id')) == str(self.source)
+            ),
+            None,
+        )
+        if entry is None:
+            return False
+        provider = str(entry.get('provider') or '')
+        try:
+            from rocketlib import getServiceDefinition
+
+            service = getServiceDefinition(provider) or node_store.served(provider) or {}
+        except Exception as e:  # noqa: BLE001 - a source that cannot be read is judged by its bindings alone
+            self.debug_message(f'Could not read the source kind of "{self.source}": {e}')
+            return False
+        return source_kind(service) != 'listener'
 
     async def start_task(self, *, credential: Optional[str] = None) -> None:
         """
@@ -4807,6 +4853,7 @@ class TaskEngine(DAPBase):
                     attribute=self._attribute_trace,
                     attribute_control=self._attribute_control,
                     own_pipes=bool(self.self_driven),
+                    own_source=self._runs_own_source(),
                     ops=self._emit_ops,
                     **self._metrics_identity(),
                 )
