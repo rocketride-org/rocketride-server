@@ -103,7 +103,7 @@ Error TestMain() noexcept {
         // system temp dir, is shared with every other process on the machine
         // that writes or cleans up crash dumps.
         if (auto dumpDir = plat::env("RR_CRASH_DUMP_DIR"))
-            dev::crashDumpLocation(_cast<file::Path>(dumpDir));
+            dev::crashDumpLocation(static_cast<file::Path>(dumpDir));
         plat::minidumpRegister();
 
         auto crash = [] {
@@ -182,7 +182,7 @@ Error TestMain() noexcept {
         // 		"--abort"	// Treat any assertion failure as a test failure
         // 	};
         // 	if (auto retCode =
-        // session.applyCommandLine(_cast<int>(catch2Options.size()),
+        // session.applyCommandLine(static_cast<int>(catch2Options.size()),
         // &catch2Options.front())) 		return APERRL(Test, Ec::InvalidParam, "Error
         // in Catch2 configuration", retCode);
         // }

@@ -48,7 +48,7 @@ public:
     }
 
     uint64_t size() const noexcept(false) {
-        return _cast<uint64_t>(m_backing.get().size());
+        return static_cast<uint64_t>(m_backing.get().size());
     }
 
     template <typename Buffer>
@@ -89,7 +89,7 @@ public:
     }
 
     uint64_t size() const noexcept(false) {
-        return _cast<uint64_t>(m_backing.get().size());
+        return static_cast<uint64_t>(m_backing.get().size());
     }
 
     template <typename Buffer>

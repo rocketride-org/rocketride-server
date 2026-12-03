@@ -78,11 +78,11 @@ struct Hdr final {
 
     // Allow casting to data views for binary i/o
     operator InputData() const noexcept {
-        return {_reCast<const uint8_t *>(this), sizeof(*this)};
+        return {reinterpret_cast<const uint8_t *>(this), sizeof(*this)};
     }
 
     operator OutputData() noexcept {
-        return {_reCast<uint8_t *>(this), sizeof(*this)};
+        return {reinterpret_cast<uint8_t *>(this), sizeof(*this)};
     }
 
     template <typename Buffer>

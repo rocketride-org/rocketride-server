@@ -89,7 +89,7 @@ inline int compare(ChrT lhs, ChrT rhs) noexcept {
 
 template <typename Low = uint32_t, typename High = uint32_t>
 _const auto split64(uint64_t val) noexcept {
-    return std::make_pair(_cast<Low>(val), _cast<High>(val >> 32));
+    return std::make_pair(static_cast<Low>(val), static_cast<High>(val >> 32));
 }
 
 }  // namespace rocketride::util

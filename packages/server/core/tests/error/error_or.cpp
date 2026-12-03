@@ -115,7 +115,7 @@ TEST_CASE("ErrorOr") {
         std::function<Error()> fetch{[&]() -> Error {
             ErrorOr<MoveCheck> ec;
             ec = APERR(Ec::InvalidParam);
-            return _cast<Error>(ec);
+            return static_cast<Error>(ec);
         }};
 
         auto ccode = fetch();

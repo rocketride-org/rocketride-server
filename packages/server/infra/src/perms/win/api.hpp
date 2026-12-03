@@ -31,9 +31,9 @@ inline ErrorOr<Sid> getSid(const wchar_t *username) noexcept {
     ASSERTD(username);
 
     uint8_t sid[SECURITY_MAX_SID_SIZE];
-    auto sidLength = _cast<DWORD>(std::size(sid));
+    auto sidLength = static_cast<DWORD>(std::size(sid));
     wchar_t domain[256];
-    auto domainLength = _cast<DWORD>(std::size(domain));
+    auto domainLength = static_cast<DWORD>(std::size(domain));
     SID_NAME_USE sidUse;
     if (!::LookupAccountNameW(nullptr, username, sid, &sidLength, domain,
                               &domainLength, &sidUse))
@@ -45,7 +45,7 @@ inline ErrorOr<Sid> getSid(const wchar_t *username) noexcept {
 // Get this machine's SID
 inline ErrorOr<Sid> getMachineSid() noexcept {
     wchar_t machineName[MAX_COMPUTERNAME_LENGTH + 1];
-    auto machineNameLength = _cast<DWORD>(std::size(machineName));
+    auto machineNameLength = static_cast<DWORD>(std::size(machineName));
     if (!::GetComputerNameExW(ComputerNameNetBIOS, machineName,
                               &machineNameLength))
         return APERRL(Permissions, ::GetLastError());
@@ -141,7 +141,7 @@ inline WindowsIdentity::Type getIdentityType(const Sid &sid) noexcept {
     if (isLocalSid(sid)) {
         if (compareSidAuthorities(
                 ::GetSidIdentifierAuthority(sid.ptr()),
-                _constCast<PSID_IDENTIFIER_AUTHORITY>(&AzureAdSidAuthority)))
+                const_cast<PSID_IDENTIFIER_AUTHORITY>(&AzureAdSidAuthority)))
             return WindowsIdentity::Type::typeAzureAD;
         else
             return WindowsIdentity::Type::typeLocal;
@@ -155,9 +155,9 @@ inline ErrorOr<WindowsIdentity> sidToWindowsIdentity(
     // Lookup the SID
     ASSERT(sid);
     wchar_t username[1_kb];
-    auto usernameLength = _cast<DWORD>(std::size(username));
+    auto usernameLength = static_cast<DWORD>(std::size(username));
     wchar_t domain[1_kb];
-    auto domainLength = _cast<DWORD>(std::size(domain));
+    auto domainLength = static_cast<DWORD>(std::size(domain));
     SID_NAME_USE sidUse;
 
     if (!::LookupAccountSidW(nullptr, sid.ptr(), username, &usernameLength,
@@ -213,7 +213,7 @@ inline Sid ownerGid(Text &parentPath) noexcept {
 
     for (decltype(dacl->AceCount) i = 0; i < dacl->AceCount; ++i) {
         PACE_HEADER header;
-        if (!::GetAce(dacl, i, _reCast<LPVOID *>(&header))) return {};
+        if (!::GetAce(dacl, i, reinterpret_cast<LPVOID *>(&header))) return {};
 
         switch (header->AceType) {
             case ACCESS_ALLOWED_ACE_TYPE: {
@@ -285,7 +285,7 @@ Error expandLocalGroup(const WindowsIdentity &group,
         bool useDomain = !group.sid.builtinSecurityGroup();
         status = ::NetLocalGroupGetMembers(
             useDomain ? group.domain.c_str() : nullptr, group.username, 0,
-            _reCast<LPBYTE *>(&members), MAX_PREFERRED_LENGTH, &entriesRead,
+            reinterpret_cast<LPBYTE *>(&members), MAX_PREFERRED_LENGTH, &entriesRead,
             &totalEntries, &resumeHandle);
         switch (status) {
             case NERR_Success:

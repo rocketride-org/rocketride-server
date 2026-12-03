@@ -64,9 +64,9 @@ namespace rocketride::test {
 inline void boundIo(StandInProxy::Socket socket) noexcept {
 #if ROCKETRIDE_PLAT_WIN
     const DWORD wait = 5000;
-    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, _reCast<const char *>(&wait),
+    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&wait),
                  sizeof(wait));
-    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, _reCast<const char *>(&wait),
+    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&wait),
                  sizeof(wait));
 #else
     const timeval wait{5, 0};
@@ -136,7 +136,7 @@ struct TlsIdentity {
         X509_set_pubkey(made.cert, made.key);
         auto name = X509_get_subject_name(made.cert);
         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                                   _reCast<const unsigned char *>(commonName),
+                                   reinterpret_cast<const unsigned char *>(commonName),
                                    -1, -1, 0);
         X509 *signer = issuer ? issuer->cert : made.cert;
         EVP_PKEY *signerKey = issuer ? issuer->key : made.key;
@@ -174,7 +174,7 @@ struct TlsIdentity {
         if (PEM_write_bio_X509(bio, cert) == 1) {
             char *data = nullptr;
             const auto size = BIO_get_mem_data(bio, &data);
-            if (data && size > 0) out = Text{data, _cast<size_t>(size)};
+            if (data && size > 0) out = Text{data, static_cast<size_t>(size)};
         }
         BIO_free(bio);
         return out;
@@ -217,7 +217,7 @@ public:
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (::bind(m_listener, _reCast<sockaddr *>(&address),
+        if (::bind(m_listener, reinterpret_cast<sockaddr *>(&address),
                    sizeof(address)) != 0 ||
             ::listen(m_listener, 16) != 0)
             return;
@@ -226,7 +226,7 @@ public:
 #else
         socklen_t length = sizeof(address);
 #endif
-        ::getsockname(m_listener, _reCast<sockaddr *>(&address), &length);
+        ::getsockname(m_listener, reinterpret_cast<sockaddr *>(&address), &length);
         m_port = ntohs(address.sin_port);
         m_acceptor = std::thread([this] { serve(); });
     }

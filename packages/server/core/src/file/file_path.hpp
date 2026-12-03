@@ -57,7 +57,7 @@ public:
     using ViewType = typename Api::ViewType;
     using CompListType = std::vector<ViewType>;
 
-    _const auto GenericSepChr = _cast<ChrT>(GenSep);
+    _const auto GenericSepChr = static_cast<ChrT>(GenSep);
 
     // Compose global path type as our primary types
     using Type = PathType;
@@ -157,9 +157,9 @@ private:
         else if constexpr (traits::IsFilePathV<T>)
             m_path = path.str();
         else if constexpr (std::is_convertible_v<T, const ChrT *>)
-            m_path = _cast<const ChrT *>(path);
+            m_path = static_cast<const ChrT *>(path);
         else if constexpr (std::is_convertible_v<T, TextView>)
-            m_path = _cast<TextView>(path);
+            m_path = static_cast<TextView>(path);
         else {
             // Make this a little more obvious when we don't have a handler for
             // an unknown arg type
@@ -502,11 +502,11 @@ public:
     // Raw string literal casting so we can be used directly with
     // operating system apis
     explicit operator const Utf16Chr *() const noexcept {
-        return _cast<const Utf16Chr *>(gen());
+        return static_cast<const Utf16Chr *>(gen());
     }
 
     explicit operator const Utf8Chr *() const noexcept {
-        return _cast<const Utf8Chr *>(gen());
+        return static_cast<const Utf8Chr *>(gen());
     }
 
     FilePath operator/(const FilePath &path) const noexcept {

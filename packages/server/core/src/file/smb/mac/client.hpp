@@ -681,7 +681,7 @@ public:
         const size_t read = m_api->read(hFile, data, data.size());
         if (read == -1)
             return APERRT(errno, "Failed to read file", hFile, data.size());
-        return _cast<size_t>(read);
+        return static_cast<size_t>(read);
     }
 
     Error writeFile(int hFile, InputData data) const noexcept {
@@ -704,7 +704,7 @@ public:
         off_t pos = m_api->lseek(hFile, offset, whence);
         if (pos == -1)
             return APERRT(errno, "Failed to seek file", hFile, offset);
-        return _cast<size_t>(pos);
+        return static_cast<size_t>(pos);
     }
 
     Error truncateFile(int hFile, uint64_t offset) const noexcept {

@@ -95,7 +95,7 @@ Text certificatesDecode(TextView text, Text &certificates) noexcept {
                     char *data = nullptr;
                     const long size = BIO_get_mem_data(out, &data);
                     if (data && size > 0)
-                        certificates += TextView{data, _cast<size_t>(size)};
+                        certificates += TextView{data, static_cast<size_t>(size)};
                 }
                 BIO_free(out);
             }

@@ -155,7 +155,7 @@ Text repeat(TextView val, size_t count) noexcept;
 // constexpr compatible hence declaration being in this .h
 template <typename ChrT, typename = std::enable_if_t<traits::IsPodV<ChrT>>>
 constexpr bool isAscii(ChrT chr) noexcept {
-    return (chr & (~_cast<ChrT>(0x7f))) == 0;
+    return (chr & (~static_cast<ChrT>(0x7f))) == 0;
 }
 
 template <typename ContT,

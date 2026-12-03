@@ -296,11 +296,11 @@ bool unverifiedRequest(int port) {
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(_cast<uint16_t>(port));
+    address.sin_port = htons(static_cast<uint16_t>(port));
     bool sent = false;
     if (client != test::StandInProxy::NoSocket) boundIo(client);
     if (client != test::StandInProxy::NoSocket &&
-        ::connect(client, _reCast<sockaddr *>(&address), sizeof(address)) ==
+        ::connect(client, reinterpret_cast<sockaddr *>(&address), sizeof(address)) ==
             0) {
         auto ssl = SSL_new(ctx);
         SSL_set_fd(ssl, (int)client);
@@ -334,13 +334,13 @@ int closedPort() {
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    ::bind(probe, _reCast<sockaddr *>(&address), sizeof(address));
+    ::bind(probe, reinterpret_cast<sockaddr *>(&address), sizeof(address));
 #if ROCKETRIDE_PLAT_WIN
     int length = sizeof(address);
 #else
     socklen_t length = sizeof(address);
 #endif
-    ::getsockname(probe, _reCast<sockaddr *>(&address), &length);
+    ::getsockname(probe, reinterpret_cast<sockaddr *>(&address), &length);
 #if ROCKETRIDE_PLAT_WIN
     ::closesocket(probe);
 #else
@@ -868,7 +868,7 @@ TEST_CASE("objstore: the endpoint's scheme decides whether traffic is "
     // The stand-in's own address, with the scheme written differently
     const Text plain = provider.url();
     REQUIRE(plain.startsWith("http://"));
-    const Text host = plain.substr(_cast<size_t>(Text{"http://"}.size()));
+    const Text host = plain.substr(static_cast<size_t>(Text{"http://"}.size()));
 
     const struct {
         const char *what;

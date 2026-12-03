@@ -41,7 +41,7 @@ inline IntegerType randomNumber(
     IntegerType end = MaxValue<IntegerType>) noexcept {
     if constexpr (sizeof(IntegerType) == sizeof(uint8_t)) {
         std::uniform_int_distribution<int16_t> d(start, end);
-        return _cast<IntegerType>(d(randomGenerator()));
+        return static_cast<IntegerType>(d(randomGenerator()));
     } else {
         std::uniform_int_distribution<IntegerType> d(start, end);
         return d(randomGenerator());

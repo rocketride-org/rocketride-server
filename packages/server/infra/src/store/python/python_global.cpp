@@ -109,14 +109,14 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
         // Determine the package to import from serviceDef.nodePath, if
         // specified, or from pipeType.logicalType - otherwise
         auto servicePath = serviceDef.nodePath
-                               ? _cast<TextView>(serviceDef.nodePath)
-                               : _cast<TextView>(pipeType.logicalType);
+                               ? static_cast<TextView>(serviceDef.nodePath)
+                               : static_cast<TextView>(pipeType.logicalType);
         m_modulePath = _ts(servicePath);
 
         // The factory kind config.node reports for every control, resolved
         // here while the service definition is visible
         if (serviceDef.physicalType)
-            m_physicalType = _ts(_cast<TextView>(serviceDef.physicalType));
+            m_physicalType = _ts(static_cast<TextView>(serviceDef.physicalType));
 
         // Are we supporting our endpoint?
         if (endpoint->pipeType.logicalType == pipeType.logicalType &&

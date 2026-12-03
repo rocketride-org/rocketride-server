@@ -240,7 +240,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
         if (status == 401 || status == 403) return Ec::NoPermissions;
         return Ec::Exception;
     };
-    Ec errorCode = statusOf(_cast<int>(e.GetResponseCode()));
+    Ec errorCode = statusOf(static_cast<int>(e.GetResponseCode()));
 
     // NOTHING CAME BACK from the store: not a refusal, a connectivity
     // failure (the SDK makes no request, so there is no status). A private
@@ -255,7 +255,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     // default-constructed one reads 0. Measured: a connection refused by a
     // closed port arrives as -1, which read as a status of its own and
     // gave the person "the store answered HTTP -1 with no response body"
-    if (_cast<int>(e.GetResponseCode()) < 100) {
+    if (static_cast<int>(e.GetResponseCode()) < 100) {
         const Text detail = Text{e.GetMessage()};
         // The advice is chosen BEFORE the macro: a preprocessor directive
         // cannot sit inside a macro's argument list
@@ -298,14 +298,14 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
         if (errorCode == Ec::NoPermissions)
             return APERRLL(ServiceObjectStore, Ec::NoPermissions, _location,
                            _ts("The store refused this request (HTTP ",
-                               _cast<int>(e.GetResponseCode()),
+                               static_cast<int>(e.GetResponseCode()),
                                "); check the connection's key and its "
                                "permissions on this bucket"));
         // Every status that reaches here is a real one: a code below the
         // first HTTP status returned above
         return APERRLL(ServiceObjectStore, errorCode, _location,
                        _ts("The store answered HTTP ",
-                           _cast<int>(e.GetResponseCode()),
+                           static_cast<int>(e.GetResponseCode()),
                            " with no response body"));
     }
 

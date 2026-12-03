@@ -100,7 +100,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // whatever parses it next, and a query or a fragment has no place in
     // a store's address
     for (const auto c : address) {
-        const auto byte = _cast<unsigned char>(c);
+        const auto byte = static_cast<unsigned char>(c);
         if (byte < 0x20 || byte == 0x7F || c == ' ')
             return APERR(Ec::InvalidParam,
                          "This node's S3 connection's endpoint holds a "

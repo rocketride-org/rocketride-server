@@ -233,7 +233,7 @@ public:
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         address.sin_port = 0;
-        if (::bind(m_listener, _reCast<sockaddr *>(&address),
+        if (::bind(m_listener, reinterpret_cast<sockaddr *>(&address),
                    sizeof(address)) != 0 ||
             ::listen(m_listener, 16) != 0) {
             closeSocket(m_listener);
@@ -246,7 +246,7 @@ public:
 #else
         socklen_t length = sizeof(address);
 #endif
-        ::getsockname(m_listener, _reCast<sockaddr *>(&address), &length);
+        ::getsockname(m_listener, reinterpret_cast<sockaddr *>(&address), &length);
 
         // A non-blocking listener: an accept with nothing pending returns
         // at once to the stop check rather than blocking the acceptor

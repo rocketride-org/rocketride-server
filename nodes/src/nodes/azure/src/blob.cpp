@@ -234,7 +234,7 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
         auto bundle = file::fetchString(trust->path());
         if (!bundle) return bundle.ccode();
         transport.ExpectedTlsRootCertificates =
-            pemBodies(_cast<TextView>(*bundle));
+            pemBodies(static_cast<TextView>(*bundle));
         if (transport.ExpectedTlsRootCertificates.empty())
             return APERR(Ec::InvalidParam,
                          "This connection's CA certificate (optional) field "
@@ -442,7 +442,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     // Format is: /<account name>/<container name>/path
     if (type == PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER &&
         path.count() <
-            _cast<size_t>(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER)) {
+            static_cast<size_t>(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER)) {
         MONERR(error, Ec::InvalidParam,
                "Expecting Azure account name and container name in the path");
         return APERR(
@@ -451,7 +451,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     }
     // Format is: /<container name>/path
     if (type == PATH_PROCESSING_TYPE::CONTAINER_ONLY &&
-        path.count() < _cast<size_t>(PATH_PROCESSING_TYPE::CONTAINER_ONLY)) {
+        path.count() < static_cast<size_t>(PATH_PROCESSING_TYPE::CONTAINER_ONLY)) {
         MONERR(error, Ec::InvalidParam,
                "Expecting Azure container name in the path");
         return APERR(Ec::InvalidParam,
@@ -467,7 +467,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     }
 
     // container is in first/second position, everything else is a path
-    auto containerName = path[_cast<uint32_t>(type) - 1];
+    auto containerName = path[static_cast<uint32_t>(type) - 1];
 
     // Only a container the node lists: a request for any other would ask
     // the proxy for access its connection was never asked to allow, so it
@@ -508,7 +508,7 @@ ErrorOr<Path> IFilterEndpoint::processPath(
                      containerName);
     }
 
-    return path.subpth(_cast<uint32_t>(type));
+    return path.subpth(static_cast<uint32_t>(type));
 }
 
 ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>

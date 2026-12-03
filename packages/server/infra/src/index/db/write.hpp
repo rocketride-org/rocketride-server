@@ -51,7 +51,7 @@ public:
         m_wordAddCallback = _mv(cb);
     }
 
-    explicit operator bool() const noexcept { return _cast<bool>(m_stream); }
+    explicit operator bool() const noexcept { return static_cast<bool>(m_stream); }
 
     bool getCompress() const noexcept { return m_compress; }
 
@@ -320,7 +320,7 @@ public:
 
         // Create data view into current segment
         auto data =
-            InputData{_reCast<const uint8_t *>(m_invertedIndexSegment.data()),
+            InputData{reinterpret_cast<const uint8_t *>(m_invertedIndexSegment.data()),
                       entry.segmentSizeBytes};
 
         // Write it to the overflow buffer
@@ -384,7 +384,7 @@ public:
         // Now read it into segments element[0], at the offset of the vitual
         // entry specified
         size_t readEntriesByteSize = readEntries * sizeof(IIEntry);
-        OutputData outData{_reCast<uint8_t *>(m_invertedIndexSegment.data() +
+        OutputData outData{reinterpret_cast<uint8_t *>(m_invertedIndexSegment.data() +
                                               segmentId * m_chunkEntries),
                            readEntriesByteSize};
 
@@ -444,7 +444,7 @@ public:
             // to read into it readEntries
             size_t readEntriesByteSize = readEntries * sizeof(IIEntry);
             OutputData outData{
-                _reCast<uint8_t *>(m_invertedIndexSegment.data() +
+                reinterpret_cast<uint8_t *>(m_invertedIndexSegment.data() +
                                    segmentId * m_chunkEntries),
                 readEntriesByteSize};
 
@@ -656,13 +656,13 @@ public:
             } else {
                 if constexpr (traits::IsVectorV<decltype(cnt)>) {
                     if (auto ccode = m_stream->tryWrite(
-                            {_reCast<const uint8_t *>(cnt.data()),
+                            {reinterpret_cast<const uint8_t *>(cnt.data()),
                              cnt.size() * valueTypeSize}))
                         return ccode;
                 } else {
                     for (auto &e : cnt) {
                         if (auto ccode = m_stream->tryWrite(
-                                {_reCast<const uint8_t *>(&e), valueTypeSize}))
+                                {reinterpret_cast<const uint8_t *>(&e), valueTypeSize}))
                             return ccode;
                     }
                 }
@@ -884,13 +884,13 @@ public:
             } else {
                 if constexpr (traits::IsVectorV<decltype(cnt)>) {
                     if (auto ccode = m_stream->tryWrite(
-                            {_reCast<const uint8_t *>(cnt.data()),
+                            {reinterpret_cast<const uint8_t *>(cnt.data()),
                              cnt.size() * valueTypeSize}))
                         return ccode;
                 } else {
                     for (auto &e : cnt) {
                         if (auto ccode = m_stream->tryWrite(
-                                {_reCast<const uint8_t *>(&e), valueTypeSize}))
+                                {reinterpret_cast<const uint8_t *>(&e), valueTypeSize}))
                             return ccode;
                     }
                 }
@@ -1346,7 +1346,7 @@ public:
             wordIds.resize(wordIds.capacity());
             size_t wordIdsByteSize = wordIds.size() * sizeof(WordId);
 
-            OutputData outData{_reCast<uint8_t *>(wordIds.data()),
+            OutputData outData{reinterpret_cast<uint8_t *>(wordIds.data()),
                                wordIdsByteSize};
 
             bool firstChunk = true, lastChunk = false;
