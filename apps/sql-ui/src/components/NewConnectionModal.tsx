@@ -350,7 +350,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	const saveInFlight = useRef(false);
 	// A new record's id for this editor session (sessionRecordId): a retried save updates, never duplicates
 	const newRecordId = useRef<string | null>(null);
-	// The connection the last save of this session created, for a retry after a failed write (connectionForSave)
+	// The last connection a save of this session created, with what it was made from: reused by an unchanged retry after a failed write (connectionForSave)
 	const createdForRetry = useRef<CreatedForRetry | null>(null);
 
 	// ── Direct path: the keyring connection the node logs in with ────────────
