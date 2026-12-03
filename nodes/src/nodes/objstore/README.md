@@ -65,9 +65,11 @@ as a header, never as an aws-chunked trailer), and no redirect is followed.
 The proxy's TLS is verified, under k8s against the CA the task names. The AWS
 SDK reads no region, profile or instance metadata from its environment, and
 ignores the engine's system proxy. Its own log stops at Warn, because its
-request headers carry the engine's token. An object key never starts with
-`/`: a key with an escaped `/`, a `%` or `\`, or an empty or `.` segment, is
-refused by the proxy, and the node reports the refusal as the proxy's.
+request headers carry the engine's token. Any key S3 takes reaches it: the
+proxy sends the key on byte for byte, whatever it holds (`/`, `%`, `\`, empty
+or `.` segments, spaces, UTF-8). It refuses only a key that climbs above its
+bucket with `..` (such as `../x`), one holding NUL, or a `%` that starts no
+escape, and the node reports the proxy's reason as it gave it.
 
 ### Saved pipes
 

@@ -108,9 +108,9 @@ PORTED = {
 #: The database login types (plan §18 R75): one per protocol the login lane serves.
 LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 
-#: The types added since: object stores signed at the proxy, Microsoft Graph through a token trade,
-#: and Milvus over the gRPC relay.
-ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus'}
+#: The types added since: object stores signed at the proxy, Microsoft Graph and Cloud Storage
+#: through a token trade, and Milvus over the gRPC relay.
+ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus', 'google_storage'}
 
 #: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
 API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}

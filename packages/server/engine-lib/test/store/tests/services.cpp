@@ -2795,6 +2795,79 @@ TEST_CASE("store::Services::credentialTypes") {
                       "has queryNames \"^\\s\" uses the escape \\s");
     }
 
+    SECTION("an objectPaths member is checked in the proxy's words") {
+        // R261: where a provider takes an object's name as data after a
+        // scope. The proxy's OBJECT_PATHS_TAKEN and OBJECT_PATHS_REFUSED
+        // (test_rules.py) are the same lists, and its parse_object_paths
+        // refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js(["/{scope}/{object*}"])js"_json,
+            R"js(["/storage/v1/b/{scope}/o/{object}", "/download/storage/v1/b/{scope}/o/{object}"])js"_json,
+            R"js(["/a.b~c_d-e/{scope}/{object}"])js"_json,
+            R"js(["/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}"])js"_json,
+        };
+        for (const auto &paths : taken) {
+            INFO(paths.toStyledString());
+            auto type = ownType();
+            type["objectPaths"] = paths;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js([])js"_json, "it lists 1 to 8 path templates"},
+            {R"js("/{scope}/{object*}")js"_json,
+             "it lists 1 to 8 path templates"},
+            {R"js(["/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}", "/{scope}/{object}"])js"_json,
+             "it lists 1 to 8 path templates"},
+            {R"js([7])js"_json, "each template starts with \"/\""},
+            {R"js(["{scope}/{object}"])js"_json,
+             "each template starts with \"/\""},
+            {R"js(["/b/{object}"])js"_json,
+             "\"/b/{object}\" holds {scope} exactly once"},
+            {R"js(["/{scope}/{scope}/{object}"])js"_json,
+             "\"/{scope}/{scope}/{object}\" holds {scope} exactly once"},
+            {R"js(["/{scope}/o"])js"_json,
+             "\"/{scope}/o\" ends with {object} or {object*}"},
+            {R"js(["/{scope}"])js"_json,
+             "\"/{scope}\" ends with {object} or {object*}"},
+            {R"js(["/{object}/{scope}/{object}"])js"_json,
+             "\"/{object}/{scope}/{object}\" has the segment \"{object}\", "
+             "which is neither {scope}, {object} nor a literal of letters, "
+             "digits, \"-\", \".\", \"_\" or \"~\""},
+            {R"js(["/a/../{scope}/{object}"])js"_json,
+             "\"/a/../{scope}/{object}\" has the segment \"..\", which is "
+             "neither {scope}, {object} nor a literal of letters, digits, "
+             "\"-\", \".\", \"_\" or \"~\""},
+            {R"js(["/a b/{scope}/{object}"])js"_json,
+             "\"/a b/{scope}/{object}\" has the segment \"a b\", which is "
+             "neither {scope}, {object} nor a literal of letters, digits, "
+             "\"-\", \".\", \"_\" or \"~\""},
+            {R"js(["//{scope}/{object}"])js"_json,
+             "\"//{scope}/{object}\" has the segment \"\", which is neither "
+             "{scope}, {object} nor a literal of letters, digits, \"-\", "
+             "\".\", \"_\" or \"~\""},
+        };
+        for (const auto &[paths, refusal] : refused) {
+            INFO(paths.toStyledString());
+            auto type = ownType();
+            type["objectPaths"] = paths;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam,
+                          _ts("has an \"objectPaths\" list where ", refusal));
+        }
+
+        // Only where there are scopes: the scope a name follows is one the
+        // connection lists
+        auto unscoped = ownType();
+        unscoped.removeMember("allow");
+        unscoped["properties"] = R"js(["fx.url", "fx.apikey"])js"_json;
+        unscoped.removeMember("scopes");
+        unscoped["objectPaths"] = R"js(["/{scope}/{object*}"])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(unscoped)),
+                      Ec::InvalidParam,
+                      "has \"objectPaths\" but no \"scopes\" field");
+    }
+
     SECTION("every shared type's rules pass the checks") {
         // Each type's allow, deny and bodyTargets on a type with scopes
         size_t checked = 0;

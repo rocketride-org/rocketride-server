@@ -43,6 +43,7 @@ import copy
 import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
+from urllib.parse import unquote
 
 from ai.egress import credential_types as credential_types_module
 from ai.egress.credential_types import CredentialTypes
@@ -90,6 +91,43 @@ def field(name: str, kind: str = 'string') -> Dict[str, Any]:
     if name in SECRET_FIELDS:
         expanded['secret'] = True
     return expanded
+
+
+#: A test's header naming the raw path its request stands for (:func:`raw_paths`).
+RAW_PATH_HEADER = 'x-test-raw-path'
+
+
+def raw_paths(app: Any) -> Any:
+    """
+    An ASGI app whose request's raw path is the one :data:`RAW_PATH_HEADER` names, when it is sent.
+
+    httpx resolves a dot segment in any URL a test builds (``/b/a/../c`` is
+    sent as ``/b/c``) and an SDK's own client may not, so a test of what the
+    relay does with such a path names it in the header; the header itself is
+    taken out before the app sees the request.
+
+    Args:
+        app: The relay's app.
+
+    Returns:
+        The app, wrapped.
+    """
+    marker = RAW_PATH_HEADER.encode('ascii')
+
+    async def wrapped(scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get('type') in ('http', 'websocket'):
+            headers = list(scope.get('headers') or [])
+            raw = next((value for name, value in headers if name == marker), None)
+            if raw is not None:
+                scope = dict(
+                    scope,
+                    raw_path=raw,
+                    path=unquote(raw.decode('latin-1')),
+                    headers=[(name, value) for name, value in headers if name != marker],
+                )
+        await app(scope, receive, send)
+
+    return wrapped
 
 
 def kind(

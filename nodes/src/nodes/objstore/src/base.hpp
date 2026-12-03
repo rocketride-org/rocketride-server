@@ -298,14 +298,15 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     Text msg;
 
     // The egress proxy's own refusal names what the connection does not
-    // grant (a bucket it does not list, an operation its rules refuse, a
-    // key it cannot read one way only), never the store's error
+    // grant (a bucket it does not list, an operation its rules refuse) or
+    // why a key cannot be sent safely (R261: it climbs above its bucket
+    // with "..", it holds an escaped NUL), never the store's error
     if (refusedByProxy(e)) {
-        // Its code and sentence, as the proxy wrote them (ProxyS3Client::
-        // BuildAWSError): they name what the connection does not allow
-        Text detail = e.GetExceptionName();
-        if (auto &message = e.GetMessage(); !message.empty())
-            detail += _ts(detail ? ": " : "", message);
+        // Its sentence (its code when it gave none), as the proxy wrote it
+        // (ProxyS3Client::BuildAWSError): worded as the Python nodes word
+        // it (ai.egress.client.proxy_refusal), never the transport's text
+        Text detail = e.GetMessage().empty() ? Text{e.GetExceptionName()}
+                                             : Text{e.GetMessage()};
         return APERRLL(
             ServiceObjectStore, Ec::RequestFailed, _location,
             _ts("The egress proxy refused the request (HTTP ",
@@ -313,11 +314,9 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
                 detail ? _ts(", ", detail) : Text{},
                 "). The node reaches only what its S3 connection in Settings "
                 "> Agent Connections allows",
-                bucketName ? _ts(": check that it lists the bucket '",
-                                 bucketName, "'")
-                           : Text{},
-                ". An object key holding an escaped '/', a '%' or '\\', or "
-                "an empty or '.' segment, is refused too"));
+                bucketName
+                    ? _ts(": check that it lists the bucket '", bucketName, "'")
+                    : Text{}));
     }
 
     // See https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html

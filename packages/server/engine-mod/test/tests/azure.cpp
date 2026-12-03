@@ -704,6 +704,27 @@ TEST_CASE(
         }
     }
 
+    SECTION("the proxy's reason for a refused blob name is the node's") {
+        // R261: a name that climbs above its container is refused naming
+        // why, and the node shows that sentence, not the SDK's status line
+        rig.proxy.reply([](const test::StandInRequest &) {
+            return test::StandInReply{
+                403,
+                {{"Content-Type", "application/json"},
+                 {"x-rr-proxy", "refused"},
+                 // A stat is a HEAD: its answer has no body, so the proxy
+                 // names the reason in this header too
+                 {"x-rr-proxy-error",
+                  "object_name_refused: The object name climbs above its "
+                  "bucket with '..'; such a name cannot be sent safely: the "
+                  "azure_blob credential is not used for it"}},
+                R"({"error": "object_name_refused", "message": "The object name climbs above its bucket with '..'; such a name cannot be sent safely: the azure_blob credential is not used for it"})"};
+        });
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::NoPermissions,
+                      "refused by the egress proxy: The object name climbs "
+                      "above its bucket with '..'");
+    }
+
     SECTION(
         "only the storage account's own 404 for the blob is a deleted blob") {
         // BlobNotFound in a container that is there

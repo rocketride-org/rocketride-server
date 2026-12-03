@@ -57,7 +57,7 @@ from ai.egress.label import Label
 from ai.egress.signers import SIGNERS, SigningError, register
 from ai.egress.signers.azure_shared_key import AzureSharedKey, header_order, string_to_sign
 
-from .types_fixture import kind, types_of
+from .types_fixture import RAW_PATH_HEADER, kind, raw_paths, types_of
 
 ACCOUNT = 'rrtestaccount'
 #: A 64-byte key, base64, as Azure issues one.
@@ -368,7 +368,7 @@ GRANTED = ('photos',)
 #: The azure_blob type's auth and rules, as nodes/src/nodes/core/services.credentials.json holds them.
 AUTH = [{'type': 'sign', 'sign': 'azure-shared-key', 'values': {'account': '$account', 'accountKey': '$accountKey'}}]
 ALLOW = [
-    {'url': '^/($scopes)/[^/]'},
+    {'url': '^/($scopes)/.'},
     {'url': '^/($scopes)/?$', 'method': ['GET', 'HEAD'], 'query': {'restype': '^container$'}},
 ]
 DENY = [
@@ -406,7 +406,13 @@ def test_the_tests_azure_blob_type_is_the_shared_files():
 def _azure_blob():
     """The azure_blob type, resolved as the engine hands it over: its key a secret field."""
     schema = kind(
-        AUTH, origin='$endpoint', names=('endpoint', 'account', 'accountKey'), scoped=True, allow=ALLOW, deny=DENY
+        AUTH,
+        origin='$endpoint',
+        names=('endpoint', 'account', 'accountKey'),
+        scoped=True,
+        allow=ALLOW,
+        deny=DENY,
+        objectPaths=['/{scope}/{object*}'],
     )
     for prop in schema['properties']:
         if prop['name'] == 'accountKey':
@@ -422,13 +428,15 @@ class BlobService(httpx.AsyncBaseTransport):
         self.seen = []
 
     async def handle_async_request(self, request):
-        """Check the signature the SDK's way, on the request exactly as httpx sends it."""
+        """Check the signature the SDK's way, on the request exactly as it goes on the wire (its target, R261)."""
         body = await request.aread()
         headers = [(k.decode('latin-1'), v.decode('latin-1')) for k, v in request.headers.raw]
-        self.seen.append((request.method, str(request.url), dict(headers), body))
+        target = request.extensions.get('target')
+        url = f'{BLOB}{target.decode("ascii")}' if target is not None else str(request.url)
+        self.seen.append((request.method, url, dict(headers), body))
         fresh = abs(parsedate_to_datetime(request.headers['x-ms-date']).timestamp() - time.time()) < 60
         # A stream, as a real transport answers: the relay streams the body back raw
-        if not fresh or request.headers.get('authorization') != _sdk(request.method, request.url, headers):
+        if not fresh or request.headers.get('authorization') != _sdk(request.method, url, headers):
             return httpx.Response(403, stream=httpx.ByteStream(b'AuthenticationFailed'))
         return httpx.Response(200, stream=httpx.ByteStream(b'blob'))
 
@@ -464,7 +472,7 @@ async def _relay(requests, targets=GRANTED):
     service = BlobService()
     responses = []
     async with httpx.AsyncClient(transport=service) as client:
-        app = create_http_app(identity=Identity(), types=types_of(azure_blob=_azure_blob()), client=client)
+        app = raw_paths(create_http_app(identity=Identity(), types=types_of(azure_blob=_azure_blob()), client=client))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy.test') as engine:
             for method, path, headers, body in requests:
                 hooks = {
@@ -472,6 +480,7 @@ async def _relay(requests, targets=GRANTED):
                     'x-rr-engine': ENGINE,
                     # What an SDK with a retry policy sends, and the relay drops
                     'x-ms-date': 'Mon, 01 Jan 2001 00:00:00 GMT',
+                    RAW_PATH_HEADER: path.split('?', 1)[0],
                     **headers,
                 }
                 responses.append(await engine.request(method, path, headers=hooks, content=body))
@@ -568,22 +577,22 @@ def test_the_granted_container_named_as_one_and_its_blobs_reach_the_service(live
             '/h/azure_blob/photos/stolen.pdf',
             {**VERSIONED, 'x-ms-copy-source': f'{BLOB}/invoices/2026.pdf'},
         ),
-        # An escaped "/" a server may read as a container's end
+        # An escaped "/" in the container's own segment (in a blob name it is data, R261)
         ('GET', '/h/azure_blob/photos%2F..%2Finvoices/2026.pdf', VERSIONED),
     ],
 )
 def test_a_request_the_type_refuses_never_reaches_the_service(live_signer, method, path, headers):
     (response,), service = asyncio.run(_relay([(method, path, headers, None)]))
     assert response.status_code == 403
-    assert response.json()['error'] == 'request_not_allowed'
+    assert response.json()['error'] in ('request_not_allowed', 'object_name_refused')
     assert service.seen == []
 
 
-def test_a_grant_of_root_reaches_its_blobs_only_as_dollar_root(live_signer):
-    # "$root" is a usable target (it holds no "/", "\" or "%"), matched as it
-    # is and as a path segment escapes it, which leaves "$" alone. The C++ SDK
-    # leaves "$" unescaped in a path too; the Python SDK writes %24root, which
-    # matches neither form and is refused
+def test_a_grant_of_root_reaches_its_blobs_as_dollar_root_and_as_the_python_sdk_escapes_it(live_signer):
+    # "$root" is a usable target (it holds no "/", "\\" or "%"), matched as it
+    # is, as a path segment escapes it (which leaves "$" alone, as the C++ SDK
+    # does) and escaped whole, as the Python SDK writes it (%24root, R261).
+    # A blob at the account's root is no container's
     requests = [
         ('GET', '/h/azure_blob/$root/blob.txt', VERSIONED, None),
         ('GET', '/h/azure_blob/$root?restype=container&comp=list', VERSIONED, None),
@@ -591,10 +600,40 @@ def test_a_grant_of_root_reaches_its_blobs_only_as_dollar_root(live_signer):
         ('GET', '/h/azure_blob/blob.txt', VERSIONED, None),
     ]
     responses, service = asyncio.run(_relay(requests, targets=('$root',)))
-    assert [r.status_code for r in responses] == [200, 200, 403, 403]
+    assert [r.status_code for r in responses] == [200, 200, 200, 403]
     assert [url for _, url, _, _ in service.seen] == [
         f'{BLOB}/$root/blob.txt',
         f'{BLOB}/$root?restype=container&comp=list',
+        f'{BLOB}/%24root/blob.txt',
+    ]
+
+
+@pytest.mark.parametrize(
+    'name',
+    ['a%2Fb.txt', 'a%25b', 'a%5Cb', 'a/./b', 'a/../b', 'a//b', 'a%20b+c', 'caf%C3%A9', 'a%2F..%2Fb', '~x'],
+)
+def test_an_odd_blob_name_reaches_azure_byte_for_byte_and_signed_over_that_path(live_signer, name):
+    # R261: the Blob service signs the path it receives; the relay sends it as the engine did
+    responses, service = asyncio.run(_relay([('GET', f'/h/azure_blob/photos/{name}', VERSIONED, None)]))
+    assert [r.status_code for r in responses] == [200]
+    assert [url for _, url, _, _ in service.seen] == [f'{BLOB}/photos/{name}']
+
+
+@pytest.mark.parametrize('container', ['$root', '$web', '$logs'])
+def test_a_dollar_container_reaches_its_blobs_as_either_sdk_sends_it(live_signer, container):
+    # A7: the C++ SDK sends "$web" as it is, the Python SDK as %24web
+    escaped = container.replace('$', '%24')
+    requests = [
+        ('GET', f'/h/azure_blob/{container}/index.html', VERSIONED, None),
+        ('GET', f'/h/azure_blob/{escaped}/index.html', VERSIONED, None),
+        ('GET', f'/h/azure_blob/{escaped}?restype=container&comp=list', VERSIONED, None),
+    ]
+    responses, service = asyncio.run(_relay(requests, targets=(container,)))
+    assert [r.status_code for r in responses] == [200, 200, 200]
+    assert [url for _, url, _, _ in service.seen] == [
+        f'{BLOB}/{container}/index.html',
+        f'{BLOB}/{escaped}/index.html',
+        f'{BLOB}/{escaped}?restype=container&comp=list',
     ]
 
 

@@ -61,6 +61,10 @@ A resolved type holds, as the engine hands it over:
 - ``bodyTargets``: for a type with scopes, the requests whose JSON body names
   a target, and the paths it is named at (``url``, ``method``, ``paths``):
   each value there must be one of the grant's targets (:mod:`ai.egress.rules`).
+- ``objectPaths``: for an HTTP type with scopes, the paths where its provider
+  takes an object's name as data after a scope (``/{scope}/{object*}``,
+  ``/storage/v1/b/{scope}/o/{object}``): the scope is judged strictly and
+  the name forwarded untouched (``rules.object_path_verdict``, R261).
 - ``usage``: the named parser reading the provider's token counts;
   ``includeUsage``: whether the relay asks a stream to report them.
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
@@ -134,7 +138,16 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
-from .rules import SCOPES, BodyTarget, RuleError, RuleSet, parse_body_targets, parse_rules
+from .rules import (
+    SCOPES,
+    BodyTarget,
+    ObjectPath,
+    RuleError,
+    RuleSet,
+    parse_body_targets,
+    parse_object_paths,
+    parse_rules,
+)
 from .flows import FLOWS, TokenFlow
 from .signers import SIGNERS, Signer
 from .usage import USAGE_KINDS
@@ -171,6 +184,7 @@ SCHEMA_KEYS = frozenset(
         'grpcServices',
         'unprefixed',
         'grpcMetadata',
+        'objectPaths',
     }
 )
 
@@ -249,6 +263,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'grpcServices',
         'unprefixed',
         'grpcMetadata',
+        'objectPaths',
     }
 )
 
@@ -624,6 +639,10 @@ class CredentialType:
         rules: Its allow and deny rules, and whether it has scopes.
         body_targets: The requests whose JSON body names a target, and where
             (``bodyTargets``); empty when no body does.
+        object_paths: The paths where its provider takes an object's name
+            as data after a scope (``objectPaths``, R261): on them the
+            scope is judged strictly and the name forwarded untouched
+            (``rules.object_path_verdict``); empty when it takes none.
         origin: The fixed upstream origin, or ``''`` when a connection's field,
             a host template or a region gives it.
         origin_field: The field holding a connection's whole origin; ``''`` otherwise.
@@ -661,6 +680,7 @@ class CredentialType:
     auth: Tuple[Placement, ...]
     rules: RuleSet = field(default_factory=RuleSet)
     body_targets: Tuple[BodyTarget, ...] = ()
+    object_paths: Tuple[ObjectPath, ...] = ()
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -1430,8 +1450,15 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         allow = parse_rules(schema['allow'], 'allow', allow=True) if 'allow' in schema else None
         deny = parse_rules(schema.get('deny', []), 'deny', allow=False)
         body_targets = parse_body_targets(schema['bodyTargets'], 'bodyTargets') if 'bodyTargets' in schema else ()
+        object_paths = parse_object_paths(schema['objectPaths'], 'objectPaths') if 'objectPaths' in schema else ()
     except RuleError as error:
         raise CredentialTypeError(f'{where}: {error}') from None
+    if object_paths and not scoped:
+        raise CredentialTypeError(
+            f'{where}: objectPaths names where an object follows a scope, but the type has no {name}.scopes'
+        )
+    if object_paths and frames:
+        raise CredentialTypeError(f'{where}: a type that takes its credential in a frame has no objectPaths')
     if not scoped and any(rule.url and SCOPES in rule.url for rule in (*(allow or ()), *deny)):
         raise CredentialTypeError(f'{where}: a rule names {SCOPES}, but the type has no {name}.scopes')
     if not scoped and body_targets:
@@ -1546,6 +1573,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         auth=placements,
         rules=RuleSet(allow, deny, scoped),
         body_targets=body_targets,
+        object_paths=object_paths,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
@@ -1940,6 +1968,8 @@ def _transport(
         raise CredentialTypeError(f'{where}: a grpc type has no clientBase')
     if body_targets or 'bodyTargets' in schema:
         raise CredentialTypeError(f'{where}: a grpc type has no bodyTargets (its bodies are protobuf)')
+    if 'objectPaths' in schema:
+        raise CredentialTypeError(f'{where}: a grpc type has no objectPaths (its paths are fixed methods)')
     if usage:
         raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
     if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):
