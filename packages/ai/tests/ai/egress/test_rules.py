@@ -836,10 +836,9 @@ REST_NAMES = [
     'a%5C..%5Cb',
     'a/%2E%2E/b',
     'trailing/.',
-    'a/..',
     'a%0Ab',
 ]
-GCS_NAMES = ['a%2Fb.txt', 'a%25b', 'a%5Cb', 'a%20b%2Bc', 'caf%C3%A9', 'a~b', 'a%2F..%2Fb', '%2E']
+GCS_NAMES = ['a%2Fb.txt', 'a%25b', 'a%5Cb', 'a%20b%2Bc', 'caf%C3%A9', 'a~b', 'a%2F..%2Fb', '.a']
 
 
 @pytest.mark.parametrize('name', REST_NAMES)
@@ -857,6 +856,10 @@ def test_an_object_name_cloud_storage_takes_goes_on_untouched(root, name):
 
 
 CLIMB = "The object name climbs above its bucket with '..'; such a name cannot be sent safely"
+BACK = (
+    "The object name reads back to its bucket: once '.', '..' and '//' are read it names no object; "
+    'such a name cannot be sent safely'
+)
 BUCKET = 'The bucket segment is empty, a dot segment, or holds a "/", "\\", "%" or control character once decoded'
 NUL = 'The object name holds an escaped NUL (%00), which no store takes in a name'
 BAD = 'The object name holds a "%" that starts no escape (a "%" is written %25)'
@@ -882,6 +885,17 @@ BAD = 'The object name holds a "%" that starts no escape (a "%" is written %25)'
         (REST, '/b/a%2F%2F..%2F..%2Fx', CLIMB),
         (REST, '/b/a%252F%252F..%252F..%252Fx', CLIMB),
         (REST, '/b/a\\\\..\\..\\x', CLIMB),
+        # names that read back to the bucket itself (the kept or the merged reading), escaped or not
+        (REST, '/b/a/..', BACK),
+        (REST, '/b/./', BACK),
+        (REST, '/b/.', BACK),
+        (REST, '/b//', BACK),
+        (REST, '/b/a//..', BACK),
+        (REST, '/b/a/../', BACK),
+        (REST, '/b/a/%2E%2E', BACK),
+        (REST, '/b/a%2F..', BACK),
+        (REST, '/b/%2E', BACK),
+        (GCS, '/storage/v1/b/b/o/%2E', BACK),
         (REST, '/b%2Fx/k', BUCKET),
         (REST, '/b%5C/k', BUCKET),
         (REST, '/b%25/k', BUCKET),
@@ -1004,6 +1018,42 @@ def test_a_bucket_the_grant_does_not_hold_is_named_never_the_list():
     with pytest.raises(Refused) as refused:
         check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers())
     assert 'does not list "$web"' in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query, headers',
+    [
+        # S3: DeleteBucket, PutBucketPolicy, DeletePublicAccessBlock, through an object-level allow
+        ('s3', DELETE, '/photos/a/..', '', {}),
+        ('s3', PUT, '/photos/./', 'policy', {}),
+        ('s3', DELETE, '/photos/a/..', 'publicAccessBlock', {}),
+        ('s3', DELETE, '/photos//', '', {}),
+        ('s3', DELETE, '/photos/a//..', '', {}),
+        ('s3', DELETE, '/photos/a/%2E%2E', '', {}),
+        # Azure: Delete Container, Set Container ACL with public access
+        ('azure_blob', DELETE, '/photos/a/..', 'restype=container', {}),
+        ('azure_blob', PUT, '/photos/./', 'restype=container&comp=acl', {'x_ms_blob_public_access': 'container'}),
+    ],
+)
+def test_a_name_that_reads_back_to_its_bucket_never_reaches_the_buckets_own_requests(
+    name, method, path, query, headers
+):
+    # Before R261 path_ambiguity refused dot and empty segments; a name may hold them now, but one that names no
+    # object is refused, so an object-level allow (^/($scopes)/.) never reaches DeleteBucket or Set Container ACL
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped(name), ('photos',), method, path, _headers(**headers), query)
+    assert refused.value.code == 'object_name_refused' and 'reads back to its bucket' in str(refused.value)
+
+
+def test_an_allow_rule_holds_on_every_structural_reading_as_well_as_on_the_raw_path():
+    # an object-level allow on a type with object paths: raw /b/x/../y matches, and so must /b/y
+    rules = _rules(allow=[{'url': '^/($scopes)/x(/|$)'}], scoped=True)
+    assert rules.matcher(('b',)).permits(GET, '/b/x/a', _headers(), [], (), ())
+    # raw matches ^/b/x, but a router resolves it to /b/y: not allowed
+    assert not rules.matcher(('b',)).permits(GET, '/b/x/../y', _headers(), [], (), ('/b/y',))
+    # Cloud Storage's one-segment name keeps its %2F escaped in the structural reading, so it still matches
+    gcs = _shipped('google_storage')
+    check_request(gcs, ('photos',), GET, '/storage/v1/b/photos/o/a%2F..%2Fb.txt', _headers())
 
 
 MICROSOFT = _shared_rules('microsoft')
