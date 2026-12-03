@@ -232,4 +232,38 @@ TEST_CASE("file::Selections") {
         REQUIRE(paths[0] == "C:");
         REQUIRE(paths[1] == "D:");
     }
+
+    SECTION("Items as a path string or a {path} object") {
+        // The server stores an include or exclude item as its path string;
+        // older pipelines store {path, flags...}. Both read the same
+        const auto &base = testPath();
+        json::Value service;
+        service["include"][0] = (Text)(base / "strings/*");
+        service["include"][1]["path"] = (Text)(base / "objects/*");
+        service["include"][1]["index"] = true;
+        service["exclude"][0] = (Text)(base / "strings/skip.txt");
+        service["exclude"][1]["path"] = (Text)(base / "objects/skip.txt");
+
+        file::Selections matcher;
+        REQUIRE(!matcher.addIncludes(service));
+        REQUIRE(!matcher.addExcludes(service));
+
+        // A string item is a plain include, an object keeps its flags
+        uint32_t flags = 0;
+        REQUIRE(matcher.isIncluded(base / "strings/a.txt", flags));
+        REQUIRE(flags == 0);
+        flags = 0;
+        REQUIRE(matcher.isIncluded(base / "objects/a.txt", flags));
+        REQUIRE((flags & ap::flags::ENTRY_FLAGS::INDEX) != 0);
+
+        // Both forms of exclude take their file out; nothing else is in
+        REQUIRE(!matcher.isIncluded(base / "strings/skip.txt"));
+        REQUIRE(!matcher.isIncluded(base / "objects/skip.txt"));
+        REQUIRE(!matcher.isIncluded(base / "elsewhere/a.txt"));
+
+        // Both include paths are scanned
+        auto scanPaths = matcher.resolve(false);
+        REQUIRE(scanPaths);
+        REQUIRE(scanPaths->size() == 2);
+    }
 }
