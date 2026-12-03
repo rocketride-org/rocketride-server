@@ -26,8 +26,10 @@
  * Add (the new connection comes back selected), the discard prompt, the
  * connection panel's Test (disabled over unsaved edits, its verdict retired by
  * an edit or a save), an open panel and its typed secret surviving a
- * reconnect, and the count the group feeds the settings nav's closed
- * section. Run via `./builder shell:test`.
+ * reconnect, the landing's Other services reaching a service with no
+ * connection (a team admin's first team connection among them), and the
+ * count the group feeds the settings nav's closed section. Run via
+ * `./builder shell:test`.
  *
  * The runner has no DOM, so a panel is drawn by a shallow render: its
  * function is called with a hook dispatcher of its own (below), its element
@@ -42,6 +44,7 @@ import React from 'react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
+import { Card } from '../../components/card/Card';
 import { DetailPanel } from '../../components/detail-panel/DetailPanel';
 import { InputField } from '../../components/input-field/InputField';
 import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
@@ -55,11 +58,12 @@ import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSour
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionPanelProps } from './ConnectionPanel';
 import { ConnectionTestView } from './ConnectionTestView';
-import { LandingPage, LandingPageView } from './LandingPage';
+import { LandingPage, LandingPageView, OTHER_SERVICES } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
 import { NodePanel } from './NodePanel';
 import type { INodePanelProps } from './NodePanel';
+import { OpenableRow } from './OpenableRow';
 import { ServicePage, ServicePageView } from './ServicePage';
 import { AGENT_CONNECTIONS_GROUP, createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
@@ -646,6 +650,92 @@ test('a service row opens that service’s page, and All connections comes back'
 	page.onBack();
 	assert.ok(find(landing.render(), (element) => element.type === LandingPageView));
 	assert.equal(find(landing.render(), (element) => element.type === ServicePage), undefined);
+});
+
+/**
+ * The landing view's Other services rows, drawn from the props the landing
+ * gave it (the view holds no state, so its function is called as is).
+ *
+ * @param tree - The landing's tree.
+ * @returns The rows' props, keyed by type.
+ */
+function otherRowsOf(tree: React.ReactElement): Map<string, AnyProps> {
+	const view = LandingPageView(propsOf(find(tree, (element) => element.type === LandingPageView), 'landing view') as React.ComponentProps<typeof LandingPageView>);
+	const card = find(view, (element) => element.type === Card && ((element.props as AnyProps).header?.props as AnyProps | undefined)?.children === OTHER_SERVICES);
+	const rows = card ? findAll(card, (element) => element.type === OpenableRow) : [];
+	return new Map(rows.map((row) => [String(row.key), row.props as AnyProps]));
+}
+
+test('Other services opens a service with no connection on its page; a connection added there moves it to Services', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const landing = shallow(LandingPage, { ctx: data.ctx, types: data.types, connections: data.connections, actions: store.actions });
+
+	// The admin has no PostgreSQL connection: it is the one other service, with Open
+	const others = otherRowsOf(landing.render());
+	assert.deepEqual([...others.keys()], ['postgres']);
+	assert.equal(others.get('postgres')!.actionLabel, 'Open');
+
+	// Open reaches its service page, with every level card the admin manages
+	others.get('postgres')!.onOpen();
+	const page = propsOf(find(landing.render(), (element) => element.type === ServicePage), 'service page');
+	assert.equal(page.type, data.types.find((type) => type.type === 'postgres'));
+	const service = shallow(ServicePage, page as React.ComponentProps<typeof ServicePage>);
+	const view = ServicePageView(propsOf(find(service.render(), (element) => element.type === ServicePageView), 'service view') as React.ComponentProps<typeof ServicePageView>);
+	const headings = findAll(view, (element) => element.type === Card).map((card) => ((card.props as AnyProps).header.props as AnyProps).children);
+	assert.deepEqual(headings, ['My connections', 'Team Development connections', 'Team Data Science connections', 'Workspace connections']);
+
+	// A connection to it: back on the landing, PostgreSQL is a service with one connection and Other services is gone
+	await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'warehouse', fields: { host: 'db.acme.io' }, secretFields: { password: 'pw-1234' } });
+	await settle();
+	page.onBack();
+	const tree = landing.render({ connections: store.getState().data!.connections });
+	const rows = propsOf(find(tree, (element) => element.type === LandingPageView), 'landing view').rows as Array<{ type: { type: string }; count: number }>;
+	assert.equal(rows.find((row) => row.type.type === 'postgres')?.count, 1);
+	assert.equal(otherRowsOf(tree).size, 0);
+});
+
+test('a team admin who has never connected a service adds the team’s first connection to it from Other services', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('teamAdmin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const data = store.getState().data!;
+	assert.equal(data.connections.some((connection) => connection.type === 'postgres'), false);
+	const landing = shallow(LandingPage, { ctx: data.ctx, types: data.types, connections: data.connections, actions: store.actions });
+
+	// PostgreSQL's row under Other services opens its page: the team admin's own card and their team's, no workspace card
+	otherRowsOf(landing.render()).get('postgres')!.onOpen();
+	const page = propsOf(find(landing.render(), (element) => element.type === ServicePage), 'service page');
+	const service = shallow(ServicePage, page as React.ComponentProps<typeof ServicePage>);
+	const view = ServicePageView(propsOf(find(service.render(), (element) => element.type === ServicePageView), 'service view') as React.ComponentProps<typeof ServicePageView>);
+	const cards = findAll(view, (element) => element.type === Card);
+	assert.deepEqual(cards.map((card) => ((card.props as AnyProps).header.props as AnyProps).children), ['My connections', 'Team Development connections']);
+
+	// The team card's own Add opens the connection panel at the team's level
+	const teamCard = cards[1];
+	propsOf(find(teamCard, button('+ Add Connection')), 'team Add').onClick();
+	const panelProps = propsOf(find(service.render(), (element) => element.type === ConnectionPanel), 'add panel') as IConnectionPanelProps;
+	assert.deepEqual(panelProps.level, { kind: 'team', teamId: DEV.id });
+	assert.equal(panelProps.type?.type, 'postgres');
+
+	// Named and added: the team's first PostgreSQL connection
+	const panel = shallow(ConnectionPanel, panelProps);
+	let form = panel.render();
+	propsOf(find(form, (element) => element.type === InputField), 'name').onChange({ target: { value: 'team-warehouse' } });
+	form = panel.render();
+	propsOf(find(form, (element) => element.type === NodeConfigForm), 'fields').onSubmit({ host: 'db.dev.io', port: 5432, user: 'dev', password: 'pw-5678' });
+	await settle();
+	const created = store.getState().data!.connections.find((connection) => connection.name === 'team-warehouse');
+	assert.ok(created);
+	assert.equal(created.type, 'postgres');
+	assert.deepEqual(created.level, { kind: 'team', teamId: DEV.id });
+
+	// Back on the landing, PostgreSQL has left Other services for Services
+	page.onBack();
+	const tree = landing.render({ connections: store.getState().data!.connections });
+	assert.equal(otherRowsOf(tree).has('postgres'), false);
+	const rows = propsOf(find(tree, (element) => element.type === LandingPageView), 'landing view').rows as Array<{ type: { type: string }; count: number }>;
+	assert.equal(rows.find((row) => row.type.type === 'postgres')?.count, 1);
 });
 
 // =============================================================================

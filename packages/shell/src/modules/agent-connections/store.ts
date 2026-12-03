@@ -208,6 +208,21 @@ export function serviceRows(types: readonly IConnectionType[], connections: read
 }
 
 /**
+ * The Connections landing's Other services: every credential type the server
+ * serves that the person has no connection to, by label. It reads the served
+ * types only, so a type the server starts serving shows here with no change.
+ *
+ * @param types - The catalog's types.
+ * @param connections - Every connection the person sees.
+ * @returns The types, each opening its service page.
+ */
+export function otherServiceRows(types: readonly IConnectionType[], connections: readonly IConnection[]): IConnectionType[] {
+	// A type with any connection the person sees is in Services instead
+	const connected = new Set(connections.map((connection) => connection.type));
+	return types.filter((type) => !connected.has(type.type)).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/**
  * The nav entries: the Connections landing first, always, then the agents by
  * name, each with its count of nodes needing attention.
  *
