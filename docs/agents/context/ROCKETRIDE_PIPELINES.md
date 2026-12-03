@@ -1037,21 +1037,19 @@ chat → agent_rocketride → response_answers
 ```
 
 Research needs two capabilities: finding sources and reading them; the agent's LLM does the
-synthesis. Search tools (pick one): `tool_tavily` (`maxResults`, `searchDepth`
-`basic`/`advanced`, `topic` `general`/`news`/`finance`) or `tool_exa_search` (`numResults`,
-`searchType` `auto`/`neural`/`keyword`, `useAutoprompt`, `includeText`). Page reader:
-`tool_firecrawl` (exposes `firecrawl.scrape_url` and `firecrawl.map_url`), or the key-free
-`scraper_beautifulsoup` (`fetch_page`, `extract`, `fetch_feed`, `fetch_json`; no JavaScript rendering).
-None of the Tavily, Exa or Firecrawl nodes takes an `apikey`: each one's key is a connection,
-chosen in Settings > Agent Connections. Tool configs are flat — `{ "type": "tool_tavily",
-"maxResults": 5 }` — and each tool declares `"control": [{ "classType": "tool", "from":
-"agent_rocketride_1" }]` exactly as in Pattern 13.
+synthesis. Search tools (pick one): `tool_tavily` (`apikey`, `maxResults`, `searchDepth`
+`basic`/`advanced`, `topic` `general`/`news`/`finance`) or `tool_exa_search` (`apikey`,
+`numResults`, `searchType` `auto`/`neural`/`keyword`, `useAutoprompt`, `includeText`). Page
+reader: `tool_firecrawl` (`apikey`; exposes `firecrawl.scrape_url` and `firecrawl.map_url`), or the
+key-free `scraper_beautifulsoup` (`fetch_page`, `extract`, `fetch_feed`, `fetch_json`; no JavaScript rendering).
+Tool configs are flat — `{ "type": "tool_tavily", "apikey": "${ROCKETRIDE_TAVILY_KEY}" }` —
+and each tool declares `"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]`
+exactly as in Pattern 13.
 
 No-agent variant: `search_exa` is a **data-lane** search node — `chat → search_exa →
 response_answers` returns the raw Exa result JSON (`questions` in, `answers`/`text` out;
-profile `default` with `type`, `numResults`, `includeHighlights`; its key is an Exa
-connection, chosen in Settings > Agent Connections). One search per question, no LLM, no
-synthesis — deterministic lookups; use the agent form for research.
+profile `default` with `apikey`, `type`, `numResults`, `includeHighlights`). One search per
+question, no LLM, no synthesis — deterministic lookups; use the agent form for research.
 
 ### Pattern 22: GraphRAG shared memory with Cognee (`tool_cognee`)
 

@@ -96,7 +96,8 @@ def _send_httpx(
     """
 
     def _attempt() -> httpx.Response:
-        resp = client.request(method, url, timeout=timeout, **request)
+        # Never followed, whatever the client was built with: a 3xx raises at once, as documented
+        resp = client.request(method, url, timeout=timeout, follow_redirects=False, **request)
         resp.raise_for_status()
         return resp
 

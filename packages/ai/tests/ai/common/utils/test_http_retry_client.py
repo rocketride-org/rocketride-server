@@ -153,6 +153,29 @@ def test_a_redirect_is_not_followed_and_is_raised_at_once():
     assert len(upstream.requests) == 1
 
 
+@pytest.mark.parametrize('send', ['post', 'get'])
+def test_a_redirect_is_not_followed_even_by_a_client_built_to_follow_them(send):
+    # A 302 with a Location the upstream would answer 200 at: the client follows redirects, the helper does not
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path.endswith('/next'):
+            return httpx.Response(200, json={'followed': True})
+        return httpx.Response(302, headers={'location': f'{_BASE}/next'})
+
+    seen = []
+    credential = Credential(url=_BASE, key=_LABEL, verify=shared_ssl_context(), token=_TOKEN)
+    with http_client(credential, transport=httpx.MockTransport(upstream)) as client:
+        client.follow_redirects = True
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            if send == 'post':
+                post_with_retry('/search', json={'query': 'q'}, base_delay=0, client=client)
+            else:
+                get_with_retry('/search', base_delay=0, client=client)
+
+    assert raised.value.response.status_code == 302
+    assert seen == ['/h/tavily/search']
+
+
 def test_a_malformed_request_is_never_retried():
     upstream = _Upstream(httpx.UnsupportedProtocol('no such scheme'))
     with pytest.raises(httpx.UnsupportedProtocol):
