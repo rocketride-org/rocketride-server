@@ -373,7 +373,7 @@ def install_websocket_relay(
                     # in a query or url placement stays in httpx-ws's own copy
                     # of the connect URL until the socket closes
                     _forget_handshake_headers(provider, wire, upstream)
-                    del grant, rendered, headers, sent, query, pairs, url, wire
+                    del grant, rendered, headers, sent, query, pairs, url, wire, path_prefix
                     frame_check = check_connect = None
                 await _pump(websocket, upstream, provider, engine, identity, frame_check)
         except WebSocketDisconnect as closed:

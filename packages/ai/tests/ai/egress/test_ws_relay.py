@@ -185,6 +185,8 @@ def stack():
         sent_key_denied=bearer(deny=[{'header': {'authorization': f'^Bearer {APIKEY}$'}}]),
         # the key in a query slot, and the same type whose rules refuse that very slot
         query_key=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}]),
+        # the key in the connect URL's path (a url placement's prefix)
+        url_key=kind([{'type': 'url', 'value': '/open/k$apikey'}]),
         query_key_denied=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}], deny=[{'queryNames': '^key$'}]),
         # a key that may be left out: of the bearer header, and of a query slot (a keyless local server)
         optional_header=kind(
@@ -366,6 +368,24 @@ def test_an_open_socket_holds_no_handshake_key(stack):
             frames = _suspended_frames('ws_relay.py', 'httpx_ws')
             assert any(f.f_code.co_name == 'relay' for f in frames)
             holding = [f.f_code.co_name for f in frames if any(_holds(v, APIKEY) for v in f.f_locals.values())]
+            assert holding == []
+
+
+def test_an_open_socket_lets_go_of_a_url_placements_prefix(stack):
+    # CodeRabbit on #3661: a url placement's path prefix holds the key
+    # (/open/k<key>), so the relay's frame drops it with the rest of the
+    # handshake. httpx-ws keeps its own copy of the connect URL until the
+    # socket closes (ws_relay.py's step 8 says so): its session, the relay's
+    # `upstream`, is the one local that may still reach it
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/url_key/x', client, headers=_hooks()) as ws:
+            ws.send_text('hello')
+            assert ws.receive_text() == 'ack'
+            frames = [f for f in _suspended_frames('ws_relay.py') if f.f_code.co_name == 'relay']
+            assert frames
+            holding = [
+                name for f in frames for name, v in f.f_locals.items() if name != 'upstream' and _holds(v, APIKEY)
+            ]
             assert holding == []
 
 
