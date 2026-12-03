@@ -21,7 +21,7 @@ paths = ['''\.pipe(\.json)?$''']
         '''\$\{[A-Z0-9_]+\}''',
         # A credential type's "token" member names a built-in token flow, never a token
         '''^microsoft-client-credentials$''',
-        '''^google-service-account-[a-z-]+$''',
+        '''^google-service-account-(datastore|storage|storage-read|cloud-platform)$''',
     ]
 
 # Custom rule: detect hardcoded keys in services.json node configs

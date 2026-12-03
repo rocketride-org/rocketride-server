@@ -635,6 +635,10 @@ TLS_REFUSED = [
 ]
 
 
+def test_a_tls_member_written_null_is_refused_as_the_engine_refuses_it():
+    assert 'has a "tls" that is not' in str(_refused({**bearer(), 'tls': None}))
+
+
 @pytest.mark.parametrize('tls', TLS_TAKEN)
 def test_a_tls_form_both_parsers_take_is_read(tls):
     assert parse_type('acme', bearer(tls=tls)).tls is not None
