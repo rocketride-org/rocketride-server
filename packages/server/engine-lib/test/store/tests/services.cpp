@@ -2868,6 +2868,56 @@ TEST_CASE("store::Services::credentialTypes") {
                       "has \"objectPaths\" but no \"scopes\" field");
     }
 
+    SECTION("a tls member is checked in the proxy's words") {
+        // O7: a store's own TLS. The proxy's TLS_TAKEN and TLS_REFUSED
+        // (test_credential_types.py) are the same lists, and its _tls refuses
+        // each in these words. The fixture type is a plain one (url, apikey
+        // secret): verify is refused on it, as on any type that does not sign
+        const std::vector<json::Value> taken{
+            R"js({"ca": "$url"})js"_json,
+        };
+        for (const auto &tls : taken) {
+            INFO(tls.toStyledString());
+            auto type = ownType();
+            type["tls"] = tls;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({"x": "$url"})js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js({})js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js([])js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js({"ca": "url"})js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js({"ca": "$"})js"_json,
+             "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+             "\"$field\"}"},
+            {R"js({"verify": "$url"})js"_json,
+             "has a \"tls\" verify, which only a type whose requests are "
+             "signed may name: any other would send its secret to whoever "
+             "answers"},
+            {R"js({"ca": "$nope"})js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({"ca": "$apikey"})js"_json,
+             "has a \"tls\" that reads $apikey, a field with \"secret\": true "
+             "- a CA and the verify switch are plain fields"},
+        };
+        for (const auto &[tls, refusal] : refused) {
+            INFO(tls.toStyledString());
+            auto type = ownType();
+            type["tls"] = tls;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+    }
+
     SECTION("every shared type's rules pass the checks") {
         // Each type's allow, deny and bodyTargets on a type with scopes
         size_t checked = 0;

@@ -400,7 +400,15 @@ def test_the_tests_azure_blob_type_is_the_shared_files():
         ALLOW,
         DENY,
     )
-    assert [name.split('.', 1)[1] for name in declared['properties']] == ['endpoint', 'account', 'accountKey', 'scopes']
+    assert [name.split('.', 1)[1] for name in declared['properties']] == [
+        'endpoint',
+        'account',
+        'accountKey',
+        'caCertificate',
+        'verifyCertificate',
+        'scopes',
+    ]
+    assert declared['tls'] == {'ca': '$caCertificate', 'verify': '$verifyCertificate'}
 
 
 def _azure_blob():

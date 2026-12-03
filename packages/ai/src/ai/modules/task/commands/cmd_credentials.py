@@ -137,6 +137,7 @@ from ai.egress.credential_types import (
     credential_types,
     load_credential_types,
     normalize_connection_fields,
+    tls_field_problem,
 )
 from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
 from ai.egress.login.lane import rootcert_problem
@@ -709,6 +710,12 @@ def _check_declared(
     ctype = credential_types().get(kind)
     if fields is None or ctype is None:
         return None if fields is None else dict(fields)
+
+    # A store's own TLS (O7): a CA that loads and a verify switch that is true
+    # or false, refused here so the form says so, not at the first request
+    found = tls_field_problem(ctype, fields)
+    if found is not None:
+        raise _refuse(f'fields.{found[0]}', found[1])
     held = kept or {}
     unchanged = {name for name, value in fields.items() if name in held and held[name] == value}
     try:

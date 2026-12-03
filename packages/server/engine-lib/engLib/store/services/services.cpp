@@ -110,12 +110,12 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 23> TypeKeys{
+static constexpr std::array<const char *, 24> TypeKeys{
     "label",      "description",  "properties",  "origin",    "auth",
     "allow",      "deny",         "bodyTargets", "usage",     "includeUsage",
     "clientBase", "authorize",    "token",       "refresh",   "protocol",
     "tiers",      "regions",      "hostLabels",  "transport", "grpcServices",
-    "unprefixed", "grpcMetadata", "objectPaths"};
+    "unprefixed", "grpcMetadata", "objectPaths", "tls"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1617,10 +1617,10 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 14> HttpOnlyKeys{
-    "allow",        "deny",       "bodyTargets",  "clientBase", "usage",
-    "includeUsage", "authorize",  "token",        "refresh",    "transport",
-    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths"};
+static constexpr std::array<const char *, 15> HttpOnlyKeys{
+    "allow",        "deny",       "bodyTargets",  "clientBase",  "usage",
+    "includeUsage", "authorize",  "token",        "refresh",     "transport",
+    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2038,6 +2038,8 @@ static Text checkTransport(const json::Value &decl) {
     if (decl.isMember("objectPaths"))
         return "has the transport grpc, which has no \"objectPaths\" (its "
                "paths are fixed methods)";
+    if (decl.isMember("tls"))
+        return "has the transport grpc, which has no \"tls\"";
     if (decl.isMember("usage") && !decl["usage"].asString().empty())
         return "has the transport grpc, which has no \"usage\" parser";
     for (const auto *key : {"allow", "deny"})
@@ -2230,6 +2232,40 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                    "\"objectPaths\"";
         if (auto wrong = checkObjectPaths(decl["objectPaths"]))
             return _ts("has an \"objectPaths\" list where ", wrong);
+    }
+
+    // The store's own TLS (O7): {"ca": "$field", "verify": "$field"}, each a
+    // field of the type (collected into refs, checked once the fields are
+    // expanded); "verify" only on a type whose requests are signed, since
+    // any other would send its secret to whoever answers. The same check as
+    // the proxy's _tls (credential_types.py), in the same words
+    if (decl.isMember("tls")) {
+        const auto &tls = decl["tls"];
+        const char *form =
+            "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+            "\"$field\"}";
+        if (!tls.isObject() || tls.empty()) return form;
+        for (const auto &member : tls.getMemberNames())
+            if (member != "ca" && member != "verify") return form;
+        if (frames)
+            return "takes its credential in a frame, so it has no \"tls\"";
+        for (const auto *key : {"ca", "verify"}) {
+            if (!tls.isMember(key)) continue;
+            const auto &value = tls[key];
+            if (!value.isString() || value.asString().size() < 2 ||
+                value.asString()[0] != '$')
+                return form;
+            refs.push_back(Text{value.asString().substr(1)});
+        }
+        bool signs = false;
+        for (const auto &entry : decl["auth"])
+            if (entry.isObject() && entry["type"].isString() &&
+                entry["type"].asString() == "sign")
+                signs = true;
+        if (tls.isMember("verify") && !signs)
+            return "has a \"tls\" verify, which only a type whose requests "
+                   "are signed may name: any other would send its secret to "
+                   "whoever answers";
     }
 
     // The named built-ins: a usage parser the proxy runs (an empty one is
@@ -2813,6 +2849,11 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			alternation - only in a url, only as a whole group,
 //			"^/collections/($scopes)(/|$)", and only in a type with that
 //			"scopes" field.
+//		"tls" (optional):
+//			{"ca": "$field", "verify": "$field"}: the store's own TLS (O7),
+//			each a plain field of the type: a CA's PEM text its certificate
+//			is checked against beside the usual roots, and (on a type whose
+//			requests are signed only) a boolean that turns the check off.
 //		"objectPaths" (optional):
 //			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
 //			1 to 8 paths where the provider takes an object's name as data
@@ -3866,6 +3907,21 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     if (decl.isMember("protocol"))
         if (auto wrong = checkLoginSecrets(decl, *fields))
             return refuse(wrong);
+
+    // A store's CA and its verify switch are plain fields (O7): listed and
+    // shown, as the proxy's _tls reads them
+    if (decl.isMember("tls")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        for (const auto *key : {"ca", "verify"}) {
+            if (!decl["tls"].isMember(key)) continue;
+            const Text field{decl["tls"][key].asString().substr(1)};
+            if (std::find(secret.begin(), secret.end(), field) != secret.end())
+                return refuse(_ts("has a \"tls\" that reads $", field,
+                                  ", a field with \"secret\": true - a CA and "
+                                  "the verify switch are plain fields"));
+        }
+    }
 
     // The region field is the engine's to add; a host template reads a
     // plain string

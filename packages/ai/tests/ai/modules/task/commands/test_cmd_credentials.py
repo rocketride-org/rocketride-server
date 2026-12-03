@@ -1502,6 +1502,42 @@ async def test_a_database_connections_bad_root_certificate_is_refused_in_the_for
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'fields, field, refusal',
+    [
+        ({'caCertificate': 'not a certificate'}, 'fields.caCertificate', 'caCertificate is not the PEM text'),
+        ({'caCertificate': 'x' * (64 * 1024 + 1)}, 'fields.caCertificate', 'caCertificate is over 64 KB'),
+        ({'verifyCertificate': 'no'}, 'fields.verifyCertificate', 'verifyCertificate is true or false'),
+    ],
+    ids=['not pem', 'too large', 'verify not a boolean'],
+)
+async def test_a_stores_bad_tls_fields_are_refused_in_the_form(keyring, monkeypatch, fields, field, refusal):
+    """O7: a CA that would not load, or a verify switch that is not true or false, is refused as it is saved."""
+    from ....egress.types_fixture import fixture_schemas
+
+    schemas = {'s3': {**fixture_schemas()['s3'], 'type': 's3'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    base = {'endpoint': 'https://minio.example.com', 'region': 'us-east-1', 'accessKeyId': 'AKIA', 'scopes': ['b']}
+
+    with pytest.raises(TaskError, match=refusal) as refused:
+        await _call(
+            _conn(),
+            'create',
+            **_create_args(type='s3', fields={**base, **fields}, secretFields={'secretAccessKey': APIKEY}),
+        )
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+    assert keyring.created == []
+
+    # A CA that loads, and the check turned off, are kept as the connection's fields
+    good = {**base, 'caCertificate': _pem_root(), 'verifyCertificate': False}
+    await _call(_conn(), 'create', **_create_args(type='s3', fields=good, secretFields={'secretAccessKey': APIKEY}))
+    kept = keyring.created[0]['fields']
+    assert kept['caCertificate'] == good['caCertificate'] and kept['verifyCertificate'] is False
+
+
+@pytest.mark.asyncio
 async def test_update_takes_only_declared_fields_and_keeps_what_it_does_not_send(keyring):
     conn = _conn()
     for arguments, field in (

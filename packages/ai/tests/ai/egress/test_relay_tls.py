@@ -1,0 +1,292 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+A store's own TLS (O7) and the named cause of a 502 (O16), against a real TLS server on this machine.
+
+The old objstore and azure nodes never verified TLS, so a store behind a
+private CA, or a self-signed one, worked. A connection whose type reads
+``tls`` may give its store's CA, or (a signing type only) turn the check
+off; a 502 says why the store could not be reached, never a host or a value.
+"""
+
+import asyncio
+import base64
+import datetime
+import logging
+import ssl
+import tempfile
+from pathlib import Path
+
+import httpx
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from ai.egress.credential_types import parse_type, pem_problem, tls_field_problem
+from ai.egress.http_relay import create_http_app, unreachable_cause
+from ai.egress.identity import EngineRef, Grant
+from ai.egress.label import Label
+
+from .types_fixture import BEARER, fixture_schemas, kind, types_of
+
+CONTROL = '0123456789abcdef0123456789abcdef'
+ENGINE = 'engine-token-tls'
+ACCOUNT = 'rrtlsaccount'
+KEY = base64.b64encode(bytes(range(64))).decode('ascii')
+VERSION = '2021-08-06'
+
+
+# ==== Certificates and a TLS server ===================================================
+
+
+def _certificate(names, *, issuer=None, ca=False, expired=False):
+    """A certificate for ``names`` (self-signed, or by ``issuer``'s (key, cert)), and its key."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.datetime.now(datetime.timezone.utc)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])])
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer[1].subject if issuer else subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=2))
+        .not_valid_after(now - datetime.timedelta(days=1) if expired else now + datetime.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(name) for name in names]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+    )
+    certificate = builder.sign(issuer[0] if issuer else key, hashes.SHA256())
+    return key, certificate
+
+
+def _pem(certificate) -> str:
+    return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
+
+
+def _server_context(key, certificate, folder: Path) -> ssl.SSLContext:
+    """A server's TLS context presenting ``certificate``."""
+    cert_file, key_file = folder / 'cert.pem', folder / 'key.pem'
+    cert_file.write_text(_pem(certificate))
+    key_file.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(str(cert_file), str(key_file))
+    return context
+
+
+async def _serve(context: ssl.SSLContext):
+    """A TLS server on this machine answering every request 200 ``ok``; (server, port)."""
+
+    async def answer(reader, writer):
+        try:
+            await reader.readuntil(b'\r\n\r\n')
+            writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok')
+            await writer.drain()
+        except Exception:  # noqa: BLE001 - a client that hangs up on a failed handshake
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(answer, '127.0.0.1', 0, ssl=context)
+    return server, server.sockets[0].getsockname()[1]
+
+
+async def _relay(origin, fields, *, schema=None, requests=1):
+    """``requests`` GETs of a blob through the relay to ``origin``; the engine's responses."""
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            return EngineRef('e-tls')
+
+        async def grant(self, engine, label, name):
+            return Grant(
+                label.control_id,
+                label.account,
+                name,
+                origin,
+                {'accountKey': KEY},
+                fields={'endpoint': origin, 'account': ACCOUNT, **fields},
+                targets=('photos',),
+                row_id='row-tls',
+            )
+
+    hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE, 'x-ms-version': VERSION}
+    async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
+        app = create_http_app(
+            identity=Identity(), types=types_of(azure_blob=schema or fixture_schemas()['azure_blob']), client=client
+        )
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy.test') as engine:
+            return [await engine.get('/h/azure_blob/photos/a.txt', headers=hooks) for _ in range(requests)]
+
+
+def _with_server(key, certificate, run):
+    """Run ``run(origin)`` against a TLS server presenting ``certificate`` at localhost."""
+
+    async def go():
+        with tempfile.TemporaryDirectory() as folder:
+            server, port = await _serve(_server_context(key, certificate, Path(folder)))
+            async with server:
+                return await run(f'https://localhost:{port}')
+
+    return asyncio.run(go())
+
+
+# ==== A store's own TLS (O7) ==========================================================
+
+
+def test_a_self_signed_store_is_refused_naming_why_until_its_ca_is_given():
+    key, certificate = _certificate(['localhost'])
+    (response,) = _with_server(key, certificate, lambda origin: _relay(origin, {}))
+    assert response.status_code == 502 and response.json()['error'] == 'upstream_unreachable'
+    assert 'the TLS check of its certificate failed: its certificate is self-signed' in response.json()['message']
+
+    (response,) = _with_server(key, certificate, lambda origin: _relay(origin, {'caCertificate': _pem(certificate)}))
+    assert response.status_code == 200 and response.content == b'ok'
+
+
+def test_a_store_behind_a_private_ca_is_reached_with_that_ca_and_named_without_it():
+    authority = _certificate(['Private CA'], ca=True)
+    key, certificate = _certificate(['localhost'], issuer=authority)
+    (response,) = _with_server(key, certificate, lambda origin: _relay(origin, {}))
+    assert response.status_code == 502
+    assert "its certificate's authority is not one the proxy trusts (give its CA)" in response.json()['message']
+
+    (response,) = _with_server(key, certificate, lambda origin: _relay(origin, {'caCertificate': _pem(authority[1])}))
+    assert response.status_code == 200
+
+
+def test_a_certificate_for_another_host_is_named_as_such_even_with_its_ca():
+    authority = _certificate(['Private CA'], ca=True)
+    key, certificate = _certificate(['other.test'], issuer=authority)
+    (response,) = _with_server(key, certificate, lambda origin: _relay(origin, {'caCertificate': _pem(authority[1])}))
+    assert response.status_code == 502
+    assert "its certificate is not valid for the endpoint's host name" in response.json()['message']
+
+
+def test_an_expired_certificate_is_named_as_such():
+    key, certificate = _certificate(['localhost'], expired=True)
+    (response,) = _with_server(key, certificate, lambda origin: _relay(origin, {'caCertificate': _pem(certificate)}))
+    assert response.status_code == 502
+    assert 'its certificate has expired' in response.json()['message']
+
+
+def test_the_check_turned_off_reaches_a_self_signed_store_and_is_logged_once_per_connection(caplog):
+    key, certificate = _certificate(['localhost'])
+    with caplog.at_level(logging.WARNING, logger='ai.egress.http_relay'):
+        responses = _with_server(
+            key, certificate, lambda origin: _relay(origin, {'verifyCertificate': False}, requests=2)
+        )
+    assert [response.status_code for response in responses] == [200, 200]
+    warnings = [record for record in caplog.records if 'does not verify its store' in record.getMessage()]
+    assert len(warnings) == 1 and 'row-tls' in warnings[0].getMessage()
+
+
+def test_a_ca_that_is_not_pem_stored_before_the_check_is_refused_before_anything_is_sent():
+    key, certificate = _certificate(['localhost'])
+    (response,) = _with_server(key, certificate, lambda origin: _relay(origin, {'caCertificate': 'not a certificate'}))
+    assert response.status_code == 403 and response.json()['error'] == 'unsupported_credential'
+    assert 'caCertificate is not the PEM text of a certificate' in response.json()['message']
+
+
+# ==== The type's tls member and the save check ========================================
+
+
+def test_verify_may_be_named_only_on_a_signing_type():
+    schema = kind(BEARER, names=('url', 'apikey', 'ca', 'verify'), tls={'ca': '$ca', 'verify': '$verify'})
+    with pytest.raises(Exception, match='only a type whose requests are signed may name'):
+        parse_type('acme', schema)
+    # a CA alone is taken on any HTTP type: the check stays on
+    assert parse_type('acme', kind(BEARER, names=('url', 'apikey', 'ca'), tls={'ca': '$ca'})).tls.ca == 'ca'
+
+
+def test_the_shipped_stores_read_their_ca_and_verify_switch():
+    for name in ('s3', 'azure_blob'):
+        tls = parse_type(name, fixture_schemas()[name]).tls
+        assert (tls.ca, tls.verify) == ('caCertificate', 'verifyCertificate')
+
+
+def test_a_connections_tls_fields_are_checked_as_it_is_saved():
+    ctype = parse_type('azure_blob', fixture_schemas()['azure_blob'])
+    assert tls_field_problem(ctype, {'caCertificate': 'nope'}) == (
+        'caCertificate',
+        'caCertificate is not the PEM text of a certificate',
+    )
+    assert tls_field_problem(ctype, {'verifyCertificate': 'no'}) == (
+        'verifyCertificate',
+        'verifyCertificate is true or false',
+    )
+    assert tls_field_problem(ctype, {'caCertificate': _pem(_certificate(['x'])[1]), 'verifyCertificate': False}) is None
+    assert tls_field_problem(ctype, {'caCertificate': ''}) is None
+    assert pem_problem('caCertificate', 'x' * (64 * 1024 + 1)) == 'caCertificate is over 64 KB'
+
+
+# ==== The cause of a 502 (O16) ========================================================
+
+
+def test_a_refused_connection_and_a_name_that_does_not_resolve_are_named():
+    schema = kind(BEARER, names=('url', 'apikey'))
+
+    async def one(origin):
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e-cause')
+
+            async def grant(self, engine, label, name):
+                return Grant(label.control_id, label.account, name, origin, {'apikey': 'k'}, fields={'url': origin})
+
+        hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE}
+        async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+            app = create_http_app(identity=Identity(), types=types_of(t=schema), client=client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return await engine.get('/h/t/x', headers=hooks)
+
+    # a port nothing listens on
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    refused = asyncio.run(one(f'https://127.0.0.1:{port}'))
+    assert refused.status_code == 502 and 'the connection was refused' in refused.json()['message']
+
+    unresolved = asyncio.run(one('https://no-such-host.invalid'))
+    assert unresolved.status_code == 502
+    assert "the endpoint's host name did not resolve (DNS)" in unresolved.json()['message']
+
+
+def test_a_cause_names_no_host_and_a_bare_transport_error_still_says_something():
+    error = httpx.ConnectError(
+        '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, '
+        "certificate is not valid for 'secret.example.com'"
+    )
+    cause = unreachable_cause(error)
+    assert cause == "the TLS check of its certificate failed: its certificate is not valid for the endpoint's host name"
+    assert 'secret.example.com' not in cause
+    assert unreachable_cause(httpx.ReadError('boom')) == 'the connection broke'
+    assert unreachable_cause(httpx.RemoteProtocolError('bad')) == 'it broke the HTTP protocol'
