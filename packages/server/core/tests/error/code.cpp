@@ -25,7 +25,7 @@
 
 namespace rocketride::error {
 
-TEST_CASE("ErrorCode") {
+TEST_CASE("std::error_code") {
     SECTION("ap") {
         auto code = make_error_code(Ec::Cancelled);
         REQUIRE(code.message() == "Cancelled");

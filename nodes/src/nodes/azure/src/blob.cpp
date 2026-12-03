@@ -322,7 +322,7 @@ static std::vector<std::string> pemBodies(TextView text) noexcept {
 /// @details
 ///		Whether a failed request says the blob itself is gone. Azure names
 ///		a 404's cause in x-ms-error-code, a HEAD's included (the SDK reads
-///		it into ErrorCode): BlobNotFound is the blob gone, ContainerNotFound
+///		it into std::error_code): BlobNotFound is the blob gone, ContainerNotFound
 ///		(or any other code) is not. A 404 with no code is decided by the
 ///		container: one GetProperties per container for the endpoint's
 ///		life, cached, and only a container that answered is there. Any

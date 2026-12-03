@@ -180,8 +180,8 @@ public:
         return hasValue() ? value() : def;
     }
 
-    // Cast to an ErrorCode, explicit
-    explicit operator ErrorCode() const noexcept {
+    // Cast to an std::error_code, explicit
+    explicit operator std::error_code() const noexcept {
         if (hasCcode()) return ccode().code();
         return {};
     }
@@ -279,7 +279,7 @@ public:
 };
 
 template <typename T>
-inline ErrorCode make_error_code(const ErrorOr<T> &code) noexcept {
+inline std::error_code make_error_code(const ErrorOr<T> &code) noexcept {
     if (code.hasCcode()) return code.ccode().code();
     return {};
 }

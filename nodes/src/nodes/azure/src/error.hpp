@@ -110,7 +110,7 @@ inline Error requestError(
     if (failure.RawResponse->GetBody().empty()) {
         // THE ACCOUNT'S OWN ERROR CODE, when it sent one: a HEAD carries
         // no body, but x-ms-error-code is a header and the SDK reads it
-        // into ErrorCode - so "AuthorizationFailure" or "AccountIsDisabled"
+        // into std::error_code - so "AuthorizationFailure" or "AccountIsDisabled"
         // is the one actionable detail available here, and dropping it left
         // the person with a bare status
         const Text code{failure.ErrorCode};

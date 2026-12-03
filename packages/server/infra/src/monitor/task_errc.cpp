@@ -41,7 +41,7 @@ std::string TaskErrorCategory::message(int ev) const {
 static const TaskErrorCategory g_task{};
 
 // Make an rocketride error code
-ErrorCode make_error_code(TaskEc code) noexcept {
+std::error_code make_error_code(TaskEc code) noexcept {
     return std::error_code{_cast<int>(code), g_task};
 }
 

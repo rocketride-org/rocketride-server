@@ -60,7 +60,7 @@ std::string Win32ErrorCategory::message(int code) const {
 const Win32ErrorCategory ErrorCategory{};
 
 // Make win32 error code
-ErrorCode make_error_code(DWORD code) noexcept {
+std::error_code make_error_code(DWORD code) noexcept {
     return std::error_code{_cast<int>(code), ErrorCategory};
 }
 
