@@ -1340,6 +1340,46 @@ async def test_on_launch_starts_nothing_when_the_session_is_replaced_while_the_o
 
 
 @pytest.mark.asyncio
+async def test_on_execute_answers_no_one_when_the_session_is_replaced_while_the_run_starts():
+    """The start awaits (the wait for running can take seconds): the run is the first session's, and the next
+    session never receives its control id and address.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    async def started_then_replaced(*args, **kwargs):
+        _replace_session(conn)
+        return {'token': CONTROL_ID, 'address': 'acme.pipe.src'}
+
+    server.start_task = AsyncMock(side_effect=started_then_replaced)
+    with pytest.raises(SessionChanged, match="session changed.*previous session's"):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    # The run started for the first session, and nothing carrying it was built for the next
+    assert server.start_task.await_args.kwargs['user_id'] == 'user-1'
+    conn.build_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_launch_answers_no_one_when_the_session_is_replaced_while_the_run_starts():
+    """on_launch has the same shape: no reply carrying the run's control id to the next session."""
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    async def started_then_replaced(*args, **kwargs):
+        _replace_session(conn)
+        return {'token': CONTROL_ID, 'address': 'acme.pipe.src'}
+
+    server.start_task = AsyncMock(side_effect=started_then_replaced)
+    with pytest.raises(SessionChanged, match="session changed.*previous session's"):
+        await TaskCommands.on_launch(conn, {'arguments': {}})
+    conn.send_response.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_get_token_issues_nothing_when_the_session_is_replaced_while_it_resolves():
     """The control was resolved for the session that asked: one replaced during the resolver's await gets no token."""
     from ai.modules.task.types import SessionChanged

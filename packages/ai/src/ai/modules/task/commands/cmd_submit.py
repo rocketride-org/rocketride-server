@@ -168,6 +168,10 @@ class SubmitCommands(DAPConn):
             control, stamps = await self._resolve_name(args)
         else:
             control, stamps = await self._resolve_spec(request, args)
+        # The control was resolved for the snapshot session: one a second
+        # `auth` replaced meanwhile is refused before its engine is started
+        # again or its params admitted (R314)
+        require_session(self, epoch, _SESSION_CHANGED)
 
         # Step 3b: per-call params, admitted by public name against the
         # control's parameters map and by value against the node descriptors
@@ -290,7 +294,9 @@ class SubmitCommands(DAPConn):
         # until it returns, so its ttl cannot expire it mid-flight, the wait
         # for running included. A wait that fails ends the request here: the
         # round trip below, whose cleanup ends it otherwise, never starts
-        task = await engine_for(self, control, 'task.data')
+        task = await engine_for(
+            self, control, 'task.data', epoch=epoch if session is not None else None, refusal=_SESSION_CHANGED
+        )
         control.begin_request()
         try:
             await wait_running(task)

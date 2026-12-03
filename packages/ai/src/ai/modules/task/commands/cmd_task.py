@@ -317,6 +317,11 @@ class TaskCommands(DAPConn):
                 by_reference=by_reference,
             )
 
+            # The start awaited (the wait for running can take seconds): the
+            # run is the snapshot session's, and a session that replaced it
+            # meanwhile never receives its control id and address (R314)
+            require_session(self, epoch, "The session changed while the run started: it is the previous session's")
+
             # Confirm successful task execution startup
             return self.build_response(request, body=response)
 
@@ -401,6 +406,10 @@ class TaskCommands(DAPConn):
                 env_team=home_team(info) or team_id,
                 owner_account=info,
             )
+
+            # The run is the snapshot session's: a session that replaced it
+            # while it started never receives its control id and address (R314)
+            require_session(self, epoch, "The session changed while the run started: it is the previous session's")
 
             # Send successful launch response with the run's address
             await self.send_response(request, body=response)

@@ -36,7 +36,7 @@ asked once per allow window. The engine is a recorded ``_send_data``.
 from __future__ import annotations
 
 import time
-from types import MethodType
+from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -47,7 +47,7 @@ from ai.account.models import RequestContext
 from ai.modules.task import caller_stamp
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
-from ai.modules.task.task_control import is_control_id
+from ai.modules.task.task_control import DeploymentRef, is_control_id
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import TaskError
 
@@ -57,6 +57,7 @@ from ..test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish,
 # The sharing module's fixtures, under their own names
 catalog = sharing.catalog
 engines = sharing.engines
+clock = sharing.clock
 
 # =============================================================================
 # HELPERS
@@ -841,17 +842,49 @@ def _replace_session(conn) -> None:
     conn._account_info = _caller('user-b', dev_team='team-9', teams=('team-9',), org='org-2', developer_id='other')
 
 
+async def _dormant_watched(ts, clock, monkeypatch):
+    """A dormant team publication, a data connection on it, and spies on the gate, the team re-check and the start."""
+    from ai.modules.task import store_gate
+
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+    control = await _start(
+        ts, _pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment, ttl=3600
+    )
+    await sharing._idle_out(ts, clock)
+    assert control.dormant
+    conn = _data_conn(ts, control)
+    conn._session_epoch = 0
+    spies = SimpleNamespace(gated=[], checked=[], started=[], approved=dict(control.db_approved))
+
+    real_gate = store_gate.require_access
+
+    async def gate(c, account):
+        spies.gated.append(account)
+        await real_gate(c, account)
+
+    real_ensure = ts.ensure_engine
+
+    async def ensure(c, credential=None):
+        spies.started.append(credential)
+        return await real_ensure(c, credential=credential)
+
+    monkeypatch.setattr(store_gate, 'require_access', gate)
+    ts.ensure_engine = ensure
+    conn.verify_team_permission = lambda team_id, perm: spies.checked.append(conn._account_info)
+    return control, conn, spies
+
+
 @pytest.mark.asyncio
-async def test_an_open_whose_session_is_replaced_while_it_resolves_admits_and_sends_nothing(
-    catalog, engines, engine_log
+async def test_an_open_whose_session_is_replaced_while_it_resolves_runs_nothing_under_the_next_session(
+    catalog, engines, clock, engine_log, monkeypatch
 ):
-    """The control was resolved for the first session: no binding is admitted and no frame minted for the next one."""
+    """The control was resolved for the first session: the store gate, the team re-check and the dormant engine's
+    start (its databases authorized with a credential) never run under the next one, and nothing is admitted or sent.
+    """
     from ai.modules.task.types import SessionChanged
 
     ts = _server()
-    control = await _start(ts, _pipeline())
-    conn = _data_conn(ts, control)
-    conn._session_epoch = 0
+    control, conn, spies = await _dormant_watched(ts, clock, monkeypatch)
     answered = ts.resolve_target.return_value
 
     async def resolved_then_replaced(*args, **kwargs):
@@ -861,27 +894,34 @@ async def test_an_open_whose_session_is_replaced_while_it_resolves_admits_and_se
     ts.resolve_target = AsyncMock(side_effect=resolved_then_replaced)
     with pytest.raises(SessionChanged, match='session changed.*send it again'):
         await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.address)
-    assert engine_log == []
-    assert not control.open_pipes
+    assert (spies.gated, spies.checked, spies.started) == ([], [], [])
+    assert control.dormant and control.db_approved == spies.approved
+    assert engine_log == [] and not control.open_pipes
 
 
 @pytest.mark.asyncio
-async def test_a_frame_on_an_open_pipe_is_refused_once_the_session_was_replaced(catalog, engines, engine_log):
-    """A write on a pipe the first session opened is not stamped with the next session's caller: refused unsent."""
+async def test_an_open_whose_session_is_replaced_during_the_store_gate_starts_no_engine(
+    catalog, engines, clock, engine_log, monkeypatch
+):
+    """The gate checked the first session's key scope; a second auth during its await stops the open before the
+    team re-check and the dormant engine's start read the next session's permission and credential.
+    """
+    from ai.modules.task import store_gate
     from ai.modules.task.types import SessionChanged
 
     ts = _server()
-    control = await _start(ts, _pipeline())
-    conn = _data_conn(ts, control)
-    conn._session_epoch = 0
-    slot = await _opened(ts, conn)
-    sent = len(engine_log)
+    control, conn, spies = await _dormant_watched(ts, clock, monkeypatch)
+    first = conn._account_info
+    gate = store_gate.require_access
 
-    def control_then_replaced(*args, **kwargs):
+    async def gated_then_replaced(c, account):
+        await gate(c, account)
         _replace_session(conn)
-        return control
 
-    conn.get_control = MagicMock(side_effect=control_then_replaced)
-    with pytest.raises(SessionChanged, match='session changed'):
-        await _frame(conn, subcommand='write', pipeId=slot, data=b'x')
-    assert len(engine_log) == sent
+    monkeypatch.setattr(store_gate, 'require_access', gated_then_replaced)
+    with pytest.raises(SessionChanged, match='session changed.*send it again'):
+        await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.address)
+    assert spies.gated == [first]
+    assert (spies.checked, spies.started) == ([], [])
+    assert control.dormant and control.db_approved == spies.approved
+    assert engine_log == []

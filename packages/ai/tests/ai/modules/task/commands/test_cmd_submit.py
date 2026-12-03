@@ -624,25 +624,47 @@ def _replace_session(conn) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_session_replaced_while_the_engine_starts_delivers_nothing(
+async def test_a_session_replaced_while_the_name_resolves_reaches_no_engine_under_the_next_session(
     catalog, engines, deployments, data_path, monkeypatch
 ):
-    """The control was resolved for the first session: a second auth before the binding is admitted sends no frame."""
+    """The control was resolved for the first session: neither the team re-check nor ensure_engine (which starts a
+    dormant engine and authorizes its databases with the connection's credential) runs under the next one, and no
+    frame is sent. The dormant start itself is pinned by test_cmd_data's open test.
+    """
     from ai.modules.task.types import SessionChanged
 
     ts = _server()
     deployments.deploy('=team/team-1')
     conn = _conn(ts, _caller())
-    real_engine_for = cmd_submit.engine_for
+    await _submit(conn, name=ADDRESS)
+    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
+    approved = dict(control.db_approved)
 
-    async def engine_for(c, control, perm):
-        engine = await real_engine_for(c, control, perm)
-        _replace_session(c)
-        return engine
+    after = {'checked': [], 'started': []}
+    replaced = {'done': False}
+    real_resolve, real_ensure, real_verify = ts.resolve_target, ts.ensure_engine, conn.verify_team_permission
 
-    monkeypatch.setattr(cmd_submit, 'engine_for', engine_for)
+    async def resolved_then_replaced(*args, **kwargs):
+        resolution = await real_resolve(*args, **kwargs)
+        _replace_session(conn)
+        replaced['done'] = True
+        return resolution
+
+    async def ensure(c, credential=None):
+        if replaced['done']:
+            after['started'].append(credential)
+        return await real_ensure(c, credential=credential)
+
+    def verify(team_id, perm):
+        if replaced['done']:
+            after['checked'].append(conn._account_info)
+        return real_verify(team_id, perm)
+
+    ts.resolve_target, ts.ensure_engine, conn.verify_team_permission = resolved_then_replaced, ensure, verify
     with pytest.raises(SessionChanged, match='session changed.*submit it again'):
         await _submit(conn, name=ADDRESS, data=b'hello')
+    assert after == {'checked': [], 'started': []}
+    assert control.db_approved == approved
     assert data_path == []
 
 
