@@ -229,10 +229,37 @@ class IGlobal(GraphGlobalBase):
                 schema = {'nodes': {}, 'relationships': []}
 
             # Step 4: keep it, dropping the least recently used entry past the bound
-            self._schemas[name] = schema
-            while len(self._schemas) > SCHEMA_CACHE_LIMIT:
-                self._schemas.popitem(last=False)
+            self._cache_schema(name, schema)
             return schema
+
+    def refresh_schema(self, settings: Mapping) -> Dict[str, Any]:
+        """Re-reflect the graph this call addresses and replace its cache entry only.
+
+        A missing graph or a failed label listing raises, and the cache is left
+        as it was.
+
+        Args:
+            settings: The calling instance's ``self.settings``.
+
+        Returns:
+            Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
+
+        Raises:
+            RuntimeError: The graph does not exist in the tenant database.
+        """
+        name = graph_name(settings)
+        with self._schema_lock:
+            self._require_graph(name)
+            schema = self._reflect_schema(name, strict=True)
+            self._cache_schema(name, schema)
+        return schema
+
+    def _cache_schema(self, name: str, schema: Dict[str, Any]) -> None:
+        """Store ``schema`` as the most recent entry, dropping the least recent past the bound; hold _schema_lock."""
+        self._schemas[name] = schema
+        self._schemas.move_to_end(name)
+        while len(self._schemas) > SCHEMA_CACHE_LIMIT:
+            self._schemas.popitem(last=False)
 
     def _require_graph(self, name: str) -> None:
         """Raise when the tenant database has no AGE graph called ``name``."""
@@ -456,11 +483,12 @@ class IGlobal(GraphGlobalBase):
     # Schema reflection — AGE catalog + bounded sampling
     # ------------------------------------------------------------------
 
-    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
         """Labels of ``graph`` from ``ag_catalog.ag_label``; property types by sampling.
 
         Best-effort by contract: any failure warns and degrades to a partial
-        (or empty) schema rather than blocking startup.
+        (or empty) schema rather than blocking startup. With ``strict``, a
+        failed label listing raises; a failed sample still degrades.
         """
         schema: Dict[str, Any] = {'nodes': {}, 'relationships': []}
         if self.client is None:
@@ -482,6 +510,8 @@ class IGlobal(GraphGlobalBase):
                     self.client.rollback()
                     raise
         except Exception as e:
+            if strict:
+                raise
             warning(f'rocketride_graph: unable to list graph labels: {e}')
             return schema
 

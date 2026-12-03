@@ -502,6 +502,46 @@ def test_get_schema_comes_from_reflected_schema():
     assert out['relationships'] == schema['relationships']
 
 
+class _LabelsGraph(_FakeGraph):
+    """A graph whose ``db.labels()`` answer a test can change after the first reflection."""
+
+    def __init__(self, labels):
+        super().__init__()
+        self.labels = labels
+
+    def ro_query(self, q, params=None, timeout=None):
+        if self._raise:
+            raise self._raise
+        return _FakeResult(result_set=[[label] for label in self.labels] if q == 'CALL db.labels()' else [])
+
+
+def test_a_label_added_after_start_shows_only_after_refresh_schema():
+    graph = _LabelsGraph(['Person'])
+    glb = _FakeGlobal(graph)
+    glb.graph_schema = glb._reflect_schema()
+    inst = _instance(glb)
+
+    graph.labels.append('Company')
+    assert inst.get_schema({})['labels'] == ['Person']
+
+    out = inst.refresh_schema({})
+    assert out['labels'] == ['Person', 'Company']
+    assert out['refreshed_at']
+    assert inst.get_schema({})['labels'] == ['Person', 'Company']
+
+
+def test_a_failed_refresh_raises_and_keeps_the_schema_it_had():
+    graph = _LabelsGraph(['Person'])
+    glb = _FakeGlobal(graph)
+    glb.graph_schema = glb._reflect_schema()
+    inst = _instance(glb)
+
+    graph._raise = _StubRedisError('connection reset')
+    with pytest.raises(RuntimeError, match='Schema refresh failed: connection reset'):
+        inst.refresh_schema({})
+    assert inst.get_schema({})['labels'] == ['Person']
+
+
 def test_dialect_identifies_falkordb():
     inst = _instance(_FakeGlobal(_FakeGraph()))
     assert inst.dialect({}) == {'dialect': 'falkordb'}

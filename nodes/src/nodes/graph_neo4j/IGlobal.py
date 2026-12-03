@@ -222,15 +222,17 @@ class IGlobal(GraphGlobalBase):
         except Exception as e:
             return False, str(e)
 
-    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
         """Reflect node labels, their properties, and relationship types of the control's database."""
         schema: Dict[str, Any] = {'nodes': {}, 'relationships': []}
 
         try:
             with self.driver.session(database=self.database) as session:
-                schema['nodes'] = self._reflect_nodes(session)
-                schema['relationships'] = self._reflect_relationships(session)
+                schema['nodes'] = self._reflect_nodes(session, strict)
+                schema['relationships'] = self._reflect_relationships(session, strict)
         except Exception as e:
+            if strict:
+                raise
             warning(f'Neo4J schema reflection failed: {e}')
 
         return schema
@@ -240,8 +242,8 @@ class IGlobal(GraphGlobalBase):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _reflect_nodes(session) -> Dict[str, List[Tuple[str, str]]]:
-        """Read labels and their property types, falling back to bare labels."""
+    def _reflect_nodes(session, strict: bool) -> Dict[str, List[Tuple[str, str]]]:
+        """Read labels and their property types, falling back to bare labels; ``strict`` raises when neither works."""
         node_props: Dict[str, List[Tuple[str, str]]] = {}
         try:
             for record in session.run('CALL db.schema.nodeTypeProperties()'):
@@ -261,12 +263,13 @@ class IGlobal(GraphGlobalBase):
                     if label:
                         node_props[label] = []
             except Neo4jError:
-                pass
+                if strict:
+                    raise
         return node_props
 
     @staticmethod
-    def _reflect_relationships(session) -> List[Dict[str, str]]:
-        """Read relationship types with endpoints, falling back to bare types."""
+    def _reflect_relationships(session, strict: bool) -> List[Dict[str, str]]:
+        """Read relationship types with endpoints, falling back to bare types; ``strict`` raises when neither works."""
         try:
             rels = []
             for record in session.run('CALL db.schema.visualization()'):
@@ -291,6 +294,8 @@ class IGlobal(GraphGlobalBase):
                     if r.get('relationshipType')
                 ]
             except Neo4jError:
+                if strict:
+                    raise
                 return []
 
     @staticmethod

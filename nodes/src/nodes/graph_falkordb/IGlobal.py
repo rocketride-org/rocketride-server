@@ -304,7 +304,12 @@ class IGlobal(GraphGlobalBase):
         except Exception as e:
             return False, str(e)
 
-    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+    def refresh_schema(self, settings: Mapping) -> Dict[str, Any]:
+        """Refuse a read-only refresh of a missing default graph, then re-reflect it (see the base)."""
+        self.require_graph(settings)
+        return super().refresh_schema(settings)
+
+    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
         """Reflect the default graph: labels with their properties, plus the relationship patterns in use.
 
         Runs once per control, before any call, so it uses the default query
@@ -332,6 +337,8 @@ class IGlobal(GraphGlobalBase):
             ]
 
         except Exception as e:
+            if strict:
+                raise
             warning(f'FalkorDB schema reflection failed: {e}')
 
         return schema

@@ -38,6 +38,7 @@ from __future__ import annotations
 import json
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from rocketlib import IInstanceBase, error, tool_function, warning
@@ -192,13 +193,55 @@ class GraphInstanceBase(IInstanceBase, ABC):
     )
     def get_schema(self, args):
         """Return the reflected graph schema."""
-        schema = self.IGlobal.schema_for(self.settings) or {}
+        return self._render_schema(self.IGlobal.schema_for(self.settings) or {})
+
+    def _render_schema(self, schema: Dict[str, Any]) -> Dict[str, Any]:
+        """Render a reflected schema in the shape ``get_schema`` and ``refresh_schema`` return."""
         nodes = schema.get('nodes', {})
         return {
             'labels': list(nodes.keys()),
             'nodes': {label: [{'property': p, 'type': t} for p, t in props] for label, props in nodes.items()},
             'relationships': schema.get('relationships', []),
         }
+
+    @tool_function(
+        input_schema={'type': 'object', 'properties': {}},
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'labels': {'type': 'array', 'items': {'type': 'string'}},
+                'nodes': {'type': 'object', 'description': 'Map of node label to its properties and types.'},
+                'relationships': {
+                    'type': 'array',
+                    'items': {'type': 'object'},
+                    'description': 'Relationship types with their start and end labels.',
+                },
+                'refreshed_at': {'type': 'string', 'description': 'UTC ISO-8601 time the reflection completed.'},
+            },
+        },
+        description=lambda self: (
+            f'Re-reads the {self._db_display_name()} graph schema from the database and returns it, in the same '
+            f'shape as get_schema plus a refreshed_at timestamp. get_schema serves the snapshot the node '
+            f'currently holds -- the first reflection until a refresh_schema call replaces it -- so labels '
+            f'and relationship types created since then are invisible to it. '
+            f'Call this after writes that add labels or relationship types.'
+        ),
+    )
+    def refresh_schema(self, args):
+        """Re-reflect the graph schema, replace the cache, and return it.
+
+        The refreshed schema is also what ``get_data`` and ``get_query``
+        describe to the LLM. Declares no input; anything passed is ignored.
+        A failure raises and the node keeps serving the schema it had, as the
+        database nodes' ``refresh_schema`` does.
+        """
+        try:
+            refreshed = self.IGlobal.refresh_schema(self.settings)
+        except Exception as e:
+            error(f'{self._db_display_name()}: schema refresh failed: {e}')
+            # `from None` keeps the driver traceback out of the tool response.
+            raise RuntimeError(f'Schema refresh failed: {e}') from None
+        return {**self._render_schema(refreshed), 'refreshed_at': datetime.now(timezone.utc).isoformat()}
 
     @tool_function(
         input_schema={

@@ -31,7 +31,8 @@ The registered tool names are the bare method names below (an agent catalog name
 | Function | Description |
 |---|---|
 | `get_data` | Requires a non-empty `question`; optional `limit` is clamped to the graph row cap. Returns sanitized rows, generated query, applied limit, and truncation state; generation/execution failure returns `error`, `valid: false`, and no rows. |
-| `get_schema` | Takes no meaningful arguments and returns reflected `labels`, node properties, and relationships. |
+| `get_schema` | Takes no meaningful arguments and returns reflected `labels`, node properties, and relationships. It serves the default graph's schema reflected at start until `refresh_schema` replaces it. |
+| `refresh_schema` | Re-reads the default graph's schema, replaces the cache, and returns it in the `get_schema` shape plus `refreshed_at`. A failed reflection, or a missing default graph on a read-only call, raises `Schema refresh failed: ...` and keeps the old schema. |
 | `get_query` | Requires a non-empty `question`, with optional `limit`; returns validated read-only Cypher and `valid: true`, or an `error`/off-topic `answer` with `valid: false`. |
 | `execute` | Requires raw `query`, accepts an optional object `params` for `$name` placeholders, and runs the statement without LLM translation; it raises an error unless `allow_execute` is enabled. A read whose result exceeds the execute row cap fails. A write whose result exceeds it is already saved, so it returns the capped rows with `truncated: true`. A reply that reaches the server's `RESULTSET_SIZE` counts as over the cap. |
 | `dialect` | Takes no meaningful arguments and returns `{dialect: "falkordb"}`. |

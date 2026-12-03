@@ -172,7 +172,7 @@ class GraphGlobalBase(IGlobalBase, ABC):
         """
 
     @abstractmethod
-    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
         """Return the graph schema: node labels with properties, and relationships.
 
         ``graph`` names the graph to reflect on a driver whose graph is a
@@ -184,7 +184,9 @@ class GraphGlobalBase(IGlobalBase, ABC):
 
         Reflection is best-effort: return whatever the engine exposes and warn on
         failure rather than raising — a missing schema degrades the generated
-        query, it does not break the node.
+        query, it does not break the node. With ``strict`` (``refresh_schema``),
+        a failure to list the labels or relationship types raises instead; a
+        label whose property sample fails still degrades as at start.
         """
 
     @abstractmethod
@@ -281,6 +283,23 @@ class GraphGlobalBase(IGlobalBase, ABC):
             Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
         """
         return self.graph_schema
+
+    def refresh_schema(self, settings: Mapping) -> Dict[str, Any]:
+        """Re-reflect the schema of the graph this call addresses, publish it, and return it.
+
+        A failure raises and leaves the cache as it was. The default replaces
+        the one schema ``beginGlobal`` reflected, in a single assignment; a
+        driver whose graph is a parameter replaces that graph's entry only.
+
+        Args:
+            settings: The calling instance's ``self.settings``.
+
+        Returns:
+            Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
+        """
+        refreshed = self._reflect_schema(strict=True)
+        self.graph_schema = refreshed
+        return refreshed
 
     # ------------------------------------------------------------------
     # Lifecycle — identical across graph engines

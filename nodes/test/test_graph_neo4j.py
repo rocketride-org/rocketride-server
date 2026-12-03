@@ -589,6 +589,19 @@ def test_get_schema_filters_by_label():
     assert out['database'] == 'neo4j'
 
 
+def test_refresh_schema_raises_when_no_label_query_works_and_keeps_the_cache():
+    glb = _FakeGlobal(_FakeDriver(raise_error=_StubNeo4jError('procedure not found')), database='movies')
+    glb.graph_schema = {'nodes': {'Person': []}, 'relationships': []}
+    inst = _instance(glb)
+
+    with pytest.raises(RuntimeError, match='Schema refresh failed: procedure not found'):
+        inst.refresh_schema({})
+    assert inst.get_schema({})['labels'] == ['Person']
+
+    glb.driver.raise_error = None
+    assert inst.refresh_schema({})['database'] == 'movies'
+
+
 def test_get_schema_unknown_label_returns_error():
     glb = _FakeGlobal(_FakeDriver())
     glb.graph_schema = {'nodes': {'Person': []}, 'relationships': []}
