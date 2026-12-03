@@ -83,6 +83,7 @@ from ai.constants import (
     CONST_CHANNEL_DIAL_WINDOW,
     CONST_CHANNEL_MAX_INFLIGHT,
     CONST_CHANNEL_REDIAL_DELAY,
+    CONST_FRAME_REFUSAL_REPORT_SECONDS,
 )
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
@@ -3485,13 +3486,66 @@ class TaskEngine(DAPBase):
         holders hear nothing of it and the platform hears of it, naming the
         engine.
 
+        Node code can print refused lines as fast as it likes, so they are
+        reported at a bounded rate per kind: the first at once, then at most
+        one summary per CONST_FRAME_REFUSAL_REPORT_SECONDS carrying how many
+        were refused since the last report. A burst followed by silence still
+        gets its summary, once the window ends.
+
         Args:
             frame: What was refused (``exit``, ``traceId``), the ``frame`` field of the ops body.
             detail: What the line was, for the message.
         """
+        # Step 1: this kind's reporting state on this engine
+        now = time.monotonic()
+        reports = getattr(self, '_refusal_reports', None)
+        if reports is None:
+            reports = self._refusal_reports = {}
+        state = reports.get(frame)
+
+        # Step 2: the first refusal of a quiet window is reported at once
+        if state is None or (not state['pending'] and now - state['at'] >= CONST_FRAME_REFUSAL_REPORT_SECONDS):
+            reports[frame] = {'at': now, 'pending': 0, 'last': detail, 'timer': None}
+            await self._report_refusals(frame, detail, 1)
+            return
+
+        # Step 3: any other is counted, and one summary is due when the window ends
+        state['pending'] += 1
+        state['last'] = detail
+        if state['timer'] is None or state['timer'].done():
+            delay = max(0.0, state['at'] + CONST_FRAME_REFUSAL_REPORT_SECONDS - now)
+            state['timer'] = asyncio.create_task(self._report_pending_refusals(frame, delay))
+
+    async def _report_pending_refusals(self, frame: str, delay: float) -> None:
+        """
+        Report, once the window ends, how many lines of one kind were refused since the last report.
+
+        Args:
+            frame: The kind of line.
+            delay: Seconds until the window ends.
+        """
+        await asyncio.sleep(delay)
+        state = getattr(self, '_refusal_reports', {}).get(frame)
+        if not state or not state['pending']:
+            return
+        count, detail = state['pending'], state['last']
+        state.update(pending=0, at=time.monotonic(), timer=None)
+        await self._report_refusals(frame, detail, count)
+
+    async def _report_refusals(self, frame: str, detail: str, count: int) -> None:
+        """
+        Write one refusal report: a warning on the server log and a ``frame_refused`` ops line naming the engine.
+
+        Args:
+            frame: The kind of line.
+            detail: What the last such line was, for the message.
+            count: How many lines this report covers.
+        """
         text = f'Engine "{self.engine_key}" refused {detail}'
+        if count > 1:
+            text += f' ({count} lines of this kind refused since the last report)'
         warning(text)
-        await self._emit_ops('frame_refused', {'level': 'warning', 'frame': frame, 'message': text})
+        await self._emit_ops('frame_refused', {'level': 'warning', 'frame': frame, 'count': count, 'message': text})
 
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         """

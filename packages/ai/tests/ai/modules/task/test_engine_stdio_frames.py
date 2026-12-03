@@ -333,8 +333,12 @@ async def test_a_genuine_crash_leaves_the_holders_dormant_and_restarts(catalog, 
 
 
 @pytest.mark.asyncio
-async def test_a_string_trace_id_is_dropped_and_an_integer_one_routes(catalog, engines, tmp_path):
+async def test_a_string_trace_id_is_dropped_and_an_integer_one_routes(catalog, engines, tmp_path, monkeypatch):
     """A node prints '>SSE*' with a wire-string traceId: dropped, ops told; with the bare counter it reaches its owner."""
+    # A short reporting window, so the second refusal's summary arrives within the test
+    from ai.modules.task import task_engine as module
+
+    monkeypatch.setattr(module, 'CONST_FRAME_REFUSAL_REPORT_SECONDS', 0.2)
     ts, a, b, engine, _teardowns = await _shared_engine()
     lines = [
         # B's tree on this engine, and a tree on another engine, named by their wire ids
@@ -352,12 +356,63 @@ async def test_a_string_trace_id_is_dropped_and_an_integer_one_routes(catalog, e
         [(key, opener, delivered)] = _deliveries(ts, 'apaevt_sse')
         assert (key, opener) == (b.key, B_CONN)
         assert delivered['data'] == 'honest' and delivered['traceId'] == engine.trace_ref(B_TRACE)
-        # Each string one was refused on the ops stream, at warning, naming the engine; neither went to ops as an event
+        # Each string one was refused on the ops stream, at warning, naming the engine: the first reported at once,
+        # the second in the window's summary; neither went to ops as an event
+        await _until(lambda: len(_refused(ts)) == 2)
         refused = _refused(ts)
-        assert [(r['frame'], r['level'], r['engineKey']) for r in refused] == [
-            ('traceId', 'warning', engine.engine_key)
+        assert [(r['frame'], r['level'], r['engineKey'], r['count']) for r in refused] == [
+            ('traceId', 'warning', engine.engine_key, 1)
         ] * 2
         kinds = [call.args[1]['body'].get('kind') for call in ts.broadcast_server_event.await_args_list]
         assert 'apaevt_sse' not in kinds
     finally:
         await _stop_child(engine, proc)
+
+
+# ---------------------------------------------------------------------------
+# Refusal reports are rate-limited per engine and per kind
+# ---------------------------------------------------------------------------
+
+
+class _ReportingEngine:
+    """Just the reporting half of a TaskEngine: its refusal methods, and the ops lines it emits."""
+
+    engine_key = 'engine-under-flood'
+    _refuse_frame = TaskEngine._refuse_frame
+    _report_pending_refusals = TaskEngine._report_pending_refusals
+    _report_refusals = TaskEngine._report_refusals
+
+    def __init__(self):
+        """No reports yet."""
+        self.ops = []
+
+    async def _emit_ops(self, kind, body):
+        """Record an ops line."""
+        self.ops.append((kind, body))
+
+
+@pytest.mark.asyncio
+async def test_a_flood_of_refused_lines_gives_a_bounded_number_of_reports_whose_counts_add_up(monkeypatch):
+    """1,000 forged lines: the first is reported at once, then one summary per window; the counts sum to 1,000."""
+    from ai.modules.task import task_engine as module
+
+    monkeypatch.setattr(module, 'CONST_FRAME_REFUSAL_REPORT_SECONDS', 0.2)
+    engine = _ReportingEngine()
+
+    # Step 1: the flood, all inside one window
+    for n in range(1000):
+        await engine._refuse_frame('traceId', f'forged line {n}')
+    assert len(engine.ops) == 1 and engine.ops[0][1]['count'] == 1
+
+    # Step 2: once the window ends, one summary carries the other 999
+    await asyncio.sleep(0.35)
+    counts = [body['count'] for kind, body in engine.ops]
+    assert [kind for kind, _ in engine.ops] == ['frame_refused'] * 2
+    assert counts == [1, 999] and sum(counts) == 1000
+    assert '999 lines of this kind refused since the last report' in engine.ops[1][1]['message']
+
+    # Step 3: another kind is limited on its own, and a quiet window reports the next line at once
+    await engine._refuse_frame('exit', 'an exit line')
+    await asyncio.sleep(0.25)
+    await engine._refuse_frame('traceId', 'a later forged line')
+    assert [(b['frame'], b['count']) for _, b in engine.ops[2:]] == [('exit', 1), ('traceId', 1)]

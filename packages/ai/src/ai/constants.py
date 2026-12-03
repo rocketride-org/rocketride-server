@@ -237,6 +237,13 @@ CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT = 5.0  # seconds to wait for process termin
 # its real exit code.
 CONST_EXIT_FRAME_WAIT_SECONDS = 5.0
 
+# How often an engine reports the lines it refused from its output, per kind
+# of line. Node code can print refused lines as fast as it likes; each one
+# reported would hand it the server log and the ops stream. The first is
+# reported at once, then at most one summary per window carrying the count
+# since the last report.
+CONST_FRAME_REFUSAL_REPORT_SECONDS = 60.0
+
 # =============================================================================
 # Model Server Configuration
 # =============================================================================
