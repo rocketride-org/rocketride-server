@@ -519,8 +519,11 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 				// A retry of a save whose write failed reuses the connection that
 				// save created, when the login is unchanged (connectionForSave)
 				const recordLogin = loginFromDraft(login, credentialType, database);
-				connectionId = await connectionForSave(createdForRetry, JSON.stringify([credentialType, recordLogin]), () =>
-					createRecordConnection(keyring, credentialType, recordName, recordId, recordLogin),
+				connectionId = await connectionForSave(
+					createdForRetry,
+					JSON.stringify([credentialType, recordLogin]),
+					() => createRecordConnection(keyring, credentialType, recordName, recordId, recordLogin),
+					() => keyring.list(credentialType),
 				);
 			} else {
 				const picked = writable?.find((row) => row.id === choice);
