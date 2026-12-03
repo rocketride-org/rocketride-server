@@ -65,7 +65,7 @@ public:
     //-------------------------------------------------------------
     // Setup our loggin info
     //-------------------------------------------------------------
-    _const auto LogLevel = Lvl::Selections;
+    static constexpr auto LogLevel = Lvl::Selections;
 
     //-------------------------------------------------------------
     /// @details

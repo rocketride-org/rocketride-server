@@ -221,7 +221,7 @@ Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
 //-----------------------------------------------------------------
 void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
                                                 Text &prefixOrKey) noexcept {
-    _const auto delimiter = "/"_tv;
+    static constexpr auto delimiter = "/"_tv;
 
     prefixOrKey = path;
     Path fullPath{path};

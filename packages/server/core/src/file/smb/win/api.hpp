@@ -56,8 +56,8 @@ inline Error init() noexcept {
 }
 
 inline ErrorOr<std::vector<MountCtx>> mount(const Share &share) noexcept {
-    _const size_t maxNumberOfAttempts = 10;
-    _const auto defaultDuration = 1000ms;
+    static constexpr size_t maxNumberOfAttempts = 10;
+    static constexpr auto defaultDuration = 1000ms;
     if (!share) return APERRL(Smb, Ec::InvalidParam, "Invalid share", share);
     std::vector<MountCtx> mounts;
     mounts.reserve(share.names.size());
@@ -143,8 +143,8 @@ inline ErrorOr<HANDLE> impersonateNetworkService() noexcept {
 
 inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
                                              TextView originalShareName) {
-    _const size_t maxNumberOfAttempts = 10;
-    _const auto defaultDuration = 1000ms;
+    static constexpr size_t maxNumberOfAttempts = 10;
+    static constexpr auto defaultDuration = 1000ms;
 
     std::vector<Text> shares;
     // Create a glob matcher

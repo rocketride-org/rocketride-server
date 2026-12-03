@@ -27,7 +27,7 @@ namespace rocketride::crypto {
 
 class Keyring {
 public:
-    _const auto LogLevel = Lvl::Crypto;
+    static constexpr auto LogLevel = Lvl::Crypto;
 
     Error addKey(Key key) noexcept {
         // Check for dupes

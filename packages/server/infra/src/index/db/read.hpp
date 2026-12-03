@@ -28,7 +28,7 @@ namespace rocketride::index::db {
 template <>
 class WordDb<file::Mode::READ> {
 public:
-    _const auto LogLevel = Lvl::WordDb;
+    static constexpr auto LogLevel = Lvl::WordDb;
 
     WordDb() = default;
 

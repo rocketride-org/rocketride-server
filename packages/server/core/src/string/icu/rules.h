@@ -34,12 +34,12 @@ namespace rocketride::string::icu {
 struct BaseRules {
 private:
     // Chain section, where custom rules can be added to
-    _const auto Chains = R"(
+    static constexpr auto Chains = R"(
 		!!chain;
 	)"_tv;
 
     // Quoted literal section provides the fundamental word boundary rules
-    _const auto QuotedLiterals = R"(
+    static constexpr auto QuotedLiterals = R"(
 		!!quoted_literals_only;
 		$CR = [\p{Word_Break = CR}];
 		$LF = [\p{Word_Break = LF}];
@@ -89,7 +89,7 @@ private:
 
     // Forwards are where things get defined, for custom rules we can
     // define custom status codes for the rules that got matched
-    _const auto Forwards = R"(
+    static constexpr auto Forwards = R"(
 		!!forward;
 		$CR $LF;
 		$ZWJ ($Extended_Pict | $EmojiNRK);
@@ -117,7 +117,7 @@ private:
 	)"_tv;
 
     // Safe reverse is part of the built in word boundary logic
-    _const auto SafeReverse = R"(
+    static constexpr auto SafeReverse = R"(
 		!!safe_reverse;
 		($Extend | $Format | $ZWJ)+ .?;
 		($MidLetter | $MidNumLet | $Single_Quote) ($Format | $Extend | $ZWJ)* ($Hebrew_Letter | $ALetterPlus);
@@ -139,16 +139,16 @@ protected:
 public:
     // Core status definitions, used with getRuleStatus api on the break
     // iterator, each definition here map to a forward definition
-    _const int STATUS_NONE = UWordBreak::UBRK_WORD_NONE;
-    _const int STATUS_NONE_MAX = UWordBreak::UBRK_WORD_NONE_LIMIT;
-    _const int STATUS_NUMBER = UWordBreak::UBRK_WORD_NUMBER;
-    _const int STATUS_NUMBER_MAX = UWordBreak::UBRK_WORD_NUMBER_LIMIT;
-    _const int STATUS_LETTER = UWordBreak::UBRK_WORD_LETTER;
-    _const int STATUS_LETTER_MAX = UWordBreak::UBRK_WORD_LETTER_LIMIT;
-    _const int STATUS_KANA = UWordBreak::UBRK_WORD_KANA;
-    _const int STATUS_KANA_MAX = UWordBreak::UBRK_WORD_KANA_LIMIT;
-    _const int STATUS_IDEO = UWordBreak::UBRK_WORD_IDEO;
-    _const int STATUS_IDEO_MAX = UWordBreak::UBRK_WORD_IDEO_LIMIT;
+    static constexpr int STATUS_NONE = UWordBreak::UBRK_WORD_NONE;
+    static constexpr int STATUS_NONE_MAX = UWordBreak::UBRK_WORD_NONE_LIMIT;
+    static constexpr int STATUS_NUMBER = UWordBreak::UBRK_WORD_NUMBER;
+    static constexpr int STATUS_NUMBER_MAX = UWordBreak::UBRK_WORD_NUMBER_LIMIT;
+    static constexpr int STATUS_LETTER = UWordBreak::UBRK_WORD_LETTER;
+    static constexpr int STATUS_LETTER_MAX = UWordBreak::UBRK_WORD_LETTER_LIMIT;
+    static constexpr int STATUS_KANA = UWordBreak::UBRK_WORD_KANA;
+    static constexpr int STATUS_KANA_MAX = UWordBreak::UBRK_WORD_KANA_LIMIT;
+    static constexpr int STATUS_IDEO = UWordBreak::UBRK_WORD_IDEO;
+    static constexpr int STATUS_IDEO_MAX = UWordBreak::UBRK_WORD_IDEO_LIMIT;
 
     // Renders a status integer to its string name, used for logging
     static TextView renderStatus(int status) noexcept {

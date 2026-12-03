@@ -61,7 +61,7 @@ struct FACTORY {
 class Factory {
 public:
     // Log level for factory
-    _const auto LogLevel = Lvl::Factory;
+    static constexpr auto LogLevel = Lvl::Factory;
 
     // Alias our factory name list
     using Names = std::vector<iTextView>;
@@ -161,7 +161,7 @@ public:
     // The static_cast refuses to compile an InterfaceType whose FactoryArgs
     // differ from the FactoryArgs of its root
     template <typename ObjectType, typename InterfaceType>
-    _const auto makeFactory(iTextView name, uint32_t flags = {}) {
+    static constexpr auto makeFactory(iTextView name, uint32_t flags = {}) {
         return FACTORY{
             InterfaceType::FactoryType, name, flags,
             (void *)static_cast<Method<InterfaceType>>(

@@ -29,7 +29,7 @@ namespace rocketride::index::db::detail {
 // disk
 class Local {
 public:
-    _const auto LogLevel = Lvl::WordDb;
+    static constexpr auto LogLevel = Lvl::WordDb;
 
     Local() = default;
 

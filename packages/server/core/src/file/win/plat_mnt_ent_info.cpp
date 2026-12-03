@@ -27,7 +27,7 @@ namespace rocketride::file {
 
 namespace {
 
-_const auto MountBufferLength{1024_b};
+constexpr auto MountBufferLength{1024_b};
 
 // Obtain removable drive information given a path.
 ErrorOr<bool> getMountInfo(const Path &path, wchar_t *const buffer,

@@ -30,7 +30,7 @@ using namespace rocketride::store::pipeline;
 
 namespace {
 
-_const auto Secret = "example-param-token-secret"_tv;
+constexpr auto Secret = "example-param-token-secret"_tv;
 
 // Sets the deployment secret for the life of the scope, then restores it
 class SecretEnvScope {

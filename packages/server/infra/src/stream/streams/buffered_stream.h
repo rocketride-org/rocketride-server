@@ -28,7 +28,7 @@ namespace rocketride::stream {
 // buffering on top of it
 class BufferedStream final : public DecoratedStream {
 public:
-    _const auto LogLevel = Lvl::Buffer;
+    static constexpr auto LogLevel = Lvl::Buffer;
 
     using Parent = DecoratedStream;
     using Buffers = async::Buffers<uint8_t>;

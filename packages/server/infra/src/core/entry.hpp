@@ -342,9 +342,9 @@ public:
 ///     A for Add or M for Modify or D for Delete operation.
 //-------------------------------------------------------------------------
 struct ENTRY_OPERATION {
-    _const Text::CharacterType ADD = 'A';
-    _const Text::CharacterType MODIFY = 'M';
-    _const Text::CharacterType REMOVE = 'D';
+    static constexpr Text::CharacterType ADD = 'A';
+    static constexpr Text::CharacterType MODIFY = 'M';
+    static constexpr Text::CharacterType REMOVE = 'D';
 
     ENTRY_OPERATION() = delete;
     ~ENTRY_OPERATION() = delete;

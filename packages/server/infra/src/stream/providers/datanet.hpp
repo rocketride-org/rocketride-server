@@ -28,13 +28,13 @@ namespace rocketride::stream::datanet {
 ///	@details
 ///		The trace flag for this component
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::StreamDatanet;
+inline constexpr auto Level = Lvl::StreamDatanet;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The type of this stream
 //-------------------------------------------------------------------------
-_const auto Type = "datanet"_itv;
+inline constexpr auto Type = "datanet"_itv;
 
 //-------------------------------------------------------------------------
 // Register the protocol config with the Url system. This
@@ -114,13 +114,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<DataNet, iStream>(Type);
+    static constexpr auto Factory = Factory::makeFactory<DataNet, iStream>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor

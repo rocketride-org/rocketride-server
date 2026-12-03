@@ -44,7 +44,7 @@ struct ComInit {
 
     // Initializes com on the current thread
     static Error init() noexcept {
-        _thread_local async::Tls<ComInit> init(_location);
+        static thread_local async::Tls<ComInit> init(_location);
         if (FAILED(*init->hresult))
             return APERR(*init->hresult, "Failed to initialize COM");
         return {};

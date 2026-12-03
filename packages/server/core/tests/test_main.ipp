@@ -77,8 +77,8 @@ private:
         if (m_section && m_section != m_case) m_prefix += "(" + m_section + ")";
     }
 
-    _inline Text m_prefix, m_run, m_section, m_case;
-    _inline async::MutexLock m_lock;
+    static inline Text m_prefix, m_run, m_section, m_case;
+    static inline async::MutexLock m_lock;
 };
 
 CATCH_REGISTER_LISTENER(Listener)

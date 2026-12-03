@@ -40,7 +40,7 @@ class Normalizer {
 public:
     friend ErrorOr<Normalizer> getNormalizer(NormalizationForm form) noexcept;
 
-    _const auto DefaultForm = NormalizationForm::NFKC;
+    static constexpr auto DefaultForm = NormalizationForm::NFKC;
 
     template <typename ChrT, typename TraitsT = Case<ChrT>,
               typename AllocT = std::allocator<ChrT>>

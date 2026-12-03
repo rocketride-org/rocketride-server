@@ -25,13 +25,13 @@
 
 namespace rocketride::file {
 
-_const auto UnxSep = '/';
-_const auto WinSep = '\\';
-_const auto GenSep = '/';
+inline constexpr auto UnxSep = '/';
+inline constexpr auto WinSep = '\\';
+inline constexpr auto GenSep = '/';
 
 // Check a character sep
 template <typename T>
-_const auto isSep(const T &sep) noexcept {
+constexpr auto isSep(const T &sep) noexcept {
     return sep == WinSep || sep == UnxSep;
 }
 

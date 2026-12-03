@@ -36,7 +36,7 @@ std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept;
 namespace {
 
 // Mapping of file system as defined by *nix to enumeration
-_const std::array<std::pair<rocketride::file::FsType, TextView>, 52> g_fsExtLookupNames = {
+constexpr std::array<std::pair<rocketride::file::FsType, TextView>, 52> g_fsExtLookupNames = {
     {{FsType::Auto, "auto"},
      {FsType::Adfs, "adfs"},
      {FsType::Affs, "affs"},

@@ -45,13 +45,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobExec;
+    static constexpr auto LogLevel = Lvl::JobExec;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("exec");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("exec");
 
     //-----------------------------------------------------------------
     /// @details

@@ -34,21 +34,21 @@ namespace rocketride::store::filter::outlook {
 //-------------------------------------------------------------------------
 
 // Mail permissions (hierarchical: ReadWrite > Read)
-_const auto MAIL_READWRITE_PERMISSION =
+constexpr auto MAIL_READWRITE_PERMISSION =
     "e2a3a72e-5f79-4c64-b1b1-878b674786c9"_tv;  // Mail.ReadWrite
-_const auto MAIL_READ_PERMISSION =
+constexpr auto MAIL_READ_PERMISSION =
     "810c84a8-4a9e-49e6-bf7d-12d183f40d01"_tv;  // Mail.Read
 
 // User permissions (hierarchical: ReadWrite.All > Read.All)
-_const auto USER_READWRITE_ALL_PERMISSION =
+constexpr auto USER_READWRITE_ALL_PERMISSION =
     "741f803b-c850-494e-b5df-cde7c675a1ca"_tv;  // User.ReadWrite.All
-_const auto USER_READ_ALL_PERMISSION =
+constexpr auto USER_READ_ALL_PERMISSION =
     "df021288-bdef-4463-88db-98f22de89214"_tv;  // User.Read.All
 
 // MailboxSettings permissions (hierarchical: ReadWrite > Read)
-_const auto MAILBOXSETTINGS_READWRITE_PERMISSION =
+constexpr auto MAILBOXSETTINGS_READWRITE_PERMISSION =
     "6931bccd-447a-43d1-b442-00a195474933"_tv;  // MailboxSettings.ReadWrite
-_const auto MAILBOXSETTINGS_READ_PERMISSION =
+constexpr auto MAILBOXSETTINGS_READ_PERMISSION =
     "40f97065-369a-49f4-947c-6a255697ae91"_tv;  // MailboxSettings.Read
 
 //-------------------------------------------------------------------------

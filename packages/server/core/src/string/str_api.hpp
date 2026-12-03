@@ -48,7 +48,7 @@ struct StrApi {
         std::basic_string_view<CharacterType, CompareTraitsType>;
     using StringType =
         std::basic_string<CharacterType, TraitsType, AllocatorType>;
-    _const auto npos = StringType::npos;
+    static constexpr auto npos = StringType::npos;
 
     // Convert a string view to a lower case string object
     template <typename StrTypeT = StringType>

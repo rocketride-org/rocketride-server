@@ -480,7 +480,7 @@ ErrorOr<Jvm *> getJvm() noexcept {
 ///------------------------------------------------------------------------
 ErrorOr<Jni *> getJni(bool detachable) noexcept {
     // Only once per thread
-    _thread_local async::Tls<java::Jni> jni{_location};
+    static thread_local async::Tls<java::Jni> jni{_location};
 
     // If we are already initialized, return the current one
     if (jni->getEnv()) return &jni;

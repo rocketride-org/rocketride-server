@@ -27,33 +27,33 @@ namespace rocketride::crypto {
 
 namespace {
 
-_const auto Plaintext =
+constexpr auto Plaintext =
     R"({"apikey":"example-api-key","password":"example-password"})"_tv;  // gitleaks:allow
-_const auto Secret = "example-param-token-secret"_tv;
-_const auto OtherSecret = "another-param-token-secret"_tv;
+constexpr auto Secret = "example-param-token-secret"_tv;
+constexpr auto OtherSecret = "another-param-token-secret"_tv;
 
 // Plaintext encrypted in the original format: engine key ID, IV, AES-256-CTR
 // ciphertext. Built outside the engine so it stands for a token stored before
 // versioned tokens existed.
-_const auto OriginalToken =
+constexpr auto OriginalToken =
     "ToIyPoSGQk2sB2Mw+p3jhwARIjNEVWZ3iJmqu8zd7v8keCruq5OjbKIX+7fJDLD+nYfQ5iUEk"
     "Fr7hk6VipzIlh/027Ib+T1gHdheKRHqMeNE6BGgrF15lk4n"_tv;
 
 // Plaintext encrypted in the versioned format with a key derived from Secret
 // (AES-256-GCM, nonce a1b2c3d4e5f60718293a4b5c), also built outside the engine
-_const auto VersionedToken =
+constexpr auto VersionedToken =
     "UlJQVAKjsMihTjKM73eDBwNmPE2kobLD1OX2BxgpOktcjqgU80pMCmpMygLYyvKaSwGaP5Scy"
     "G5Cm1A3gw3wiOKzfZ6rwTIEvHUm91hE8tqgZkt3ldL8dKRfl9IUJJjJhw3zlLvORJ/sTsc="_tv;
 
 // HKDF-SHA256 of Secret under each label
-_const auto DerivedKey =
+constexpr auto DerivedKey =
     "ea86cce405ea1cd5c441f1a610cdd86e83d0fe89f7f4b5616e2fb964a3313705"_tv;
-_const auto DerivedKeyId = "a3b0c8a14e328cef77830703663c4da4"_tv;
+constexpr auto DerivedKeyId = "a3b0c8a14e328cef77830703663c4da4"_tv;
 
 // Offsets of the parts of a versioned token
-_const size_t KeyIdOffset = crypto::ParamTokenHeader.size();
-_const size_t NonceOffset = KeyIdOffset + crypto::ParamTokenKeyIdLength;
-_const size_t CiphertextOffset = NonceOffset + crypto::ParamTokenNonceLength;
+constexpr size_t KeyIdOffset = crypto::ParamTokenHeader.size();
+constexpr size_t NonceOffset = KeyIdOffset + crypto::ParamTokenKeyIdLength;
+constexpr size_t CiphertextOffset = NonceOffset + crypto::ParamTokenNonceLength;
 
 // Sets the deployment secret for the life of the scope, then restores it
 class SecretEnvScope {
@@ -240,7 +240,7 @@ TEST_CASE("crypto::paramToken") {
         REQUIRE(key.key.keyLength() == 32u);
 
         // A secret that is already the length of a key is still derived
-        _const auto KeyLengthSecret = "0123456789abcdef0123456789abcdef"_tv;
+        static constexpr auto KeyLengthSecret = "0123456789abcdef0123456789abcdef"_tv;
         REQUIRE(KeyLengthSecret.size() == key.key.keyLength());
         REQUIRE(paramTokenKey(KeyLengthSecret)->key.keyData() !=
                 InputData{KeyLengthSecret});

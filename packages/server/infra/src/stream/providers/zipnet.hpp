@@ -28,13 +28,13 @@ namespace rocketride::stream::zipnet {
 ///	@details
 ///		The trace flag for this component
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::StreamZipnet;
+inline constexpr auto Level = Lvl::StreamZipnet;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The type of this stream
 //-------------------------------------------------------------------------
-_const auto Type = "zipnet"_itv;
+inline constexpr auto Type = "zipnet"_itv;
 
 //-------------------------------------------------------------------------
 // Register the protocol config with the Url system. This
@@ -123,13 +123,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<ZipNet, iStream>(Type);
+    static constexpr auto Factory = Factory::makeFactory<ZipNet, iStream>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor

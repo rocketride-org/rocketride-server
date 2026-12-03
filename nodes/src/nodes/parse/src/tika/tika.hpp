@@ -41,10 +41,10 @@ namespace rocketride::store::filter::parse::Tika {
 ///		(core/src/entry.hpp), which must never grow into them; TikaApi.java
 ///		declares the same bits.
 //-------------------------------------------------------------------------
-_const uint32_t SKIP_IMAGES = BIT(24);
-_const uint32_t SKIP_AUDIO = BIT(25);
-_const uint32_t SKIP_VIDEO = BIT(26);
-_const uint32_t SKIP_MEDIA = SKIP_IMAGES | SKIP_AUDIO | SKIP_VIDEO;
+inline constexpr uint32_t SKIP_IMAGES = BIT(24);
+inline constexpr uint32_t SKIP_AUDIO = BIT(25);
+inline constexpr uint32_t SKIP_VIDEO = BIT(26);
+inline constexpr uint32_t SKIP_MEDIA = SKIP_IMAGES | SKIP_AUDIO | SKIP_VIDEO;
 static_assert((SKIP_MEDIA &
                (flags::ENTRY_FLAGS::INDEX | flags::ENTRY_FLAGS::CLASSIFY |
                 flags::ENTRY_FLAGS::OCR | flags::ENTRY_FLAGS::MAGICK |
@@ -221,7 +221,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Parse;
+    static constexpr auto LogLevel = Lvl::Parse;
 
     //-----------------------------------------------------------------
     // Public API

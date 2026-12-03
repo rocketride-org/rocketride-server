@@ -30,7 +30,7 @@ namespace rocketride::store {
 //-------------------------------------------------------------------------
 class IServices {
 public:
-    _const int VERSION = 2;
+    static constexpr int VERSION = 2;
 
     //-----------------------------------------------------------------
     /// @details
@@ -39,9 +39,9 @@ public:
     /// the can be specified in the service definitions
     //-----------------------------------------------------------------
     struct SUPPORTED_ACTIONS {
-        _const uint32_t DELETION = BIT(0);  // Supports deletion of an object
-        _const uint32_t EXPORT = BIT(1);    // Supports export of an object
-        _const uint32_t DOWNLOAD = BIT(2);  // Supports download of an object
+        static constexpr uint32_t DELETION = BIT(0);  // Supports deletion of an object
+        static constexpr uint32_t EXPORT = BIT(1);    // Supports export of an object
+        static constexpr uint32_t DOWNLOAD = BIT(2);  // Supports download of an object
     };
 
     //-----------------------------------------------------------------

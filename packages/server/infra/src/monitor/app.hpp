@@ -36,23 +36,23 @@ class App : public Monitor {
     ///	@details
     ///		Define the constant types we need to output
     //-----------------------------------------------------------------
-    _const auto CountsTag = ">CNT"_tv;
-    _const auto DumpTag = ">DUMP"_tv;
-    _const auto ErrorTag = ">ERR"_tv;
-    _const auto ExitTag = ">EXIT"_tv;
-    _const auto InfoTag = ">INF"_tv;
-    _const auto JobTag = ">JOB"_tv;
-    _const auto ObjectTag = ">OBJ"_tv;
-    _const auto WarningTag = ">WRN"_tv;
-    _const auto MetricsTag = ">MET"_tv;
-    _const auto ServiceTag = ">SVC"_tv;
-    _const auto DependencyDownloadTag = ">DL"_tv;
+    static constexpr auto CountsTag = ">CNT"_tv;
+    static constexpr auto DumpTag = ">DUMP"_tv;
+    static constexpr auto ErrorTag = ">ERR"_tv;
+    static constexpr auto ExitTag = ">EXIT"_tv;
+    static constexpr auto InfoTag = ">INF"_tv;
+    static constexpr auto JobTag = ">JOB"_tv;
+    static constexpr auto ObjectTag = ">OBJ"_tv;
+    static constexpr auto WarningTag = ">WRN"_tv;
+    static constexpr auto MetricsTag = ">MET"_tv;
+    static constexpr auto ServiceTag = ">SVC"_tv;
+    static constexpr auto DependencyDownloadTag = ">DL"_tv;
 
 public:
     //-----------------------------------------------------------------
     //	Factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<App, Monitor>("App");
+    static constexpr auto Factory = Factory::makeFactory<App, Monitor>("App");
 
     //-----------------------------------------------------------------
     //	Constructor/destructor

@@ -27,7 +27,7 @@
 namespace rocketride::keystore {
 
 app::Opt optKeyStoreNetUrl{"--url.keystorenet"};
-_const TextView defaultKeyStoreFile = "kvsfile://data/keystore.json"_tv;
+constexpr TextView defaultKeyStoreFile = "kvsfile://data/keystore.json"_tv;
 
 /**
  * Tests main functionality of the KeyStore

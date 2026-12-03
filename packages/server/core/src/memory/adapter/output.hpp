@@ -37,7 +37,7 @@ public:
     using value_type = ElemType;
     static_assert(sizeof(value_type) == sizeof(uint8_t));
 
-    _const auto HasResize = Traits::HasResize;
+    static constexpr auto HasResize = Traits::HasResize;
 
     Output(BackingT &backing, std::optional<file::Path> path = {}) noexcept
         : m_backing(backing), m_path(std::move(path)) {}

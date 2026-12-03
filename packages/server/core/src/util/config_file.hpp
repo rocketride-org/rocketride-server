@@ -57,7 +57,7 @@ public:
 
 private:
     // Declare our whitespace characters
-    _const auto WhiteSpace = " \r\t"_tv;
+    static constexpr auto WhiteSpace = " \r\t"_tv;
 
     // Line represents a line in the config file, it holds the line
     // which is determined at load time

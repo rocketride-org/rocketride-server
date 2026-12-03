@@ -25,12 +25,12 @@
 
 namespace rocketride {
 
-_const auto NoPos = std::string::npos;
-_const auto CurPos = NoPos - 1;
-_const auto EndPos = NoPos - 2;
-_const auto BegPos = NoPos - 3;
-_const auto CurOrEndPos = NoPos - 4;
-_const auto CurOrBegPos = NoPos - 5;
+inline constexpr auto NoPos = std::string::npos;
+inline constexpr auto CurPos = NoPos - 1;
+inline constexpr auto EndPos = NoPos - 2;
+inline constexpr auto BegPos = NoPos - 3;
+inline constexpr auto CurOrEndPos = NoPos - 4;
+inline constexpr auto CurOrBegPos = NoPos - 5;
 
 // Define the underlying storage for a Utf16 character
 using Utf16 = string::Str<Utf16Chr>;

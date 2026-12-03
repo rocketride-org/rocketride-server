@@ -40,32 +40,32 @@ public:
     //-----------------------------------------------------------------
     class PROTOCOL_CAPS {
     public:
-        _const uint32_t SECURITY =
+        static constexpr uint32_t SECURITY =
             BIT(0);  // Supports the file permissions interface
-        _const uint32_t FILESYSTEM = BIT(1);  // Is a filesystem interface
-        _const uint32_t SUBSTREAM = BIT(2);  // Supports the substream interface
-        _const uint32_t NETWORK = BIT(3);    // Uses a network interface
-        _const uint32_t DATANET =
+        static constexpr uint32_t FILESYSTEM = BIT(1);  // Is a filesystem interface
+        static constexpr uint32_t SUBSTREAM = BIT(2);  // Supports the substream interface
+        static constexpr uint32_t NETWORK = BIT(3);    // Uses a network interface
+        static constexpr uint32_t DATANET =
             BIT(4);  // Uses datanet or streamnet interfaces
-        _const uint32_t SYNC = BIT(
+        static constexpr uint32_t SYNC = BIT(
             5);  // Uses delta queries to track changes in Microsoft Graph data
-        _const uint32_t INTERNAL =
+        static constexpr uint32_t INTERNAL =
             BIT(6);  // Internal - will not be returned in services.json
-        _const uint32_t CATALOG = BIT(7);  // Supports data catalog operations
-        _const uint32_t NOMONITOR =
+        static constexpr uint32_t CATALOG = BIT(7);  // Supports data catalog operations
+        static constexpr uint32_t NOMONITOR =
             BIT(8);  // Do not monitor for excessive failures
-        _const uint32_t NOINCLUDE =
+        static constexpr uint32_t NOINCLUDE =
             BIT(9);  // Source endpoint does not use include, just call
                      // scanObjects with an empty path
-        _const uint32_t INVOKE =
+        static constexpr uint32_t INVOKE =
             BIT(10);  // Does this driver support the invoke function?
-        _const uint32_t REMOTING =
+        static constexpr uint32_t REMOTING =
             BIT(11);  // Does this driver support the remoting execution?
-        _const uint32_t GPU = BIT(12);     // Does this driver requires a GPU?
-        _const uint32_t NOSAAS = BIT(13);  // Driver is not saas compat
-        _const uint32_t FOCUS = BIT(14);   // Focus on this the driver
-        _const uint32_t DEPRECATED = BIT(15);    // Driver is deprecated
-        _const uint32_t EXPERIMENTAL = BIT(16);  // Driver is experimental
+        static constexpr uint32_t GPU = BIT(12);     // Does this driver requires a GPU?
+        static constexpr uint32_t NOSAAS = BIT(13);  // Driver is not saas compat
+        static constexpr uint32_t FOCUS = BIT(14);   // Focus on this the driver
+        static constexpr uint32_t DEPRECATED = BIT(15);    // Driver is deprecated
+        static constexpr uint32_t EXPERIMENTAL = BIT(16);  // Driver is experimental
     };
 
     //-----------------------------------------------------------------

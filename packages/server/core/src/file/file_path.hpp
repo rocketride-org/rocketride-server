@@ -57,7 +57,7 @@ public:
     using ViewType = typename Api::ViewType;
     using CompListType = std::vector<ViewType>;
 
-    _const auto GenericSepChr = static_cast<ChrT>(GenSep);
+    static constexpr auto GenericSepChr = static_cast<ChrT>(GenSep);
 
     // Compose global path type as our primary types
     using Type = PathType;

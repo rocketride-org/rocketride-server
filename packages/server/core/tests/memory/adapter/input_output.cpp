@@ -26,7 +26,7 @@
 namespace rocketride::memory {
 
 TEST_CASE("memory::adapter::InputOutput") {
-    _const auto Payload =
+    static constexpr auto Payload =
         "Your time is limited, so don't waste it living someone else's life. Don't be trapped by dogma which is living with the results of other people's thinking. - Steve Jobs"_tv;
 
     auto root = test::testPath();

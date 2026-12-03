@@ -53,7 +53,7 @@ inline ErrorOr<Buffer> deriveKeyDataFromPassword(TextView password,
 
 // 1000 is the recommended minimum; see
 // https://datatracker.ietf.org/doc/html/rfc2898
-_const size_t MinimumKeyDerivationIterations = 4096;
+inline constexpr size_t MinimumKeyDerivationIterations = 4096;
 
 // Derive key from password using PBKDF2; see
 // https://datatracker.ietf.org/doc/html/rfc2898

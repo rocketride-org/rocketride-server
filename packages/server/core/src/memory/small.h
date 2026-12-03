@@ -26,7 +26,7 @@
 namespace rocketride {
 namespace memory {
 
-_const size_t DefaultSmallSize = 1024;
+inline constexpr size_t DefaultSmallSize = 1024;
 
 template <typename T, size_t BufSize = DefaultSmallSize>
 using SmallAllocator = ShortAllocator<T, BufSize, alignof(std::max_align_t)>;

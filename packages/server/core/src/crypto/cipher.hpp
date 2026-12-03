@@ -27,8 +27,8 @@ namespace rocketride::crypto {
 
 class Cipher {
 public:
-    _const auto LogLevel = Lvl::Crypto;
-    _const size_t AesBlockSize = 16;
+    static constexpr auto LogLevel = Lvl::Crypto;
+    static constexpr size_t AesBlockSize = 16;
 
     Cipher(TextView name) noexcept(false) : m_name(name) {
         ASSERTD(m_name);

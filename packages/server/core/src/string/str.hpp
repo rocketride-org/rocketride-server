@@ -679,7 +679,7 @@ public:
         else {
             // Use the most efficient path here, which will re-use the heap in
             // the arg and populate it directly
-            _thread_local async::Tls<Str<ChrT>> converted(_location);
+            static thread_local async::Tls<Str<ChrT>> converted(_location);
             __transform(*this, *converted);
             return converted->c_str();
         }

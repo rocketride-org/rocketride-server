@@ -27,7 +27,7 @@ namespace rocketride::store::filter::objstore::base {
 //-------------------------------------------------------------------------
 /// Constants
 //-------------------------------------------------------------------------
-_const auto metadataKey = "_OriginalMetadata";
+constexpr auto metadataKey = "_OriginalMetadata";
 
 //-------------------------------------------------------------------------
 /// @details

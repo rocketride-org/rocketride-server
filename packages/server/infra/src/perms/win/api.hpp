@@ -25,7 +25,7 @@
 
 namespace rocketride::perms {
 
-_const SID_IDENTIFIER_AUTHORITY AzureAdSidAuthority = {0, 0, 0, 0, 0, 12};
+inline constexpr SID_IDENTIFIER_AUTHORITY AzureAdSidAuthority = {0, 0, 0, 0, 0, 12};
 
 inline ErrorOr<Sid> getSid(const wchar_t *username) noexcept {
     ASSERTD(username);
@@ -242,7 +242,7 @@ ErrorOr<memory::Data<uint8_t, AllocT>> fileSecurityDescriptor(
     memory::Data<uint8_t, AllocT> sdBuffer(allocator);
     sdBuffer.resize(512);
 
-    _const SECURITY_INFORMATION si = OWNER_SECURITY_INFORMATION |
+    static constexpr SECURITY_INFORMATION si = OWNER_SECURITY_INFORMATION |
                                      GROUP_SECURITY_INFORMATION |
                                      DACL_SECURITY_INFORMATION;
     DWORD lengthNeeded = {};

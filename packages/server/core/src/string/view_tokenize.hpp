@@ -362,7 +362,7 @@ inline void __transform(TokenRange<ChrT, TraitsT, SplitT> range,
 // to move the position of that definition as needed.
 //
 // Example:
-// 	_const auto EnumStr = tokanizeEnum<2, 12>(
+// 	static constexpr auto EnumStr = tokanizeEnum<2, 12>(
 // 		"john = 2,"
 // 		"mark = 4,"
 // 		"bob = 5"_tv,

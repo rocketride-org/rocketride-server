@@ -26,7 +26,7 @@
 namespace rocketride::net::rpc {
 
 // Fixed byte count for headers
-_const Size PacketHdrSize = 36;
+inline constexpr Size PacketHdrSize = 36;
 
 // Simple global counter for handing out command ids
 inline uint32_t nextId() noexcept {
@@ -44,7 +44,7 @@ inline uint32_t nextId() noexcept {
 template <Type RpcType>
 struct PacketHdr {
     // Forward our rpc type as a constant
-    _const auto type = RpcType;
+    static constexpr auto type = RpcType;
 
     // Convert this hdr to a string, this creates the wire protocol format
     template <typename Buffer>
@@ -142,8 +142,8 @@ public:
     using HeaderType = PacketHdr<RpcType>;
     using PacketType = PacketTypeT;
 
-    _const auto IsRqu = RpcType == Type::RQU;
-    _const auto IsRpl = RpcType == Type::RPL;
+    static constexpr auto IsRqu = RpcType == Type::RQU;
+    static constexpr auto IsRpl = RpcType == Type::RPL;
 
     // Requests use views, replies use data's
     using DataViewType = memory::DataView<const uint8_t>;

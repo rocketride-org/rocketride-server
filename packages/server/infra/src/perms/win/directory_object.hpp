@@ -30,7 +30,7 @@ _COM_SMARTPTR_TYPEDEF(IDirectoryObject, __uuidof(IDirectoryObject));
 
 class DirectoryObject {
 public:
-    _const auto LogLevel = Lvl::Permissions;
+    static constexpr auto LogLevel = Lvl::Permissions;
 
     DirectoryObject(const perms::Sid &sid) noexcept(false) : m_sid{sid} {
         const auto ldapPath = string::format("LDAP://<SID={}>", sid);

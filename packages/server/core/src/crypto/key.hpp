@@ -28,7 +28,7 @@ namespace rocketride::crypto {
 // Contains cipher, key, and key identifiers
 class Key {
 public:
-    _const auto LogLevel = Lvl::Crypto;
+    static constexpr auto LogLevel = Lvl::Crypto;
 
     Key(const Cipher &cipher, Buffer key, Text id = {}) noexcept
         : m_cipher(cipher),

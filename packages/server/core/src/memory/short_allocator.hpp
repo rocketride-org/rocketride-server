@@ -103,7 +103,7 @@ private:
 
 public:
     static arena_type &defaultArena() noexcept {
-        _thread_local arena_type arena = {};
+        static thread_local arena_type arena = {};
         return arena;
     }
 

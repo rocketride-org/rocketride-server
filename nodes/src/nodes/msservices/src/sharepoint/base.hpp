@@ -38,13 +38,13 @@ using namespace rocketride::store::filter::msservices::sharepoint;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "ms-sharepointcpp"_itv;
+inline constexpr auto Type = "ms-sharepointcpp"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceSharepoint;
+inline constexpr auto Level = Lvl::ServiceSharepoint;
 
 class IFilterInstance;
 
@@ -72,7 +72,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -84,7 +84,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API
@@ -136,13 +136,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 };
 
 //-------------------------------------------------------------------------
@@ -158,7 +158,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -178,7 +178,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API
@@ -251,7 +251,7 @@ private:
     ///     above this will fail with the error message "request too large
     ///     (413)".
     //-----------------------------------------------------------------
-    _const auto SharePointDefaultPartSize = 4_mb;
+    static constexpr auto SharePointDefaultPartSize = 4_mb;
 
     //-----------------------------------------------------------------
     ///	@details

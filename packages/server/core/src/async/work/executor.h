@@ -30,7 +30,7 @@ namespace rocketride::async::work {
 class Executor final {
 public:
     // Declare the log level used by this class
-    _const auto LogLevel = Lvl::WorkExec;
+    static constexpr auto LogLevel = Lvl::WorkExec;
 
     Executor(Text name) noexcept;
     ~Executor() noexcept;

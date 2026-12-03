@@ -29,7 +29,7 @@ namespace rocketride::index::db {
 template <>
 class WordDb<file::Mode::WRITE> {
 public:
-    _const auto LogLevel = Lvl::WordDb;
+    static constexpr auto LogLevel = Lvl::WordDb;
 
     // Define a lock guard which articulates whether the caller has a shared or
     // unique lock on the db
@@ -42,7 +42,7 @@ public:
     // To avoid heap fragmentation, we use a slab allocator model, and this
     // defines the minimum allocation size shared across all the container types
     // in this instance
-    _const auto SlabSize = 1_gb;
+    static constexpr auto SlabSize = 1_gb;
 
     WordDb() = default;
     ~WordDb() noexcept { deinit(false); }

@@ -115,7 +115,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = LvlT;
+    static constexpr auto LogLevel = LvlT;
 
     //-----------------------------------------------------------------
     /// @details
