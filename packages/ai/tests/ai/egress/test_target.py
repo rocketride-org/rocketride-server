@@ -321,6 +321,22 @@ def test_a_host_header_that_disagrees_with_the_targets_authority_is_refused(host
 @pytest.mark.parametrize(
     'target, host',
     [
+        (b'http://127.0.0.1:5599/h/openai/v1/models', b'localhost:5599'),
+        (b'http://localhost:5599/h/openai/v1/models', b'127.0.0.1:5599'),
+        (b'http://127.0.0.1:5599/h/openai/v1/models', b'localhost'),
+        (b'http://localhost:5599/h/openai/v1/models', b'127.0.0.1'),
+    ],
+)
+def test_a_host_naming_a_different_own_authority_than_the_target_disagrees_either_way(target, host):
+    # both are this proxy's own, but the client wrote two different authorities
+    seen, sent = _drive(_scope(target, host))
+    assert seen is None
+    assert _refusal(sent) == (400, b'refused', {'error': BAD_TARGET, 'message': HOST_DISAGREES})
+
+
+@pytest.mark.parametrize(
+    'target, host',
+    [
         (b'http://localhost:5599/h/openai/v1/models', b'LOCALHOST:5599'),
         # no port: the target's host, at the socket's port
         (b'http://127.0.0.1:5599/h/openai/v1/models', b'127.0.0.1'),
@@ -739,6 +755,7 @@ REFUSED = [
     ('GET {own} HTTP/1.1\r\nHost: {own}\r\n', FOREIGN_TARGET),
     ('OPTIONS * HTTP/1.1\r\nHost: {own}\r\n', FOREIGN_TARGET),
     ('GET http://{own}/h/openai/echo/x HTTP/1.1\r\nHost: localhost:{port}\r\n', HOST_DISAGREES),
+    ('GET http://localhost:{port}/h/openai/echo/x HTTP/1.1\r\nHost: {own}\r\n', HOST_DISAGREES),
     ('GET http://{own}/h/openai/echo/x HTTP/1.1\r\nHost: example.com\r\n', HOST_DISAGREES),
     ('GET /h/openai/echo/x HTTP/1.1\r\nHost: evil.example\r\n', FOREIGN_HOST),
     ('GET /h/openai/echo/x HTTP/1.1\r\nHost: 127.0.0.1:{other}\r\n', FOREIGN_HOST),

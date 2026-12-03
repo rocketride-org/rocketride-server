@@ -217,7 +217,11 @@ class TargetGuard:
     - where a request has both a Host header and an absolute target, the two
       must name the same authority (the same host, and the target's port or
       none); when they disagree the request is refused (Status's rule), so no
-      part of the proxy can read one authority while another was meant.
+      part of the proxy can read one authority while another was meant. The
+      comparison is with the target's authority itself, not with the own
+      set: a Host naming a DIFFERENT own authority (``localhost:P`` against
+      a target at ``127.0.0.1:P``, or the reverse) disagrees and is refused,
+      since the client wrote two different authorities.
     """
 
     def __init__(self, app: ASGIApp) -> None:
