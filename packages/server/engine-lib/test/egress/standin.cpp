@@ -292,7 +292,9 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     // Destroyed with the send still blocked: stopped in bounded time. The
     // teardown runs on its own thread under a watchdog, so a hung one ends
     // the run with a message instead of hanging it (the future's own
-    // destructor would wait for the hung task, so it aborts before that)
+    // destructor would wait for the hung task, so it aborts before that).
+    // No Catch assertion on that path: under --abort even a non-fatal check
+    // throws, and unwinding would destroy the future and hang on it
     auto start = std::chrono::steady_clock::now();
     auto stopping =
         std::async(std::launch::async, [&proxy] { proxy.reset(); });
@@ -301,8 +303,6 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
                    "its destructor is hung on a blocked send. Aborting.\n",
                    stderr);
         std::fflush(stderr);
-        FAIL_CHECK("The stand-in proxy did not stop within 5 s: its "
-                   "destructor is hung on a blocked send");
         std::abort();
     }
     stopping.get();
