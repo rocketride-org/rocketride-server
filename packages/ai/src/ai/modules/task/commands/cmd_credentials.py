@@ -673,6 +673,15 @@ def _check_declared(
         if problem is not None:
             raise _refuse('fields', problem)
 
+    # A type whose token flow reads its secret's structure (a service account's
+    # key file) refuses one it could never mint with, here, not at every request
+    served = credential_types().get(kind)
+    flow = served.token_flow if served is not None else None
+    if secrets is not None and flow is not None:
+        problem = flow.check(secrets)
+        if problem:
+            raise _refuse('secretFields', f"A {kind} connection's {problem}")
+
 
 def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[List[str]]]:
     """

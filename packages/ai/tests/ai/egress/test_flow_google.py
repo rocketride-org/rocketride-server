@@ -1,0 +1,485 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Google's service-account token trade (``ai.egress.flows.google``): the assertion, the mint and the secret kept out of everything.
+
+Google's token endpoint is stood in by an httpx transport; the assertion is
+verified with the key's own public half, as Google verifies it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+from typing import Any, List, Optional
+from urllib.parse import parse_qsl
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from ai.egress.flows import FLOWS, FlowError
+from ai.egress.flows._cached import REFUSED_FOR
+from ai.egress.flows.google import SCOPES, SKEW, TOKEN_URI, GoogleServiceAccount, key_problem
+from ai.egress.http_relay import create_http_app
+from ai.egress.identity import EngineRef, Grant
+from ai.egress.label import Label
+
+from .types_fixture import kind, types_of
+
+HEX = '0123456789abcdef0123456789abcdef'
+ENGINE = 'engine-token-1'
+EMAIL = 'relay-test@demo-project.iam.gserviceaccount.com'
+KEY_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+WALL = 1_800_000_000.0
+#: The stand-in endpoint's tokens: this prefix and a count
+MINTED = 'ya29.minted-'  # gitleaks:allow (a stand-in token's prefix)
+
+_PRIVATE = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+PEM = _PRIVATE.private_bytes(
+    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+).decode('ascii')
+#: Lines of the key's PEM body: none may reach a message or a log line
+PEM_LINES = [line for line in PEM.splitlines() if line and not line.startswith('-----')]
+
+
+def key_file(**changes: Any) -> str:
+    """A service account key file's JSON, as Google issues it, with members changed or (None) left out."""
+    document = {
+        'type': 'service_account',
+        'project_id': 'demo-project',
+        'private_key_id': KEY_ID,
+        'private_key': PEM,
+        'client_email': EMAIL,
+        'client_id': '123456789012345678901',
+        'auth_uri': 'https://accounts.google.com/o/oauth2/auth',
+        'token_uri': TOKEN_URI,
+    }
+    for name, value in changes.items():
+        if value is None:
+            document.pop(name, None)
+        else:
+            document[name] = value
+    return json.dumps(document, indent=2)
+
+
+def grant(text: Optional[str] = None, *, token: Optional[str] = None) -> Grant:
+    """A connection's grant holding the key file (``token`` as the relay passes a refused one)."""
+    secrets = {'serviceAccountKey': key_file() if text is None else text}
+    if token is not None:
+        secrets['accessToken'] = token
+    return Grant(f'=control/{HEX}', 'store', 'gfs', 'https://firestore.googleapis.com', secrets)
+
+
+class Clock:
+    """A monotonic clock a test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Endpoint:
+    """Google's token endpoint, stood in: the forms it was sent, and its answers."""
+
+    def __init__(self) -> None:
+        self.forms: List[dict] = []
+        self.urls: List[str] = []
+        self.answers: List[httpx.Response] = []
+        self.gate: Optional[asyncio.Event] = None
+        self.issued = 0
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.urls.append(str(request.url))
+        self.forms.append(dict(parse_qsl((await request.aread()).decode('ascii'))))
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.answers:
+            return self.answers.pop(0)
+        self.issued += 1
+        return httpx.Response(
+            200, json={'access_token': f'{MINTED}{self.issued}', 'expires_in': 3599, 'token_type': 'Bearer'}
+        )
+
+
+def _client(endpoint: Endpoint) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(endpoint))
+
+
+def _flow(clock: Clock, name: str = 'google-service-account-datastore') -> GoogleServiceAccount:
+    return GoogleServiceAccount(name, clock=clock, wall=lambda: WALL)
+
+
+def _decode(part: str) -> dict:
+    return json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))
+
+
+def _check_hidden(text: str) -> None:
+    """No part of the key, its address or an assertion in a message or a log line."""
+    for hidden in (*PEM_LINES, EMAIL, KEY_ID, 'eyJ', 'BEGIN PRIVATE KEY'):
+        assert hidden not in text
+
+
+# ==== The assertion and the mint ============================================================
+
+
+def test_the_assertion_is_signed_by_the_key_and_names_the_account_scope_and_googles_endpoint():
+    clock, endpoint = Clock(), Endpoint()
+
+    async def mint():
+        async with _client(endpoint) as client:
+            return await _flow(clock).fields(grant(), client)
+
+    assert asyncio.run(mint()) == {'accessToken': f'{MINTED}1'}
+    assert endpoint.urls == [TOKEN_URI]
+    form = endpoint.forms[0]
+    assert form['grant_type'] == 'urn:ietf:params:oauth:grant-type:jwt-bearer'
+    header_text, claims_text, signature = form['assertion'].split('.')
+    # verified with the public half, as Google verifies it: raises if it does not match
+    _PRIVATE.public_key().verify(
+        base64.urlsafe_b64decode(signature + '=' * (-len(signature) % 4)),
+        f'{header_text}.{claims_text}'.encode('ascii'),
+        padding.PKCS1v15(),
+        hashes.SHA256(),
+    )
+    assert _decode(header_text) == {'alg': 'RS256', 'typ': 'JWT', 'kid': KEY_ID}
+    claims = _decode(claims_text)
+    assert claims == {
+        'iss': EMAIL,
+        'scope': SCOPES['google-service-account-datastore'],
+        'aud': TOKEN_URI,
+        'iat': int(WALL) - SKEW,
+        'exp': int(WALL) - SKEW + 3600,
+    }
+
+
+@pytest.mark.parametrize('name', list(SCOPES))
+def test_each_registered_flow_mints_with_its_own_scope(name):
+    assert FLOWS[name].scope == SCOPES[name]
+    clock, endpoint = Clock(), Endpoint()
+
+    async def mint():
+        async with _client(endpoint) as client:
+            await _flow(clock, name).fields(grant(), client)
+
+    asyncio.run(mint())
+    assert _decode(endpoint.forms[0]['assertion'].split('.')[1])['scope'] == SCOPES[name]
+
+
+def test_a_flow_name_with_no_scope_is_refused():
+    with pytest.raises(ValueError):
+        GoogleServiceAccount('google-service-account-gmail')
+
+
+def test_fifty_requests_at_once_share_one_mint():
+    clock, endpoint = Clock(), Endpoint()
+    endpoint.gate = None
+
+    async def run():
+        endpoint.gate = asyncio.Event()
+        flow = _flow(clock)
+        async with _client(endpoint) as client:
+            tasks = [asyncio.create_task(flow.fields(grant(), client)) for _ in range(50)]
+            await asyncio.sleep(0.05)
+            endpoint.gate.set()
+            return await asyncio.gather(*tasks), flow
+
+    results, flow = asyncio.run(run())
+    assert {r['accessToken'] for r in results} == {f'{MINTED}1'}
+    assert len(endpoint.forms) == 1
+    assert flow._slots == {}
+
+
+def test_a_kept_token_is_used_until_shortly_before_it_expires_and_forget_drops_it():
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+
+    async def ask(**kw):
+        async with _client(endpoint) as client:
+            return (await flow.fields(grant(**kw), client))['accessToken']
+
+    assert asyncio.run(ask()) == f'{MINTED}1'
+    clock.now += 3599 - 301
+    assert asyncio.run(ask()) == f'{MINTED}1'
+    clock.now += 2
+    assert asyncio.run(ask()) == f'{MINTED}2'
+    flow.forget(grant(token=f'{MINTED}2'))
+    assert asyncio.run(ask()) == f'{MINTED}3'
+    # a token minted since is kept when an older one is forgotten
+    flow.forget(grant(token=f'{MINTED}1'))
+    assert asyncio.run(ask()) == f'{MINTED}3'
+
+
+def test_a_rotated_key_is_a_new_key():
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+
+    async def ask(text):
+        async with _client(endpoint) as client:
+            return (await flow.fields(grant(text), client))['accessToken']
+
+    assert asyncio.run(ask(key_file())) == f'{MINTED}1'
+    assert asyncio.run(ask(key_file(private_key=other.decode()))) == f'{MINTED}2'
+
+
+def test_a_refused_key_is_auth_required_and_answered_again_without_asking(caplog):
+    caplog.set_level(logging.DEBUG)
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    endpoint.answers = [httpx.Response(400, json={'error': 'invalid_grant', 'error_description': f'bad {EMAIL}'})]
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(grant(), client)
+
+    with pytest.raises(FlowError) as refused:
+        asyncio.run(ask())
+    assert (refused.value.status, refused.value.code) == (401, 'auth_required')
+    assert 'invalid_grant' in str(refused.value)
+    _check_hidden(str(refused.value))
+    clock.now += REFUSED_FOR - 1
+    with pytest.raises(FlowError):
+        asyncio.run(ask())
+    assert len(endpoint.forms) == 1
+    clock.now += 2
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    _check_hidden(caplog.text)
+
+
+@pytest.mark.parametrize(
+    'answer, code',
+    [
+        (httpx.Response(500, json={'error': 'internal_failure'}), 'token_unavailable'),
+        (httpx.Response(200, content=b'not json'), 'token_unavailable'),
+        (httpx.Response(200, json={'access_token': 'x y', 'expires_in': 10}), 'token_unavailable'),
+        (httpx.Response(200, json={'access_token': 'ya29.ok'}), 'token_unavailable'),
+    ],
+)
+def test_an_answer_with_no_usable_token_is_token_unavailable(answer, code, caplog):
+    caplog.set_level(logging.DEBUG)
+    clock, endpoint = Clock(), Endpoint()
+    endpoint.answers = [answer]
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await _flow(clock).fields(grant(), client)
+
+    with pytest.raises(FlowError) as failed:
+        asyncio.run(ask())
+    assert (failed.value.status, failed.value.code) == (502, code)
+    _check_hidden(str(failed.value) + caplog.text)
+
+
+# ==== The key file =============================================================================
+
+
+@pytest.mark.parametrize(
+    'text, problem',
+    [
+        ('', 'is empty'),
+        ('{not json', "is not a key file's JSON"),
+        ('[1, 2]', "is not a key file's JSON"),
+        (key_file(type='authorized_user'), 'is not a service account key'),
+        (key_file(token_uri='https://attacker.example/token'), "names a token endpoint other than Google's"),
+        (key_file(client_email='not-an-address'), 'has no service account address'),
+        (key_file(client_email=None), 'has no service account address'),
+        (key_file(private_key=None), 'has no private key'),
+        (
+            key_file(
+                private_key='-----BEGIN PRIVATE KEY-----\nnot a key\n-----END PRIVATE KEY-----\n'
+            ),  # gitleaks:allow (a fake key that is no key)
+            'not an unencrypted RSA key',
+        ),
+        (key_file(private_key_id='has spaces'), 'has a private_key_id that is not a key ID'),
+    ],
+)
+def test_a_key_file_that_cannot_be_used_is_refused_at_save_naming_the_field_never_a_value(text, problem):
+    message = key_problem(text)
+    assert message is not None and message.startswith('serviceAccountKey ') and problem in message
+    _check_hidden(message)
+
+
+def test_a_usable_key_file_passes_at_save_with_or_without_its_token_uri():
+    assert key_problem(key_file()) is None
+    assert key_problem(key_file(token_uri=None)) is None
+    assert FLOWS['google-service-account-storage'].check({'serviceAccountKey': key_file()}) is None
+    assert FLOWS['google-service-account-storage'].check({}) is None
+
+
+@pytest.mark.parametrize(
+    'text, code',
+    [
+        (key_file(token_uri='https://attacker.example/token'), 'unsupported_credential'),
+        (key_file(type='authorized_user'), 'unsupported_credential'),
+        ('', 'credential_incomplete'),
+        (
+            key_file(
+                private_key='-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n'
+            ),  # gitleaks:allow (a fake key that is no key)
+            'unsupported_credential',
+        ),
+    ],
+)
+def test_a_key_file_that_cannot_be_used_is_refused_at_mint_and_nothing_is_sent(text, code, caplog):
+    caplog.set_level(logging.DEBUG)
+    clock, endpoint = Clock(), Endpoint()
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await _flow(clock).fields(grant(text), client)
+
+    with pytest.raises(FlowError) as refused:
+        asyncio.run(ask())
+    assert (refused.value.status, refused.value.code) == (403, code)
+    assert endpoint.forms == []
+    _check_hidden(str(refused.value) + caplog.text)
+
+
+# ==== Through the relay ============================================================================
+
+
+@pytest.fixture(autouse=True)
+def _fresh_registered_flows():
+    """The relay uses the registered flows: each test starts with none of their tokens or refusals kept."""
+    for name in SCOPES:
+        FLOWS[name]._tokens.clear()
+        FLOWS[name]._refused.clear()
+    yield
+
+
+def _calls(endpoint: Endpoint, provider_hits: List[str], paths: List[str], deny: Optional[list] = None):
+    """
+    GET each path through the real HTTP relay on a gfs type minting through the flow.
+
+    The token endpoint and the API are stood in by the relay's upstream
+    client; the API answers with an unread stream, as a real transport does
+    (the relay reads it raw). Returns the engine's statuses, in order.
+    """
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == TOKEN_URI:
+            return await endpoint(request)
+        provider_hits.append(request.headers.get('authorization', ''))
+        return httpx.Response(200, headers={'content-type': 'application/json'}, stream=httpx.ByteStream(b'{"ok":1}'))
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            return EngineRef('e1')
+
+        async def grant(self, engine, label, provider):
+            return grant()
+
+    types = types_of(
+        gfs=kind(
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $accessToken'}],
+            'https://firestore.googleapis.com',
+            ('serviceAccountKey', 'accessToken'),
+            token='google-service-account-datastore',
+            **({'deny': deny} if deny else {}),
+        )
+    )
+    hooks = {'x-rr-credential': str(Label(HEX, 'store')), 'x-rr-engine': ENGINE}
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            app = create_http_app(identity=Identity(), types=types, client=client)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://relay') as engine:
+                return [(await engine.get(f'/h/gfs{path}', headers=hooks)).status_code for path in paths]
+
+    return asyncio.run(run())
+
+
+def test_the_relay_writes_the_minted_token_and_never_the_key():
+    endpoint, hits = Endpoint(), []
+    statuses = _calls(endpoint, hits, ['/v1/projects/demo-project/databases/(default)/documents'] * 2)
+    assert statuses == [200, 200]
+    # minted once, kept for the second request; no key, address or assertion reached the API
+    assert hits == [f'Bearer {MINTED}1'] * 2
+    assert len(endpoint.forms) == 1
+    _check_hidden(' '.join(hits))
+
+
+def test_a_request_the_rules_refuse_signs_nothing_and_mints_nothing(monkeypatch):
+    signed = []
+    original = GoogleServiceAccount._assertion
+
+    def counting(self, *args, **kwargs):
+        signed.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GoogleServiceAccount, '_assertion', counting)
+    endpoint, hits = Endpoint(), []
+    assert _calls(endpoint, hits, ['/v1/admin/keys'], deny=[{'url': '^/v1/admin'}]) == [403]
+    assert signed == [] and endpoint.forms == [] and hits == []
+    # the same relay lets another path through, and that one signs
+    assert _calls(endpoint, hits, ['/v1/projects/p/databases/d/documents'], deny=[{'url': '^/v1/admin'}]) == [200]
+    assert signed == [1] and len(endpoint.forms) == 1
+
+
+# ==== Saving a connection ===========================================================================
+
+
+def _saving_types(monkeypatch):
+    """A gfs type the keyring commands serve: its key file a secret field, its token minted by the datastore flow."""
+    from ai.modules.task.commands import cmd_credentials
+
+    schema = kind(
+        [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $accessToken'}],
+        'https://firestore.googleapis.com',
+        ('serviceAccountKey', 'accessToken'),
+        token='google-service-account-datastore',
+    )
+    resolved = {**schema, 'properties': [{**p, 'secret': True} for p in schema['properties']]}
+    resolved['properties'][0]['required'] = True
+    monkeypatch.setattr(cmd_credentials, '_served_types', lambda: {'gfs': resolved})
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: types_of(gfs=schema))
+    return cmd_credentials
+
+
+@pytest.mark.parametrize(
+    'text', [key_file(token_uri='https://attacker.example/token'), key_file(type='authorized_user'), '{"not": "a key"}']
+)
+def test_saving_a_key_file_the_flow_cannot_use_is_a_field_error_naming_no_value(monkeypatch, text):
+    from ai.modules.task.types import TaskError
+
+    cmd_credentials = _saving_types(monkeypatch)
+    with pytest.raises(TaskError) as refused:
+        cmd_credentials._check_declared('gfs', None, {'serviceAccountKey': text})
+    assert 'serviceAccountKey' in str(refused.value)
+    _check_hidden(str(refused.value))
+
+
+def test_saving_a_usable_key_file_passes(monkeypatch):
+    cmd_credentials = _saving_types(monkeypatch)
+    cmd_credentials._check_declared('gfs', None, {'serviceAccountKey': key_file()})
+    # fields alone (a rename) are not the flow's to judge
+    cmd_credentials._check_declared('gfs', {}, None)

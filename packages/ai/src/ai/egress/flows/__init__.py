@@ -47,7 +47,7 @@ sign-in and its refresh) are not run yet.
 
 from __future__ import annotations
 
-from typing import Dict, FrozenSet, Mapping
+from typing import Any, Dict, FrozenSet, Mapping, Optional
 
 import httpx
 
@@ -118,6 +118,22 @@ class TokenFlow:
             grant: The connection's grant.
         """
 
+    def check(self, secrets: Mapping[str, Any]) -> Optional[str]:
+        """
+        Why a connection's secret fields cannot be used by this flow, asked as they are saved; None when they can.
+
+        A flow that reads a secret's structure (a key file) refuses one it
+        could never mint with here, as a field error, rather than at every
+        request. The default checks nothing.
+
+        Args:
+            secrets: The secret fields given, by name.
+
+        Returns:
+            A sentence naming the field and what is wrong, never a value; or None.
+        """
+        return None
+
 
 #: Every token flow the proxy runs, by name.
 FLOWS: Dict[str, TokenFlow] = {}
@@ -139,6 +155,8 @@ def register(flow: TokenFlow) -> TokenFlow:
 
 # The token flows the proxy runs, registered as the package loads: a credential
 # type is read against this table, so it is full before any type is
-from . import microsoft  # noqa: E402
+from . import google, microsoft  # noqa: E402
 
 register(microsoft.FLOW)
+for _flow in google.FLOWS:
+    register(_flow)
