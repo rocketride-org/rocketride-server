@@ -121,13 +121,31 @@ private:
     std::vector<std::pair<std::string, std::optional<std::string>>> m_saved;
 };
 
-/// The proxy's headers and every credential: none may reach the destination
+//-------------------------------------------------------------------------
+/// @details
+///		Drops the installed proxy when it goes out of scope, a failed
+///		REQUIRE included, so no later test finds this one's proxy still
+///		installed. Declared after the stand-in, so it runs before the
+///		stand-in stops
+//-------------------------------------------------------------------------
+struct TunnelUninstall {
+    TunnelUninstall() noexcept {}
+    ~TunnelUninstall() { egress::uninstall(); }
+    TunnelUninstall(const TunnelUninstall &) = delete;
+    TunnelUninstall &operator=(const TunnelUninstall &) = delete;
+};
+
+/// The proxy's headers and every credential: none may reach the
+/// destination. Every header the destination got is checked, its value
+/// for both the engine's token and the label
 void requireNoCredentials(const test::StandInRequest &request) {
     for (auto name : {"authorization", "proxy-authorization",
                       egress::CredentialHeader, egress::EngineHeader})
         REQUIRE(!request.has(name));
-    for (const auto &[name, value] : request.headers)
+    for (const auto &[name, value] : request.headers) {
         REQUIRE(value.find(TunnelToken) == Text::npos);
+        REQUIRE(value.find(TunnelLabel) == Text::npos);
+    }
 }
 
 }  // namespace
@@ -138,6 +156,7 @@ TEST_CASE("egress::connectGet") {
         return test::StandInReply{206, {{"Content-Range", "bytes 0-4/11"}},
                                   "hello"};
     }};
+    TunnelUninstall dropProxy;
     REQUIRE(proxy);
     tunnelInstall(proxy.port());
 
@@ -243,8 +262,6 @@ TEST_CASE("egress::connectGet") {
         REQUIRE(!response);
         REQUIRE(response.ccode() == Ec::Cancelled);
     }
-
-    egress::uninstall();
 }
 
 TEST_CASE("egress::connectPut") {
@@ -254,6 +271,7 @@ TEST_CASE("egress::connectPut") {
             202, {{"Content-Type", "application/json"}},
             R"({"nextExpectedRanges": ["4-"]})"};
     }};
+    TunnelUninstall dropProxy;
     REQUIRE(proxy);
     tunnelInstall(proxy.port());
 
@@ -284,12 +302,11 @@ TEST_CASE("egress::connectPut") {
         REQUIRE(!put.has("expect"));
         requireNoCredentials(put);
     }
-
-    egress::uninstall();
 }
 
 TEST_CASE("egress: the CONNECT client fails closed") {
     test::StandInProxy proxy;
+    TunnelUninstall dropProxy;
     REQUIRE(proxy);
     auto discard = [](InputData) -> Error { return {}; };
 
@@ -502,8 +519,6 @@ TEST_CASE("egress: the CONNECT client fails closed") {
         check(empty);
         REQUIRE(proxy.requests().empty());
     }
-
-    egress::uninstall();
 }
 
 TEST_CASE("egress: a reply body stops at the cap") {
@@ -515,6 +530,7 @@ TEST_CASE("egress: a reply body stops at the cap") {
         return test::StandInReply{
             500, {{"Content-Type", "text/plain"}}, big, 64 * 1024};
     }};
+    TunnelUninstall dropProxy;
     REQUIRE(proxy);
     tunnelInstall(proxy.port());
 
@@ -543,6 +559,4 @@ TEST_CASE("egress: a reply body stops at the cap") {
     REQUIRE_NO_ERROR(whole);
     REQUIRE(!whole->truncated);
     REQUIRE(whole->body == "small");
-
-    egress::uninstall();
 }

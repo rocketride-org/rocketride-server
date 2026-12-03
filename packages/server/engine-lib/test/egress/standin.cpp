@@ -33,6 +33,10 @@
 
 #include <curl/curl.h>
 
+#include <cstdio>
+#include <cstdlib>
+#include <future>
+
 namespace {
 
 /// What a request sent with standInSend got back
@@ -78,6 +82,9 @@ StandInResult standInSend(TextView method, const Text &url,
     StandInChunks chunks{body};
     curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
     curl_easy_setopt(easy, CURLOPT_PROXY, "");
+    // A stalled reply fails (and the handle and list are still freed)
+    // instead of hanging the runner
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 10000L);
     curl_easy_setopt(easy, CURLOPT_HTTPHEADER, list);
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, standInCollect);
     curl_easy_setopt(easy, CURLOPT_WRITEDATA, &result.body);
@@ -282,8 +289,22 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     REQUIRE(proxy->requests().size() == 1);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-    // Destroyed with the send still blocked: stopped in bounded time
+    // Destroyed with the send still blocked: stopped in bounded time. The
+    // teardown runs on its own thread under a watchdog, so a hung one ends
+    // the run with a message instead of hanging it (the future's own
+    // destructor would wait for the hung task, so it aborts before that)
     auto start = std::chrono::steady_clock::now();
-    proxy.reset();
+    auto stopping =
+        std::async(std::launch::async, [&proxy] { proxy.reset(); });
+    if (stopping.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        std::fputs("egress stand-in: the fixture did not stop within 5 s; "
+                   "its destructor is hung on a blocked send. Aborting.\n",
+                   stderr);
+        std::fflush(stderr);
+        FAIL_CHECK("The stand-in proxy did not stop within 5 s: its "
+                   "destructor is hung on a blocked send");
+        std::abort();
+    }
+    stopping.get();
     REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
 }

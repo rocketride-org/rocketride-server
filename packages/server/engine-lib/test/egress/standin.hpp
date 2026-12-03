@@ -49,8 +49,10 @@
     #pragma comment(lib, "Ws2_32.lib")
 #else
     #include <arpa/inet.h>
+    #include <cerrno>
+    #include <fcntl.h>
     #include <netinet/in.h>
-    #include <sys/select.h>
+    #include <poll.h>
     #include <sys/socket.h>
     #include <unistd.h>
 #endif
@@ -98,6 +100,37 @@ struct StandInRequest {
         std::transform(lower.begin(), lower.end(), lower.begin(),
                        [](unsigned char c) { return (char)std::tolower(c); });
         return headers.count(lower) != 0;
+    }
+
+    /// Whether a header's comma-separated list holds token as a whole
+    /// element, compared without case (Transfer-Encoding: gzip, chunked;
+    /// Connection: keep-alive, Close)
+    bool hasToken(TextView name, TextView token) const {
+        const Text value = header(name);
+        const char *data = value.data();
+        size_t at = 0;
+        while (at <= value.size()) {
+            size_t end = value.find(',', at);
+            if (end == Text::npos) end = value.size();
+
+            // The element between at and end, its spaces and tabs trimmed
+            size_t first = at;
+            size_t last = end;
+            while (first < last && (data[first] == ' ' || data[first] == '\t'))
+                ++first;
+            while (last > first && (data[last - 1] == ' ' || data[last - 1] == '\t'))
+                --last;
+
+            if (last - first == token.size()) {
+                bool same = true;
+                for (size_t i = 0; i < token.size() && same; ++i)
+                    same = std::tolower((unsigned char)data[first + i]) ==
+                           std::tolower((unsigned char)token[i]);
+                if (same) return true;
+            }
+            at = end + 1;
+        }
+        return false;
     }
 
     /// The query's name=value pairs, as sent (a name alone has an empty
@@ -182,6 +215,14 @@ public:
         socklen_t length = sizeof(address);
 #endif
         ::getsockname(m_listener, _reCast<sockaddr *>(&address), &length);
+
+        // A non-blocking listener: an accept with nothing pending returns
+        // at once to the stop check rather than blocking the acceptor
+        if (!setBlocking(m_listener, false)) {
+            closeSocket(m_listener);
+            m_listener = NoSocket;
+            return;
+        }
         m_port = ntohs(address.sin_port);
         m_acceptor = std::thread([this] { acceptLoop(); });
     }
@@ -263,13 +304,42 @@ private:
 #endif
     }
 
+    /// Puts a socket in blocking (or non-blocking) mode
+    static bool setBlocking(Socket socket, bool blocking) noexcept {
+#if ROCKETRIDE_PLAT_WIN
+        u_long nonBlocking = blocking ? 0UL : 1UL;
+        return ::ioctlsocket(socket, FIONBIO, &nonBlocking) == 0;
+#else
+        int flags = ::fcntl(socket, F_GETFL, 0);
+        if (flags < 0) return false;
+        flags = blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK);
+        return ::fcntl(socket, F_SETFL, flags) == 0;
+#endif
+    }
+
+    /// Whether the last socket call failed only because nothing was ready
+    static bool wouldBlock() noexcept {
+#if ROCKETRIDE_PLAT_WIN
+        return ::WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        return errno == EWOULDBLOCK || errno == EAGAIN;
+#endif
+    }
+
     /// Waits up to 50 ms for a socket to have something to read
     static bool readable(Socket socket) noexcept {
+#if ROCKETRIDE_PLAT_WIN
         fd_set set;
         FD_ZERO(&set);
         FD_SET(socket, &set);
         timeval wait{0, 50 * 1000};
         return ::select((int)socket + 1, &set, nullptr, nullptr, &wait) > 0;
+#else
+        pollfd descriptor{};
+        descriptor.fd = socket;
+        descriptor.events = POLLIN;
+        return ::poll(&descriptor, 1, 50) > 0;
+#endif
     }
 
     /// Accepts connections until stopped, each served on its own thread
@@ -277,7 +347,23 @@ private:
         while (!m_stop) {
             if (!readable(m_listener)) continue;
             auto client = ::accept(m_listener, nullptr, nullptr);
-            if (client == NoSocket) continue;
+            if (client == NoSocket) {
+                // EWOULDBLOCK / EAGAIN (WSAEWOULDBLOCK): nothing pending
+                // after all, the listener being non-blocking; straight back
+                // to the stop check. Any other failure (a connection reset
+                // before it was accepted) pauses first, so it cannot spin
+                if (!wouldBlock())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+
+            // The workers read and write blocking: an accepted socket
+            // inherits non-blocking mode from the listener on Windows (and
+            // the BSDs), so it is set blocking explicitly
+            if (!setBlocking(client, true)) {
+                closeSocket(client);
+                continue;
+            }
 #ifdef SO_NOSIGPIPE
             // macOS has no MSG_NOSIGNAL; a cut connection must not signal
             int on = 1;
@@ -394,8 +480,9 @@ private:
         if (request.header("expect") == "100-continue")
             sendAll(client, "HTTP/1.1 100 Continue\r\n\r\n");
 
-        // The body: chunked, or by its length
-        if (request.header("transfer-encoding").find("chunked") != Text::npos) {
+        // The body: chunked when Transfer-Encoding lists chunked (a whole
+        // element, any case), else by its length
+        if (request.hasToken("transfer-encoding", "chunked")) {
             for (;;) {
                 if (!takeLine(client, buffer, line)) return false;
                 auto size = std::strtoull(line.c_str(), nullptr, 16);
@@ -474,7 +561,9 @@ private:
                 }
             }
 
-            // The reply; no body for a HEAD, its length still given
+            // The reply. A HEAD gets no body, its length still given; a 204
+            // gets neither a Content-Length nor a body (RFC 9110 8.6, 15.3.5)
+            const bool noContent = reply.status == 204;
             Text head = _ts("HTTP/1.1 ", reply.status, " ",
                             reason(reply.status), "\r\n");
             bool hasLength = false;
@@ -482,20 +571,24 @@ private:
                 Text lower{name};
                 std::transform(lower.begin(), lower.end(), lower.begin(),
                                [](unsigned char c) { return (char)std::tolower(c); });
-                if (lower == "content-length") hasLength = true;
+                if (lower == "content-length") {
+                    if (noContent) continue;
+                    hasLength = true;
+                }
                 head += _ts(name, ": ", value, "\r\n");
             }
-            if (!hasLength)
+            if (!hasLength && !noContent)
                 head += _ts("Content-Length: ", reply.body.size(), "\r\n");
+            // Connection lists close as a whole element, in any case
             const bool close = request.method == "CONNECT" ||
-                               request.header("connection") == "close";
+                               request.hasToken("connection", "close");
             if (close) head += "Connection: close\r\n";
             head += "\r\n";
             if (!sendAll(client, head)) {
                 ++m_cutReplies;
                 return;
             }
-            if (request.method != "HEAD") {
+            if (request.method != "HEAD" && !noContent) {
                 TextView body = reply.body;
                 const size_t piece = reply.pace ? reply.pace : body.size();
                 while (!body.empty()) {
