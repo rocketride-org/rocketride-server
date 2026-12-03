@@ -872,7 +872,14 @@ def test_the_tests_s3_type_is_the_shared_files(signer):
         S3_ALLOW,
         S3_DENY,
     )
-    assert [name.split('.', 1)[1] for name in declared['properties']] == [*S3_FIELDS, 'scopes']
+    # with the store's own TLS (O7): a CA, and the check's switch
+    assert [name.split('.', 1)[1] for name in declared['properties']] == [
+        *S3_FIELDS,
+        'caCertificate',
+        'verifyCertificate',
+        'scopes',
+    ]
+    assert declared['tls'] == {'ca': '$caCertificate', 'verify': '$verifyCertificate'}
 
 
 @pytest.mark.parametrize('token', [None, 'someone-else'])

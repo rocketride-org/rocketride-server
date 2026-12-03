@@ -69,9 +69,12 @@ import base64
 import contextvars
 import json
 import logging
+import hashlib
 import re
 import socket
+import ssl
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
@@ -84,7 +87,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from .credential_types import CredentialType, CredentialTypes, FieldMissing
+from .credential_types import CredentialType, CredentialTypes, FieldMissing, pem_problem
 from .destination import DestinationRefused, Resolver, is_private, resolve_destination
 from .flows import FlowError
 from .identity import EngineRef, Grant, Identity, IdentityError
@@ -1069,6 +1072,155 @@ class _RelayedResponse(StreamingResponse):
             await self._release()
 
 
+#: The most TLS settings (a CA, or the check off) the relay keeps a client for at once.
+MAX_TLS_CLIENTS = 64
+
+
+class TlsClients:
+    """
+    The upstream clients for a store's own TLS (O7): the shared one, and one per CA or with the check off.
+
+    A connection whose type reads ``tls`` may name a CA its store's
+    certificate is checked against (beside the usual roots), or, on a
+    signing type, turn the check off. Each such setting gets its own client
+    (its own pool, since a pool's connections carry one TLS context), built
+    by the service's factory with the same destination checks as the shared
+    one, kept for :data:`MAX_TLS_CLIENTS` settings at most, the oldest
+    closed. A connection with neither uses the shared client, exactly as
+    before. A connection with the check off is logged once per keyring row.
+    """
+
+    def __init__(self, shared: httpx.AsyncClient, factory: Optional[Callable[[Any], httpx.AsyncClient]] = None) -> None:
+        """
+        Args:
+            shared: The relay's shared upstream client.
+            factory: Builds a client like the shared one from a TLS context
+                (``create_upstream_client(verify=...)`` with the service's
+                settings); None builds a plain one (tests).
+        """
+        self._shared = shared
+        self._factory = factory or (
+            lambda verify: httpx.AsyncClient(
+                verify=verify, follow_redirects=False, trust_env=False, timeout=DEFAULT_TIMEOUT
+            )
+        )
+        self._clients: 'OrderedDict[Tuple[str, bool], httpx.AsyncClient]' = OrderedDict()
+        self._warned: set = set()
+
+    def client_for(self, ctype: CredentialType, grant: Grant) -> httpx.AsyncClient:
+        """
+        The client a connection's requests go upstream with.
+
+        Args:
+            ctype: The connection's type.
+            grant: The connection's grant: its plain fields hold the TLS settings.
+
+        Returns:
+            The shared client, or the one for the connection's CA or check off.
+
+        Raises:
+            Refused: 403 ``unsupported_credential`` for a CA that is not PEM
+                (refused at save; kept here for a row saved before).
+        """
+        if ctype.tls is None:
+            return self._shared
+        ca = grant.fields.get(ctype.tls.ca) if ctype.tls.ca else None
+        ca = ca if isinstance(ca, str) and ca.strip() else ''
+        verify = not (ctype.tls.verify and grant.fields.get(ctype.tls.verify) is False)
+        if not ca and verify:
+            return self._shared
+        if not verify and grant.row_id not in self._warned:
+            self._warned.add(grant.row_id)
+            _log.warning(
+                "The %s connection %s does not verify its store's certificate (%s): anyone between the "
+                'server and the store can pose as it and read the data both ways',
+                ctype.name,
+                grant.row_id or grant.account,
+                urlsplit(grant.origin).hostname or '',
+            )
+        key = (hashlib.sha256(ca.encode('utf-8')).hexdigest() if ca else '', verify)
+        client = self._clients.get(key)
+        if client is not None:
+            self._clients.move_to_end(key)
+            return client
+        if ca:
+            problem = pem_problem(ctype.tls.ca, ca)
+            if problem:
+                raise Refused(403, 'unsupported_credential', f'The {ctype.name} connection cannot be used: {problem}')
+        context = httpx.create_ssl_context(verify=verify, trust_env=False)
+        if ca and verify:
+            context.load_verify_locations(cadata=ca)
+        client = self._clients[key] = self._factory(context)
+        if len(self._clients) > MAX_TLS_CLIENTS:
+            _, oldest = self._clients.popitem(last=False)
+            asyncio.get_running_loop().create_task(oldest.aclose())
+        return client
+
+
+#: What a certificate check's message says, and the cause a 502 names for it (no host, no value).
+_CERTIFICATE_CAUSES = (
+    ('self-signed', 'its certificate is self-signed and no CA given for it trusts it'),
+    ('unable to get local issuer', "its certificate's authority is not one the proxy trusts (give its CA)"),
+    ('unable to get issuer', "its certificate's authority is not one the proxy trusts (give its CA)"),
+    ('hostname mismatch', "its certificate is not valid for the endpoint's host name"),
+    ('ip address mismatch', "its certificate is not valid for the endpoint's address"),
+    ('expired', 'its certificate has expired'),
+    ('not yet valid', 'its certificate is not valid yet'),
+)
+
+
+def unreachable_cause(error: BaseException) -> str:
+    """
+    Why the upstream could not be reached, as a cause class a person can act on: never a host, an address or a value.
+
+    O7/O16: a bare "could not be reached" hid a TLS failure (a private CA,
+    a self-signed store) behind what looked like a network fault.
+
+    Args:
+        error: httpx's transport error.
+
+    Returns:
+        A phrase: the TLS check and why, the TLS handshake, the host name's
+        lookup, a refused connection, a timeout, or a broken connection.
+    """
+    seen = []
+    current: Optional[BaseException] = error
+    while current is not None and len(seen) < 8:
+        seen.append(current)
+        current = current.__cause__ or current.__context__
+    for item in seen:
+        if isinstance(item, ssl.SSLCertVerificationError):
+            text = f'{item.verify_message or ""} {item}'.lower()
+            for marker, cause in _CERTIFICATE_CAUSES:
+                if marker in text:
+                    return f'the TLS check of its certificate failed: {cause}'
+            return 'the TLS check of its certificate failed'
+    text = ' '.join(str(item) for item in seen).lower()
+    if 'certificate verify failed' in text:
+        for marker, cause in _CERTIFICATE_CAUSES:
+            if marker in text:
+                return f'the TLS check of its certificate failed: {cause}'
+        return 'the TLS check of its certificate failed'
+    for item in seen:
+        if isinstance(item, ssl.SSLError):
+            return 'the TLS handshake failed'
+        if isinstance(item, socket.gaierror):
+            return "the endpoint's host name did not resolve (DNS)"
+        if isinstance(item, ConnectionRefusedError):
+            return 'the connection was refused'
+        if isinstance(item, (TimeoutError, httpx.ConnectTimeout)):
+            return 'the connection timed out'
+    if 'getaddrinfo' in text or 'name or service not known' in text or 'nodename nor servname' in text:
+        return "the endpoint's host name did not resolve (DNS)"
+    if 'refused' in text:
+        return 'the connection was refused'
+    if isinstance(error, httpx.ConnectError):
+        return 'no connection could be made'
+    if isinstance(error, httpx.RemoteProtocolError):
+        return 'it broke the HTTP protocol'
+    return 'the connection broke'
+
+
 def create_http_app(
     *,
     identity: Identity,
@@ -1076,6 +1228,7 @@ def create_http_app(
     client: httpx.AsyncClient,
     peer_of: Callable[[Request], Optional[str]] = lambda request: request.client.host if request.client else None,
     meter: Optional[Meter] = None,
+    tls_factory: Optional[Callable[[Any], httpx.AsyncClient]] = None,
 ) -> FastAPI:
     """
     The relay's ASGI app.
@@ -1093,11 +1246,15 @@ def create_http_app(
             with the grant and what moved. It runs on the proxy's loop and
             must not block; an error in it is logged and never reaches the
             engine.
+        tls_factory: Builds a client like ``client`` from a TLS context, for
+            a connection with its own CA or with the check off (O7,
+            :class:`TlsClients`); None builds a plain one.
 
     Returns:
         The app, to serve on the proxy's own listener.
     """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    tls_clients = TlsClients(client, tls_factory)
 
     @app.api_route(
         '/h/{provider_name}/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
@@ -1410,21 +1567,30 @@ def create_http_app(
         # ASCII, failing on any byte above 0x7f. The connection's credential
         # is ASCII already (render_auth), so nothing here fails to encode
         wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
+        # The client for the connection's TLS: the shared one, or its CA's or with the check off (O7)
+        try:
+            upstream_client = tls_clients.client_for(provider, grant)
+        except Refused as refused:
+            return _error(refused.status, refused.code, str(refused))
+
         # The request line as judged and signed, byte for byte (R261)
-        upstream = client.build_request(
+        upstream = upstream_client.build_request(
             request.method, url, headers=wire, content=content, extensions={'target': target}
         )
 
         # Step 7: send; a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out
         try:
-            response = await client.send(upstream, stream=True)
+            response = await upstream_client.send(upstream, stream=True)
         except DestinationRefused as error:
             return unreached(_error(403, 'destination_refused', str(error)))
         except httpx.TimeoutException:
             return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
-        except httpx.TransportError:
-            return unreached(_error(502, 'upstream_unreachable', f'{provider.name} could not be reached'))
+        except httpx.TransportError as error:
+            # Its cause named (O7, O16): a TLS failure is not a network fault, and says what to fix
+            return unreached(
+                _error(502, 'upstream_unreachable', f'{provider.name} could not be reached: {unreachable_cause(error)}')
+            )
 
         # Step 8: the response, relayed raw as it arrives. The tap reads each
         # chunk before it is sent on; the upstream connection is released

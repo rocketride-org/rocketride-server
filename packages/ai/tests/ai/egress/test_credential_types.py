@@ -611,6 +611,40 @@ def test_a_token_flows_secret_field_declared_plain_is_refused_and_declared_secre
     )
 
 
+#: Forms of ``tls`` both parsers take on a plain type (url, apikey): a CA alone. The engine's test
+#: "a tls member is checked in the proxy's words" reads the same lists.
+TLS_TAKEN = [{'ca': '$url'}]
+
+#: Forms both refuse on that type, and the refusal each gets.
+TLS_REFUSED = [
+    ({'x': '$url'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ([], 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({'ca': 'url'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({'ca': '$'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    (
+        {'verify': '$url'},
+        'has a "tls" verify, which only a type whose requests are signed may name: any other would send its '
+        'secret to whoever answers',
+    ),
+    ({'ca': '$nope'}, 'reads $nope, which is none of its fields'),
+    (
+        {'ca': '$apikey'},
+        'has a "tls" that reads $apikey, a field with "secret": true - a CA and the verify switch are plain fields',
+    ),
+]
+
+
+@pytest.mark.parametrize('tls', TLS_TAKEN)
+def test_a_tls_form_both_parsers_take_is_read(tls):
+    assert parse_type('acme', bearer(tls=tls)).tls is not None
+
+
+@pytest.mark.parametrize('tls, refusal', TLS_REFUSED)
+def test_a_tls_form_both_parsers_refuse_is_refused_in_the_engines_words(tls, refusal):
+    assert refusal in str(_refused(bearer(tls=tls)))
+
+
 def test_a_token_flows_other_required_fields_may_be_plain():
     # Microsoft's tenantId and clientId are required and plain, as the shipped type declares them
     schema = kind([MINTED], 'https://graph.microsoft.com', names=FLOW_FIELDS, token='microsoft-client-credentials')
