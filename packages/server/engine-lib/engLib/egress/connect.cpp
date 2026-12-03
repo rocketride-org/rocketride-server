@@ -77,16 +77,24 @@ bool tunnelHasBreak(TextView text) noexcept {
     return text.find_first_of(TextView{"\r\n\0", 3}) != TextView::npos;
 }
 
+/// Does a header value hold a control character other than a tab
+/// (0x00-0x08, 0x0A-0x1F, 0x7F)? CR, LF and NUL among them
+bool tunnelHasControl(TextView value) noexcept {
+    for (unsigned char c : value)
+        if ((c < 0x20 && c != '\t') || c == 0x7f) return true;
+    return false;
+}
+
 /// Every header the caller gave is one it may send: a well-formed name, a
 /// value that is not empty (libcurl reads "Name:" as "drop your own Name")
-/// and holds no line break, and none of the reserved names
+/// and holds no control character but a tab, and none of the reserved names
 Error tunnelCheckHeaders(const HttpHeaders &headers) noexcept {
     for (const auto &[name, value] : headers) {
         if (!tunnelIsToken(name))
             return APERR(Ec::InvalidParam, "A header name is not a token");
-        if (tunnelHasBreak(value))
+        if (tunnelHasControl(value))
             return APERR(Ec::InvalidParam, "The value of header", name,
-                         "holds a line break");
+                         "holds a control character");
         if (value.find_first_not_of(" \t") == Text::npos)
             return APERR(Ec::InvalidParam, "The value of header", name,
                          "is empty");
@@ -153,49 +161,99 @@ bool tunnelAppend(TunnelList &list, TextView line) noexcept {
     return true;
 }
 
-/// The URL's scheme and host, the only parts an error may name: its path
-/// and query can be the secret itself
-ErrorOr<std::pair<Text, Text>> tunnelTarget(TextView url) noexcept {
-    std::unique_ptr<CURLU, TunnelUrlFree> parsed{curl_url()};
-    if (!parsed) return APERR(Ec::OutOfMemory, "Cannot parse a URL");
+/// Is a host, as libcurl parsed it, this machine: localhost, an IPv4
+/// literal in 127.0.0.0/8, or [::1]? libcurl normalises IPv4 literals
+/// (2130706433, 0x7f.1) to dotted decimal, so dotted decimal is all to read
+bool tunnelIsLoopback(TextView host) noexcept {
+    const auto lower = tunnelLower(host);
+    if (lower == "localhost" || lower == "[::1]") return true;
+
+    // Four decimal octets, the first 127
+    int octets = 0;
+    size_t at = 0;
+    while (at <= lower.size()) {
+        auto end = lower.find('.', at);
+        if (end == Text::npos) end = lower.size();
+        auto octet = lower.substr(at, end - at);
+        if (octet.empty() || octet.size() > 3 ||
+            octet.find_first_not_of("0123456789") != Text::npos ||
+            std::stoi(octet) > 255)
+            return false;
+        if (octets == 0 && octet != "127") return false;
+        ++octets;
+        at = end + 1;
+    }
+    return octets == 4;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A URL as checked: libcurl is handed this very parse (CURLOPT_CURLU)
+///		and this one scheme (CURLOPT_PROTOCOLS_STR), so what it connects to
+///		cannot differ from what was checked
+//-------------------------------------------------------------------------
+struct TunnelTarget {
+    std::unique_ptr<CURLU, TunnelUrlFree> url;
+
+    /// "https", or "http" for a loopback host only
+    Text scheme;
+
+    /// The host, the only part an error may name: the path and query can
+    /// be the secret itself
+    Text host;
+};
+
+/// Parses and checks the URL to reach: https, or http to a loopback host
+/// only (the stand-in tests); no userinfo. Refused before any CONNECT
+Error tunnelTarget(TextView url, TunnelTarget &target) noexcept {
+    target.url.reset(curl_url());
+    if (!target.url) return APERR(Ec::OutOfMemory, "Cannot parse a URL");
     Text copy{url};
-    if (curl_url_set(parsed.get(), CURLUPART_URL, copy.c_str(), 0) != CURLUE_OK)
+    if (curl_url_set(target.url.get(), CURLUPART_URL, copy.c_str(), 0) !=
+        CURLUE_OK)
         return APERR(Ec::InvalidUrl,
                      "The URL to reach through the CONNECT tunnel does not "
                      "parse");
 
     char *scheme = nullptr;
     char *host = nullptr;
-    if (curl_url_get(parsed.get(), CURLUPART_SCHEME, &scheme, 0) != CURLUE_OK ||
-        curl_url_get(parsed.get(), CURLUPART_HOST, &host, 0) != CURLUE_OK) {
+    if (curl_url_get(target.url.get(), CURLUPART_SCHEME, &scheme, 0) !=
+            CURLUE_OK ||
+        curl_url_get(target.url.get(), CURLUPART_HOST, &host, 0) !=
+            CURLUE_OK) {
         curl_free(scheme);
         curl_free(host);
         return APERR(Ec::InvalidUrl,
                      "The URL to reach through the CONNECT tunnel names no "
                      "host");
     }
-    std::pair<Text, Text> target{tunnelLower(scheme), host};
+    target.scheme = tunnelLower(scheme);
+    target.host = host;
     curl_free(scheme);
     curl_free(host);
-    if (target.first != "https" && target.first != "http")
+
+    // A pre-authenticated download or upload never goes in the clear: https,
+    // and http to this machine only
+    if (target.scheme != "https" &&
+        !(target.scheme == "http" && tunnelIsLoopback(target.host)))
         return APERR(Ec::InvalidUrl,
-                     "Only an http or https URL goes through the CONNECT "
-                     "tunnel, not",
-                     target.first);
+                     "A URL through the CONNECT tunnel must be https (http "
+                     "only to a loopback host):",
+                     target.host);
 
     // No userinfo: libcurl would send it to the destination as
     // Authorization: Basic, and the URL's own secret is all it may carry
     for (auto part : {CURLUPART_USER, CURLUPART_PASSWORD, CURLUPART_OPTIONS}) {
         char *value = nullptr;
-        auto found = curl_url_get(parsed.get(), part, &value, 0);
+        auto found = curl_url_get(target.url.get(), part, &value, 0);
         curl_free(value);
         if (found == CURLUE_OK)
             return APERR(Ec::InvalidUrl,
                          "A URL through the CONNECT tunnel may carry no user, "
                          "password or login options:",
-                         target.second);
+                         target.host);
     }
-    return target;
+    return {};
 }
 
 //-------------------------------------------------------------------------
@@ -326,9 +384,9 @@ Error tunnelPerform(const NodeCredential &credential, TextView url,
     // Step 1: what is sent, checked before anything leaves (the credential
     // already, by connectGet and connectPut)
     if (auto ccode = tunnelCheckHeaders(headers)) return ccode;
-    auto target = tunnelTarget(url);
-    if (!target) return target.ccode();
-    const auto &host = target->second;
+    TunnelTarget target;
+    if (auto ccode = tunnelTarget(url, target)) return ccode;
+    const auto &host = target.host;
 
     // Step 2: the CONNECT listener, which is plain HTTP on every runtime
     // (client._open_egress_proxy); TLS runs inside the tunnel
@@ -364,11 +422,12 @@ Error tunnelPerform(const NodeCredential &credential, TextView url,
     std::unique_ptr<CURL, TunnelEasyFree> easy{curl_easy_init()};
     if (!easy) return APERR(Ec::OutOfMemory, "Cannot start a CONNECT request");
     transfer.easy = easy.get();
-    const Text urlText{url};
 
+    // The very parse tunnelTarget checked, and only the scheme it allowed:
+    // the check and libcurl cannot read the URL two ways
     auto *h = easy.get();
-    curl_easy_setopt(h, CURLOPT_URL, urlText.c_str());
-    curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(h, CURLOPT_CURLU, target.url.get());
+    curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, target.scheme.c_str());
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
 

@@ -42,8 +42,9 @@
 //    (the hosts `microsoft` may reach) come with the proxy's policy
 //    wiring; this client keeps no host list of its own;
 //  - the tunnel carries the request end to end (TLS to the destination),
-//    with neither header, no Authorization and no x-rr-credential, and the
-//    URL may carry no user, password or login options;
+//    with neither header, no Authorization and no x-rr-credential; the URL
+//    is https (http only to a loopback host, for the tests' stand-in) and
+//    carries no user, password or login options;
 //  - redirects are never followed, and the engine's HTTPS_PROXY,
 //    HTTP_PROXY and NO_PROXY are ignored: the tunnel is always this one.
 //

@@ -331,6 +331,13 @@ private:
 
     /// Reads one request; false when the connection ended
     bool readRequest(Socket client, Text &buffer, StandInRequest &request) {
+        // A TLS handshake (a ClientHello record starts 0x16) is not HTTP:
+        // this stand-in speaks plain HTTP only, so it closes at once rather
+        // than wait for a line that never comes
+        while (buffer.empty())
+            if (!fill(client, buffer)) return false;
+        if ((unsigned char)buffer[0] == 0x16) return false;
+
         // The request line
         Text line;
         do {

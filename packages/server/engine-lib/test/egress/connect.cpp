@@ -318,12 +318,79 @@ TEST_CASE("egress: the CONNECT client fails closed") {
         REQUIRE(proxy.requests().empty());
     }
 
-    SECTION("only http and https URLs") {
+    SECTION("https only; http to a loopback host alone; no other scheme") {
         tunnelInstall(proxy.port());
-        REQUIRE(!egress::connectGet(tunnelCredential(), "ftp://127.0.0.1/file",
-                                    discard));
-        REQUIRE(!egress::connectGet(tunnelCredential(), "not a url", discard));
+
+        // Refused before any CONNECT, naming the host and never the path
+        for (auto url : {"http://example.com/secret-path?sig=SENTINEL-SIG-4b7e",
+                         "HTTP://example.com/secret-path?sig=SENTINEL-SIG-4b7e",
+                         "http://10.0.0.1/secret-path?sig=SENTINEL-SIG-4b7e",
+                         "http://127.0.0.1.example.com/secret-path?sig=SENTINEL-SIG-4b7e",
+                         "http://localhost.example.com/secret-path?sig=SENTINEL-SIG-4b7e",
+                         "http://[::2]/secret-path?sig=SENTINEL-SIG-4b7e"}) {
+            auto response = egress::connectGet(tunnelCredential(), url, discard);
+            REQUIRE(!response);
+            REQUIRE(response.ccode() == Ec::InvalidUrl);
+            auto message = _ts(response.ccode());
+            REQUIRE(message.find("https") != Text::npos);
+            REQUIRE(message.find("secret-path") == Text::npos);
+            REQUIRE(message.find("SENTINEL-SIG-4b7e") == Text::npos);
+        }
+        for (auto url : {"ftp://127.0.0.1/file", "file:///etc/passwd",
+                         "gopher://127.0.0.1/x", "ws://127.0.0.1/x",
+                         "ldap://127.0.0.1/x", "not a url"})
+            REQUIRE(!egress::connectGet(tunnelCredential(), url, discard));
         REQUIRE(proxy.requests().empty());
+
+        // https to a public host passes the check: the CONNECT goes out (the
+        // TLS handshake with the stand-in then fails, which is not a refusal)
+        auto https = egress::connectGet(
+            tunnelCredential(), "https://example.sharepoint.com/download?tempauth=x",
+            discard);
+        REQUIRE(!https);
+        REQUIRE(https.ccode() != Ec::InvalidUrl);
+        auto requests = proxy.requests();
+        REQUIRE(requests.size() >= 1);
+        REQUIRE(requests[0].method == "CONNECT");
+        REQUIRE(requests[0].target == "example.sharepoint.com:443");
+
+        // http to this machine: 127.0.0.0/8, localhost, [::1]
+        for (auto host : {"127.0.0.1", "127.1.2.3", "localhost", "LocalHost",
+                          "[::1]"}) {
+            proxy.clear();
+            auto response = egress::connectGet(
+                tunnelCredential(),
+                _ts("http://", host, ":", proxy.port(), "/download/file.bin"),
+                discard);
+            REQUIRE_NO_ERROR(response);
+            REQUIRE(response->status == 200);
+            auto sent = proxy.requests();
+            REQUIRE(sent.size() == 2);
+            REQUIRE(sent[1].tunnelled);
+        }
+    }
+
+    SECTION("a header value holds no control character but a tab") {
+        tunnelInstall(proxy.port());
+        for (auto value : {"a\x01z", "a\x08z", "a\x0bz", "a\x0cz", "a\x1bz",
+                           "a\x1fz", "a\x7fz"}) {
+            auto response = egress::connectGet(
+                tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+                discard, {{"X-Note", value}});
+            REQUIRE(!response);
+            REQUIRE(_ts(response.ccode()).find("control character") !=
+                    Text::npos);
+        }
+        REQUIRE(proxy.requests().empty());
+
+        // A tab is allowed, and arrives
+        auto tabbed = egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"), discard,
+            {{"X-Note", "a\tz"}});
+        REQUIRE_NO_ERROR(tabbed);
+        auto requests = proxy.requests();
+        REQUIRE(requests.size() == 2);
+        REQUIRE(requests[1].header("x-note") == "a\tz");
     }
 
     SECTION("a URL with userinfo is refused, naming the host only") {
