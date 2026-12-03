@@ -40,7 +40,7 @@ namespace rocketride::net {
 // signing certificates used for trust chain validation.
 class TlsCa final {
     struct Initializer final {
-        _const auto LogLevel = Lvl::Tls;
+        static constexpr auto LogLevel = Lvl::Tls;
 
         Initializer() noexcept {
             PCCERT_CONTEXT pContext{NULL};
@@ -110,7 +110,7 @@ class TlsCa final {
     };
 
 public:
-    _const auto LogLevel = Lvl::Tls;
+    static constexpr auto LogLevel = Lvl::Tls;
 
     TlsCa() noexcept : m_initalizer(m_singleton.get()) {}
 

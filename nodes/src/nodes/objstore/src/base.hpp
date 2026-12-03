@@ -41,19 +41,19 @@ class IBaseGlobal;
 ///  @details
 ///    The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceObjectStore;
+inline constexpr auto Level = Lvl::ServiceObjectStore;
 
 //-------------------------------------------------------------------------
 ///  @details
 ///    The S3 connection's credential type, and the config field its
 ///    scopes are read from (the services files' "credentials" block)
 //-------------------------------------------------------------------------
-_const auto CredentialType = "s3"_tv;
-_const auto BucketsField = "buckets"_tv;
+inline constexpr auto CredentialType = "s3"_tv;
+inline constexpr auto BucketsField = "buckets"_tv;
 
 // The old endpoint key a converted node keeps (O14/A9): the server fills the
 // conversion's pin to it from the run's connection, or leaves the field out
-_const auto StateKeyField = "stateKey"_tv;
+inline constexpr auto StateKeyField = "stateKey"_tv;
 
 //-------------------------------------------------------------------------
 // Define our configuration info. The store, its keys and its region are
@@ -409,7 +409,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -508,7 +508,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 };
 
 //-------------------------------------------------------------------------
@@ -524,7 +524,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -539,25 +539,25 @@ public:
     ///	@details
     ///		Marker for AWS related memory allocations
     //-----------------------------------------------------------------
-    _const auto AllocTag = "ObjectStoreClient";
+    static constexpr auto AllocTag = "ObjectStoreClient";
 
     //-----------------------------------------------------------------
     ///  @details
     ///    Number of ThreadTasks used to download the data from S3.
     //-----------------------------------------------------------------
-    _const auto AwsThreadExecutorPoolSize = 25;
+    static constexpr auto AwsThreadExecutorPoolSize = 25;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Default size of the single part at multipart upload
     //-----------------------------------------------------------------
-    _const auto AwsDefaultPartSize = 8_mb;
+    static constexpr auto AwsDefaultPartSize = 8_mb;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Max number of parts at multipart upload
     //-----------------------------------------------------------------
-    _const auto AwsMaxPartNumber = 10000;
+    static constexpr auto AwsMaxPartNumber = 10000;
 
     //-----------------------------------------------------------------
     // Public API

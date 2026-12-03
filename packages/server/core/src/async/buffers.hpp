@@ -67,8 +67,8 @@ template <typename DataT, typename AllocT = std::allocator<DataT>,
           typename CtxT = NullCtx>
 class Buffers {
 public:
-    _const auto LogLevel = Lvl::Buffer;
-    _const auto HasCtx = !traits::IsSameTypeV<NullCtx, CtxT>;
+    static constexpr auto LogLevel = Lvl::Buffer;
+    static constexpr auto HasCtx = !traits::IsSameTypeV<NullCtx, CtxT>;
 
     using Context = CtxT;
     using DataType = DataT;

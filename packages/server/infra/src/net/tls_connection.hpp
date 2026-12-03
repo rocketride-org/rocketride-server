@@ -36,8 +36,8 @@ protected:
     using ErrorCategorySingleton = Singleton<ErrorCategory>;
 
 public:
-    _const auto LogLevel = Lvl::Tls;
-    _const char *const PreferredCiphers{
+    static constexpr auto LogLevel = Lvl::Tls;
+    static constexpr const char *const PreferredCiphers{
         "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"};
 
     struct Options {

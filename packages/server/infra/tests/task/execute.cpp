@@ -33,7 +33,7 @@ class ExecuteStatusTask final : public task::ITask {
 public:
     using ITask::ITask;
 
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<ExecuteStatusTask, task::ITask>(
             "executeStatusTest");
 

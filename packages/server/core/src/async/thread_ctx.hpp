@@ -37,7 +37,7 @@ public:
     friend class ThreadApi;
 
     // Thread log level
-    _const auto LogLevel = Lvl::Thread;
+    static constexpr auto LogLevel = Lvl::Thread;
 
     ThreadCtx(Location location, std::variant<Name, TextView, Text> name,
               bool markReady = false) noexcept

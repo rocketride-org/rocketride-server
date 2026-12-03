@@ -33,7 +33,7 @@ struct File final {
     using EntryType = StatInfo;
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Close on destruction
     ~File() noexcept { close(); }

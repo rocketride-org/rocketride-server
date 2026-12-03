@@ -34,7 +34,7 @@ public:
     using CharacterType = ChrT;
     using ViewType = StrView<CharacterType>;
     using StrType = Str<CharacterType>;
-    _const auto SlabSize = SlabSizeT;
+    static constexpr auto SlabSize = SlabSizeT;
 
     // Declare default construction
     StrPack() = default;
@@ -65,7 +65,7 @@ public:
                   "Entry should be standard layout");
 
     // This headers overhead
-    _const auto EntryOverhead = offsetof(Entry, data);
+    static constexpr auto EntryOverhead = offsetof(Entry, data);
 
 public:
     decltype(auto) operator==(const StrPack &pack) const noexcept {

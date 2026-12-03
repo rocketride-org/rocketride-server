@@ -63,7 +63,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = LvlT;
+    static constexpr auto LogLevel = LvlT;
 
     //-----------------------------------------------------------------
     // Publics
@@ -194,7 +194,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = LvlT;
+    static constexpr auto LogLevel = LvlT;
 };
 
 //-------------------------------------------------------------------------
@@ -213,13 +213,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = LvlT;
+    static constexpr auto LogLevel = LvlT;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Type = LvlT == log::Lvl::ServiceFilesys ? "rocketride.filesys"_tv
+    static constexpr auto Type = LvlT == log::Lvl::ServiceFilesys ? "rocketride.filesys"_tv
                        : LvlT == log::Lvl::ServiceSmb   ? "smb"_tv
                                                         : "<unknown>"_tv;
 

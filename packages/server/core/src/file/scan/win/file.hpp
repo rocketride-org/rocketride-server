@@ -35,7 +35,7 @@ struct File final {
     using StrType = typename PathType::StrType;
     using ViewType = typename PathType::ViewType;
 
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Open a find operation
     Error open(const PathType &path, bool dirOnly = false) noexcept {

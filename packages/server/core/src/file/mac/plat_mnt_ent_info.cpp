@@ -28,10 +28,10 @@ using namespace rocketride::file;
 namespace {
 
 // Mac file system defaults for obtaining mounted file system information
-_const auto MntEntryPath = "_PATH_MOUNTED";
-_const auto MntDevPrefix = "/dev/"_tv;
-_const auto MntSysBlockRemovablePrefix = "/sys/block/"_tv;
-_const auto MntSysBlockRemovablePostfix = "/removable"_tv;
+constexpr auto MntEntryPath = "_PATH_MOUNTED";
+constexpr auto MntDevPrefix = "/dev/"_tv;
+constexpr auto MntSysBlockRemovablePrefix = "/sys/block/"_tv;
+constexpr auto MntSysBlockRemovablePostfix = "/removable"_tv;
 
 }  // namespace
 

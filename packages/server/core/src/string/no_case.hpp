@@ -36,32 +36,32 @@ struct NoCase : public ::std::char_traits<ChrT> {
     static_assert(std::is_integral_v<ChrT>, "Invalid argument");
 
     // Define some constants to quickly lowercase A-Z
-    _const auto LowerCaseBegin = ChrT('A');
-    _const auto LowerCaseEnd = ChrT('Z');
-    _const auto LowerCaseOffset = ChrT('a') - ChrT('A');
+    static constexpr auto LowerCaseBegin = ChrT('A');
+    static constexpr auto LowerCaseEnd = ChrT('Z');
+    static constexpr auto LowerCaseOffset = ChrT('a') - ChrT('A');
 
-    _const ChrT toLower(ChrT c) noexcept {
+    static constexpr ChrT toLower(ChrT c) noexcept {
         if (c > LowerCaseEnd) return c;
         if (c < LowerCaseBegin) return c;
         return c + LowerCaseOffset;
     }
 
-    _const auto eq(ChrT c1, ChrT c2) noexcept {
+    static constexpr auto eq(ChrT c1, ChrT c2) noexcept {
         if (c1 == c2) return true;
         return toLower(c1) == toLower(c2);
     }
 
-    _const auto ne(ChrT c1, ChrT c2) noexcept {
+    static constexpr auto ne(ChrT c1, ChrT c2) noexcept {
         if (c1 == c2) return false;
         return !eq(c1, c2);
     }
 
-    _const auto lt(ChrT c1, ChrT c2) noexcept {
+    static constexpr auto lt(ChrT c1, ChrT c2) noexcept {
         if (c1 == c2) return 0;
         return toLower(c1) < toLower(c2);
     }
 
-    _const auto cmp(ChrT c1, ChrT c2) noexcept {
+    static constexpr auto cmp(ChrT c1, ChrT c2) noexcept {
         if (eq(c1, c2)) return 0;
 
         auto _c1 = toLower(c1);
@@ -75,14 +75,14 @@ struct NoCase : public ::std::char_traits<ChrT> {
         return 1;
     }
 
-    _const auto compare(const ChrT *s1, const ChrT *s2, size_t n) noexcept {
+    static constexpr auto compare(const ChrT *s1, const ChrT *s2, size_t n) noexcept {
         while (n-- != 0) {
             if (auto res = cmp(*s1++, *s2++); res != 0) return res;
         }
         return 0;
     }
 
-    _const ChrT *find(const ChrT *s, size_t n, ChrT a) noexcept {
+    static constexpr const ChrT *find(const ChrT *s, size_t n, ChrT a) noexcept {
         while (n-- > 0) {
             if (eq(*s, a)) return s;
             ++s;

@@ -33,7 +33,7 @@ using namespace rocketride::store::filter::msservices;
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceSharepoint;
+inline constexpr auto Level = Lvl::ServiceSharepoint;
 
 using Path = file::Path;
 using ScanAddObject = std::function<Error(Entry &)>;
@@ -117,7 +117,7 @@ class MsSharepointNode : public MsNode {
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
 public:
     MsSharepointNode();

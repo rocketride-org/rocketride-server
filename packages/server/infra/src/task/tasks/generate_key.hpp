@@ -42,7 +42,7 @@ public:
     ///		Hard-coded salt for key derivation; used if app does not
     ///		supply own salt. A fixed salt is required for key recovery.
     //-----------------------------------------------------------------
-    _const auto defaultKeyDerivationSalt = "7d2cf81792db4e59"_tv;
+    static constexpr auto defaultKeyDerivationSalt = "7d2cf81792db4e59"_tv;
 
     //-----------------------------------------------------------------
     /// @details
@@ -55,19 +55,19 @@ public:
     ///		complex passphrase is used, 500k should be more than enough.
     ///		A fixed number of iterations is required for key recovery.
     //-----------------------------------------------------------------
-    _const auto defaultKeyDerivationIterations = 500'000u;
+    static constexpr auto defaultKeyDerivationIterations = 500'000u;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Define our log level
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobGenerateKey;
+    static constexpr auto LogLevel = Lvl::JobGenerateKey;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("generateKey");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("generateKey");
 
 protected:
     //-----------------------------------------------------------------

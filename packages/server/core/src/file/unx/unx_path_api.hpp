@@ -35,10 +35,10 @@ struct UnxPathApi {
     using AllocatorType = AllocT;
 
     // List of knwon windows path prefixes
-    _const ViewType HomePrefix = "~/";
-    _const ViewType CwdPrefix = "./";
-    _const ViewType SharePrefix = "//";
-    _const ViewType RootPrefix = "/";
+    static constexpr ViewType HomePrefix = "~/";
+    static constexpr ViewType CwdPrefix = "./";
+    static constexpr ViewType SharePrefix = "//";
+    static constexpr ViewType RootPrefix = "/";
 
     // Called when a FilePath is constructed, unix paths don't need
     // any post construction tasks
@@ -47,7 +47,7 @@ struct UnxPathApi {
     // This array holds pair with:
     //		first - the prefix to match in the path
     //		second - the path type it must be if the prefix in 0 exists
-    _const std::array<std::pair<ViewType, PathType>, 4> PrefixList{
+    static constexpr std::array<std::pair<ViewType, PathType>, 4> PrefixList{
         std::make_pair(HomePrefix, PathType::ABSOLUTE),
         std::make_pair(CwdPrefix, PathType::RELATIVE),
         std::make_pair(SharePrefix, PathType::SHARE),

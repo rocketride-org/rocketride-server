@@ -353,7 +353,7 @@ TEST_CASE("json::parse") {
 
     SECTION("Error position when the text ends in a carriage return") {
         // The \n lies outside the view: reading it would move the column to 0
-        _const TextView text = "[1,\r\n"_tv.substr(0, 4);
+        constexpr TextView text = "[1,\r\n"_tv.substr(0, 4);
         json::Value doc;
 
         auto error = doc.parse(text);
@@ -369,7 +369,7 @@ TEST_CASE("json::parse") {
     }
 
     SECTION("Lvl::Json never logs parsed values") {
-        _const TextView sentinel = "SENTINEL-JSON-PARSE-VALUE-9a4e"_tv;
+        constexpr TextView sentinel = "SENTINEL-JSON-PARSE-VALUE-9a4e"_tv;
         auto logPath = test::testPath() / "json-parse-log.txt";
         FILE *capture = std::fopen(logPath.gen().c_str(), "w+");
         REQUIRE(capture);

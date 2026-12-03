@@ -184,7 +184,7 @@ inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(
         return fetchString<ChrT, TraitsT, AllocT>(*stream, *fileLength,
                                                   allocator);
 
-    _const size_t bounded = 1_gb;
+    static constexpr size_t bounded = 1_gb;
     _forever() {
         auto result = fetchString<ChrT, TraitsT, AllocT>(
             *stream, defaultReadSize * sizeof(ChrT), allocator);

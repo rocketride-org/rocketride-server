@@ -32,7 +32,7 @@ namespace rocketride::async {
 template <typename EntryT>
 class ThreadedQueues {
 public:
-    _const auto LogLevel = Lvl::Buffer;
+    static constexpr auto LogLevel = Lvl::Buffer;
 
     using CallbackType = std::function<void(std::reference_wrapper<async::Queue<EntryT>>)>;
 

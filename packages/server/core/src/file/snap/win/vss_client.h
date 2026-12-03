@@ -27,9 +27,9 @@ namespace rocketride::file::snap {
 
 class VssClient {
 public:
-    _const auto LogLevel = Lvl::Snap;
-    _const auto PersistedType = VSS_CTX_BACKUP | VSS_CTX_NAS_ROLLBACK;
-    _const auto TempType = VSS_CTX_BACKUP | VSS_CTX_FILE_SHARE_BACKUP;
+    static constexpr auto LogLevel = Lvl::Snap;
+    static constexpr auto PersistedType = VSS_CTX_BACKUP | VSS_CTX_NAS_ROLLBACK;
+    static constexpr auto TempType = VSS_CTX_BACKUP | VSS_CTX_FILE_SHARE_BACKUP;
 
     VssClient() noexcept = default;
 

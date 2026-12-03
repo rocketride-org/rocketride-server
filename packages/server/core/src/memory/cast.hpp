@@ -26,7 +26,7 @@
 namespace rocketride::memory {
 
 template <typename DataT = uint8_t, typename Arg>
-_const auto viewCast(Arg &arg) noexcept {
+constexpr auto viewCast(Arg &arg) noexcept {
     if constexpr (traits::IsPodV<Arg>)
         return DataView<DataT>{reinterpret_cast<DataT *>(&arg),
                                sizeof(Arg) / sizeof(DataT)};
@@ -68,7 +68,7 @@ _const auto viewCast(Arg &arg) noexcept {
 }
 
 template <typename DataT = uint8_t, typename Arg>
-_const auto viewCast(const Arg &arg) noexcept {
+constexpr auto viewCast(const Arg &arg) noexcept {
     if constexpr (traits::IsPodV<Arg>)
         return DataView<const DataT>{reinterpret_cast<const DataT *>(&arg),
                                      sizeof(Arg) / sizeof(DataT)};

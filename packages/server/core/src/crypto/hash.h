@@ -28,8 +28,8 @@ namespace rocketride::crypto {
 // A hash represents a low level byte array of hashed characters
 template <size_t DigestLenT>
 struct Hash {
-    _const auto DigestLen = DigestLenT;
-    _const auto StrLen = DigestLenT * 2;
+    static constexpr auto DigestLen = DigestLenT;
+    static constexpr auto StrLen = DigestLenT * 2;
 
     std::array<uint8_t, DigestLenT> data;
 

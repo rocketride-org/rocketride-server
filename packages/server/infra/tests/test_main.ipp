@@ -169,13 +169,13 @@ private:
     /// @details
     ///		Nested list of sections we are running
     //-------------------------------------------------------------------------
-    _inline TextVector m_section;
+    static inline TextVector m_section;
 
     //-------------------------------------------------------------------------
     /// @details
     ///		The actual lock
     //-------------------------------------------------------------------------
-    _inline async::MutexLock m_lock;
+    static inline async::MutexLock m_lock;
 };
 
 CATCH_REGISTER_LISTENER(Listener)

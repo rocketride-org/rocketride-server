@@ -52,7 +52,7 @@ struct UsnWalkerTypes {
     // Lookup table to map change attribute flags to the most significant
     // change notification type about the journal entry
     // https://docs.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v4
-    _const std::pair<uint32_t, Reason> WindowsToNormalizedReasonLut[] = {
+    static constexpr std::pair<uint32_t, Reason> WindowsToNormalizedReasonLut[] = {
         {USN_REASON_BASIC_INFO_CHANGE, Reason::AttributesChanged},
         {USN_REASON_CLOSE, Reason::ContentsChanged},
         {USN_REASON_COMPRESSION_CHANGE, Reason::Ignored},
@@ -95,7 +95,7 @@ class UsnWalker final : public UsnWalkerTypes {
     struct JournalToken;
 
 public:
-    _const auto LogLevel = Lvl::Usn;
+    static constexpr auto LogLevel = Lvl::Usn;
 
     ~UsnWalker() noexcept { close(); }
 
@@ -576,11 +576,11 @@ private:
     // If the token generation's algorithm need to change in the future,
     // this magic value must change to ensure that old tokens no longer
     // supported are discarded
-    _const UsnType MagicToken = 0xBEEF;
+    static constexpr UsnType MagicToken = 0xBEEF;
 
     // Scan the lookup table to create a filter bitfield that Windows
     // can use to ignore changes a consumer would never care about
-    _const ReasonType FilterReasons = UsnWalkerTypes::makeReasonFilter();
+    static constexpr ReasonType FilterReasons = UsnWalkerTypes::makeReasonFilter();
 
     wil::unique_hfile m_volume;
     file::Path m_rootPath;

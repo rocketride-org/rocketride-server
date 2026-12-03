@@ -30,7 +30,7 @@ _COM_SMARTPTR_TYPEDEF(IDirectorySearch, __uuidof(IDirectorySearch));
 
 class DirectorySearch {
 public:
-    _const auto LogLevel = Lvl::Permissions;
+    static constexpr auto LogLevel = Lvl::Permissions;
 
     DirectorySearch(const Text &ldapPath, const Text &filter) noexcept(false)
         : m_ldapPath{ldapPath}, m_filter{filter} {

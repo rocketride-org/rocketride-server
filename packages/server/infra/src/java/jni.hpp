@@ -27,8 +27,8 @@ namespace rocketride::java {
 
 using NativeHandle = int64_t;
 
-_const auto ExceptionClassName = "java/lang/Exception";
-_const auto NativeErrorClassName = "com/rocketride/NativeError";
+inline constexpr auto ExceptionClassName = "java/lang/Exception";
+inline constexpr auto NativeErrorClassName = "com/rocketride/NativeError";
 
 //-------------------------------------------------------------------------
 /// @details
@@ -40,7 +40,7 @@ public:
     //-----------------------------------------------------------------
     ///	Define out logging information
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Java;
+    static constexpr auto LogLevel = Lvl::Java;
 
     //-----------------------------------------------------------------
     //	Contstuctor/desctructor

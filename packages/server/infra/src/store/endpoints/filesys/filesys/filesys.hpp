@@ -44,13 +44,13 @@ class IFilterInstance;
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceFilesys;
+inline constexpr auto Level = Lvl::ServiceFilesys;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = IBaseEndpoint<Level>::Type;
+inline constexpr auto Type = IBaseEndpoint<Level>::Type;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -73,7 +73,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 };
 
 //-------------------------------------------------------------------------
@@ -89,7 +89,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -113,6 +113,6 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterEndpoint, Parent>(Type);
 };
 }  // namespace rocketride::store::filter::filesys::filesys

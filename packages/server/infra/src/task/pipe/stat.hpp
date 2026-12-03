@@ -38,19 +38,19 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobAction;
+    static constexpr auto LogLevel = Lvl::JobAction;
 
     //-----------------------------------------------------------------
     /// @details
     ///		The name of this component
     //-----------------------------------------------------------------
-    _const auto Type = "stat"_tv;
+    static constexpr auto Type = "stat"_tv;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<Task, IPipeTask<Lvl::JobStat>>(Type);
 
     //-----------------------------------------------------------------

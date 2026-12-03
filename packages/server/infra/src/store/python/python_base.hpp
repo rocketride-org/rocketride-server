@@ -118,7 +118,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -182,13 +182,13 @@ private:
 ///		1, 15 minutes), unless the server released its key first. The
 ///		next open rebuilds it from its config
 //-------------------------------------------------------------------------
-_const int CONST_IGLOBAL_IDLE_SECONDS = 900;
+inline constexpr int CONST_IGLOBAL_IDLE_SECONDS = 900;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		How often the engine-wide sweep runs over every node's controls
 //-------------------------------------------------------------------------
-_const int CONST_IGLOBAL_SWEEP_SECONDS = 60;
+inline constexpr int CONST_IGLOBAL_SWEEP_SECONDS = 60;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -223,7 +223,7 @@ _const int CONST_IGLOBAL_SWEEP_SECONDS = 60;
 ///
 ///		It is a bound on runaway growth, not an invariant
 //-------------------------------------------------------------------------
-_const size_t CONST_IGLOBAL_MAX_CALLER_SLOTS = 256;
+inline constexpr size_t CONST_IGLOBAL_MAX_CALLER_SLOTS = 256;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -393,7 +393,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -727,7 +727,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     // Constructor/destructor

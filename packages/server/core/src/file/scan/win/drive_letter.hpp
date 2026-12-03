@@ -37,7 +37,7 @@ public:
     using StrType = typename PathType::StrType;
     using ArrayName = std::array<WCHAR, MAX_PATH + 1>;
 
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Close on destruct
     ~DriveLetter() noexcept { close(); }

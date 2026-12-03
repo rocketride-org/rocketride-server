@@ -39,13 +39,13 @@ public:
     /// @details
     ///		Our log level for LOGT macros
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobValidate;
+    static constexpr auto LogLevel = Lvl::JobValidate;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("validate");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("validate");
 
 protected:
     //-----------------------------------------------------------------

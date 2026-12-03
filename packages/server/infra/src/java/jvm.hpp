@@ -36,7 +36,7 @@ bool hasDebugArg() noexcept;
 ///------------------------------------------------------------------------
 class Jvm {
 public:
-    _const auto LogLevel = Lvl::Jvm;
+    static constexpr auto LogLevel = Lvl::Jvm;
 
     //-----------------------------------------------------------------
     /// @details

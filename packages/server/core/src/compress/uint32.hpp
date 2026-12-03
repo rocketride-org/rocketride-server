@@ -29,7 +29,7 @@ namespace rocketride::compress {
 template <>
 struct CompApi<Type::UINT32> {
     using IntType = uint32_t;
-    _const auto IntSize = sizeof(IntType);
+    static constexpr auto IntSize = sizeof(IntType);
 
     static size_t deflateBound(size_t len) noexcept {
         return len * (IntSize + 1);
