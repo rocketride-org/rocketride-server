@@ -80,7 +80,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Callable, Mapping, Optional, Tuple
+from typing import Any, Callable, Iterable, Mapping, Optional, Tuple
 
 import httpx
 
@@ -353,6 +353,19 @@ class GoogleServiceAccount(CachedTokenFlow):
         # parsed key stays per PEM digest (_signing_key): the ID does not change parsing
         email, private_key, key_id = read
         return (email, digest(private_key), key_id or ''), read
+
+    def _forget_keys(self, keys: Iterable[Key]) -> None:
+        """
+        Drop the loaded private keys of a forgotten keyring row: a key is kept by its PEM's digest, a token key's second part.
+
+        Another row with the same key file loads it again at its next mint.
+
+        Args:
+            keys: The token keys :meth:`forget_row` dropped: ``(client_email, sha256(private_key), key_id)``.
+        """
+        with self._keys_lock:
+            for key in keys:
+                self._keys.pop(key[1], None)
 
     def _signing_key(self, private_key: str) -> Optional[Any]:
         """

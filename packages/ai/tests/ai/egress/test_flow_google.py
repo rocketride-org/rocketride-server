@@ -34,6 +34,7 @@ import asyncio
 import base64
 import json
 import logging
+from dataclasses import replace
 from typing import Any, List, Optional
 from urllib.parse import parse_qsl
 
@@ -312,6 +313,66 @@ def test_a_refusal_is_kept_per_key_id_so_correcting_only_the_id_asks_again():
     assert len(endpoint.forms) == 2
     # the parsed key is still read once: the ID does not change parsing
     assert len(flow._keys) == 1
+
+
+def test_forgetting_a_row_drops_its_token_refusal_and_loaded_key_and_another_rows_forget_leaves_them():
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+
+    async def ask(row_id):
+        async with _client(endpoint) as client:
+            return (await flow.fields(replace(grant(), row_id=row_id), client))['accessToken']
+
+    # Row A mints and its key is loaded; forgetting row B (or none) leaves both
+    assert asyncio.run(ask('A')) == f'{MINTED}1'
+    assert len(flow._keys) == 1
+    flow.forget_row('B')
+    flow.forget_row('')
+    assert asyncio.run(ask('A')) == f'{MINTED}1'
+    assert len(flow._keys) == 1
+
+    # Forgetting row A drops the token and the loaded key: the next request signs and mints anew
+    flow.forget_row('A')
+    assert len(flow._keys) == 0
+    assert asyncio.run(ask('A')) == f'{MINTED}2'
+    assert len(flow._keys) == 1
+    assert len(endpoint.forms) == 2
+
+
+def test_forgetting_a_row_drops_a_refusal_of_its_key_so_the_next_request_asks_at_once():
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    endpoint.answers = [httpx.Response(400, json={'error': 'invalid_grant'})]
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    with pytest.raises(FlowError):
+        asyncio.run(ask())
+    with pytest.raises(FlowError):
+        asyncio.run(ask())
+    assert len(endpoint.forms) == 1
+    flow.forget_row('A')
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(endpoint.forms) == 2
+
+
+def test_the_rows_table_of_a_google_flow_is_bounded_at_its_capacity():
+    clock, endpoint = Clock(), Endpoint()
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=clock, wall=lambda: WALL, capacity=2)
+
+    async def ask(row_id):
+        async with _client(endpoint) as client:
+            await flow.fields(replace(grant(), row_id=row_id), client)
+
+    for row in ('A', 'B', 'C'):
+        asyncio.run(ask(row))
+    assert list(flow._rows) == ['B', 'C']
+    # Row A was dropped from the table: forgetting it now finds nothing, and the shared token stays
+    flow.forget_row('A')
+    asyncio.run(ask('C'))
+    assert len(endpoint.forms) == 1
 
 
 def test_a_key_file_held_as_a_plain_field_mints_nothing():

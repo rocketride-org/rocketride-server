@@ -3971,6 +3971,26 @@ class TaskServer(DAPBase):
         except Exception as e:
             warning(f'The egress proxy did not forget control {control_id}: {e!r}')
 
+    def egress_forget_row(self, row_id: str) -> None:
+        """
+        A keyring row was deleted, or its secret, fields, scopes or status changed: the egress proxy drops what it kept from it.
+
+        Its cached grants, its token flows' tokens and loaded keys, and its
+        open database sessions go; its next request reads the row as it is
+        now. Called by ``rrext_credentials`` after the keyring's write. It
+        waits for the proxy to apply it, and never raises.
+
+        Args:
+            row_id: The row's id in the keyring.
+        """
+        service = self._egress
+        if service is None:
+            return
+        try:
+            service.forget_row(row_id)
+        except Exception as e:
+            warning(f'The egress proxy did not forget keyring row {row_id}: {e!r}')
+
     def _note_launch_owner(self, control: TaskControl, conn: Any) -> None:
         """Record that ``conn`` launched ``control`` (auto-terminated when it disconnects)."""
         if control.launch_owner is not None and control.launch_owner is not conn:

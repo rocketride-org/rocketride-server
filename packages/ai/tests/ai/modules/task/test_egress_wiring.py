@@ -303,6 +303,30 @@ async def test_a_revoke_that_fails_does_not_stop_the_teardown():
     t._teardown.assert_awaited_once()
 
 
+def test_forgetting_a_keyring_row_with_no_proxy_running_does_nothing():
+    """OSS without a proxy: a deleted or changed connection has nothing to tell."""
+    _server().egress_forget_row('row-1')
+
+
+def test_forgetting_a_keyring_row_reaches_the_proxy_and_a_failure_is_logged_naming_the_row_and_swallowed(
+    monkeypatch,
+):
+    """The proxy is told the row's id; one that cannot be told is a warning, never a failure of the caller."""
+    told = []
+    service = SimpleNamespace(forget_row=told.append)
+    _server(service).egress_forget_row('row-1')
+    assert told == ['row-1']
+
+    said = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+
+    def failing(row_id):
+        raise TimeoutError('the proxy loop is busy')
+
+    _server(SimpleNamespace(forget_row=failing)).egress_forget_row('row-2')
+    assert len(said) == 1 and 'row-2' in said[0]
+
+
 # ---------------------------------------------------------------------------
 # holds, and the release of a hold
 # ---------------------------------------------------------------------------

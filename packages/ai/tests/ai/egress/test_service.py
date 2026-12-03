@@ -37,6 +37,7 @@ import socket
 import struct
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -225,6 +226,88 @@ def test_forgetting_a_control_drops_its_cached_grants(stack):
         response = client.get('/echo/x')
     assert response.status_code == 403
     assert response.json()['error'] == 'no_account'
+
+
+class _RowStore(_Store):
+    """An account store whose grants carry the keyring row they were read from: ``row-<account>``."""
+
+    async def lookup(self, control_id, account, provider, scopes=()):
+        found = await super().lookup(control_id, account, provider, scopes)
+        return None if found is None else replace(found, row_id=f'row-{account}')
+
+
+def test_forgetting_a_row_drops_its_cached_grants_and_is_in_effect_when_it_returns(upstream):
+    store = _RowStore(upstream['origin'], {'work', 'deleted'})
+    held = {('e-row', CONTROL_ID)}
+    service = EgressService(
+        holds=lambda engine, control: (engine, control) in held,
+        accounts=store,
+        types=TYPES,
+        allow_private=True,
+        workers=1,
+    )
+    service.start()
+    try:
+        token = service.register_engine('e-row')
+        deleted, work = _engine_client(service, token, account='deleted'), _engine_client(service, token)
+        with deleted, work:
+            assert deleted.get('/echo/x').status_code == 200
+            assert work.get('/echo/x').status_code == 200
+            store.accounts.discard('deleted')
+
+            # Another row's forget leaves the grant cached: the store is not asked again
+            asked = len(store.asked)
+            service.forget_row('row-work-not-this-one')
+            service.forget_row('')
+            assert deleted.get('/echo/x').status_code == 200
+            assert len(store.asked) == asked
+
+            # The row's own forget: the very next request asks the store, which no longer has it
+            service.forget_row('row-deleted')
+            response = deleted.get('/echo/x')
+            assert response.status_code == 403
+            assert response.json()['error'] == 'no_account'
+            # The other row's grant is still served from the cache
+            assert work.get('/echo/x').status_code == 200
+            assert len(store.asked) == asked + 1
+    finally:
+        service.stop()
+
+
+class _Flow:
+    """A token flow stand-in recording the rows it was told to forget."""
+
+    def __init__(self) -> None:
+        self.forgotten = []
+
+    def forget_row(self, row_id):
+        self.forgotten.append(row_id)
+
+
+def test_forgetting_a_row_tells_each_distinct_served_flow_once_and_runs_at_once_before_start_and_after_stop():
+    shared, other = _Flow(), _Flow()
+    types = [
+        SimpleNamespace(name='gcs', token_flow=shared),
+        SimpleNamespace(name='gcs-read', token_flow=shared),
+        SimpleNamespace(name='graph', token_flow=other),
+        SimpleNamespace(name='openai', token_flow=None),
+    ]
+    service = EgressService(holds=lambda engine, control: False, types=types, workers=1)
+
+    # Never started: no proxy loop, so it runs here, at once
+    service._identity._grants[('e1', 'label', 'gcs')] = (float('inf'), SimpleNamespace(control_id='c', row_id='row-A'))
+    service.forget_row('row-A')
+    assert (shared.forgotten, other.forgotten) == (['row-A'], ['row-A'])
+    assert service._identity._grants == {}
+
+    # An empty row id tells no one
+    service.forget_row('')
+    assert (shared.forgotten, other.forgotten) == (['row-A'], ['row-A'])
+
+    # Stopped: the same, and the lane gone with the listeners is not needed
+    service.stop()
+    service.forget_row('row-B')
+    assert (shared.forgotten, other.forgotten) == (['row-A', 'row-B'], ['row-A', 'row-B'])
 
 
 def test_the_connect_listener_refuses_a_bare_library_call(stack):
@@ -561,6 +644,44 @@ def test_revoking_an_engine_and_forgetting_a_control_cut_their_open_database_ses
         service.forget_control('=control/other')
         assert _eventually(lambda: theirs[0].transport.aborted and service._lane.open_sessions() == 0)
     finally:
+        service.stop()
+
+
+def test_forgetting_a_row_cuts_its_open_database_sessions_before_it_returns_and_leaves_another_rows():
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    try:
+        mine, theirs = (_Writer(), _Writer()), (_Writer(),)
+        service._lane.track('e1', CONTROL_ID, *mine, row_id='row-A')
+        service._lane.track('e1', CONTROL_ID, *theirs, row_id='row-B')
+
+        # In effect when it returns: no waiting for the loop to get to it
+        service.forget_row('row-A')
+        assert all(w.transport.aborted for w in mine) and not theirs[0].transport.aborted
+        assert service._lane.open_sessions() == 1
+    finally:
+        service.stop()
+
+
+def test_forgetting_a_row_waits_for_the_proxys_loop_and_its_change_still_runs_when_the_wait_times_out(monkeypatch):
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    release = threading.Event()
+    try:
+        session = _Writer()
+        service._lane.track('e1', CONTROL_ID, session, row_id='row-A')
+        monkeypatch.setattr(service_module, '_CALL_WAIT', 0.05)
+        service._core.call_soon(release.wait, 5)
+
+        # It waits (unlike forget_control): a busy loop past the bound is the caller's TimeoutError
+        with pytest.raises(TimeoutError):
+            service.forget_row('row-A')
+        assert not session.transport.aborted
+
+        release.set()
+        assert _eventually(lambda: session.transport.aborted)
+    finally:
+        release.set()
         service.stop()
 
 

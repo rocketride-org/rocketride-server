@@ -37,7 +37,8 @@ upstream client, so the destination checks apply to it too, and keeps each
 token until shortly before it expires, one mint at a time per connection.
 A provider that answers 401 to a request makes the relay forget that
 connection's token (:meth:`TokenFlow.forget`), so the next request mints a
-new one.
+new one; a keyring row deleted or changed makes the service forget what was
+kept for it (:meth:`TokenFlow.forget_row`).
 
 :data:`FLOWS` holds every token flow the proxy runs, by name; a type naming
 any other is refused when it loads (``credential_types``). The other named
@@ -116,6 +117,16 @@ class TokenFlow:
 
         Args:
             grant: The connection's grant.
+        """
+
+    def forget_row(self, row_id: str) -> None:
+        """
+        Drop everything kept for a keyring row's connection, which was deleted or changed: its next request mints anew.
+
+        The default keeps nothing, so drops nothing.
+
+        Args:
+            row_id: The row's id (``Grant.row_id``).
         """
 
     def check(self, secrets: Mapping[str, Any]) -> Optional[str]:

@@ -32,9 +32,10 @@ the few calls it needs:
   engine's per-launch token, and :meth:`~EgressService.task_file_block`, the
   task file's ``egress`` section carrying it (read in the engine by
   ``ProxyEndpoints.from_task_file``);
-- :meth:`~EgressService.revoke_engine` when the engine ends, and
+- :meth:`~EgressService.revoke_engine` when the engine ends,
   :meth:`~EgressService.forget_control` when a control releases its engine or
-  its credentials are resolved again;
+  its credentials are resolved again, and :meth:`~EgressService.forget_row`
+  when a keyring row is deleted or changed;
 - :meth:`~EgressService.credential_value` when a control starts: the value a
   node with a credential finds under ``credential`` in its config.
 
@@ -598,6 +599,58 @@ class EgressService:
                 relay.close_engine(key)
             else:
                 relay.close_control(key)
+
+    def forget_row(self, row_id: str) -> None:
+        """
+        Drop everything the proxy kept from one keyring row, which was deleted or whose secret, fields, scopes or status changed.
+
+        The server calls it after the keyring's write (``rrext_credentials``
+        ``delete`` and ``update``). The row's cached grants go, so its next
+        request reads the row as it is now (a deleted one is refused); each
+        token flow drops the tokens, refusals and loaded keys it kept for the
+        row; and the row's open database sessions on the login lane are cut,
+        a login in progress on it refused at ``track``.
+
+        It waits until the change is done on the proxy's loop, as
+        :meth:`revoke_engine` does: when it returns, the row's old secret
+        serves no new request.
+
+        Args:
+            row_id: The row's id; an empty one does nothing.
+
+        Raises:
+            TimeoutError: The proxy's loop did not run the change in time; it
+                still runs when the loop gets to it.
+        """
+        if not row_id:
+            return
+        self._on_proxy_loop(self._withdraw_row, row_id)
+
+    def _withdraw_row(self, row_id: str) -> None:
+        """
+        Drop a keyring row's cached grants, its flows' tokens and its login lane sessions, on the proxy's loop.
+
+        All three happen in this one call, for the reason in :meth:`_withdraw`.
+
+        Args:
+            row_id: The row's id.
+        """
+        # Step 1: the cache, so the row's next request or login reads the row again
+        self._identity.forget_row(row_id)
+
+        # Step 2: each token flow a served type mints with, once: types may share one
+        seen = set()
+        for ctype in self._types:
+            flow = getattr(ctype, 'token_flow', None)
+            if flow is None or id(flow) in seen:
+                continue
+            seen.add(id(flow))
+            flow.forget_row(row_id)
+
+        # Step 3: the open database sessions
+        lane = self._lane
+        if lane is not None:
+            lane.close_row(row_id)
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """

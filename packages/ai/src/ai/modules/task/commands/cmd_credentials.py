@@ -142,6 +142,7 @@ from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRo
 from ai.egress.login.lane import rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
+from rocketlib import warning
 
 from ..address import validate_segment
 from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, is_dev_key
@@ -210,6 +211,10 @@ _MAX_SCOPES = 256
 
 #: What ``update`` may change, as the request names it.
 _UPDATABLE = ('name', 'fields', 'secretFields', 'status')
+
+#: The keyring changes an ``update`` makes that the egress proxy must hear of
+#: (``TaskServer.egress_forget_row``): everything but a new name.
+_EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'status'})
 
 
 # =============================================================================
@@ -1153,6 +1158,30 @@ class CredentialsCommands(DAPConn):
                 break
         raise PermissionError(NOT_YOURS_TO_CHANGE)
 
+    async def _egress_forget_row(self, row_id: str) -> None:
+        """
+        Tell the egress proxy a keyring row was deleted or changed, so it drops what it kept from it.
+
+        Its cached grants, token flows' tokens and open database sessions on
+        the row go (``TaskServer.egress_forget_row``), and that is done when
+        this returns. The call waits on the proxy's loop, so it runs on a
+        worker thread rather than stalling the server's loop. A server with
+        no egress proxy (OSS without one) has nothing to drop. It never
+        fails the command: the keyring's write is already done, and the
+        proxy's cache still lets the row go within its TTL.
+
+        Args:
+            row_id: The row's id.
+        """
+        server = getattr(self, '_server', None)
+        forget = getattr(server, 'egress_forget_row', None)
+        if forget is None:
+            return
+        try:
+            await asyncio.to_thread(forget, row_id)
+        except Exception as error:  # noqa: BLE001 - logged by its type; the write stands
+            warning(f'The egress proxy was not told keyring row {row_id} changed: {type(error).__name__}')
+
     # =========================================================================
     # THE SCREENS: context, types, agents
     # =========================================================================
@@ -1748,6 +1777,12 @@ class CredentialsCommands(DAPConn):
         except ValueError as error:
             # A new name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
+
+        # Step 6: a change to what the row opens (its secret, fields, scopes
+        # or status) reaches the egress proxy before the answer: what it kept
+        # from the row goes. A new name alone changes nothing it uses
+        if _EGRESS_CHANGES & changes.keys():
+            await self._egress_forget_row(row.id)
         return self.build_response(request, body=_listed(updated, reach))
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1781,4 +1816,7 @@ class CredentialsCommands(DAPConn):
             await asyncio.to_thread(backend.delete, row.id, org_id=caller.org_id)
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
+
+        # Step 4: the egress proxy drops what it kept from the row before the answer
+        await self._egress_forget_row(row.id)
         return self.build_response(request, body={'id': row.id})
