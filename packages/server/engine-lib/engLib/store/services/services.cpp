@@ -2133,7 +2133,9 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                          [&](const char *key) { return member == key; }) !=
             TypeKeys.end())
             continue;
-        if (inNode && (member == "type" || member == "scopes")) continue;
+        if (inNode &&
+            (member == "type" || member == "scopes" || member == "matches"))
+            continue;
         return _ts("has the unknown member \"", member, "\"");
     }
 
@@ -2551,6 +2553,28 @@ static json::Value regionField(const json::Value &regions) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		A node block's "matches": an object of the connection's field to the
+///		node config's path whose value must equal it (azure's account label
+///		and its connection's account, R344). The server compares them at a
+///		start and a validation; the engine checks only the shape
+///	@param[in] block
+///		The node's "credentials" block
+//-------------------------------------------------------------------------
+static Text checkMatches(const json::Value &block) {
+    if (!block.isMember("matches")) return {};
+    const auto &matches = block["matches"];
+    if (!matches.isObject() || matches.empty())
+        return "has \"matches\" that is not an object of field to path";
+    for (const auto &field : matches.getMemberNames())
+        if (field.empty() || !matches[field].isString() ||
+            matches[field].asString().empty())
+            return _ts("has \"matches\" whose \"", field,
+                       "\" names no config path");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a node's "credentials" block: one object naming its "type".
 ///		With none of a type's members it references a shared type and may
 ///		add only the node's "scopes"; with any it declares a type of its
@@ -2562,6 +2586,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
     if (!block.isObject()) return "is not one object";
     if (!block["type"].isString() || !isTypeName(block["type"].asString()))
         return "names no \"type\" of 1 to 64 lowercase letters, digits or _";
+    if (auto wrong = checkMatches(block)) return wrong;
     if (declaresType(block)) {
         std::vector<Text> refs, ruleRefs;
         if (auto wrong = checkTypeShape(block, true, refs, ruleRefs))
@@ -2569,7 +2594,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
         return {};
     }
     for (const auto &member : block.getMemberNames())
-        if (member != "type" && member != "scopes")
+        if (member != "type" && member != "scopes" && member != "matches")
             return _ts("has the unknown member \"", member, "\"");
     if (block.isMember("scopes") && !block["scopes"].isArray())
         return "has \"scopes\" that are not a list";

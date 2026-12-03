@@ -191,7 +191,13 @@ UNCHECKED_REASONS: Dict[str, str] = {
 
 #: Every reason code a ``credentials`` entry may carry: a connection not bound, or not looked up.
 BINDING_REASONS = frozenset(
-    {*(code for code in REASON_CODES.values() if code != 'needs_access'), 'disabled', *UNCHECKED_REASONS}
+    {
+        *(code for code in REASON_CODES.values() if code != 'needs_access'),
+        'disabled',
+        # A chosen connection other than the one the node's config names (``matches``, R344 A2)
+        'connection_mismatch',
+        *UNCHECKED_REASONS,
+    }
 )
 
 
@@ -305,6 +311,10 @@ class CredentialDecl:
         login: True for a login type (a database: postgres, mysql, mariadb),
             whose scopes list holds the tiers read and write beside
             the databases it allows, so no database may be named as a tier.
+        matches: ``(the connection's field, the node config's path)`` pairs
+            whose values must be equal (``matches``): azure's account label
+            and its connection's account (R344 A2), compared at a start and a
+            validation, never derived one from the other.
     """
 
     type: str
@@ -312,6 +322,7 @@ class CredentialDecl:
     rule: Optional[ScopeRule] = field(default=None, compare=False)
     # A login type (E6): its tier names and its databases share one scopes list
     login: bool = field(default=False, compare=False)
+    matches: Tuple[Tuple[str, str], ...] = ()
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -554,7 +565,95 @@ def credential_decl(
     if any(scope.per_call for scope in fields_read) and len(fields_read) > 1:
         raise ValueError('A per-call scope is the only scope a node reads from a field')
     login = bool(getattr(table.get(kind), 'protocol', None))
-    return CredentialDecl(kind, tuple(scopes), rule, login)
+    resolved = (schemas if schemas is not None else load_credential_types()).get(kind)
+    matches = _read_matches(block.get('matches'), kind, table.get(kind), resolved)
+    return CredentialDecl(kind, tuple(scopes), rule, login, matches)
+
+
+def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple[str, str], ...]:
+    """
+    A block's ``matches``: each of the connection's fields whose value a node config path must equal.
+
+    Args:
+        raw: The block's ``matches`` as authored, or None.
+        kind: The credential type.
+        ctype: The type as the proxy serves it, for its fields.
+        resolved: The type as the engine resolved it, for which fields are secret.
+
+    Returns:
+        ``(field, path)`` pairs, in the block's order; none when absent.
+
+    Raises:
+        ValueError: Not an object of field to path; a field the type does
+            not have, or one it keeps secret (a connection shows only the
+            others, which is all a start or a validation may compare); a path
+            that is no text.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError(
+            f'"{CREDENTIALS_BLOCK}.matches" is an object of the connection\'s field to the node config\'s path'
+        )
+    properties = (resolved or {}).get('properties') if isinstance(resolved, Mapping) else None
+    secret = {prop.get('name') for prop in properties or [] if isinstance(prop, Mapping) and prop.get('secret') is True}
+    fields = set(getattr(ctype, 'fields', ()) or ())
+    pairs: List[Tuple[str, str]] = []
+    for name, path in raw.items():
+        if name not in fields:
+            raise ValueError(f'"{CREDENTIALS_BLOCK}.matches" names "{name}", which is no field of the {kind} type')
+        if name in secret:
+            raise ValueError(
+                f'"{CREDENTIALS_BLOCK}.matches" names "{name}", a secret field of the {kind} type: '
+                'only a field a connection shows can be compared'
+            )
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError(f'"{CREDENTIALS_BLOCK}.matches" gives "{name}" no node config path')
+        pairs.append((name, path.strip()))
+    return tuple(pairs)
+
+
+def _config_value(config: Mapping[str, Any], path: str) -> Any:
+    """The value at a dotted path of a node's config as stored, or None."""
+    value: Any = config
+    for part in path.split('.'):
+        if not isinstance(value, Mapping):
+            return None
+        value = value.get(part)
+    return value
+
+
+def match_problem(node_id: str, decl: CredentialDecl, account: AccountRef, config: Mapping[str, Any]) -> Optional[str]:
+    """
+    Why a node's chosen connection is not the one its config names (``matches``), or None.
+
+    Each pair compares the connection's field with the node config's value at
+    its path; both are non-secret (a connection's shown field, a config
+    value of the person's own ``.pipe``), so the sentence names both. A side
+    that holds no text is not compared: the node refuses a missing value
+    itself, and a connection saved before its type had the field is the
+    type's to require.
+
+    Args:
+        node_id: The node's id.
+        decl: Its declaration.
+        account: The connection the ladder chose for it.
+        config: Its config as the ``.pipe`` stores it.
+
+    Returns:
+        The refusal's sentence, or None when every pair agrees.
+    """
+    for field_name, path in decl.matches:
+        wanted = (account.fields or {}).get(field_name)
+        held = _config_value(config, path)
+        if not isinstance(wanted, str) or not wanted or not isinstance(held, str) or not held:
+            continue
+        if held != wanted:
+            return (
+                f'Node "{node_id}": its {path} is "{held}", but its {decl.type} connection "{account.name}" is for '
+                f'the {field_name} "{wanted}": choose a {decl.type} connection for "{held}", or set {path} to "{wanted}"'
+            )
+    return None
 
 
 def service_credential(provider: str) -> Optional[CredentialDecl]:
@@ -1445,7 +1544,7 @@ async def check_credentials(
     """
     check = CredentialCheck()
     errors = check.errors
-    readable: List[Tuple[str, CredentialDecl, NodeScopes]] = []
+    readable: List[Tuple[str, CredentialDecl, NodeScopes, Mapping[str, Any]]] = []
     listed = [component for component in components if isinstance(component, Mapping)]
     entries: Dict[str, Dict[str, Any]] = {}
 
@@ -1519,7 +1618,7 @@ async def check_credentials(
         except LabelError as exc:
             errors.append({'id': node_id, 'message': cannot_use(node_id, exc)})
             continue
-        readable.append((node_id, decl, scopes))
+        readable.append((node_id, decl, scopes, stored or {}))
 
     # Step 4: the person's connection for each node, and what it allows (V4):
     # only for a person in an org, of a pipeline whose run has a key to read
@@ -1529,7 +1628,7 @@ async def check_credentials(
     # needs a connection, and no keyring is read under it either
     def none_looked_up(code: str) -> CredentialCheck:
         """Every looked-for node's entry says why no connection was looked up; the check as it stands."""
-        for node_id, _, _ in readable:
+        for node_id, *_ in readable:
             _unchecked(entries[node_id], code)
         return check
 
@@ -1543,7 +1642,7 @@ async def check_credentials(
         return none_looked_up('single_component' if single else 'no_project_id')
     overlong = overlong_key(key)
     if overlong:
-        errors.extend({'id': node_id, 'message': overlong} for node_id, _, _ in readable)
+        errors.extend({'id': node_id, 'message': overlong} for node_id, *_ in readable)
         return none_looked_up('pipeline_key_too_long')
     types = credential_types()
     found: List[Dict[str, Any]] = []
@@ -1551,7 +1650,7 @@ async def check_credentials(
     # session that changed meanwhile is answered none of it, as the errors are not
     looked: Dict[str, Dict[str, Any]] = {}
     silent = False
-    for node_id, decl, scopes in readable:
+    for node_id, decl, scopes, stored in readable:
         # Each lookup awaits the keyring, so the session may be replaced
         # meanwhile: none is made, and none answered, once it is not this
         # person's (the last node's included); what the lookups found is dropped
@@ -1585,6 +1684,13 @@ async def check_credentials(
         beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
         # The level is whose row it is, the level that chose it (each chooses only among its own)
         chosen = {'level': account.scope, 'connection': {'id': account.row_id, 'name': account.name}}
+        # A connection other than the one the config names (``matches``, R344 A2): the start's
+        # own refusal, and the entry keeps the connection, so the person sees which one it is
+        mismatch = match_problem(node_id, decl, account, stored)
+        if mismatch is not None:
+            found.append({'id': node_id, 'message': mismatch})
+            looked[node_id] = {'status': 'unbound', **chosen, 'reason': 'connection_mismatch', 'message': mismatch}
+            continue
         if beyond:
             entry = CredentialMissing(node_id, decl.type, REASON_NEEDS_ACCESS, scopes=beyond).entry
             found.append(
@@ -1603,7 +1709,7 @@ async def check_credentials(
     errors.extend(found)
     if silent:
         check.warnings.append({'message': KEYRING_SILENT})
-    for node_id, _, _ in readable:
+    for node_id, *_ in readable:
         entry = entries[node_id]
         if node_id in looked:
             for stale in ('reason', 'message'):
@@ -1673,7 +1779,7 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
     credentials: Dict[str, NodeCredential] = {}
     missing: List[Dict[str, Any]] = []
     needs: List[Dict[str, Any]] = []
-    resolved_nodes: List[Tuple[str, CredentialDecl, NodeScopes, Dict[str, Any]]] = []
+    resolved_nodes: List[Tuple[str, CredentialDecl, NodeScopes, Dict[str, Any], Dict[str, Any]]] = []
     types = credential_types()
     components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
 
@@ -1724,7 +1830,7 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
             raise ValueError(cannot_use(node_id, exc)) from None
 
         needs.append(requirement(node_id, decl, scopes, component.get('name'), (control.pipeline or {}).get('name')))
-        resolved_nodes.append((node_id, decl, scopes, value))
+        resolved_nodes.append((node_id, decl, scopes, value, stored))
 
     # Step 5: what the pipeline's nodes need, recorded before any refusal, so
     # the nodes of a run that cannot start are there to choose for. A key no
@@ -1735,7 +1841,7 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         raise TaskError(TaskError.INVALID_ARGUMENT, overlong, field='project_id')
     await record_requirements(control.orgId, key, needs, control.userId)
 
-    for node_id, decl, scopes, value in resolved_nodes:
+    for node_id, decl, scopes, value, stored in resolved_nodes:
         # Step 6: the row the ladder gives the person for it, kept with its
         # scopes and value as one record; a node with none joins the
         # refusal, saying what it needs
@@ -1744,6 +1850,13 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         except CredentialMissing as exc:
             missing.append(exc.asking(scopes))
             continue
+
+        # The connection is the one the node's config names (``matches``): a
+        # node labelled for one account never runs on another's connection
+        # (R344 A2), refused naming both
+        problem = match_problem(node_id, decl, account, stored)
+        if problem is not None:
+            raise TaskError(TaskError.INVALID_ARGUMENT, problem, field=node_id)
 
         # Every name and target it needs within what that connection allows
         # (the proxy grants no more at a request); a node that needs more

@@ -1222,6 +1222,27 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE_ERROR(badName, Ec::InvalidParam, "names no \"type\"");
     }
 
+    SECTION("a node's matches pairs a connection field with a config path") {
+        // azure's account label and its connection's account (R344 A2): the
+        // server compares them; the engine takes the member and checks its
+        // shape
+        auto taken = resolveDefinition(credentialNode(
+            R"js({ "type": "qdrant", "matches": { "url": "parameters.url" } })js"_json));
+        REQUIRE_NO_ERROR(taken);
+
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "matches": "url" })js",
+                 R"js({ "type": "qdrant", "matches": {} })js",
+                 R"js({ "type": "qdrant", "matches": { "url": "" } })js",
+                 R"js({ "type": "qdrant", "matches": { "url": 7 } })js",
+             }) {
+            INFO(block);
+            auto refused =
+                resolveDefinition(credentialNode(json::parse(block).value()));
+            REQUIRE_ERROR(refused, Ec::InvalidParam, "has \"matches\"");
+        }
+    }
+
     SECTION("a node that declares a shared type again is refused") {
         auto again = ownType();
         again["type"] = "openai";

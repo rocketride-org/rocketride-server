@@ -2216,5 +2216,75 @@ async def test_every_reason_a_binding_carries_is_one_of_the_closed_set(stores, k
         'no_connection_of_type',
         'no_keyring',
         'disabled',
+        'connection_mismatch',
         *UNCHECKED_REASONS,
     }
+
+
+# =============================================================================
+# A NODE'S CONNECTION IS THE ONE ITS CONFIG NAMES (R344 A2: azure's account label)
+# =============================================================================
+
+
+def test_a_blocks_matches_reads_its_field_to_path_pairs_and_refuses_a_secret_or_unknown_field():
+    service = {'credentials': {**BLOCK, 'matches': {'url': 'collection'}}}
+    assert credential_decl(service, SCHEMA).matches == (('url', 'collection'),)
+    assert credential_decl(SERVICE, SCHEMA).matches == ()
+
+    for matches, said in (
+        ('url', 'is an object'),
+        ({}, 'is an object'),
+        ({'nope': 'collection'}, 'no field of the qdrant type'),
+        ({'apikey': 'collection'}, 'a secret field of the qdrant type'),
+        ({'url': ' '}, 'no node config path'),
+    ):
+        with pytest.raises(ValueError, match=said):
+            credential_decl({'credentials': {**BLOCK, 'matches': matches}}, SCHEMA)
+
+
+@pytest.fixture
+def matched(stores, monkeypatch):
+    """STORE's block names its collection as the connection's url (any non-secret field serves the test)."""
+    monkeypatch.setitem(SERVICE['credentials'], 'matches', {'url': 'collection'})
+
+
+@pytest.mark.asyncio
+async def test_a_start_refuses_a_connection_for_another_value_naming_both(catalog, engines, matched, keyring):
+    with pytest.raises(TaskError) as refused:
+        await _start(_proxied(), _stored(_node('store_1', collection='docs')))
+
+    expected = (
+        'Node "store_1": its collection is "docs", but its qdrant connection "work" is for the url '
+        '"https://q.example.com": choose a qdrant connection for "docs", or set collection to "https://q.example.com"'
+    )
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert str(refused.value) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_validation_says_the_same_and_the_binding_names_the_connection(matched, keyring):
+    check = await _bindings([_node('store_1', collection='docs')])
+
+    message = check.errors[0]['message']
+    assert (
+        check.errors == [{'id': 'store_1', 'message': message}] and 'is for the url "https://q.example.com"' in message
+    )
+    assert check.bindings == [
+        _entry(
+            status='unbound',
+            level='user',
+            connection={'id': 'row-1', 'name': 'work'},
+            reason='connection_mismatch',
+            message=message,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'docs'}, ALLOWED)
+
+    check = await _bindings([_node('store_1', collection='docs')])
+
+    assert check.errors == []
+    assert [entry['status'] for entry in check.bindings] == ['bound']

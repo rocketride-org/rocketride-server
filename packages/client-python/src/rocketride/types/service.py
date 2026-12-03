@@ -141,7 +141,9 @@ class VALIDATION_ERROR(TypedDict, total=False):
 #: connection of the type is open to the caller, none is chosen for the node),
 #: ``no_connection_of_type`` (none of the type is open to them), ``disabled`` (the chosen one is
 #: disabled or was deleted), ``chosen_unusable`` (it moved level, changed type, or names an address
-#: its type no longer takes), ``no_keyring`` (the server keeps no connections). Not looked up:
+#: its type no longer takes), ``no_keyring`` (the server keeps no connections), ``connection_mismatch`` (the
+#: chosen connection is for another account than the node's config names; with level and connection).
+#: Not looked up:
 #: ``no_project_id``, ``single_component``, ``signed_out``, ``keyring_silent``, ``session_changed``,
 #: ``scope_from_environment``, ``pipeline_key_too_long``, ``node_error`` (the node's own credential
 #: settings are refused in ``errors``).
@@ -151,6 +153,7 @@ CREDENTIAL_BINDING_REASON = Literal[
     'disabled',
     'chosen_unusable',
     'no_keyring',
+    'connection_mismatch',
     'no_project_id',
     'single_component',
     'signed_out',
@@ -183,8 +186,8 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
     provider: str  # The node's provider
     type: str  # The credential type it needs
     status: Literal['bound', 'unbound', 'insufficient', 'unchecked']
-    level: Literal['user', 'team', 'org']  # Whose connection it is: when bound or insufficient
-    connection: CREDENTIAL_CONNECTION  # The connection: when bound or insufficient
+    level: Literal['user', 'team', 'org']  # Whose connection it is: bound, insufficient, connection_mismatch
+    connection: CREDENTIAL_CONNECTION  # The connection: bound, insufficient, connection_mismatch
     missing: List[str]  # The scopes needed beyond the connection's: when insufficient
     reason: CREDENTIAL_BINDING_REASON  # Why: when unbound or unchecked
     message: str  # A sentence saying why: with reason

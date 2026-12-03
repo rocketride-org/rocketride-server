@@ -237,7 +237,9 @@ export interface ValidationError {
  * open to them), `disabled` (the chosen connection is disabled or was
  * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
  * names an address its type no longer takes), `no_keyring` (the server keeps
- * no connections). Not looked up: `no_project_id`, `single_component`,
+ * no connections), `connection_mismatch` (the chosen connection is for another
+ * account than the node's config names: it comes with `level` and `connection`).
+ * Not looked up: `no_project_id`, `single_component`,
  * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
  * `pipeline_key_too_long`, `node_error` (the node's own credential settings
  * are refused in `errors`).
@@ -248,6 +250,7 @@ export type CredentialBindingReason =
 	| 'disabled'
 	| 'chosen_unusable'
 	| 'no_keyring'
+	| 'connection_mismatch'
 	| 'no_project_id'
 	| 'single_component'
 	| 'signed_out'
@@ -275,9 +278,9 @@ export interface CredentialBinding {
 	 * usable (`reason`). `unchecked`: not looked up (`reason`).
 	 */
 	status: 'bound' | 'unbound' | 'insufficient' | 'unchecked';
-	/** Whose connection it is, the level that chose it: present when bound or insufficient. */
+	/** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch`). */
 	level?: 'user' | 'team' | 'org';
-	/** The connection: present when bound or insufficient. */
+	/** The connection: present when bound or insufficient (or unbound by `connection_mismatch`). */
 	connection?: { id: string; name: string };
 	/** The scopes the node needs beyond the connection's: present when insufficient. */
 	missing?: string[];
