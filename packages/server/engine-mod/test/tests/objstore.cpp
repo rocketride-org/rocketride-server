@@ -54,6 +54,8 @@
 #include "../test.h"
 #include "egress/standin.hpp"
 
+#include <fstream>
+
 #if !ROCKETRIDE_PLAT_WIN
     // UntrustedTls waits on its listener with select(); the stand-in no
     // longer brings this header in (it polls)
@@ -1024,5 +1026,151 @@ TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
     REQUIRE(result.value() == false);
     (*endpoint)->putPipe(*pipe);
 
+    egress::uninstall();
+}
+
+namespace objstoreTest {
+
+//-------------------------------------------------------------------------
+/// @details
+///		The real egress proxy (R329): the rig file RR_TEST_EGRESS_RIG names,
+///		written by packages/ai/tests/ai/egress/test_e5_real_proxy.py, which
+///		runs the Python proxy with a stand-in S3 behind it: {"egress": <the
+///		task file's egress section>, "credential": <the node's resolved
+///		credential>, "bucket": <the granted bucket>, "expect": "served" or
+///		"refused"}
+//-------------------------------------------------------------------------
+json::Value realProxyRig() {
+    const auto *path = std::getenv("RR_TEST_EGRESS_RIG");
+    if (!path || !*path)
+        FAIL(
+            "RR_TEST_EGRESS_RIG names no rig file: this case runs only under "
+            "test_e5_real_proxy.py, which starts the real proxy");
+    std::ifstream file{path};
+    REQUIRE(file);
+    const Text text{std::istreambuf_iterator<char>{file},
+                    std::istreambuf_iterator<char>{}};
+    auto rig = json::parse(text);
+    REQUIRE_NO_ERROR(rig);
+    return *rig;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Every object under a path, as bucket/key, its folders walked
+//-------------------------------------------------------------------------
+void objectsUnder(ServiceEndpoint &endpoint, const Text &path,
+                  std::vector<Text> &found) {
+    std::vector<Text> folders;
+    engine::store::Path where{path};
+    REQUIRE_NO_ERROR(endpoint->scanObjects(where, [&](Entry &entry) -> Error {
+        (entry.isContainer() ? folders : found)
+            .push_back(_ts(path, "/", entry.name()));
+        return {};
+    }));
+    for (const auto &folder : folders) objectsUnder(endpoint, folder, found);
+}
+
+}  // namespace objstoreTest
+
+// Named apart from the "objstore: " cases: a name wildcard ("objstore:*")
+// runs a hidden case too, and this one needs the rig
+TEST_CASE(
+    "real egress proxy (objstore): an object is written, listed, "
+    "read, removed and then seen deleted",
+    "[.objstore-real-proxy]") {
+    using namespace objstoreTest;
+    const auto rig = realProxyRig();
+    const auto bucket = rig.lookup<Text>("bucket");
+    const bool served = rig.lookup<Text>("expect") == "served";
+
+    egress::uninstall();
+    json::Value section = json::ValueType::objectValue;
+    section["egress"] = rig["egress"];
+    REQUIRE_NO_ERROR(egress::install(section));
+
+    auto settings = [&](TextView mode) {
+        json::Value service = json::ValueType::objectValue;
+        service["type"] = "objstore";
+        service["name"] = "S3";
+        service["mode"] = Text{mode};
+        service["parameters"] = json::ValueType::objectValue;
+        service["buckets"].append(bucket);
+        service["include"].append(_ts(bucket, "/*"));
+        service["credential"] = rig["credential"];
+        return service;
+    };
+
+    auto job = jobFor(settings("source"));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    if (!served) {
+        // A grant whose secret the store does not take: the store's own 403
+        // is an error, never an object that is gone
+        auto absent = objectEntry(_ts(bucket, "/src/a.txt"));
+        auto refused = (*pipe)->stat(absent);
+        REQUIRE(refused.hasCcode());
+        (*endpoint)->putPipe(*pipe);
+        egress::uninstall();
+        return;
+    }
+
+    // Written as a target into the bucket
+    {
+        auto target = settings("target");
+        target["parameters"]["storePath"] = bucket;
+        target["include"] = json::ValueType::arrayValue;
+        json::Value config;
+        config["config"]["service"] = target;
+        IFilterTest filter({}, config);
+        REQUIRE_NO_ERROR(filter.connect(OPEN_MODE::TARGET));
+        auto object = filter.openObject("src/a.txt");
+        REQUIRE_NO_ERROR(object);
+        REQUIRE_NO_ERROR(filter.writeTagBeginStream(*object));
+        REQUIRE_NO_ERROR(
+            filter.writeTagData(*object, ObjectBody.size(), ObjectBody.data()));
+        REQUIRE_NO_ERROR(filter.writeTagEndStream(*object));
+        REQUIRE_NO_ERROR(filter.closeObject(*object));
+    }
+
+    // Listed: the one object, wherever the target keyed it in the bucket
+    std::vector<Text> objects;
+    objectsUnder(*endpoint, bucket, objects);
+    REQUIRE(objects.size() == 1);
+    REQUIRE(objects[0].ends_with("/a.txt"));
+    auto entry = objectEntry(objects[0]);
+
+    // There, and read whole
+    auto missing = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(missing);
+    REQUIRE(!missing.value());
+
+    json::Value targetJob;
+    targetJob["taskId"] = job["taskId"];
+    targetJob["config"] = json::ValueType::objectValue;
+    auto nullTarget =
+        IServiceEndpoint::getTargetEndpoint({.jobConfig = targetJob,
+                                             .taskConfig = targetJob["config"],
+                                             .openMode = OPEN_MODE::TARGET});
+    REQUIRE_NO_ERROR(nullTarget);
+    auto nullPipe = (*nullTarget)->getPipe();
+    REQUIRE_NO_ERROR(nullPipe);
+    REQUIRE_NO_ERROR((*nullPipe)->open(entry));
+    REQUIRE_NO_ERROR((*pipe)->renderObject(*nullPipe, entry));
+    REQUIRE_NO_ERROR((*nullPipe)->close());
+    (*nullTarget)->putPipe(*nullPipe);
+    REQUIRE(!entry.objectFailed());
+
+    // Removed, and then the store's own 404 in a bucket that is there, both
+    // passed on by the proxy, is a deleted object
+    REQUIRE_NO_ERROR((*pipe)->removeObject(entry));
+    missing = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(missing);
+    REQUIRE(missing.value());
+
+    (*endpoint)->putPipe(*pipe);
     egress::uninstall();
 }
