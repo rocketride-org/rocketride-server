@@ -102,6 +102,51 @@ TEST_CASE("egress::Endpoints") {
         REQUIRE(!endpoints->address("postgres"));
     }
 
+    SECTION("every listener the service writes is one the engine takes") {
+        // ai.egress.client.LISTENERS: the service writes each one it runs
+        // (service.LISTENERS: http, connect, grpc and its served protocols),
+        // so a grpc or mariadb port never costs the C++ nodes their proxy
+        // (R343)
+        auto section = parse(
+            R"({"runtime": "spawn", "host": "127.0.0.1", "ports": {
+                "http": 7480, "doors": 7481, "connect": 7482, "grpc": 7483,
+                "postgres": 7484, "mysql": 7485, "mariadb": 7486,
+                "redis": 7487, "bolt": 7488, "mongo": 7489,
+                "clickhouse": 7490, "iggy": 7491}})");
+        section["token"] = Text{Sentinel};
+        auto endpoints = egress::Endpoints::fromTaskFile(section);
+        REQUIRE_NO_ERROR(endpoints);
+        REQUIRE(*endpoints->address("grpc") == "127.0.0.1:7483");
+        REQUIRE(*endpoints->address("mariadb") == "127.0.0.1:7486");
+    }
+
+    SECTION(
+        "a listener the engine has no name for is skipped, a known one still "
+        "checked") {
+        // One the service adds later: the section installs, the name ignored
+        auto section = parse(
+            R"({"runtime": "spawn", "host": "127.0.0.1",
+                "ports": {"http": 7480, "future": 7499}})");
+        section["token"] = Text{Sentinel};
+        auto endpoints = egress::Endpoints::fromTaskFile(section);
+        REQUIRE_NO_ERROR(endpoints);
+        REQUIRE(*endpoints->address("http") == "127.0.0.1:7480");
+        REQUIRE(!endpoints->address("future"));
+        REQUIRE(!endpoints->ports.contains("future"));
+
+        // An unknown name's port is not read at all, whatever it holds
+        section["ports"]["future"] = "not a port";
+        REQUIRE_NO_ERROR(egress::Endpoints::fromTaskFile(section));
+
+        // A known listener on port 0 is still refused
+        section["ports"]["grpc"] = 0;
+        auto refused = egress::Endpoints::fromTaskFile(section);
+        REQUIRE(!refused);
+        REQUIRE(_ts(refused.ccode()).find("Listener has no usable port") !=
+                Text::npos);
+        REQUIRE(_ts(refused.ccode()).find(Sentinel) == Text::npos);
+    }
+
     SECTION("k8s: TLS with the CA, an IPv6 host bracketed") {
         auto endpoints = egress::Endpoints::fromTaskFile(
             parse(R"({"runtime": "k8s", "host": "fd00::7", "ports": {"http": 7480},
@@ -117,8 +162,8 @@ TEST_CASE("egress::Endpoints") {
         for (auto fields : {
                  R"("runtime": "vm", "host": "h", "ports": {})",
                  R"("runtime": "spawn", "host": "", "ports": {})",
-                 R"("runtime": "spawn", "host": "h", "ports": {"smtp": 25})",
                  R"("runtime": "spawn", "host": "h", "ports": {"http": 70000})",
+                 R"("runtime": "spawn", "host": "h", "ports": {"connect": -1})",
                  R"("runtime": "spawn", "host": "h", "ports": {}, "ca": "/ca.pem")",
                  R"("runtime": "k8s", "host": "h", "ports": {})",
              }) {
