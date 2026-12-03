@@ -16,8 +16,6 @@ import os
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from core.patcher import LIMIT_FACTOR
-
 
 @dataclass
 class ProviderReport:
@@ -322,8 +320,8 @@ def format_pr_body(report: SyncReport) -> str:
 
         if pr.limits_held:
             lines.append(
-                '**Held for a human** (a limit change the sync will not write: an output limit above the '
-                f'context window, or a move of more than {LIMIT_FACTOR}x either way; set it by hand if it is right):'
+                '**Held for a human** (limit changes that look implausible, each with the rule that held it; '
+                'the sync does not write them: set one by hand if it is right):'
             )
             lines.append('')
             for key, field_name, old_val, new_val, reason in pr.limits_held:

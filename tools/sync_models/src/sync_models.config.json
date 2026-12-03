@@ -315,9 +315,9 @@
 				"exclude_patterns": ["image", "embed", "vision"]
 			},
 			// grok-4-1-fast-reasoning / grok-4-1-fast-non-reasoning use all-hyphen model IDs
-			// while OpenRouter lists them as grok-4.1-fast-reasoning (dot form). The key-collision
-			// fix in merger.py handles re-matching them, but protect them here as an extra guard
-			// so the OpenRouter fallback never re-deprecates them without an API key.
+			// while OpenRouter lists them as grok-4.1-fast-reasoning (dot form). The merger matches
+			// a branch by its exact model id only, so the dot form is a different id to it: protect
+			// these so the OpenRouter fallback never deprecates them without an API key.
 			"protected_profiles": [
 				["custom", "2126-04-09"],
 				["grok-4-1-fast-reasoning", "2026-10-09"],
@@ -786,12 +786,14 @@
 	// --------------------------------------------------------------------------
 	"default_protected_profiles": [["custom", "2126-04-09"]],
 	// --------------------------------------------------------------------------
-	// How the merger matches a model listed under another spelling to a branch.
-	// Branches are keyed by model id; a listed id whose derived form (below)
-	// equals an existing branch's derived form is the same model, and only
-	// enriches that branch ("grok-4.1-fast-reasoning" onto
-	// "grok-4-1-fast-reasoning"). Applied by merger._make_profile_key() —
-	// documented here for reference only, not read at runtime.
+	// Derived keys, for the merger's derived-key callers only. A B6 branch is
+	// keyed by its model id, and a listed model matches a branch only by that
+	// exact id or by the provider's declared normalisation (Anthropic's dots,
+	// Gemini's "models/" prefix). A listed id in another spelling is a new
+	// branch ("grok-4.1-fast-reasoning" next to "grok-4-1-fast-reasoning"):
+	// "vendor/model_v1" and "vendor/model-v1" derive to one key but may be two
+	// models. Applied by merger._make_profile_key() — documented here for
+	// reference only, not read at runtime.
 	// --------------------------------------------------------------------------
 	"profile_key_conventions": {
 		"replacements": [
@@ -801,7 +803,7 @@
 			[":", "-"]
 		],
 		"lowercase": true,
-		"note": "A model id's derived form: dots/underscores/slashes/colons → hyphens, lowercase. Branch keys stay the model id itself."
+		"note": "A model id's derived form: dots/underscores/slashes/colons → hyphens, lowercase. Not used to match B6 branches, which are keyed by the model id itself."
 	},
 	// --------------------------------------------------------------------------
 	// Title generation — prefix → display prefix mappings.

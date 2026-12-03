@@ -25,7 +25,10 @@ from typing import Any, List, Optional, Tuple
 
 import json5
 
-_WHITESPACE = ' \t\r\n﻿   '
+_WHITESPACE = ' \t\r\n\N{ZERO WIDTH NO-BREAK SPACE}\N{NO-BREAK SPACE}\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}'
+
+# A line terminator, as json5 counts one (in CRLF the CR ends the comment, the LF is whitespace)
+TERMINATOR = re.compile('[\n\r\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}]')
 
 # An unquoted key or scalar runs to the next delimiter
 _BARE = re.compile(r'[^\s,:\[\]{}/"\']+')
@@ -121,8 +124,9 @@ class _Reader:
             if char in _WHITESPACE:
                 pos += 1
             elif text.startswith('//', pos):
-                newline = text.find('\n', pos)
-                pos = size if newline < 0 else newline + 1
+                # A line comment ends at a line terminator: LF or CR, as json5 reads it
+                match = TERMINATOR.search(text, pos)
+                pos = size if match is None else match.end()
             elif text.startswith('/*', pos):
                 close = text.find('*/', pos + 2)
                 if close < 0:
@@ -187,7 +191,12 @@ class _Reader:
         if not match:
             raise self.fail('expected a key')
         self.pos = match.end()
-        return match.group(0), match.start()
+        # An identifier key may spell itself with escapes (custom is custom): decode it as json5 does
+        try:
+            name = next(iter(json5.loads('{' + match.group(0) + ': 0}')))
+        except ValueError as error:
+            raise self.fail(f'bad key {match.group(0)!r}') from error
+        return str(name), match.start()
 
     def object(self) -> Node:
         """Read an object, trailing comma allowed."""
@@ -261,7 +270,9 @@ def line_indent(text: str, offset: int) -> Optional[str]:
     Returns:
         The indentation, or None when ``offset`` does not start its line's text
     """
-    line_start = text.rfind('\n', 0, offset) + 1
+    line_start = (
+        max(text.rfind(end, 0, offset) for end in ('\n', '\r', '\N{LINE SEPARATOR}', '\N{PARAGRAPH SEPARATOR}')) + 1
+    )
     prefix = text[line_start:offset]
     return prefix if prefix.strip() == '' else None
 

@@ -162,12 +162,12 @@ def _new(model_id: str, total: int = 4000, **extra) -> Dict[str, Any]:
 
 
 class TestBranchWriter:
-    def test_new_branches_follow_the_last_model_in_sorted_order(self, tmp_path):
+    def test_new_branches_go_just_before_custom_in_sorted_order(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
         profiles = get_profiles(str(path))
         profiles.update({'m-z': _new('m-z'), 'm-c': _new('m-c')})
         patch(str(path), profiles)
-        assert list(_enum(path)) == ['m-b', 'custom', 'm-a', 'm-c', 'm-z']
+        assert list(_enum(path)) == ['m-b', 'm-c', 'm-z', 'custom', 'm-a']
 
     def test_a_repeated_write_is_byte_identical(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
@@ -192,7 +192,7 @@ class TestBranchWriter:
         path = _write(tmp_path, _TWO_BRANCHES)
         patch(str(path), {})
         patch(str(path), {'m-c': _new('m-c')})
-        assert list(_enum(path)) == ['m-b', 'custom', 'm-a', 'm-c']
+        assert list(_enum(path)) == ['m-b', 'm-c', 'custom', 'm-a']
 
     def test_custom_is_never_touched(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
@@ -253,7 +253,7 @@ class TestBranchWriter:
         path = _write(tmp_path, text)
         profiles = get_profiles(str(path))
         profiles['m-a']['modelOutputTokens'] = 300
-        with pytest.raises(FormatError, match='no current value'):
+        with pytest.raises(FormatError, match='holds no output limit'):
             patch(str(path), profiles)
         assert path.read_text(encoding='utf-8') == text
 
@@ -301,27 +301,51 @@ class TestModelIdKeys:
         )
         assert [key for key, _profile in result.added] == ['gpt-5.4']
 
-    def test_an_alias_in_another_spelling_enriches_its_branch(self, title_mappings):
+    @staticmethod
+    def _merge(current_ids, listed, normalize=None):
+        """Merge model-id-keyed profiles against a listing: (updated, result)."""
         current = {
-            'grok-4-1-fast-reasoning': {
-                'title': 'Grok',
-                'model': 'grok-4-1-fast-reasoning',
-                'modelSource': 'manual',
-                'modelTotalTokens': 1000,
-            }
+            model_id: {'title': model_id, 'model': model_id, 'modelSource': 'manual', 'modelTotalTokens': 1000}
+            for model_id in current_ids
         }
-        _updated, result = merger.merge(
+        return merger.merge(
             current,
-            [{'id': 'grok-4.1-fast-reasoning', 'context_window': 2000}],
-            title_mappings,
+            listed,
+            {},
             {},
             {},
             model_sources=['provider'],
+            normalize_profile_model_id=normalize,
             profile_key_fn=lambda model_id: model_id,
         )
+
+    def test_a_listing_in_another_spelling_is_a_branch_of_its_own(self):
+        # xAI declares no alias between the dot and hyphen forms, so the dot form is a new model
+        updated, result = self._merge(
+            ['grok-4-1-fast-reasoning'], [{'id': 'grok-4.1-fast-reasoning', 'context_window': 2000}]
+        )
+        assert [key for key, _profile in result.added] == ['grok-4.1-fast-reasoning']
+        assert updated['grok-4-1-fast-reasoning']['modelTotalTokens'] == 1000
+        assert not [entry for entry in result.updated if entry[:2] == ('grok-4-1-fast-reasoning', 'modelTotalTokens')]
+
+    def test_ids_that_derive_alike_stay_two_models(self):
+        # vendor/model_v1 and vendor/model-v1 derive to one key, but are distinct ids
+        listed = [{'id': 'vendor/model_v1'}, {'id': 'vendor/model-v1', 'context_window': 64000}]
+        updated, result = self._merge(['vendor/model_v1'], listed)
+        assert [key for key, _profile in result.added] == ['vendor/model-v1']
+        assert updated['vendor/model_v1']['modelTotalTokens'] == 1000
+        assert updated['vendor/model-v1']['modelTotalTokens'] == 64000
+
+    def test_a_provider_declared_alias_still_matches(self):
+        # Gemini declares its "models/" prefix: the bare listing is the same branch
+        def strip(model_id):
+            return model_id.removeprefix('models/')
+
+        updated, result = self._merge(
+            ['models/gemini-x'], [{'id': 'gemini-x', 'context_window': 2000}], normalize=strip
+        )
         assert result.added == []
-        assert ('grok-4-1-fast-reasoning', 'modelTotalTokens', 1000, 2000) in result.updated
-        assert result.deprecated == []
+        assert updated['models/gemini-x']['modelTotalTokens'] == 2000
 
 
 # =============================================================================
@@ -878,3 +902,98 @@ def cached_out(cached):
     """The output limit of the one OpenRouter entry ``cached`` holds."""
     [(_ctx, out, _name, _exp, _reasoning)] = cached.values()
     return out
+
+
+# =============================================================================
+# CodeRabbit round 1
+# =============================================================================
+
+#: _TWO_BRANCHES without its custom branch: new branches go after the last member
+_NO_CUSTOM = _TWO_BRANCHES.replace(
+    '\t\t\t\t"custom": { "title": "Custom model", "properties": ["x.customModel"] },\n', ''
+)
+
+
+class TestNonPositiveLimits:
+    def test_a_supplied_limit_of_zero_or_less_is_held_even_on_a_new_branch(self):
+        assert patcher.held_limits({}, {_T: -1}, new_branch=True) == {
+            _T: 'the context window -1 is not a positive number'
+        }
+        assert patcher.held_limits({}, {_T: 0, _O: 0}, new_branch=True).keys() == {_T, _O}
+        assert patcher.held_limits({_T: 1000}, {_T: -5}).keys() == {_T}
+
+    def test_a_valid_context_only_branch_is_still_added(self):
+        assert patcher.held_limits({}, {_T: 128000}, new_branch=True) == {}
+
+    def test_a_vision_node_never_writes_a_negative_window(self, tmp_path):
+        # A vision node's branches pin the window alone: it would be the new branch's only limit
+        path = _copy(tmp_path, 'llm_vision_openai')
+        before = path.read_bytes()
+        report = _sync(
+            path, [{'id': key} for key in get_profiles(str(path))] + [{'id': 'gpt-9-vision', 'context_window': -1}]
+        )
+        assert report.added == [] and report.error is None
+        assert [entry[:4] for entry in report.limits_held] == [('gpt-9-vision', _T, None, -1)]
+        assert path.read_bytes() == before
+        profiles = get_profiles(str(path))
+        profiles['gpt-9-vision'] = {'title': 'GPT-9 Vision', 'model': 'gpt-9-vision', _T: -1}
+        with pytest.raises(FormatError, match='not a positive number'):
+            patch(str(path), profiles)
+
+
+class TestLineTerminators:
+    def test_a_cr_only_file_keeps_its_comments_and_its_terminator(self, tmp_path):
+        text = _TWO_BRANCHES.replace('\n', '\r')
+        path = _write(tmp_path, text)
+        profiles = get_profiles(str(path))
+        assert set(profiles) == {'m-b', 'm-a'}  # the // comment ended at its CR
+        profiles['m-c'] = _new('m-c')
+        result = patch(str(path), profiles)
+        assert '\n' not in result
+        assert '// checked by hand\r' in result
+        assert list(_enum(path)) == ['m-b', 'm-c', 'custom', 'm-a']
+
+
+class TestCustomHoweverSpelled:
+    @pytest.mark.parametrize('spelling', ['custom', "'custom'", chr(92) + 'u0063ustom'])
+    def test_custom_is_recognised_as_custom(self, tmp_path, spelling):
+        path = _write(tmp_path, _TWO_BRANCHES.replace('"custom":', f'{spelling}:'))
+        node = read_selector(str(path))
+        assert 'custom' in node.branches and 'custom' not in node.profiles()
+        profiles = node.profiles()
+        profiles['custom'] = {'title': 'Changed', 'model': 'custom', _T: 1}
+        profiles['m-c'] = _new('m-c')
+        patch(str(path), profiles)
+        assert list(_enum(path)) == ['m-b', 'm-c', 'custom', 'm-a']
+        assert _enum(path)['custom'] == {'title': 'Custom model', 'properties': ['x.customModel']}
+
+
+class TestInsertionKeepsComments:
+    @pytest.mark.parametrize('ending', ['} // reviewed m-a', '}, // reviewed m-a'])
+    def test_a_comment_on_the_last_branch_stays_with_it(self, tmp_path, ending):
+        # m-a is the last member, with or without a trailing comma, and a comment on its closing line
+        text = _NO_CUSTOM.replace('\t\t\t\t}\n\t\t\t}\n\t\t}\n\t],', f'\t\t\t\t{ending}\n\t\t\t}}\n\t\t}}\n\t],')
+        assert ending in text
+        path = _write(tmp_path, text)
+        profiles = get_profiles(str(path))
+        profiles['m-c'] = _new('m-c')
+        result = patch(str(path), profiles)
+        assert list(_enum(path)) == ['m-b', 'm-a', 'm-c']
+        # The comment still closes m-a's line; m-c follows on the next
+        closing = result.index('// reviewed m-a')
+        assert result.index('"m-c": {') > closing
+        assert result[:closing].rstrip().endswith(('},', '}'))
+        assert read_selector(str(path)).profiles()['m-a'] == get_profiles(str(path))['m-a']
+
+
+class TestHeldWording:
+    def test_an_output_doubling_is_named_as_such(self, tmp_path):
+        path = _write(tmp_path, _pair(128000, 8192))
+        report = _sync(path, [{'id': 'm-a', 'max_output_tokens': 16385}])
+        body = format_pr_body(SyncReport(providers=[report]))
+        heading = next(line for line in body.splitlines() if line.startswith('**Held for a human**'))
+        assert '10x' not in heading and '2x' not in heading
+        assert (
+            '- `m-a` — `modelOutputTokens`: 8192 → 16385 (the output limit would grow more than 2x (8,192 → 16,385))'
+            in body
+        )

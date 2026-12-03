@@ -329,9 +329,9 @@ def check_swapped_outputs(
         (errors, warnings), each a list of (provider_name, model_id, value).
     """
     providers_config = config.get('providers', {})
-    confirmed = (
-        set((config.get('model_output_tokens', {}) or {}).get('overrides', {}) or {}) if use_config_overrides else set()
-    )
+    # model id -> the output limit a human stated; a branch is confirmed only while it stores exactly that
+    overrides = (config.get('model_output_tokens', {}) or {}).get('overrides', {}) or {}
+    confirmed = {model_id: int(value) for model_id, value in overrides.items()} if use_config_overrides else {}
     errors: List[tuple] = []
     warnings: List[tuple] = []
     for provider_name in provider_names:

@@ -86,6 +86,9 @@ LIMIT_FACTOR = 10
 #: An output limit that would grow by more than this factor is held for a human
 OUTPUT_GROWTH_FACTOR = 2
 
+#: How a held change names each limit
+_LIMIT_LABELS = {'modelTotalTokens': 'context window', 'modelOutputTokens': 'output limit'}
+
 
 class FormatError(ValueError):
     """A services file this tool does not read or write: refused, and left untouched."""
@@ -196,8 +199,9 @@ def held_limits(current: Dict[str, Any], wanted: Dict[str, Any], new_branch: boo
 
     Sources get limits wrong (an output limit reported as the window, a window
     in the wrong unit), and a wrong limit breaks every call to the model. A
-    change to an existing branch's limit is held when:
+    change is held when:
 
+    - the limit supplied is not a positive whole number (a new branch's too);
     - the limit has no baseline (the branch holds none, or 0): nothing says the
       new value is plausible;
     - the context window would grow more than ``LIMIT_FACTOR`` times, or either
@@ -209,7 +213,7 @@ def held_limits(current: Dict[str, Any], wanted: Dict[str, Any], new_branch: boo
       window under an unchanged output is held, and so is a lowered window under
       an output that is held itself.
 
-    A new branch has no current values: only the last rule applies, to its own pair.
+    A new branch has no current values: only the first and the last rule apply to it.
 
     Args:
         current: The branch's limits as the file holds them (empty for a new branch)
@@ -217,7 +221,7 @@ def held_limits(current: Dict[str, Any], wanted: Dict[str, Any], new_branch: boo
         new_branch: True for a branch the file does not have yet
 
     Returns:
-        field -> why it is held, for each held change
+        field -> why it is held, each reason naming its own rule
     """
     changed = {
         name: wanted[name]
@@ -226,17 +230,21 @@ def held_limits(current: Dict[str, Any], wanted: Dict[str, Any], new_branch: boo
     }
     held: Dict[str, str] = {}
     for name, new in changed.items():
+        label = _LIMIT_LABELS[name]
+        if not isinstance(new, int) or isinstance(new, bool) or new <= 0:
+            held[name] = f'the {label} {new!r} is not a positive number'
+            continue
         if new_branch:
             continue
         old = current.get(name)
         if not isinstance(old, int) or isinstance(old, bool) or old <= 0:
-            held[name] = f'no current value to compare {new:,} with'
+            held[name] = f'the branch holds no {label} to compare {new:,} with'
             continue
         growth = OUTPUT_GROWTH_FACTOR if name == 'modelOutputTokens' else LIMIT_FACTOR
         if new > old * growth:
-            held[name] = f'{old:,} → {new:,} grows more than {growth}x'
+            held[name] = f'the {label} would grow more than {growth}x ({old:,} → {new:,})'
         elif new * LIMIT_FACTOR < old:
-            held[name] = f'{old:,} → {new:,} shrinks below a tenth'
+            held[name] = f'the {label} would shrink below a tenth ({old:,} → {new:,})'
 
     # The pair as the file would hold it after the write
     result = {
@@ -245,7 +253,7 @@ def held_limits(current: Dict[str, Any], wanted: Dict[str, Any], new_branch: boo
     total, output = result['modelTotalTokens'], result['modelOutputTokens']
     if isinstance(total, int) and isinstance(output, int) and output > total:
         for name in changed:
-            held.setdefault(name, f'output {output:,} would exceed the context window {total:,}')
+            held.setdefault(name, f'the output limit {output:,} would exceed the context window {total:,}')
     return held
 
 
@@ -408,8 +416,12 @@ class ModelSelector:
     # ---- writing --------------------------------------------------------------
 
     def _newline(self) -> str:
-        """Return the file's line ending."""
-        return '\r\n' if '\r\n' in self.text else '\n'
+        """Return the file's line ending: CRLF, LF, or a bare CR."""
+        if '\r\n' in self.text:
+            return '\r\n'
+        if '\n' not in self.text and '\r' in self.text:
+            return '\r'
+        return '\n'
 
     def _title_edit(
         self, key: str, branch: jsonc.Node, profile: Dict[str, Any], protected: bool
@@ -486,33 +498,90 @@ class ModelSelector:
         ]
         return head + newline.join(lines)
 
-    def _insertion(self, keys: List[str], profiles: Dict[str, Dict[str, Any]]) -> Tuple[int, int, str]:
-        """The edit that adds new branches, in the given order, after the last model branch."""
+    def _not_one_per_line(self) -> FormatError:
+        """The refusal for a layout the writer cannot insert a branch into."""
+        return FormatError(f'sync_models cannot add a model to {self.path}: its branches are not one per line')
+
+    def _line_end_after(self, offset: int) -> Tuple[int, bool]:
+        """
+        Find where the line of a member's value ends: past its comma and any comment on that line.
+
+        Args:
+            offset: Just past the member's value
+
+        Returns:
+            (the offset of the line's terminator, or the text's end; whether a comma follows the value)
+
+        Raises:
+            FormatError: Another member follows on the same line
+        """
+        text, pos = self.text, offset
+        while pos < len(text) and text[pos] in ' \t':
+            pos += 1
+        comma = pos < len(text) and text[pos] == ','
+        if comma:
+            pos += 1
+            while pos < len(text) and text[pos] in ' \t':
+                pos += 1
+        if text.startswith('//', pos):
+            terminator = jsonc.TERMINATOR.search(text, pos)
+            return (terminator.start() if terminator else len(text)), comma
+        if text.startswith('/*', pos):
+            close = text.find('*/', pos)
+            pos = len(text) if close < 0 else close + 2
+            while pos < len(text) and text[pos] in ' \t':
+                pos += 1
+        if pos < len(text) and not jsonc.TERMINATOR.match(text, pos):
+            raise self._not_one_per_line()
+        return pos, comma
+
+    def _insertion(self, keys: List[str], profiles: Dict[str, Dict[str, Any]]) -> List[Tuple[int, int, str]]:
+        """
+        The edits that add new branches, in the given order.
+
+        They go immediately before ``custom`` when it is present, wherever it sits;
+        otherwise after the last member, past its comma and any comment on its line,
+        so a comment stays with the branch it follows. No existing member moves.
+        """
         if self.held_leaves:
             raise FormatError(
                 f'sync_models cannot add {", ".join(keys)} to {self.path}: every model branch of the node '
                 f'supplies {", ".join(self.held_leaves)}, which the sync does not write'
             )
         members = self._enum.members
-        models = [(key, start, node) for key, start, node in members if key != CUSTOM_BRANCH]
-        newline = self._newline()
-        if models:
-            _key, key_start, anchor = models[-1]
-        elif members:
-            _key, key_start, anchor = members[0]
-        else:
+        if not members:
             raise FormatError(f'sync_models cannot add a model to {self.path}: its "model" selector has no branches')
-        indent = jsonc.line_indent(self.text, key_start)
-        if indent is None:
-            raise FormatError(f'sync_models cannot add a model to {self.path}: its branches are not one per line')
-        # One indentation step, as a multi-line branch of the file takes it (a tab in every services file)
-        title_key = anchor.key_start('title')
+        newline = self._newline()
+        # The layout a model branch of the file takes (a tab per step in every services file)
+        models = [(key, start, node) for key, start, node in members if key != CUSTOM_BRANCH]
+        _key, style_start, style = (models or members)[-1]
+        style_indent = jsonc.line_indent(self.text, style_start)
+        title_key = style.key_start('title')
         title_indent = jsonc.line_indent(self.text, title_key) if title_key is not None else None
-        unit = title_indent[len(indent) :] if title_indent and title_indent.startswith(indent) else ''
-        rendered = [self._render_branch(key, profiles[key], indent, unit or '\t') for key in keys]
-        if models:
-            return anchor.end, anchor.end, ''.join(f',{newline}{indent}{text}' for text in rendered)
-        return key_start, key_start, ''.join(f'{text},{newline}{indent}' for text in rendered)
+        if style_indent is not None and title_indent and title_indent.startswith(style_indent):
+            unit = title_indent[len(style_indent) :] or '\t'
+        else:
+            unit = '\t'
+
+        custom = next((start for key, start, _node in members if key == CUSTOM_BRANCH), None)
+        if custom is not None:
+            indent = jsonc.line_indent(self.text, custom)
+            if indent is None:
+                raise self._not_one_per_line()
+            rendered = [self._render_branch(key, profiles[key], indent, unit) for key in keys]
+            return [(custom, custom, ''.join(f'{text},{newline}{indent}' for text in rendered))]
+
+        _key, last_start, last = members[-1]
+        indent = jsonc.line_indent(self.text, last_start)
+        if indent is None:
+            raise self._not_one_per_line()
+        rendered = [self._render_branch(key, profiles[key], indent, unit) for key in keys]
+        line_end, comma = self._line_end_after(last.end)
+        body = newline + indent + f',{newline}{indent}'.join(rendered)
+        if comma:
+            # A trailing comma stays the file's style
+            return [(line_end, line_end, body + ',')]
+        return [(last.end, last.end, ','), (line_end, line_end, body)]
 
     def current_constants(self, key: str) -> Dict[str, Any]:
         """
@@ -541,8 +610,8 @@ class ModelSelector:
         Return the file's text with its branches set to ``updated_profiles``.
 
         A profile whose branch exists sets that branch's constants and deprecated
-        mark; one with no branch becomes a new branch, appended after the last
-        model branch in sorted model-id order, so a repeated run writes the same
+        mark; one with no branch becomes a new branch, inserted before ``custom``
+        (or after the last member) in sorted model-id order, so a repeated run writes the same
         bytes. A branch absent from ``updated_profiles`` is left as it is: a
         write never deletes one. ``custom`` is never touched, a protected branch
         is never marked deprecated, and no mark is ever lifted (only a human
@@ -585,7 +654,7 @@ class ModelSelector:
         for key in new_keys:
             self._refuse_held_limits(key, {}, _profile_constants(updated_profiles[key], self.constants), new=True)
         if new_keys:
-            edits.append(self._insertion(sorted(new_keys), updated_profiles))
+            edits.extend(self._insertion(sorted(new_keys), updated_profiles))
         if not edits:
             return self.text
 

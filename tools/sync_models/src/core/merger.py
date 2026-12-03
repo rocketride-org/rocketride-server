@@ -175,7 +175,7 @@ def _is_swapped_output(out: Optional[int], ctx: Optional[int]) -> bool:
 
 def find_swapped_output_profiles(
     profiles: Dict[str, Any],
-    confirmed_models: Optional[set] = None,
+    confirmed_models: Optional[Dict[str, int]] = None,
 ) -> List[Tuple[str, int]]:
     """
     Return active profiles whose ``modelOutputTokens`` equals ``modelTotalTokens``.
@@ -191,24 +191,26 @@ def find_swapped_output_profiles(
 
     Args:
         profiles: model id -> profile, as ``patcher.get_profiles`` reads a node.
-        confirmed_models: Model IDs with an explicit entry in
-            ``model_output_tokens.overrides``. A human has stated the value, so
-            equality there is a confirmed limit rather than a suspect one.
+        confirmed_models: model id -> its ``model_output_tokens.overrides`` value.
+            A human has stated that output limit, so a branch STORING exactly it
+            is confirmed rather than suspect. A branch storing anything else is
+            still checked: an override that was never written (held, or not yet
+            synced) confirms nothing about the value the file holds.
 
     Returns:
         List of (profile_key, shared_token_value), sorted by key.
     """
-    confirmed = confirmed_models or set()
+    confirmed = confirmed_models or {}
     found: List[Tuple[str, int]] = []
     for key, profile in profiles.items():
         if not isinstance(profile, dict):
             continue
         if profile.get('deprecated') or not profile.get('model'):
             continue
-        if profile.get('model') in confirmed:
-            continue
         total = profile.get('modelTotalTokens')
         output = profile.get('modelOutputTokens')
+        if profile.get('model') in confirmed and confirmed[profile['model']] == output:
+            continue
         if isinstance(total, int) and total == output:
             found.append((key, total))
     return sorted(found)
@@ -579,7 +581,11 @@ def merge(
         profile_key_fn: Optional callable mapping a new model's ID to its profile
             key. Default ``_make_profile_key``. A B6 node keys its branches by
             model ID, so its sync passes the identity: the key of a new profile
-            is the branch it becomes.
+            is the branch it becomes. With it, a listed model matches a branch
+            only by its exact ID or by the provider's declared normalisation
+            (``normalize_profile_model_id``); the derived-key collision fallback
+            is for derived-key callers only, since ``vendor/model_v1`` and a
+            distinct ``vendor/model-v1`` derive to one key.
 
     Returns:
         Tuple of (updated_profiles dict, MergeResult describing what changed)
@@ -591,13 +597,8 @@ def merge(
 
     _norm = normalize_profile_model_id  # short alias; None = identity
     _key_for = profile_key_fn or _make_profile_key
-
-    # The derived form of each existing key, for the key-collision fallback below. Where
-    # keys are already derived (the default) a key is its own entry; where keys are model
-    # IDs (B6) the derived form is what an API alias in another spelling derives too.
-    derived_to_key: Dict[str, str] = {}
-    for key in current_profiles:
-        derived_to_key.setdefault(_make_profile_key(key), key)
+    # Keys derived from model IDs collide by design; model IDs themselves never do
+    _derived_keys = profile_key_fn is None
 
     # Build lookup: model_id → api entry
     api_lookup: Dict[str, Dict[str, Any]] = {m['id']: m for m in api_models}
@@ -655,11 +656,11 @@ def merge(
         # existing profile even though the stored model IDs differ (e.g. the API
         # exposes alias "devstral-medium" while the profile stores the dated form
         # "devstral-medium-2507").  In this case treat the profile as existing —
-        # update token limits only; preserve title and model field.
-        if profile_key is None:
+        # update token limits only; preserve title and model field. Only where keys are
+        # derived: a B6 branch is keyed by its model ID, and a listed ID in another
+        # spelling may be a different model, so it becomes a branch of its own.
+        if profile_key is None and _derived_keys:
             candidate_key = _make_profile_key(model_id)
-            if candidate_key not in updated_profiles:
-                candidate_key = derived_to_key.get(candidate_key, candidate_key)
             if candidate_key in updated_profiles:
                 if candidate_key in exact_matched_profiles:
                     # A versioned model ID already claimed this profile via an exact

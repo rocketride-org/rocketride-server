@@ -10,7 +10,7 @@ Run: pytest tools/sync_models/test/test_sync_logic.py
 
 from __future__ import annotations
 
-import re
+import ast
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -681,7 +681,7 @@ class TestSwappedOutputTokens:
             'confirmed': {'model': 'm2', 'modelTotalTokens': 16384, 'modelOutputTokens': 16384},
             'suspect': {'model': 'm3', 'modelTotalTokens': 131072, 'modelOutputTokens': 131072},
         }
-        assert find_swapped_output_profiles(profiles, confirmed_models={'m2'}) == [('suspect', 131072)]
+        assert find_swapped_output_profiles(profiles, confirmed_models={'m2': 16384}) == [('suspect', 131072)]
 
     def test_every_branch_counts_whatever_first_listed_it(self):
         # A branch records no source, and the node calls every model through its own provider
@@ -718,6 +718,28 @@ class TestSwappedOutputTokens:
 
         errors, _ = sync_models.check_swapped_outputs(tmp_path, ['llm_openai'], sync_models._load_config())
         assert errors == [('llm_openai', 'gpt-4o', 128000)]
+
+    @pytest.mark.parametrize('override, failing', [(8192, True), (128000, False)])
+    def test_an_override_confirms_only_the_value_it_states(self, tmp_path, override, failing):
+        # A capped branch stores 128000/128000 and an override proposes 8192: the sync holds
+        # 8192 (below a tenth), so the file keeps 128000 and the override confirms nothing
+        repo_root = Path(__file__).resolve().parents[3]
+        rel = sync_models._SERVICES_JSON_PATHS['llm_openai']
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes((repo_root / rel).read_bytes())
+        node = patcher.read_selector(str(target))
+        output = patcher._constant_entries(node.branches['gpt-4o'])['modelOutputTokens'].get('default')
+        target.write_text(node.text[: output.start] + '128000' + node.text[output.end :], encoding='utf-8')
+        assert patcher.held_limits(
+            {'modelTotalTokens': 128000, 'modelOutputTokens': 128000}, {'modelOutputTokens': 8192}
+        )
+        config = sync_models._load_config()
+        config['model_output_tokens']['overrides']['gpt-4o'] = override
+
+        errors, _ = sync_models.check_swapped_outputs(tmp_path, ['llm_openai'], config)
+
+        assert (errors == [('llm_openai', 'gpt-4o', 128000)]) is failing
 
 
 # ---------------------------------------------------------------------------
@@ -1204,36 +1226,77 @@ class TestReasoningLookup:
 # =============================================================================
 
 
-#: A call's argument list, one level of nested parentheses allowed
-_ARGS = r'\(((?:[^()]|\([^()]*\))*)\)'
+#: Modules whose open() takes the file first and the mode second, as the builtin does
+_OPEN_MODULES = frozenset({'io', 'codecs', 'builtins', 'os'})
 
-#: open() in any spelling (open, io.open, a Path's .open)
-_OPEN = re.compile(r'\bopen' + _ARGS)
 
-#: A string literal argument made only of mode letters, positional or mode=
-_MODE = re.compile(r"""(?:^|,)\s*(?:mode\s*=\s*)?(['"])([rwbtaxU+]+)\1\s*(?=,|$)""")
+def _call_name(call: ast.Call) -> tuple:
+    """
+    Name a call: (its owner when it is ``owner.name(...)`` on a plain name, its name).
 
-#: Calls that write whatever their arguments: a rename or copy over a file, Path.write_*
-_ALWAYS = re.compile(r'(?:\bos\.(?:replace|rename)|\bshutil\.(?:copy\w*|move)|\.write_(?:text|bytes))' + _ARGS)
+    Args:
+        call: A Call node
+
+    Returns:
+        (owner or None, name or None)
+    """
+    func = call.func
+    if isinstance(func, ast.Name):
+        return None, func.id
+    if isinstance(func, ast.Attribute):
+        owner = func.value.id if isinstance(func.value, ast.Name) else None
+        return owner, func.attr
+    return None, None
+
+
+def _open_writes(call: ast.Call, owner) -> bool:
+    """
+    Tell whether an open() call can write: its mode holds w, a, x or +, or is not a literal.
+
+    The builtin (and io.open, codecs.open) takes the mode second; a Path's .open
+    takes it first. A mode= keyword wins either way. No mode reads.
+    """
+    method = isinstance(call.func, ast.Attribute) and owner not in _OPEN_MODULES
+    mode = next((keyword.value for keyword in call.keywords if keyword.arg == 'mode'), None)
+    if mode is None:
+        position = 0 if method else 1
+        mode = call.args[position] if len(call.args) > position else None
+    if mode is None:
+        return False
+    if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)):
+        return True  # a mode decided at run time could be anything
+    return bool(set(mode.value) & set('wax+'))
 
 
 def _writes(text: str) -> list:
     """
-    Every call in ``text`` that writes a file.
+    Every call in ``text`` that writes a file, read from its syntax tree.
+
+    Comments and docstrings are never calls, and a call is a call however it
+    is spaced (``open (path, 'w')``).
 
     Args:
         text: Python source
 
     Returns:
-        The calls' text, in order: open() with a mode holding w, a, x or +, and every
-        os.replace / os.rename / shutil.copy* / shutil.move / .write_text / .write_bytes
+        The calls' source text, in order: open() whose mode holds w, a, x or + (or
+        is not a literal), and every os.replace / os.rename / shutil.copy* /
+        shutil.move / .write_text / .write_bytes
     """
     found = []
-    for match in _OPEN.finditer(text):
-        if any(set(mode.group(2)) & set('wax+') for mode in _MODE.finditer(match.group(1))):
-            found.append((match.start(), match.group(0)))
-    found.extend((match.start(), match.group(0)) for match in _ALWAYS.finditer(text))
-    return [call for _start, call in sorted(found)]
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, ast.Call):
+            continue
+        owner, name = _call_name(node)
+        writes = (
+            (name == 'open' and _open_writes(node, owner))
+            or (owner == 'os' and name in ('replace', 'rename'))
+            or (owner == 'shutil' and name is not None and (name.startswith('copy') or name == 'move'))
+            or name in ('write_text', 'write_bytes')
+        )
+        if writes:
+            found.append(((node.lineno, node.col_offset), ast.get_source_segment(text, node)))
+    return [call for _position, call in sorted(found)]
 
 
 def _services(tmp_path: Path, text: str) -> Path:
@@ -1355,6 +1418,8 @@ class TestFormatGuard:
             'shutil.move(new, path)',
             'Path(path).write_text(text)',
             'target.write_bytes(data)',
+            "open (path, 'w')",  # spaced
+            'open(path, mode)',  # a mode decided at run time
         ],
     )
     def test_the_writer_scan_finds_every_write(self, code):
@@ -1368,6 +1433,8 @@ class TestFormatGuard:
             "open(path, 'r', encoding='utf-8', newline='')",
             "open(path, 'rb')",
             'json5.load(fh)',
+            "pass  # open(path, 'w') in a comment",
+            '"""open(path, "a") in a docstring"""',
         ],
     )
     def test_the_writer_scan_passes_a_read(self, code):
