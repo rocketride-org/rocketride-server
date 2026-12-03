@@ -1184,6 +1184,23 @@ def test_a_type_with_regions_holds_only_the_region_field_the_engine_adds():
     grouped = regional()
     grouped['properties'][-1] = {'name': 'more', 'properties': [region_field(REGIONS)]}
     _refused(grouped, match='declares none of its own')
+    # nor a group named region at its top level beside it (a group has no path, but shares the name)
+    named = regional()
+    named['properties'].insert(0, {'name': 'region', 'properties': [field('apikey2')]})
+    _refused(named, match='declares none of its own')
+
+
+def test_a_placement_may_read_the_region_the_engine_adds():
+    # The region field is the type's like any other: a header may carry it
+    schema = regional()
+    schema['auth'] = [*BEARER, {'type': 'header', 'name': 'x-region', 'value': '$region'}]
+    ctype = parse_type('acme', schema)
+    assert ctype.auth[1].value.names == ('region',)
+    # ... but one the type declares itself is still refused
+    declared = regional()
+    declared['auth'] = schema['auth']
+    declared['properties'].insert(0, field('region'))
+    _refused(declared, match='declares none of its own')
 
 
 def test_a_type_with_regions_takes_no_frame_placement_since_a_frame_socket_opens_at_a_fixed_origin():
@@ -1395,6 +1412,26 @@ def test_a_pasted_pipedrive_domain_is_kept_as_its_label(pasted, kept):
 def test_a_pasted_gmi_endpoint_is_kept_as_its_labels(pasted, kept):
     gmi = fixture_types().get('gmi')
     assert normalize_connection_fields(gmi, {'deployment': pasted, 'other': 1}) == {'deployment': kept, 'other': 1}
+
+
+@pytest.mark.parametrize(
+    'pasted',
+    [
+        'https://outside.example/v1',
+        'http://outside.example',
+        'https://a.b.outside.example',
+        'https://gmi-serving.com/v1',
+    ],
+)
+def test_a_pasted_url_off_the_templates_suffix_is_a_field_error_not_labels_under_it(pasted):
+    # A URL names a host: one off the suffix is refused, never read as labels the suffix is appended to
+    gmi = fixture_types().get('gmi')
+    with pytest.raises(ConnectionFieldError) as refused:
+        normalize_connection_fields(gmi, {'deployment': pasted})
+    assert refused.value.field == 'deployment' and pasted not in str(refused.value)
+    # Labels pasted with no scheme are labels: PINNED, evil.com stays under gmi-serving.com
+    assert normalize_connection_fields(gmi, {'deployment': 'outside.example'}) == {'deployment': 'outside.example'}
+    assert normalize_connection_fields(gmi, {'deployment': 'evil.com'}) == {'deployment': 'evil.com'}
 
 
 @pytest.mark.parametrize(

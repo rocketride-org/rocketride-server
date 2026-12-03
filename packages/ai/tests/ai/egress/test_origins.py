@@ -107,7 +107,8 @@ def test_a_type_whose_origin_is_a_field_has_no_problem_whatever_the_row_was_save
 
 # ==== Regions (R269) ======================================================================
 
-#: A type with regions: two on one site (a base path inside the other's), two more on another, one alone.
+#: A type with regions: two on one site (a base path inside the other's), two more on another, one alone,
+#: and two at the root of one more site (equally good for any of its paths).
 REGIONAL = parse_type(
     'qf',
     {
@@ -118,6 +119,8 @@ REGIONAL = parse_type(
                 {'id': 'beta', 'label': 'Beta', 'origin': 'https://api.example.com/v1/beta'},
                 {'id': 'east', 'label': 'East', 'origin': 'https://old.example.com/east'},
                 {'id': 'west', 'label': 'West', 'origin': 'https://old.example.com/west'},
+                {'id': 'twin-a', 'label': 'Twin A', 'origin': 'https://twin.example.com'},
+                {'id': 'twin-b', 'label': 'Twin B', 'origin': 'https://twin.example.com/'},
             ]
         ),
         'label': 'Qianfan',
@@ -154,23 +157,19 @@ def test_a_row_saved_before_its_type_had_regions_takes_the_region_its_origin_mat
     assert 'region' not in row.fields
 
 
-@pytest.mark.parametrize(
-    'saved',
-    [
-        'https://old.example.com',  # neither base path prefixes it
-        'https://old.example.com/north/x',
-        'https://api.example.com',  # two on the site, and the saved path is under neither
-    ],
-)
-def test_two_regions_equally_good_take_the_default_logged_once_per_row(saved, caplog, monkeypatch):
+@pytest.mark.parametrize('saved', ['https://twin.example.com', 'https://twin.example.com/v1/chat'])
+def test_two_regions_equally_good_take_the_first_of_them_on_the_saved_site_logged_once_per_row(
+    saved, caplog, monkeypatch
+):
+    # Never the type's default (china), which is on another site
     monkeypatch.setattr(origins_module, '_AMBIGUOUS', set())
     row = _saved(saved)
     with caplog.at_level(logging.WARNING, logger='ai.egress.origins'):
         for _ in range(3):
-            assert effective_fields(row, REGIONAL) == {'region': 'china'}
+            assert effective_fields(row, REGIONAL) == {'region': 'twin-a'}
             assert origin_problem(row, REGIONAL) is None
     (logged,) = [record for record in caplog.records if record.name == 'ai.egress.origins']
-    assert 'row-qf' in logged.getMessage() and 'china' in logged.getMessage()
+    assert 'row-qf' in logged.getMessage() and 'twin-a' in logged.getMessage()
     assert saved not in logged.getMessage()
     # Another row of the type is said again, once
     other = AccountRef('row-qf-2', 'user', 'qf', 'work', saved, {}, ())
@@ -184,6 +183,11 @@ def test_two_regions_equally_good_take_the_default_logged_once_per_row(saved, ca
     'saved',
     [
         'https://elsewhere.example.com/v2',
+        # several regions on the site, and none of their base paths prefixes the saved path:
+        # none of them, and never the default on another site (cn.example.com)
+        'https://old.example.com',
+        'https://old.example.com/north/x',
+        'https://api.example.com',
         'http://cn.example.com/v2',  # another scheme
         'https://cn.example.com:8443/v2',  # another port
         'cn.example.com',  # no URL

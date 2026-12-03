@@ -1965,6 +1965,36 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(ownDef->serviceSchema["credentials"]["properties"][3]["default"] == "us-east-1");
         CHECK_FALSE(ownDef->serviceSchema["credentials"]["properties"][3].isMember("enum"));
 
+        // Nor a group named "region" at its top level: a group has no path,
+        // but the added field would share its name
+        auto group = credentialNode(regional);
+        group["propertyDefinitions"]["fx.region"] =
+            R"js({ "title": "Region", "properties": ["fx.collection"] })js"_json;
+        group["credentials"]["properties"].append("fx.region");
+        REQUIRE_ERROR(resolveDefinition(group), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+
+        // A placement may read the region the engine adds, as any field
+        auto reading = regional;
+        reading["auth"].append(
+            R"js({ "type": "header", "name": "x-region", "value": "$region" })js"_json);
+        auto readingDef = resolveDefinition(credentialNode(reading));
+        REQUIRE_NO_ERROR(readingDef);
+        CHECK(readingDef->serviceSchema["credentials"]["auth"][1]["value"] == "$region");
+        // ... but not one the type declares itself, read or not
+        auto readingOwn = credentialNode(reading);
+        readingOwn["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region" })js"_json;
+        readingOwn["credentials"]["properties"].append("fx.region");
+        REQUIRE_ERROR(resolveDefinition(readingOwn), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+        // and a type without regions has no region field to read
+        auto unregioned = ownType();
+        unregioned["auth"].append(
+            R"js({ "type": "header", "name": "x-region", "value": "$region" })js"_json);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(unregioned)),
+                      Ec::InvalidParam, "reads $region, which is none of its fields");
+
         // A type that signs reaches a service's root in every region: its
         // signer refuses a pathed endpoint at every request, so the type is
         // refused when it loads

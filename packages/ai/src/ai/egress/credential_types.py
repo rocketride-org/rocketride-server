@@ -750,7 +750,11 @@ def _pasted_labels(ctype: CredentialType, value: str) -> str:
     In any case: a leading ``http://`` or ``https://``, a trailing ``/``,
     the type's ``clientBase`` path after the host, and the suffix are taken
     off, so ``https://acme.pipedrive.com/`` reads ``acme`` and
-    ``https://x.gmi-serving.com/v1`` reads ``x``. Anything else is left for
+    ``https://x.gmi-serving.com/v1`` reads ``x``. A URL (one with a scheme)
+    names a host, so its host must be on the suffix: ``https://outside.example``
+    is left whole, for :func:`host_labels` to refuse, never read as the labels
+    ``outside.example`` under the suffix. Labels pasted with no scheme are
+    labels, the suffix always appended to them. Anything else is left for
     :func:`host_labels` to refuse.
 
     Args:
@@ -761,15 +765,18 @@ def _pasted_labels(ctype: CredentialType, value: str) -> str:
         The rest.
     """
     # Step 1: the scheme, then the path after the host: none, or the type's base path
-    text = _PASTED_SCHEME.sub('', value.strip(), count=1)
+    pasted = value.strip()
+    text = _PASTED_SCHEME.sub('', pasted, count=1)
     host, slash, path = text.partition('/')
     path = (slash + path).rstrip('/')
     if path and path.lower() != ctype.client_base.rstrip('/').lower():
         return text
-    # Step 2: the suffix, after a trailing dot
+    # Step 2: the suffix, after a trailing dot; a URL's host must be on it
     host = host[:-1] if host.endswith('.') else host
     suffix = '.' + ctype.host_template.suffix
-    return host[: -len(suffix)] if host.lower().endswith(suffix) else host
+    if host.lower().endswith(suffix):
+        return host[: -len(suffix)]
+    return pasted if text != pasted else host
 
 
 def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1149,10 +1156,12 @@ def _regions(schema: Mapping[str, Any], where: str, placements: Tuple[Placement,
                     'cannot carry (the signer refuses a pathed endpoint)'
                 )
 
-    # Step 4: the one region field, as the engine adds it among the type's own: never one the type declares
+    # Step 4: the one region field, as the engine adds it among the type's own: never one the type declares,
+    # nor anything else of that name at its top level (a group has no path, but its name is the field's)
     properties = schema.get('properties') or []
     found: List[Mapping[str, Any]] = []
     _fields_named(properties, REGION_FIELD, found)
+    named = [prop for prop in properties if isinstance(prop, Mapping) and prop.get('name') == REGION_FIELD]
     expected = {
         'path': REGION_FIELD,
         'type': 'string',
@@ -1161,6 +1170,7 @@ def _regions(schema: Mapping[str, Any], where: str, placements: Tuple[Placement,
     }
     if (
         len(found) != 1
+        or len(named) != 1
         or not any(found[0] is prop for prop in properties)
         or any(found[0].get(key) != value for key, value in expected.items())
         or found[0].get('secret')

@@ -1731,7 +1731,8 @@ static void collectFieldsNamed(const json::Value &properties, const Text &name,
 /// @details
 ///		Reads the fields a type with regions or a host template relies on,
 ///		once they are expanded: a type with regions declares no "region"
-///		field (the engine adds it, regionField), and a host template's
+///		field (the engine adds it, regionField), nor anything else of that
+///		name at its top level (a group), and a host template's
 ///		field is one field at the type's top level (a connection's fields
 ///		are kept by path, and the proxy reads it at its name), a plain
 ///		string, never a secret
@@ -1743,8 +1744,14 @@ static void collectFieldsNamed(const json::Value &properties, const Text &name,
 static Text checkHostFields(const json::Value &decl, const json::Value &fields) {
     std::vector<const json::Value *> found;
     if (decl.isMember("regions")) {
+        // A field of that name anywhere, or anything at the top level the
+        // added field would share its name with: a group has no path, but
+        // its name is in the same namespace
         collectFieldsNamed(fields, Text{RegionField}, found);
-        if (!found.empty())
+        bool named = false;
+        for (const auto &field : fields)
+            if (field.lookup<Text>("name") == RegionField) named = true;
+        if (!found.empty() || named)
             return "has regions and declares a \"region\" field - the engine "
                    "adds that field to a type with regions";
     }
@@ -3107,8 +3114,12 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
 
     // Every "$name" reads one of them: an HTTP type's origin and auth
     // templates, a login type's origin, login placement and read tier
+    // A type with regions also has the region field the engine adds below,
+    // which a placement may read like any other ($region); one the type
+    // declares itself is refused by checkHostFields
     std::vector<Text> names;
     collectFieldNames(*fields, names);
+    if (decl.isMember("regions")) names.push_back(Text{RegionField});
     for (const auto &ref : refs)
         if (std::find(names.begin(), names.end(), ref) == names.end())
             return refuse(_ts("reads $", ref, ", which is none of its fields"));

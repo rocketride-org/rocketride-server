@@ -45,9 +45,10 @@ same way (R269), when the row holds no value in the field it reads:
 
 - Regions: a saved origin maps to the region it matches, first by
   ``(scheme, host, port)``, then by the longest region path that prefixes
-  the saved path. Two regions equally good take the default (the first),
-  logged once per row and type; a saved origin matching no region is a
-  problem. A row with no saved origin takes the default.
+  the saved path. Two equally good take the first of them, on the saved
+  site, logged once per row and type. A saved origin on no region's site, or
+  on the site of several none of whose paths prefixes it, is a problem. A row
+  with no saved origin takes the default.
 - A host template: a saved origin on the template's suffix
   (``https://acme.pipedrive.com``) gives its labels to the field, when they
   are 1 to ``hostLabels`` valid labels; one anywhere else is a problem. A row
@@ -144,8 +145,10 @@ def _saved_region(account: SavedRow, ctype: CredentialType) -> Optional[Region]:
     Returns:
         The one region on the saved origin's ``(scheme, host, port)``; of
         several there, the one whose base path is the longest prefix of the
-        saved path; the default (first) when two are equally good, logged
-        once per row and type; None when none is on its site.
+        saved path; of several equally long, the first of those (in the
+        type's order), logged once per row and type. None when none is on
+        its site, or several are and none of their base paths prefixes the
+        saved path: never a region on another site.
     """
     # Step 1: the regions on the saved origin's site
     saved = _saved_origin(account)
@@ -154,29 +157,31 @@ def _saved_region(account: SavedRow, ctype: CredentialType) -> Optional[Region]:
     if len(on_site) <= 1:
         return on_site[0] if on_site else None
 
-    # Step 2: of those, the longest base path that prefixes the saved path
+    # Step 2: of those, the longest base path that prefixes the saved path;
+    # none that prefixes it maps to none of them
     path = urlsplit(saved).path.rstrip('/')
-    ranked = sorted(
-        ((_path_under(path, urlsplit(region.origin).path.rstrip('/')), region) for region in on_site),
-        key=lambda pair: pair[0],
-        reverse=True,
-    )
-    if ranked[0][0] >= 0 and ranked[0][0] > ranked[1][0]:
-        return ranked[0][1]
+    scored = [(_path_under(path, urlsplit(region.origin).path.rstrip('/')), region) for region in on_site]
+    best = max(score for score, _ in scored)
+    if best < 0:
+        return None
+    tied = [region for score, region in scored if score == best]
+    if len(tied) == 1:
+        return tied[0]
 
-    # Step 3: two equally good: the default, said once per row; the row's id and type, never its secret
+    # Step 3: two equally good: the first of them, on the saved site, said
+    # once per row; the row's id and type, never its secret
     row_id = str(getattr(account, 'row_id', None) or getattr(account, 'id', '') or '')
     with _AMBIGUOUS_LOCK:
         first = (row_id, ctype.name) not in _AMBIGUOUS
         _AMBIGUOUS.add((row_id, ctype.name))
     if first:
         _log.warning(
-            'The %s connection %s was saved with an address two of its regions match equally: it takes the first, %s',
+            'The %s connection %s was saved with an address two of its regions match equally: it takes the first of them, %s',
             ctype.name,
             row_id,
-            ctype.regions[0].id,
+            tied[0].id,
         )
-    return ctype.regions[0]
+    return tied[0]
 
 
 def _saved_labels(account: SavedRow, ctype: CredentialType) -> Optional[str]:
