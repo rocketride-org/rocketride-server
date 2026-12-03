@@ -43,6 +43,7 @@
 #include <aws/core/auth/signer/AWSAuthSignerBase.h>
 #include <aws/core/auth/signer-provider/AWSAuthSignerProviderBase.h>
 #include <aws/core/http/HttpRequest.h>
+#include <aws/core/http/HttpResponse.h>
 #include <aws/core/http/Scheme.h>
 #include <aws/core/utils/memory/stl/AWSSet.h>
 #include <aws/core/utils/logging/DefaultLogSystem.h>

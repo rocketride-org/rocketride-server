@@ -29,7 +29,7 @@
 // and multipart) and tags. Every request the stand-in records must:
 //
 //  - go to the connection's proxy URL, /h/s3, in path style (/h/s3/<bucket>
-//    /<key>), with no empty segment from a key's leading "/";
+//    /<key>), with no leading "/" on a key or a listing's prefix;
 //  - carry the node's label in x-rr-credential and the engine's token in
 //    x-rr-engine;
 //  - carry no Authorization, session token or signing date: no signature
@@ -42,7 +42,12 @@
 // What the node refuses never leaves: the account's bucket listing
 // (ListBuckets), a bucket it does not list, an include path outside its
 // buckets. And the hop's TLS is verified: a proxy whose certificate nobody
-// trusts gets a handshake and never a request.
+// trusts gets a handshake and never a request, where a client that skips
+// verification gets its request through.
+//
+// A stat calls an object deleted on the store's own 404 only: a refusal, an
+// authorization failure, a 5xx or no response is an error. And a refused
+// call never leaves the pipe without a client for the next one.
 //-----------------------------------------------------------------------------
 
 #include "../test.h"
@@ -375,6 +380,106 @@ private:
     std::thread m_acceptor;
 };
 
+//-------------------------------------------------------------------------
+/// @details
+///		The TLS test's control: a client that does NOT verify the
+///		listener's certificate connects, completes the handshake and
+///		sends one request, and reads the reply. True when all of that
+///		went through: the listener serves any client that skips
+///		verification, so a client that sends nothing refused its
+///		certificate
+///	@param[in]	port
+///		The listener's port
+//-------------------------------------------------------------------------
+bool unverifiedRequest(int port) {
+    auto ctx = SSL_CTX_new(TLS_client_method());
+    if (!ctx) return false;
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
+
+    auto client = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(_cast<uint16_t>(port));
+    bool sent = false;
+    if (client != test::StandInProxy::NoSocket &&
+        ::connect(client, _reCast<sockaddr *>(&address), sizeof(address)) ==
+            0) {
+        auto ssl = SSL_new(ctx);
+        SSL_set_fd(ssl, (int)client);
+        const char request[] =
+            "GET /h/s3/photos HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        char reply[256];
+        sent = SSL_connect(ssl) == 1 &&
+               SSL_write(ssl, request, (int)sizeof(request) - 1) > 0 &&
+               SSL_read(ssl, reply, sizeof(reply)) > 0;
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+    }
+    if (client != test::StandInProxy::NoSocket) {
+#if ROCKETRIDE_PLAT_WIN
+        ::closesocket(client);
+#else
+        ::close(client);
+#endif
+    }
+    SSL_CTX_free(ctx);
+    ERR_clear_error();
+    return sent;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A loopback port nothing listens on: bound, then closed again
+//-------------------------------------------------------------------------
+int closedPort() {
+    auto probe = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::bind(probe, _reCast<sockaddr *>(&address), sizeof(address));
+#if ROCKETRIDE_PLAT_WIN
+    int length = sizeof(address);
+#else
+    socklen_t length = sizeof(address);
+#endif
+    ::getsockname(probe, _reCast<sockaddr *>(&address), &length);
+#if ROCKETRIDE_PLAT_WIN
+    ::closesocket(probe);
+#else
+    ::close(probe);
+#endif
+    return ntohs(address.sin_port);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		An entry for an object of the objstore service
+///	@param[in]	path
+///		bucket/key
+//-------------------------------------------------------------------------
+Entry objectEntry(TextView path) {
+    Url url;
+    REQUIRE_NO_ERROR(
+        Url::toUrl("objstore"_itv, engine::store::Path{path}, url));
+    Entry entry{url};
+    entry.size(ObjectBody.size());
+    return entry;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A reply with a status and no body, the proxy's refusal marker on
+///		it when refused, its JSON body then
+//-------------------------------------------------------------------------
+test::StandInReply statusReply(int status, bool refused = false) {
+    if (!refused) return test::StandInReply{status};
+    return test::StandInReply{
+        status,
+        {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
+        R"({"error": "request_not_allowed", "message": "not granted"})"};
+}
+
 }  // namespace objstoreTest
 
 TEST_CASE("objstore: lists a bucket through the proxy, path style") {
@@ -399,8 +504,10 @@ TEST_CASE("objstore: lists a bucket through the proxy, path style") {
     REQUIRE(found[0] == std::pair<Text, bool>{"sub", true});
     REQUIRE(found[1] == std::pair<Text, bool>{"a.txt", false});
 
-    // One ListObjectsV2, on the bucket under /h/s3, its prefix with no
-    // leading "/"
+    // One ListObjectsV2, on the bucket under /h/s3. Its prefix is what
+    // proves the leading-slash MUST: the objstore service kept a key's
+    // leading "/" before, so it listed prefix=/2024/ (a key's empty
+    // path segment the SDK drops itself, so a GET never showed it)
     auto requests = proxy.requests();
     REQUIRE(requests.size() == 1);
     requireProxied(requests[0]);
@@ -458,17 +565,28 @@ TEST_CASE("objstore: an include path outside its buckets is refused before "
     // An include path in a bucket buckets does not list
     auto outside = jobFor(objstoreService(
         "source", proxy.url("/h/s3"), R"({"include": ["private/*"]})"));
-    REQUIRE(sourceEndpoint(outside).hasCcode());
+    auto refused = sourceEndpoint(outside);
+    REQUIRE(refused.hasCcode());
+    REQUIRE(refused.ccode().message().find(
+                "The include path 'private/*' is in the bucket 'private', "
+                "which is not in buckets") != Text::npos);
 
     // A pattern names no bucket
     auto pattern = jobFor(objstoreService(
         "source", proxy.url("/h/s3"), R"({"include": ["*/folder/*"]})"));
-    REQUIRE(sourceEndpoint(pattern).hasCcode());
+    refused = sourceEndpoint(pattern);
+    REQUIRE(refused.hasCcode());
+    REQUIRE(refused.ccode().message().find(
+                "is in the bucket '*', which is not in buckets") !=
+            Text::npos);
 
     // No buckets listed at all
     auto none = jobFor(objstoreService("source", proxy.url("/h/s3"),
                                        R"({"buckets": [], "include": []})"));
-    REQUIRE(sourceEndpoint(none).hasCcode());
+    refused = sourceEndpoint(none);
+    REQUIRE(refused.hasCcode());
+    REQUIRE(refused.ccode().message().find("No bucket is listed in buckets") !=
+            Text::npos);
 
     REQUIRE(proxy.requests().empty());
 
@@ -496,6 +614,9 @@ TEST_CASE("objstore: a proxy refusal is named as the proxy's") {
     });
     REQUIRE(ccode);
     REQUIRE(ccode.message().find("egress proxy refused") != Text::npos);
+    REQUIRE(ccode.message().find("HTTP 403") != Text::npos);
+    REQUIRE(ccode.message().find("request_not_allowed: not granted") !=
+            Text::npos);
     REQUIRE(ccode.message().find("'docs'") != Text::npos);
 
     // A 403 is never retried
@@ -504,8 +625,7 @@ TEST_CASE("objstore: a proxy refusal is named as the proxy's") {
     egress::uninstall();
 }
 
-TEST_CASE("objstore: gets an object through the proxy, its key with no "
-          "leading slash") {
+TEST_CASE("objstore: gets an object through the proxy") {
     using namespace objstoreTest;
     test::StandInProxy proxy{s3Reply};
     REQUIRE(proxy);
@@ -525,7 +645,9 @@ TEST_CASE("objstore: gets an object through the proxy, its key with no "
          .openMode = OPEN_MODE::TARGET});
     REQUIRE_NO_ERROR(target);
 
-    // The objstore service kept a key's leading "/" before (/photos//a.txt)
+    // The key travels as written, under /h/s3/<bucket>. (The leading-slash
+    // MUST is proved by the list test's prefix: the SDK drops an empty path
+    // segment itself, so a GET passed on the old code too)
     Url url;
     REQUIRE_NO_ERROR(Url::toUrl(
         "objstore"_itv, engine::store::Path{"photos/2024/a.txt"}, url));
@@ -694,6 +816,98 @@ TEST_CASE("objstore: the proxy's TLS is verified") {
     // handshake began, and no request was ever sent
     REQUIRE(tls.handshakes() >= 1);
     REQUIRE(tls.requests() == 0);
+
+    // The control: a client that skips verification gets through to the
+    // same listener and its request is read. So the node's failure above
+    // is its certificate check, not a listener that serves nobody
+    REQUIRE(unverifiedRequest(tls.port()));
+    REQUIRE(tls.requests() == 1);
+
+    egress::uninstall();
+}
+
+TEST_CASE("objstore: stat calls an object deleted only on the store's own "
+          "404") {
+    using namespace objstoreTest;
+    test::StandInProxy proxy{s3Reply};
+    REQUIRE(proxy);
+    installProxy(proxy.port());
+
+    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = objectEntry("docs/a.txt");
+
+    // There: not deleted
+    auto result = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(result);
+    REQUIRE(*result == false);
+
+    // The store's own 404: deleted
+    proxy.reply([](const test::StandInRequest &) { return statusReply(404); });
+    result = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(result);
+    REQUIRE(*result == true);
+
+    // Anything else is an error, never a deletion: the proxy's refusals
+    // (its 404 and 400 too), an authorization failure, the store's 5xx
+    for (const auto &[status, refused] : std::vector<std::pair<int, bool>>{
+             {404, true}, {400, true}, {403, true}, {401, false},
+             {403, false}, {503, false}}) {
+        INFO(_ts("HTTP ", status, refused ? " refused by the proxy" : "")
+                 .c_str());
+        proxy.reply([status = status, refused = refused](
+                        const test::StandInRequest &) {
+            return statusReply(status, refused);
+        });
+        result = (*pipe)->stat(entry);
+        REQUIRE(result.hasCcode());
+    }
+    (*endpoint)->putPipe(*pipe);
+
+    // No response at all: an error too
+    auto deadJob = jobFor(objstoreService(
+        "source", _ts("http://127.0.0.1:", closedPort(), "/h/s3")));
+    auto deadEndpoint = sourceEndpoint(deadJob);
+    REQUIRE_NO_ERROR(deadEndpoint);
+    auto deadPipe = (*deadEndpoint)->getPipe();
+    REQUIRE_NO_ERROR(deadPipe);
+    result = (*deadPipe)->stat(entry);
+    REQUIRE(result.hasCcode());
+    (*deadEndpoint)->putPipe(*deadPipe);
+
+    egress::uninstall();
+}
+
+TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
+    using namespace objstoreTest;
+    test::StandInProxy proxy{
+        [](const test::StandInRequest &) { return statusReply(403, true); }};
+    REQUIRE(proxy);
+    installProxy(proxy.port());
+
+    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = objectEntry("docs/a.txt");
+
+    // A refused DeleteObject drops the pipe's client, with the proxy's
+    // own words in the error
+    auto ccode = (*pipe)->removeObject(entry);
+    REQUIRE(ccode);
+    REQUIRE(ccode.message().find("request_not_allowed: not granted") !=
+            Text::npos);
+
+    // The next call makes its client again rather than use none
+    proxy.reply(s3Reply);
+    auto result = (*pipe)->stat(entry);
+    REQUIRE_NO_ERROR(result);
+    REQUIRE(*result == false);
+    (*endpoint)->putPipe(*pipe);
 
     egress::uninstall();
 }

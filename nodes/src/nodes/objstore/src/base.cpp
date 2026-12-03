@@ -60,6 +60,59 @@ bool ProxySigner::SignRequest(Aws::Http::HttpRequest &request) const {
 
 //-----------------------------------------------------------------
 /// @details
+///		A proxy refusal's text, fit for an error message: printable
+///		ASCII only, at most 300 characters
+///	@param[in]	text
+///		The text as the response held it
+//-----------------------------------------------------------------
+static Text refusalText(TextView text) noexcept {
+    Text out;
+    for (const auto chr : text) {
+        if (out.size() >= 300) break;
+        if (chr >= 0x20 && chr < 0x7f) out += chr;
+    }
+    return out;
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		The error of a response: the proxy's own refusal read from its
+///		JSON, any other error as S3's XML error reader reads it
+///	@param[in]	response
+///		The response
+//-----------------------------------------------------------------
+Aws::Client::AWSError<Aws::Client::CoreErrors> ProxyS3Client::BuildAWSError(
+    const std::shared_ptr<Aws::Http::HttpResponse> &response) const {
+    // The store's error, or no response at all: as S3 reads it
+    if (!response || !response->HasHeader("x-rr-proxy") ||
+        response->GetHeader("x-rr-proxy") != "refused")
+        return Aws::Client::AWSXMLClient::BuildAWSError(response);
+
+    // The proxy's: its JSON body, read before S3's reader, which reads
+    // nothing it can use from it
+    Text body;
+    auto &stream = response->GetResponseBody();
+    body.assign(std::istreambuf_iterator<char>(stream),
+                std::istreambuf_iterator<char>());
+    auto error = Aws::Client::AWSXMLClient::BuildAWSError(response);
+
+    Text code, message;
+    if (auto parsed = json::parse(body); parsed && parsed->isObject()) {
+        if ((*parsed)["error"].isString())
+            code = refusalText((*parsed)["error"].asString());
+        if ((*parsed)["message"].isString())
+            message = refusalText((*parsed)["message"].asString());
+    }
+    error.SetExceptionName(code ? code : Text{"refused"});
+    error.SetMessage(message);
+
+    // A refusal is the proxy's decision: asking again gets the same one
+    error.SetRetryableType(Aws::Client::RetryableType::NOT_RETRYABLE);
+    return error;
+}
+
+//-----------------------------------------------------------------
+/// @details
 ///		This function will take the service config and return a new
 ///		aws client aimed at the egress proxy. The store, its keys and
 ///		its region are the node's S3 connection's: the client sends

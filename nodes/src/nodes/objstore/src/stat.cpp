@@ -57,9 +57,27 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     const auto objectsReq =
         Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
 
-    // Get the metadata from the bucket
+    // Get the metadata from the bucket, on a client made again if an error
+    // dropped it
+    if (ccode = ensureClient()) return ccode;
     auto objectsResp = m_streamClient->HeadObject(objectsReq);
     if (objectsResp.IsSuccess()) return false;
-    return true;
+
+    // Deleted only when the store itself says the object is not there: a
+    // 404 from the store, never from the proxy (whose 404 is a refusal).
+    // Anything else (a refusal, an authorization failure, a store's 5xx,
+    // no response at all) is an error: recorded as a deletion, it would
+    // drop an object that is still there
+    const auto &error = objectsResp.GetError();
+    const auto status = error.GetResponseCode();
+    const auto type = error.GetErrorType();
+    const bool answered =
+        status != Aws::Http::HttpResponseCode::REQUEST_NOT_MADE;
+    if (!refusedByProxy(error) && answered &&
+        (status == Aws::Http::HttpResponseCode::NOT_FOUND ||
+         type == Aws::S3::S3Errors::NO_SUCH_KEY ||
+         type == Aws::S3::S3Errors::RESOURCE_NOT_FOUND))
+        return true;
+    return errorFromS3Error(m_streamClient, _location, error, bucket);
 }
 }  // namespace engine::store::filter::baseObjectStore

@@ -256,6 +256,19 @@ public:
         m_signerProvider = Aws::MakeShared<ProxySignerProvider>(
             "ObjectStoreClient", _mv(signer));
     }
+
+protected:
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The error of a response. The proxy's own refusal (x-rr-proxy:
+    ///		refused) is JSON, {"error": <code>, "message": <sentence>},
+    ///		which S3's XML error reader cannot read: its code becomes the
+    ///		error's name and its sentence the error's message, and it is
+    ///		never retried. Any other error is the store's, as S3 writes it
+    //-----------------------------------------------------------------
+    Aws::Client::AWSError<Aws::Client::CoreErrors> BuildAWSError(
+        const std::shared_ptr<Aws::Http::HttpResponse> &response)
+        const override;
 };
 
 //-------------------------------------------------------------------------
@@ -287,18 +300,25 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     // The egress proxy's own refusal names what the connection does not
     // grant (a bucket it does not list, an operation its rules refuse, a
     // key it cannot read one way only), never the store's error
-    if (refusedByProxy(e))
+    if (refusedByProxy(e)) {
+        // Its code and sentence, as the proxy wrote them (ProxyS3Client::
+        // BuildAWSError): they name what the connection does not allow
+        Text detail = e.GetExceptionName();
+        if (auto &message = e.GetMessage(); !message.empty())
+            detail += _ts(detail ? ": " : "", message);
         return APERRLL(
             ServiceObjectStore, Ec::RequestFailed, _location,
             _ts("The egress proxy refused the request (HTTP ",
                 _cast<int>(e.GetResponseCode()),
-                "): the node's S3 connection does not allow it. Check that "
-                "the connection lists ",
-                bucketName ? _ts("the bucket '", bucketName, "'")
-                           : Text{"the bucket"},
-                " in Settings > Agent Connections; an object key holding an "
-                "escaped '/', a '%' or '\\', or an empty or '.' segment is "
-                "refused too"));
+                detail ? _ts(", ", detail) : Text{},
+                "). The node reaches only what its S3 connection in Settings "
+                "> Agent Connections allows",
+                bucketName ? _ts(": check that it lists the bucket '",
+                                 bucketName, "'")
+                           : Text{},
+                ". An object key holding an escaped '/', a '%' or '\\', or "
+                "an empty or '.' segment, is refused too"));
+    }
 
     // See https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html
     if (auto &exceptionName = e.GetExceptionName(); !exceptionName.empty()) {
