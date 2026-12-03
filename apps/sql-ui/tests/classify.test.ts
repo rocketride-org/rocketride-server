@@ -156,6 +156,38 @@ describe('classifyStatement', () => {
 	});
 });
 
+describe('classifyStatement — SELECT INTO and other transaction spellings', () => {
+	const expectKind = (kind: StatementKind, cases: [string, SqlDialect][]) => {
+		for (const [sql, dialect] of cases) assert.equal(classifyStatement(sql, dialect), kind, `${dialect}: ${sql}`);
+	};
+
+	it('SELECT INTO: a SELECT that fills a table, a file or variables is a write', () => {
+		expectKind('write', [
+			['SELECT * INTO orders_backup FROM orders', 'postgres'],
+			['WITH r AS (SELECT 1) SELECT * INTO t FROM r', 'postgres'],
+			["SELECT * FROM orders INTO OUTFILE '/tmp/o.csv'", 'mysql'],
+			['SELECT id INTO @last FROM orders', 'mysql'],
+			["SELECT * FROM events INTO OUTFILE 'e.csv'", 'clickhouse'],
+		]);
+		expectKind('read', [["SELECT 'into' AS w", 'unknown'], ['SELECT into_count FROM t', 'unknown'], ['EXPLAIN SELECT * INTO t FROM a', 'postgres']]);
+	});
+
+	it('ABORT/END/XA: each dialect\'s other transaction-control spellings are tx', () => {
+		expectKind('tx', [
+			['ABORT', 'postgres'],
+			['ABORT', 'unknown'],
+			['END', 'postgres'],
+			['END TRANSACTION', 'postgres'],
+			["PREPARE TRANSACTION 'x'", 'postgres'],
+			["XA START 'x'", 'mysql'],
+			["XA COMMIT 'x'", 'unknown'],
+			['SET @@session.autocommit = 0', 'mysql'],
+		]);
+		// A lone END closes a compound statement outside PostgreSQL.
+		expectKind('other', [['END', 'mysql'], ['END', 'unknown'], ["PREPARE stmt FROM 'SELECT 1'", 'mysql'], ["SET @@sql_mode = ''", 'mysql']]);
+	});
+});
+
 // =============================================================================
 // PATTERN CHECK
 // =============================================================================
