@@ -33,7 +33,7 @@ TEST_CASE("ErrorOr and Dispatch") {
             return Text{"Hooray!"};
     };
 
-    auto verifyCcode = [&](Error ccode, ErrorCode expectedCode = Ec::End,
+    auto verifyCcode = [&](Error ccode, std::error_code expectedCode = Ec::End,
                            const Text &expectedMsg = "Woops!") {
         REQUIRE(ccode);
         REQUIRE(ccode.code() == expectedCode);

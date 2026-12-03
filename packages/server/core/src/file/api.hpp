@@ -223,7 +223,7 @@ inline ErrorOr<size_t> fetch(
 
 // Copies a file from a source path (complete) to a target dir
 inline Error copy(const Path &src, const Path &dst) noexcept {
-    ErrorCode ec;
+    std::error_code ec;
     if (isFile(src)) {
         if (auto ccode = mkdir(dst.parent())) return ccode;
     }
@@ -234,7 +234,7 @@ inline Error copy(const Path &src, const Path &dst) noexcept {
 
 // Renames a file
 inline Error rename(const Path &src, const Path &dst) noexcept {
-    ErrorCode ec;
+    std::error_code ec;
     if (isFile(src)) {
         if (auto ccode = mkdir(dst.parent())) return ccode;
     }
@@ -288,7 +288,7 @@ inline Error mkdir(const Path &path) noexcept {
         return {};
     }
 #endif  // ROCKETRIDE_PLAT_UNX
-    ErrorCode ec;
+    std::error_code ec;
     std::filesystem::create_directories(path, ec);
     if (ec) return APERR(ec, "mkdir", path);
     return {};
