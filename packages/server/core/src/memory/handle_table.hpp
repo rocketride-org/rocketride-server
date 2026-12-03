@@ -67,9 +67,7 @@ public:
         int m_index = 0;
 
         // Simply put a handle is valid if its index is within max slots.
-        auto valid() const noexcept {
-            return m_index < MaxSlots && m_index >= 0;
-        }
+        auto valid() const noexcept { return m_index < MaxSlots && m_index >= 0; }
 
         void reset() noexcept {
             m_sequence = 0;
@@ -82,8 +80,7 @@ public:
         auto __toString(Buffer &buff) const noexcept {
             if (!valid()) buff << "{Invalid}-";
 
-            buff << string::toHex(m_sequence, 4) << "-"
-                 << string::toHex(m_index, 4);
+            buff << string::toHex(m_sequence, 4) << "-" << string::toHex(m_index, 4);
         }
     };
 
@@ -95,8 +92,8 @@ private:
         Init,       // Handle is in its initialized default state
         Reserved,   // The slot has been reserved for allocation
         Allocated,  // The object has been allocated, no gets/puts allowed
-        Ready,  // Open for buisiness, get/puts are allowed, object is allocated
-        NotReady,  // Allocated, no gets allowed, puts allowed
+        Ready,      // Open for buisiness, get/puts are allowed, object is allocated
+        NotReady,   // Allocated, no gets allowed, puts allowed
     };
 
     // A slot is an entry in the statically constructed array within the
@@ -211,8 +208,7 @@ private:
             LOGT("DecRef");
 
             ASSERT(m_refCount > 0);
-            if (HandleTable::get())
-                ASSERT(m_state == STATE::Ready || m_state == STATE::NotReady);
+            if (HandleTable::get()) ASSERT(m_state == STATE::Ready || m_state == STATE::NotReady);
 
             m_refCount--;
         }
@@ -242,9 +238,7 @@ private:
         }
 
         // Without spinning, attempts to atomically set the lock flag.
-        [[nodiscard]] bool tryLock() const noexcept {
-            return !m_lock.test_and_set(std::memory_order_acquire);
-        }
+        [[nodiscard]] bool tryLock() const noexcept { return !m_lock.test_and_set(std::memory_order_acquire); }
 
         // Used internally when passing slot references back in a locked form
         // for atomic slot access.
@@ -254,8 +248,7 @@ private:
         void release() noexcept {
             LOGT("Release");
 
-            if (HandleTable::get())
-                ASSERT(m_state == STATE::Ready || m_state == STATE::NotReady);
+            if (HandleTable::get()) ASSERT(m_state == STATE::Ready || m_state == STATE::NotReady);
 
             m_refCount = 0;
             m_sequence = 1;
@@ -265,9 +258,7 @@ private:
             HandleTable::get().m_totalAllocated--;
         }
 
-        explicit operator bool() const noexcept {
-            return static_cast<bool>(HandleTable::get());
-        }
+        explicit operator bool() const noexcept { return static_cast<bool>(HandleTable::get()); }
 
         // Renders information about the state of this slot.
         [[nodiscard]] Text __toString() const noexcept {
@@ -290,17 +281,13 @@ private:
                     stateText = "Reserved";
                     break;
                 default:
-                    dev::fatality(_location, "Invalid handle state",
-                                  static_cast<int>(m_state));
+                    dev::fatality(_location, "Invalid handle state", static_cast<int>(m_state));
                     break;
             }
 
-            return string::format(
-                "{} {} {}-({})-{}[{}]", m_location,
-                _ts("[", m_location.m_function, "]"),
-                Handle{m_sequence, m_index}, stateText,
-                Count(m_refCount.load()), m_allocatorId,
-                (m_object ? _ts(m_object.value()) : "{null}"_t));
+            return string::format("{} {} {}-({})-{}[{}]", m_location, _ts("[", m_location.m_function, "]"),
+                                  Handle{m_sequence, m_index}, stateText, Count(m_refCount.load()), m_allocatorId,
+                                  (m_object ? _ts(m_object.value()) : "{null}"_t));
         }
     };
 
@@ -388,9 +375,7 @@ public:
         // Returns true if this is a valid resource. For
         // checking whether the resource was set not ready, use
         // isReady/isNotReady apis.
-        explicit operator bool() const noexcept {
-            return m_reference.has_value();
-        }
+        explicit operator bool() const noexcept { return m_reference.has_value(); }
 
         // Returns the number of references the current handle has.
         // Negative value returned on error, no implicit checkout occurs here.
@@ -414,9 +399,7 @@ public:
         // Returns the handle to this ptr, which can then be
         // sued to create a weak ref.
         Handle handle() const noexcept {
-            if (m_reference)
-                return {m_reference->get().m_sequence,
-                        m_reference->get().m_index};
+            if (m_reference) return {m_reference->get().m_sequence, m_reference->get().m_index};
             return {};
         }
 
@@ -483,14 +466,10 @@ public:
         // Well now we sure do look like std::weak_ptr however
         // we have cache locality with frequency of access encouraged through
         // the last free slot.
-        [[nodiscard]] decltype(auto) lock() const noexcept {
-            return HandleTable::get().checkout(m_handle);
-        }
+        [[nodiscard]] decltype(auto) lock() const noexcept { return HandleTable::get().checkout(m_handle); }
 
         // Won't check out, but it will validate the state and handle
-        explicit operator bool() const noexcept {
-            return HandleTable::get().isValidAndReady(m_handle);
-        }
+        explicit operator bool() const noexcept { return HandleTable::get().isValidAndReady(m_handle); }
 
         template <typename Buffer>
         auto __toString(Buffer &buff) const noexcept {
@@ -550,8 +529,7 @@ private:
     // allowing for atomic opreations between the calling function
     // and this one including optional state requirements and ability to leave
     // the slot locked on successful return.
-    ErrorOr<SlotRef> lookup(Handle handle, bool keepLocked,
-                            std::vector<STATE> &&rstates = {}) noexcept {
+    ErrorOr<SlotRef> lookup(Handle handle, bool keepLocked, std::vector<STATE> &&rstates = {}) noexcept {
         // Sanity
         if (!handle) return {Ec::HandleInvalid, _location};
 
@@ -562,14 +540,11 @@ private:
         auto lockGuard = slot.lock();
 
         // Firstly, sequence id has to match
-        if (slot.m_sequence != handle.m_sequence)
-            return {Ec::HandleInvalidSeq, _location};
+        if (slot.m_sequence != handle.m_sequence) return {Ec::HandleInvalidSeq, _location};
 
         // Now lookup required state, if specified
         if (!rstates.empty()) {
-            if (util::noneOf(rstates, [&](auto &&rstate) {
-                    return slot.m_state == rstate;
-                }))
+            if (util::noneOf(rstates, [&](auto &&rstate) { return slot.m_state == rstate; }))
                 return {Ec::HandleInvalidState, _location};
         }
 
@@ -587,8 +562,7 @@ private:
         int startIndex;
 
         // Fix the wrap
-        if (m_nextFreeIndex < 0 || m_nextFreeIndex >= MaxSlots)
-            m_nextFreeIndex = 0;
+        if (m_nextFreeIndex < 0 || m_nextFreeIndex >= MaxSlots) m_nextFreeIndex = 0;
 
         // Increment and continue to reserve
         startIndex = m_nextFreeIndex++;
@@ -682,9 +656,7 @@ public:
 
     // Checks if a handle address is valid, and marked Ready. On failure
     // returns false.
-    bool isValidAndReady(Handle handle) noexcept {
-        return lookup(handle, false, {{STATE::READY}});
-    }
+    bool isValidAndReady(Handle handle) noexcept { return lookup(handle, false, {{STATE::READY}}); }
 
     // Returns the current allocation size from the atomic counter.
     [[nodiscard]] int size() const noexcept { return m_totalAllocated; }
@@ -705,8 +677,7 @@ public:
     }
 
     // Returns the string renderings sorted in a vector.
-    [[nodiscard]] std::vector<Text> allocatedSlots(
-        std::optional<std::vector<int>> slotList = {}) noexcept {
+    [[nodiscard]] std::vector<Text> allocatedSlots(std::optional<std::vector<int>> slotList = {}) noexcept {
         std::vector<Text> result;
 
         if (slotList) {
@@ -739,8 +710,7 @@ private:
     std::atomic<int> m_sequence = plat::IsDebug ? 1 : crypto::randomNumber<int>(1);
 
     // A hint where we may find the next free slot
-    std::atomic<int> m_nextFreeIndex =
-        plat::IsDebug ? 0 : crypto::randomNumber<int>(0, MaxSlots);
+    std::atomic<int> m_nextFreeIndex = plat::IsDebug ? 0 : crypto::randomNumber<int>(0, MaxSlots);
 
     // The static array containing all possible slots
     std::array<Slot, MaxSlots> m_slots = {};

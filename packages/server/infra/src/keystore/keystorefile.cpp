@@ -59,13 +59,11 @@ Error KeyStoreFile::open(const Url &url) noexcept {
  * @return Value of the corresponding key inside the corresponding partition, or
  * error
  */
-ErrorOr<Text> KeyStoreFile::getValue(TextView partition,
-                                     TextView key) noexcept {
+ErrorOr<Text> KeyStoreFile::getValue(TextView partition, TextView key) noexcept {
     auto lock{m_lock.readLock()};
     if (!m_inited) return APERRT(Ec::NotOpen, "not opened");
     Text result;
-    if (m_db.isMember(partition) && m_db[partition].isMember(key))
-        result = m_db[partition][key].asString();
+    if (m_db.isMember(partition) && m_db[partition].isMember(key)) result = m_db[partition][key].asString();
     return result;
 }
 
@@ -77,8 +75,7 @@ ErrorOr<Text> KeyStoreFile::getValue(TextView partition,
  * @param value Value to set
  * @return Error if set failed
  */
-Error KeyStoreFile::setValue(TextView partition, TextView key,
-                             TextView value) noexcept {
+Error KeyStoreFile::setValue(TextView partition, TextView key, TextView value) noexcept {
     auto lock{m_lock.writeLock()};
     if (!m_inited) return APERRT(Ec::NotOpen, "not opened");
     m_db[partition][key] = value;
@@ -96,8 +93,7 @@ Error KeyStoreFile::deleteKey(TextView partition, TextView key) noexcept {
     auto lock{m_lock.writeLock()};
     if (!m_inited) return APERRT(Ec::NotOpen, "not opened");
     Text result;
-    if (m_db.isMember(partition) && m_db[partition].isMember(key))
-        m_db[partition].removeMember(key);
+    if (m_db.isMember(partition) && m_db[partition].isMember(key)) m_db[partition].removeMember(key);
     return {};
 }
 
@@ -126,8 +122,7 @@ ErrorOr<KeyStore::Values> KeyStoreFile::getAll(TextView partition) noexcept {
     if (!m_inited) return APERRT(Ec::NotOpen, "not opened");
     if (m_db.isMember(partition)) {
         const auto &keys = m_db[partition];
-        for (const auto &key : keys.getMemberNames())
-            result[key] = keys[key].asString();
+        for (const auto &key : keys.getMemberNames()) result[key] = keys[key].asString();
     }
 
     return result;
@@ -141,14 +136,12 @@ ErrorOr<KeyStore::Values> KeyStoreFile::getAll(TextView partition) noexcept {
  * @param destPartition Destination partition name
  * @return Error if operation failed
  */
-Error KeyStoreFile::copyAll(TextView srcPartition,
-                            TextView destPartition) noexcept {
+Error KeyStoreFile::copyAll(TextView srcPartition, TextView destPartition) noexcept {
     auto lock{m_lock.writeLock()};
     if (!m_inited) return APERRT(Ec::NotOpen, "not opened");
     if (m_db.isMember(srcPartition)) {
         const auto &keys = m_db[srcPartition];
-        for (const auto &key : keys.getMemberNames())
-            m_db[destPartition][key] = keys[key].asString();
+        for (const auto &key : keys.getMemberNames()) m_db[destPartition][key] = keys[key].asString();
     }
 
     return {};
@@ -171,8 +164,8 @@ Error KeyStoreFile::copyAll(TextView srcPartition,
  * @param skipEmptySource Do nothing if source is empty
  * @return Error if operation failed
  */
-Error KeyStoreFile::moveAll(TextView srcPartition, TextView destPartition,
-                            bool deleteDest, bool skipEmptySource) noexcept {
+Error KeyStoreFile::moveAll(TextView srcPartition, TextView destPartition, bool deleteDest,
+                            bool skipEmptySource) noexcept {
     auto lock{m_lock.writeLock()};
     if (!m_inited) return APERRT(Ec::NotOpen, "not opened");
     if (m_db.isMember(srcPartition)) {
@@ -182,11 +175,9 @@ Error KeyStoreFile::moveAll(TextView srcPartition, TextView destPartition,
         if (keys.size() == 0 && skipEmptySource) return {};
 
         // delete everything from the destination if corresponding flag is set
-        if (deleteDest && m_db.isMember(destPartition))
-            m_db[destPartition].clear();
+        if (deleteDest && m_db.isMember(destPartition)) m_db[destPartition].clear();
 
-        for (const auto &key : keys.getMemberNames())
-            m_db[destPartition][key] = keys[key].asString();
+        for (const auto &key : keys.getMemberNames()) m_db[destPartition][key] = keys[key].asString();
 
         keys.clear();
     }
@@ -203,8 +194,7 @@ Error KeyStoreFile::dump() noexcept {
     if (m_db.isNull()) return {};
 
     // Get the file name
-    auto errorOrLocalPath =
-        stream::keystorefile::KeyStoreFile::localPath(m_url);
+    auto errorOrLocalPath = stream::keystorefile::KeyStoreFile::localPath(m_url);
     if (errorOrLocalPath.hasCcode()) return errorOrLocalPath.ccode();
     auto path = errorOrLocalPath.value();
 
@@ -225,8 +215,7 @@ Error KeyStoreFile::dump() noexcept {
  * @return Error if load failed
  */
 Error KeyStoreFile::load(const Url &url) noexcept {
-    auto errorOrLocalPath =
-        stream::keystorefile::KeyStoreFile::localPath(url);
+    auto errorOrLocalPath = stream::keystorefile::KeyStoreFile::localPath(url);
     if (errorOrLocalPath.hasCcode()) return errorOrLocalPath.ccode();
     auto path = errorOrLocalPath.value();
 

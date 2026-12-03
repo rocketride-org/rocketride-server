@@ -31,17 +31,13 @@ struct OpenParam {
     struct Request {
         Text contextToken;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(contextToken, "contextToken");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(contextToken, "contextToken"); }
     };
 
     struct Reply {
         Text streamHandle;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(streamHandle, "streamHandle");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(streamHandle, "streamHandle"); }
     };
 };
 
@@ -53,15 +49,11 @@ struct WriteParam {
     struct Request {
         Text streamHandle;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(streamHandle, "streamHandle");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(streamHandle, "streamHandle"); }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &, const json::Value &) noexcept {}
     };
 };
@@ -74,15 +66,11 @@ struct CloseParam {
     struct Request {
         Text streamHandle;
 
-        auto __jsonSchema() const noexcept {
-            return json::makeSchema(streamHandle, "streamHandle");
-        }
+        auto __jsonSchema() const noexcept { return json::makeSchema(streamHandle, "streamHandle"); }
     };
 
     struct Reply {
-        auto __toJson(json::Value &val) const noexcept {
-            val = json::ValueType::objectValue;
-        }
+        auto __toJson(json::Value &val) const noexcept { val = json::ValueType::objectValue; }
         static auto __fromJson(Reply &, const json::Value &) noexcept {}
     };
 };

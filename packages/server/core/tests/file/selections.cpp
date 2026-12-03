@@ -209,8 +209,7 @@ TEST_CASE("file::Selections") {
         json::Value includePaths;
         includePaths["include"][0]["path"] = "C:\\Parent\\Child\\*";
         includePaths["include"][1]["path"] = "C:\\Parent\\Child\\Child2\\*";
-        includePaths["include"][2]["path"] =
-            "C:\\Parent\\Child\\Child2\\Child3\\*";
+        includePaths["include"][2]["path"] = "C:\\Parent\\Child\\Child2\\Child3\\*";
         includePaths["include"][3]["path"] = "C:\\Parent\\*";
         includePaths["include"][4]["path"] = "D:\\Parent\\*";
         matcher.addIncludes(includePaths);
@@ -224,8 +223,7 @@ TEST_CASE("file::Selections") {
         json::Value includePaths;
         includePaths["include"][0]["path"] = "C:\\Parent\\Child\\";
         includePaths["include"][1]["path"] = "C:\\Parent\\Child\\Child2\\";
-        includePaths["include"][2]["path"] =
-            "C:\\Parent\\Child\\Child2\\Child3\\";
+        includePaths["include"][2]["path"] = "C:\\Parent\\Child\\Child2\\Child3\\";
         includePaths["include"][3]["path"] = "C:\\Parent\\";
         includePaths["include"][4]["path"] = "D:\\Parent\\";
         matcher.addIncludes(includePaths);
@@ -301,10 +299,8 @@ TEST_CASE("file::Selections") {
         REQUIRE(!includes[0]["index"].asBool());
         REQUIRE(second.find("other") != Text::npos);
         REQUIRE(includes[1]["index"].asBool());
-        REQUIRE(Text{excludes[0]["path"].asString()}.find("skip.txt") !=
-                Text::npos);
-        REQUIRE(Text{excludes[1]["path"].asString()}.find("other") !=
-                Text::npos);
+        REQUIRE(Text{excludes[0]["path"].asString()}.find("skip.txt") != Text::npos);
+        REQUIRE(Text{excludes[1]["path"].asString()}.find("other") != Text::npos);
     }
 }
 

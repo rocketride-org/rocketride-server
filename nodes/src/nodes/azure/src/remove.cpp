@@ -42,24 +42,21 @@ Error IFilterInstance::removeObject(Entry &object) noexcept {
     Error ccode;
 
     // get the filename
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        blobContainerClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> blobContainerClient;
     auto errorOr = processPath(object, blobContainerClient);
     if (errorOr.hasCcode()) return errorOr.ccode();
 
     Text pathName = errorOr.value().gen();
 
     LOGT("Removing object: {}", pathName);
-    auto blob =
-        blobContainerClient->GetBlobClient(Text(object.url().path().subpth(2)));
+    auto blob = blobContainerClient->GetBlobClient(Text(object.url().path().subpth(2)));
 
     // A refusal (the proxy's 403) throws: it is this object's error, never
     // an exception out of a noexcept call
     return callAndCatch(_location, "Removing Azure object", [&]() {
         auto deleted = blob.DeleteIfExists();
         if (!deleted.Value.Deleted) {
-            LOGT("Azure object '{}' {}", pathName,
-                 "couldn't be deleted because doesn't exist");
+            LOGT("Azure object '{}' {}", pathName, "couldn't be deleted because doesn't exist");
         }
     });
 }

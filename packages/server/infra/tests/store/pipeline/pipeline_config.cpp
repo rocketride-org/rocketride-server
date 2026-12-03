@@ -29,7 +29,6 @@ namespace rocketride::store {
 
 using namespace rocketride::store::pipeline;
 
-
 TEST_CASE("PipelineConfig") {
     PipelineConfig config(R"({
         "pipeline": { "schema": 2,
@@ -89,8 +88,7 @@ TEST_CASE("PipelineConfig") {
 
     SECTION("root:invalid") {
         config.setRoot(json::Value{42});
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "Pipeline config must be an object");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Pipeline config must be an object");
     }
 
     SECTION("pipeline") {
@@ -98,12 +96,10 @@ TEST_CASE("PipelineConfig") {
 
         SECTION("invalid") { config.root()["pipeline"] = 42; }
 
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline' is missing or invalid");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "'pipeline' is missing or invalid");
     }
 
-    if (!config.root().isObject() || !config.root().isMember("pipeline"))
-        return;
+    if (!config.root().isObject() || !config.root().isMember("pipeline")) return;
 
     auto &pipeline = config.root()["pipeline"];
 
@@ -154,8 +150,7 @@ TEST_CASE("PipelineConfig") {
 
         SECTION("empty") { pipeline["source"] = ""; }
 
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.source' must be a non-empty string");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "'pipeline.source' must be a non-empty string");
     }
 
     SECTION("source:unknown") {
@@ -171,8 +166,7 @@ TEST_CASE("PipelineConfig") {
 
         SECTION("invalid") { pipeline["components"] = 42; }
 
-        REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                      "'pipeline.components' must be an array");
+        REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "'pipeline.components' must be an array");
     }
 
     SECTION("component") {
@@ -181,8 +175,7 @@ TEST_CASE("PipelineConfig") {
         SECTION("invalid") {
             comp = 42;
 
-            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                          "Component must be an object");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component must be an object");
         }
 
         SECTION("id") {
@@ -192,8 +185,7 @@ TEST_CASE("PipelineConfig") {
 
             SECTION("empty") { comp["id"] = ""; }
 
-            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                          "Component 'id' must be a non-empty string");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component 'id' must be a non-empty string");
         }
 
         SECTION("provider") {
@@ -203,9 +195,8 @@ TEST_CASE("PipelineConfig") {
 
             SECTION("empty") { comp["provider"] = ""; }
 
-            REQUIRE_ERROR(
-                config.validate(), Ec::InvalidParam,
-                "Component parse_1 'provider' must be a non-empty string");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
+                          "Component parse_1 'provider' must be a non-empty string");
         }
 
         SECTION("config") {
@@ -213,8 +204,7 @@ TEST_CASE("PipelineConfig") {
 
             SECTION("invalid") { comp["config"] = 42; }
 
-            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                          "Component parse_1 missing 'config' object");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component parse_1 missing 'config' object");
         }
 
         SECTION("profile") {
@@ -240,8 +230,7 @@ TEST_CASE("PipelineConfig") {
                 "config": {}
             })"_json);
 
-            REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                          "Duplicate component source_1");
+            REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Duplicate component source_1");
         }
 
         SECTION("input") {
@@ -254,8 +243,7 @@ TEST_CASE("PipelineConfig") {
             SECTION("invalid") {
                 comp["input"] = 42;
 
-                REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
-                              "Component parse_1 input must be an array");
+                REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component parse_1 input must be an array");
             }
         }
 
@@ -265,9 +253,7 @@ TEST_CASE("PipelineConfig") {
             SECTION("invalid") {
                 input = 42;
 
-                REQUIRE_ERROR(
-                    config.validate(), Ec::InvalidParam,
-                    "Component parse_1 input entries must be objects");
+                REQUIRE_ERROR(config.validate(), Ec::InvalidParam, "Component parse_1 input entries must be objects");
             }
 
             SECTION("lane") {
@@ -285,9 +271,8 @@ TEST_CASE("PipelineConfig") {
             SECTION("lane:unknown") {
                 input["lane"] = "unknown_lane";
 
-                REQUIRE_ERROR(
-                    config.validate(), Ec::InvalidParam,
-                    "Component parse_1 input has unknown lane unknown_lane");
+                REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
+                              "Component parse_1 input has unknown lane unknown_lane");
             }
 
             SECTION("from") {
@@ -323,9 +308,8 @@ TEST_CASE("PipelineConfig") {
             SECTION("invalid") {
                 comp["control"] = 42;
 
-                REQUIRE_ERROR(
-                    config.validate(), Ec::InvalidParam,
-                    "Component llm_perplexity_1 control must be an array");
+                REQUIRE_ERROR(config.validate(), Ec::InvalidParam,
+                              "Component llm_perplexity_1 control must be an array");
             }
         }
 
@@ -396,9 +380,8 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
     // reads as a pass, which is exactly what happened before this ran
     const auto pipelineWith = [](TextView marker) {
         json::Value root;
-        REQUIRE_NO_ERROR(root.parse(
-            _ts(R"({"pipeline": {)", marker,
-                R"("source": "s",
+        REQUIRE_NO_ERROR(root.parse(_ts(R"({"pipeline": {)", marker,
+                                        R"("source": "s",
             "components": [{"id": "s", "provider": "rocketride.webhook", "config": {}}]}})")));
         REQUIRE(root.isObject());
         return root;
@@ -415,8 +398,8 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
         // either side fails here rather than reaching a person as two
         // different messages for the same mistake
         REQUIRE(ccode.message().find(
-                    "This pipeline was saved without its format marker: add \"schema\": 2 to the pipeline")
-                != Text::npos);
+                    "This pipeline was saved without its format marker: add \"schema\": 2 to the pipeline") !=
+                Text::npos);
     }
 
     SECTION("below 2, a fraction, or no number at all: refused") {
@@ -484,8 +467,7 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
     SECTION("NaN and an infinity are no marker, though one compares above 2") {
         // Set on the value, not parsed: this reader takes no NaN or Infinity
         // literal, and a value built in code can still carry one
-        for (double real : {std::numeric_limits<double>::infinity(),
-                            -std::numeric_limits<double>::infinity(),
+        for (double real : {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
                             std::numeric_limits<double>::quiet_NaN()}) {
             INFO(real);
             auto root = pipelineWith(R"("schema": 2.0,)");
@@ -549,10 +531,9 @@ TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
     // object
     const auto pipelineNaming = [](TextView provider) {
         json::Value root;
-        REQUIRE_NO_ERROR(root.parse(
-            _ts(R"({"pipeline": {"schema": 2, "source": "s",
+        REQUIRE_NO_ERROR(root.parse(_ts(R"({"pipeline": {"schema": 2, "source": "s",
             "components": [{"id": "s", "provider": ")",
-                provider, R"(", "config": {}}]}})")));
+                                        provider, R"(", "config": {}}]}})")));
         REQUIRE(root.isObject());
         return root;
     };
@@ -561,17 +542,14 @@ TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
     // the whole of what this function's removal changed about the name
     PipelineConfig renamed(pipelineNaming("tool_falkordb"));
     REQUIRE_NO_ERROR(renamed.validate(false));
-    REQUIRE(renamed.root()["pipeline"]["components"][0u]["provider"].asString()
-            == "tool_falkordb");
+    REQUIRE(renamed.root()["pipeline"]["components"][0u]["provider"].asString() == "tool_falkordb");
 
     // db_neo4j the same, and it is worth naming both: they were the two
     // renames, and a single case over one of them would not notice the
     // other coming back
     PipelineConfig alsoRenamed(pipelineNaming("db_neo4j"));
     REQUIRE_NO_ERROR(alsoRenamed.validate(false));
-    REQUIRE(alsoRenamed.root()["pipeline"]["components"][0u]["provider"]
-                .asString()
-            == "db_neo4j");
+    REQUIRE(alsoRenamed.root()["pipeline"]["components"][0u]["provider"].asString() == "db_neo4j");
 
     // AND A REMOVED SERVICE NO LONGER HAS A SENTENCE OF ITS OWN HERE. It
     // used to be refused by this call, by name, with an explanation; that
@@ -579,8 +557,7 @@ TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
     // through, and the component's existence is somebody else's question
     PipelineConfig removed(pipelineNaming("outlook-personal"));
     REQUIRE_NO_ERROR(removed.validate(false));
-    REQUIRE(removed.root()["pipeline"]["components"][0u]["provider"].asString()
-            == "outlook-personal");
+    REQUIRE(removed.root()["pipeline"]["components"][0u]["provider"].asString() == "outlook-personal");
 
     // The control: a provider the engine really has validates the same way,
     // so the three above are not passing because validate stopped working
@@ -609,11 +586,10 @@ TEST_CASE("PipelineConfig::a sealed block is ignored, whatever shape it is in") 
     // Parsed, for the reason the marker case gives
     const auto pipelineWith = [](TextView block) {
         json::Value root;
-        REQUIRE_NO_ERROR(root.parse(
-            _ts(R"({"pipeline": {"schema": 2, "source": "s",
+        REQUIRE_NO_ERROR(root.parse(_ts(R"({"pipeline": {"schema": 2, "source": "s",
             "components": [{"id": "s", "provider": "rocketride.webhook",
                             "config": {"secureParameters": )",
-                block, R"(}}]}})")));
+                                        block, R"(}}]}})")));
         REQUIRE(root.isObject());
         return root;
     };
@@ -641,16 +617,14 @@ TEST_CASE("PipelineConfig::a sealed block is ignored, whatever shape it is in") 
         // has an opinion: the pipeline loads, and a setting that genuinely
         // has no value anywhere is the required-key check's business, which
         // is not about sealed blocks and never was
-        PipelineConfig config(
-            pipelineWith(R"({"secure": ["apikey"], "token": "t"})"));
+        PipelineConfig config(pipelineWith(R"({"secure": ["apikey"], "token": "t"})"));
         REQUIRE_NO_ERROR(config.validate(false));
     }
 
     SECTION("and the block is left exactly where it sits") {
         // Ignored, not stripped: validate does not rewrite a stored
         // pipeline to suit itself
-        PipelineConfig config(
-            pipelineWith(R"({"secure": ["apikey"], "token": "t"})"));
+        PipelineConfig config(pipelineWith(R"({"secure": ["apikey"], "token": "t"})"));
         REQUIRE_NO_ERROR(config.validate(false));
 
         auto &stored = config.root()["pipeline"]["components"][0u]["config"];

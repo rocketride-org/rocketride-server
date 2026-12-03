@@ -34,9 +34,7 @@ struct ThreadLocalDestroyCounter {
     ~ThreadLocalDestroyCounter() noexcept { g_threadLocalsDestroyed++; }
 };
 
-static void useThreadLocal() noexcept {
-    [[maybe_unused]] static thread_local ThreadLocalDestroyCounter counter;
-}
+static void useThreadLocal() noexcept { [[maybe_unused]] static thread_local ThreadLocalDestroyCounter counter; }
 
 TEST_CASE("runtime::thread_local") {
     g_threadLocalsDestroyed = 0;

@@ -26,9 +26,9 @@
 namespace rocketride::string {
 
 template <typename ChrT, typename TraitsT, typename AllocT, typename In>
-void __fromData(Str<ChrT, TraitsT, AllocT>& str, const In& in) noexcept(false);
+void __fromData(Str<ChrT, TraitsT, AllocT> &str, const In &in) noexcept(false);
 
 template <typename ChrT, typename TraitsT, typename AllocT, typename Out>
-void __toData(const Str<ChrT, TraitsT, AllocT>& str, Out& out) noexcept(false);
+void __toData(const Str<ChrT, TraitsT, AllocT> &str, Out &out) noexcept(false);
 
 }  // namespace rocketride::string

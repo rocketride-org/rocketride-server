@@ -75,9 +75,7 @@ bool getShowExitCode() noexcept { return g_showExitCode; }
 ///	@param[in]	ccode
 ///		The error to check
 //-------------------------------------------------------------------------
-bool isStopCancel(const Error &ccode) noexcept {
-    return ccode == Ec::Cancelled && async::globalCancelFlag();
-}
+bool isStopCancel(const Error &ccode) noexcept { return ccode == Ec::Cancelled && async::globalCancelFlag(); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -85,9 +83,7 @@ bool isStopCancel(const Error &ccode) noexcept {
 //-------------------------------------------------------------------------
 Error init() noexcept {
     // Register monitor factories
-    if (auto ccode = Factory::registerFactory(Console::Factory, App::Factory,
-                                              TestConsole::Factory))
-        return ccode;
+    if (auto ccode = Factory::registerFactory(Console::Factory, App::Factory, TestConsole::Factory)) return ccode;
 
     auto type = MonitorType.val();
 
@@ -136,8 +132,7 @@ void deinit() noexcept {
     sink::uninstall();
 
     // Deregister the factory so we don't start it again
-    Factory::deregisterFactory(Console::Factory, App::Factory,
-                               TestConsole::Factory);
+    Factory::deregisterFactory(Console::Factory, App::Factory, TestConsole::Factory);
 
     // Request any threads in the monitor to terminate at this time
     config::monitor() = {};

@@ -101,8 +101,7 @@ inline void onJvmCrash(TextView reason) noexcept {
 
     // Log JVM heap usage (if available)
     if (log::options().additionalMemoryUsed)
-        LOG(Always, "Current JVM heap usage: {,s}",
-            log::options().additionalMemoryUsed);
+        LOG(Always, "Current JVM heap usage: {,s}", log::options().additionalMemoryUsed);
 }
 
 //-------------------------------------------------------------------------
@@ -115,8 +114,7 @@ inline void onJvmCrash(TextView reason) noexcept {
 inline std::vector<Text> parseJvmEnvOptions(TextView value) {
     std::vector<Text> tokens;
     const auto isSpace = [](char ch) noexcept {
-        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' ||
-               ch == '\f' || ch == '\v';
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v';
     };
     size_t i = 0;
     const size_t len = value.size();
@@ -156,9 +154,8 @@ struct JvmGcSelection {
 // as one, but HotSpot turns on UseParallelGC for it
 // (Arguments::set_aggressive_heap_flags), so it clashes with G1 the same way
 inline constexpr std::string_view JvmCollectorFlags[] = {
-    "UseG1GC",          "UseSerialGC",        "UseParallelGC",
-    "UseParallelOldGC", "UseConcMarkSweepGC", "UseZGC",
-    "UseShenandoahGC",  "UseEpsilonGC",       "AggressiveHeap",
+    "UseG1GC", "UseSerialGC",     "UseParallelGC", "UseParallelOldGC", "UseConcMarkSweepGC",
+    "UseZGC",  "UseShenandoahGC", "UseEpsilonGC",  "AggressiveHeap",
 };
 
 //-------------------------------------------------------------------------
@@ -198,9 +195,8 @@ inline int jvmCollectorOption(const Text &arg, bool &enabled) noexcept {
 ///		JDK_JAVA_OPTIONS is not inspected: only the `java` launcher reads
 ///		it, never JNI_CreateJavaVM, so it cannot reach this JVM.
 ///------------------------------------------------------------------------
-inline JvmGcSelection detectJvmGcSelection(
-    const std::vector<Text> &explicitArgs, TextView javaToolOptions,
-    TextView underscoreJavaOptions) {
+inline JvmGcSelection detectJvmGcSelection(const std::vector<Text> &explicitArgs, TextView javaToolOptions,
+                                           TextView underscoreJavaOptions) {
     // Last on/off state per collector flag: 0 = unset, 1 = on, -1 = off
     int state[std::size(JvmCollectorFlags)] = {};
     bool optionsFile = false;
@@ -208,13 +204,9 @@ inline JvmGcSelection detectJvmGcSelection(
 
     const auto inspect = [&](const Text &arg) {
         bool enabled = false;
-        if (const int idx = jvmCollectorOption(arg, enabled); idx >= 0)
-            state[idx] = enabled ? 1 : -1;
-        if (arg.startsWith("-XX:Flags=") ||
-            arg.startsWith("-XX:VMOptionsFile="))
-            optionsFile = true;
-        if (arg.startsWith("-XX:MinHeapFreeRatio=") ||
-            arg.startsWith("-XX:MaxHeapFreeRatio=") ||
+        if (const int idx = jvmCollectorOption(arg, enabled); idx >= 0) state[idx] = enabled ? 1 : -1;
+        if (arg.startsWith("-XX:Flags=") || arg.startsWith("-XX:VMOptionsFile=")) optionsFile = true;
+        if (arg.startsWith("-XX:MinHeapFreeRatio=") || arg.startsWith("-XX:MaxHeapFreeRatio=") ||
             arg.startsWith("-Xminf") || arg.startsWith("-Xmaxf"))
             heapFreeRatio = true;
     };
@@ -222,8 +214,7 @@ inline JvmGcSelection detectJvmGcSelection(
     // _JAVA_OPTIONS last; track the effective collector state in that order.
     for (const auto &arg : parseJvmEnvOptions(javaToolOptions)) inspect(arg);
     for (const auto &arg : explicitArgs) inspect(arg);
-    for (const auto &arg : parseJvmEnvOptions(underscoreJavaOptions))
-        inspect(arg);
+    for (const auto &arg : parseJvmEnvOptions(underscoreJavaOptions)) inspect(arg);
 
     // JvmCollectorFlags[0] is G1
     bool nonG1On = false;
@@ -239,8 +230,7 @@ inline JvmGcSelection detectJvmGcSelection(
     return result;
 }
 
-inline void appendJvmGcDefaults(std::vector<Text> &optionStrings,
-                                const JvmGcSelection &gcSelection) {
+inline void appendJvmGcDefaults(std::vector<Text> &optionStrings, const JvmGcSelection &gcSelection) {
     optionStrings.emplace_back("-Xmx5000m");
     if (!gcSelection.explicitGc) optionStrings.emplace_back("-XX:+UseG1GC");
     if (!gcSelection.explicitHeapFreeRatio) {
@@ -256,13 +246,10 @@ inline void appendJvmGcDefaults(std::vector<Text> &optionStrings,
 //-------------------------------------------------------------------------
 // Declare our externals define in the cpp
 //------------------------------------------------------------------------
-void registerNativeCallback(jclass clazz,
-                            const JNINativeMethod &method) noexcept(false);
-void registerNativeCallback(const char *className,
-                            const JNINativeMethod &method) noexcept(false);
-ROCKETRIDE_CORE_API void registerNativeCallbacks(
-    const char *className, const JNINativeMethod *functionTable,
-    size_t functionCount) noexcept(false);
+void registerNativeCallback(jclass clazz, const JNINativeMethod &method) noexcept(false);
+void registerNativeCallback(const char *className, const JNINativeMethod &method) noexcept(false);
+ROCKETRIDE_CORE_API void registerNativeCallbacks(const char *className, const JNINativeMethod *functionTable,
+                                                 size_t functionCount) noexcept(false);
 ErrorOr<Jvm *> getJvm() noexcept;
 ROCKETRIDE_CORE_API ErrorOr<Jni *> getJni(bool detachable = false) noexcept;
 ErrorOr<JNIEnv *> getEnv(bool detachable = false) noexcept;
@@ -277,36 +264,36 @@ void deinit() noexcept;
 //-----------------------------------------------------------------------------
 // Declare macros to easily get a reference to our Java JVM
 //-----------------------------------------------------------------------------
-#define GET_JAVA_JVM(jvm)                   \
-    auto jvm##ref = ::rocketride::java::getJvm();         \
-    if (!jvm##ref) return jvm##ref.ccode(); \
+#define GET_JAVA_JVM(jvm)                         \
+    auto jvm##ref = ::rocketride::java::getJvm(); \
+    if (!jvm##ref) return jvm##ref.ccode();       \
     auto &jvm = **jvm##ref
-#define GET_JAVA_JVM_THROW(jvm)            \
-    auto jvm##ref = ::rocketride::java::getJvm();        \
-    if (!jvm##ref) throw jvm##ref.ccode(); \
+#define GET_JAVA_JVM_THROW(jvm)                   \
+    auto jvm##ref = ::rocketride::java::getJvm(); \
+    if (!jvm##ref) throw jvm##ref.ccode();        \
     auto &jvm = **jvm##ref
 
 //-----------------------------------------------------------------------------
 // Declare macros to easily get a reference to our Java JNI class for the
 // calling thead
 //-----------------------------------------------------------------------------
-#define GET_JAVA_JNI(jni)                   \
-    auto jni##ref = ::rocketride::java::getJni();         \
-    if (!jni##ref) return jni##ref.ccode(); \
+#define GET_JAVA_JNI(jni)                         \
+    auto jni##ref = ::rocketride::java::getJni(); \
+    if (!jni##ref) return jni##ref.ccode();       \
     auto &jni = **jni##ref
-#define GET_JAVA_JNI_THROW(jni)            \
-    auto jni##ref = ::rocketride::java::getJni();        \
-    if (!jni##ref) throw jni##ref.ccode(); \
+#define GET_JAVA_JNI_THROW(jni)                   \
+    auto jni##ref = ::rocketride::java::getJni(); \
+    if (!jni##ref) throw jni##ref.ccode();        \
     auto &jni = **jni##ref
 
 //-----------------------------------------------------------------------------
 // Declare macros to easily get a reference to the JNI API
 //-----------------------------------------------------------------------------
-#define GET_JAVA_ENV(env)                   \
-    auto env##ref = ::rocketride::java::getEnv();         \
-    if (!env##ref) return env##ref.ccode(); \
+#define GET_JAVA_ENV(env)                         \
+    auto env##ref = ::rocketride::java::getEnv(); \
+    if (!env##ref) return env##ref.ccode();       \
     auto &env = **env##ref
-#define GET_JAVA_ENV_THROW(env)            \
-    auto env##ref = ::rocketride::java::getEnv();        \
-    if (!env##ref) throw env##ref.ccode(); \
+#define GET_JAVA_ENV_THROW(env)                   \
+    auto env##ref = ::rocketride::java::getEnv(); \
+    if (!env##ref) throw env##ref.ccode();        \
     auto &env = **env##ref

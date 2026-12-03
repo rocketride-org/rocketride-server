@@ -44,14 +44,12 @@ inline ErrorOr<StatInfo> stat(const Path &path, bool) noexcept {
     } else {
 #ifndef ROCKETRIDE_PLAT_MAC
         PlatStatInfoEx platInfo;
-        if (::statx(AT_FDCWD, path.plat(), AT_SYMLINK_NOFOLLOW, STATX_ALL,
-                    &platInfo))
+        if (::statx(AT_FDCWD, path.plat(), AT_SYMLINK_NOFOLLOW, STATX_ALL, &platInfo))
             return APERR(errno, "Failed to statx", path);
         return _tr<StatInfo>(platInfo, path);
 #else
         PlatStatInfoEx platInfo;
-        if (::stat(path.plat(), &platInfo))
-            return APERR(errno, "Failed to stat", path);
+        if (::stat(path.plat(), &platInfo)) return APERR(errno, "Failed to stat", path);
         return _tr<StatInfo>(platInfo, path);
 #endif
     }
@@ -59,17 +57,14 @@ inline ErrorOr<StatInfo> stat(const Path &path, bool) noexcept {
 
 // Checks if a file exists
 inline bool exists(const Path &path) noexcept {
-    return path.isUnc() ? smb::client().stat(path).hasValue()
-                        : access(path.plat().c_str(), F_OK) == 0;
+    return path.isUnc() ? smb::client().stat(path).hasValue() : access(path.plat().c_str(), F_OK) == 0;
 }
 
-inline ErrorOr<std::vector<Path>> loadRoots() noexcept {
-    return std::vector<Path>{""};
-}
+inline ErrorOr<std::vector<Path>> loadRoots() noexcept { return std::vector<Path>{""}; }
 
 template <typename Api>
-inline ErrorOr<typename Api::Type> hashLocalFile(
-    const file::Path &path, std::optional<std::reference_wrapper<StatInfo>> info = {}) noexcept {
+inline ErrorOr<typename Api::Type> hashLocalFile(const file::Path &path,
+                                                 std::optional<std::reference_wrapper<StatInfo>> info = {}) noexcept {
     ASSERT(!path.isUnc());
     FileStream stream;
     if (auto ccode = stream.open(path, Mode::READ)) return ccode;
@@ -84,8 +79,7 @@ inline ErrorOr<typename Api::Type> hashLocalFile(
     std::optional<timespec> atime;
     util::Guard restoreFileAccessTime([&]() noexcept {
         if (atime) {
-            if (auto ccode =
-                    plat::setFileAccessTime(stream.platHandle(), *atime))
+            if (auto ccode = plat::setFileAccessTime(stream.platHandle(), *atime))
                 LOG(JobSign,
                     "Failed to restore file access time; file access time was "
                     "not preserved during signing",
@@ -107,8 +101,8 @@ inline ErrorOr<typename Api::Type> hashLocalFile(
 }
 
 template <typename Api>
-inline ErrorOr<typename Api::Type> hashSmbFile(
-    const file::Path &path, std::optional<std::reference_wrapper<StatInfo>> info = {}) noexcept {
+inline ErrorOr<typename Api::Type> hashSmbFile(const file::Path &path,
+                                               std::optional<std::reference_wrapper<StatInfo>> info = {}) noexcept {
     ASSERT(path.isUnc());
     stream::Stream<stream::SmbFile> stream;
     if (auto ccode = stream.open(path, Mode::READ)) return ccode;
@@ -128,8 +122,7 @@ inline ErrorOr<typename Api::Type> hashSmbFile(
 template <typename Api>
 inline ErrorOr<typename Api::Type> hash(const file::Path &path,
                                         std::optional<std::reference_wrapper<StatInfo>> info) noexcept {
-    return path.isUnc() ? hashSmbFile<Api>(path, info)
-                        : hashLocalFile<Api>(path, info);
+    return path.isUnc() ? hashSmbFile<Api>(path, info) : hashLocalFile<Api>(path, info);
 }
 
 inline Path realpath(const Path &path) noexcept {

@@ -29,5 +29,4 @@
 
 #include "azure.hpp"
 
-namespace rocketride::store::filter::azure {
-}  // namespace rocketride::store::filter::azure
+namespace rocketride::store::filter::azure {}  // namespace rocketride::store::filter::azure

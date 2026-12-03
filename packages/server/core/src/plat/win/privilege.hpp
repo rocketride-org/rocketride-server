@@ -30,8 +30,7 @@ namespace rocketride::plat {
 inline Error modifyPrivilege(LPCTSTR szPrivilege, bool fEnable) noexcept {
     // Open the process token for this process.
     wil::unique_handle hToken;
-    if (!::OpenProcessToken(GetCurrentProcess(),
-                            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken))
+    if (!::OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken))
         return APERR(::GetLastError(), "OpenProcessToken");
 
     // Get the local unique ID for the privilege.
@@ -45,8 +44,7 @@ inline Error modifyPrivilege(LPCTSTR szPrivilege, bool fEnable) noexcept {
     NewState.Privileges[0].Luid = luid;
     NewState.Privileges[0].Attributes = (fEnable ? SE_PRIVILEGE_ENABLED : 0);
 
-    if (!::AdjustTokenPrivileges(hToken.get(), false, &NewState, 0, nullptr,
-                                 nullptr))
+    if (!::AdjustTokenPrivileges(hToken.get(), false, &NewState, 0, nullptr, nullptr))
         return APERR(::GetLastError(), "AdjustTokenPrivileges", szPrivilege);
 
     return {};
@@ -55,10 +53,8 @@ inline Error modifyPrivilege(LPCTSTR szPrivilege, bool fEnable) noexcept {
 // Add privileges needed to grant permissions for successful store/recover
 inline Error addRights() noexcept {
     // Set all required privileges
-    return modifyPrivilege(SE_SECURITY_NAME, true) ||
-           modifyPrivilege(SE_BACKUP_NAME, true) ||
-           modifyPrivilege(SE_RESTORE_NAME, true) ||
-           modifyPrivilege(SE_LOCK_MEMORY_NAME, true) ||
+    return modifyPrivilege(SE_SECURITY_NAME, true) || modifyPrivilege(SE_BACKUP_NAME, true) ||
+           modifyPrivilege(SE_RESTORE_NAME, true) || modifyPrivilege(SE_LOCK_MEMORY_NAME, true) ||
            modifyPrivilege(SE_TIME_ZONE_NAME, true);
 }
 

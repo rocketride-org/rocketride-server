@@ -59,8 +59,7 @@ namespace rocketride::task::pipeline {
 ///	@param[in]	object
 ///		The object to write or container to process
 //-------------------------------------------------------------------------
-Error Task::ScanDirect::addScanObject(ScanContext &context, Entry &object,
-                                      const Path &objectPath) noexcept {
+Error Task::ScanDirect::addScanObject(ScanContext &context, Entry &object, const Path &objectPath) noexcept {
     // Url of the object
     Url url;
 
@@ -100,8 +99,7 @@ Error Task::processItem(Entry &entry) noexcept {
     ErrorOr<ServicePipe> sourcePipe;
     util::Guard pipes{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
                       [&] {
-                          if (sourcePipe)
-                              m_sourceEndpoint->putPipe(*sourcePipe);
+                          if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
                       }};
 
     // Get a source pipe
@@ -114,9 +112,9 @@ Error Task::processItem(Entry &entry) noexcept {
         std::string &url = static_cast<std::string &>(entry.url());
 
         // Define the namespace (Boost equivalent of `uuid.NAMESPACE_URL`)
-        boost::uuids::uuid namespace_uuid = boost::uuids::string_generator()(
-            "6ba7b811-9dad-11d1-80b4-00c04fd430c8");  // UUID for URLs
-                                                      // (NAMESPACE_URL)
+        boost::uuids::uuid namespace_uuid =
+            boost::uuids::string_generator()("6ba7b811-9dad-11d1-80b4-00c04fd430c8");  // UUID for URLs
+                                                                                       // (NAMESPACE_URL)
 
         // Generate a UUID based on the file path using UUIDv5 (SHA-1 hash of
         // namespace + name)
@@ -128,12 +126,10 @@ Error Task::processItem(Entry &entry) noexcept {
     }
 
     // Start/stop the counters
-    util::Guard entryScope{[&] { MONITOR(beginObject, entry); },
-                           [&] { MONITOR(endObject, entry); }};
+    util::Guard entryScope{[&] { MONITOR(beginObject, entry); }, [&] { MONITOR(endObject, entry); }};
 
     // Process the item -- calls renderObject
-    if (ccode = Parent::processItem(entry, *sourcePipe))
-        entry.completionCode(ccode);
+    if (ccode = Parent::processItem(entry, *sourcePipe)) entry.completionCode(ccode);
 
     // write it to the monitor
     // If we failed or not...
@@ -144,8 +140,7 @@ Error Task::processItem(Entry &entry) noexcept {
         // Report the error to the monitor and log it
         LOGT(wrappedError);
 
-        if (auto &monitor = config::monitor())
-            monitor->warning(std::move(wrappedError));
+        if (auto &monitor = config::monitor()) monitor->warning(std::move(wrappedError));
 
         // Add it to the failed
         MONITOR(addFailed, 1, entry.size());
@@ -161,8 +156,7 @@ Error Task::processItem(Entry &entry) noexcept {
             // If we failed or not...
             if (entry.objectFailed()) {
                 // Write the error
-                ccode =
-                    Parent::writeError(entry, entry.completionCode()) || ccode;
+                ccode = Parent::writeError(entry, entry.completionCode()) || ccode;
             } else {
                 // Write the result
                 ccode = Parent::writeResult('I', entry) || ccode;
@@ -190,8 +184,7 @@ Error Task::beginTask() noexcept {
     // things up...
 
     // Setup the parameters
-    if (auto ccode = taskConfig().lookupAssign("threadCount", m_threadCount))
-        return ccode;
+    if (auto ccode = taskConfig().lookupAssign("threadCount", m_threadCount)) return ccode;
 
     // Make it valid
     if (m_threadCount < 1 || m_threadCount > 64) m_threadCount = 4;
@@ -222,8 +215,7 @@ Error Task::beginTask() noexcept {
     //          For
     //			a dynamic endpoint like webhook, it is still direct but the scan
     //			function will not return until the webhook is to be terminated
-    if (providerDefinition->capabilities &
-        url::UrlConfig::PROTOCOL_CAPS::CATALOG) {
+    if (providerDefinition->capabilities & url::UrlConfig::PROTOCOL_CAPS::CATALOG) {
         // We are in catalog mode, the endpoint is actually contained in the
         // config of the catalog source
         m_mode = PIPELINE_MODE::CATALOG;
@@ -249,20 +241,18 @@ Error Task::beginTask() noexcept {
     MONITOR(status, "Processing");
 
     // Get an endpoint
-    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = pipelineConfig().sourceConfig(),
-               .openMode = OPEN_MODE::SOURCE})))
+    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = pipelineConfig().sourceConfig(),
+                                                                  .openMode = OPEN_MODE::SOURCE})))
         return m_sourceEndpoint.ccode();
 
     // Get an endpoint - this should be the null driver
-    if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = pipelineConfig().targetConfig(),
-               .openMode = OPEN_MODE::PIPELINE,
-               .debug = debug})))
+    if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = pipelineConfig().targetConfig(),
+                                                                  .openMode = OPEN_MODE::PIPELINE,
+                                                                  .debug = debug})))
         return m_targetEndpoint.ccode();
 
     // Set the target endpoint into the source so python can get it

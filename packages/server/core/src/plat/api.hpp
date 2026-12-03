@@ -141,8 +141,7 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
         // reads the error it leaves: a code from any earlier call would
         // otherwise be read as this one's answer
         ::SetLastError(ERROR_SUCCESS);
-        const auto got =
-            ::GetEnvironmentVariableW(wide.c_str(), buffer.data(), size);
+        const auto got = ::GetEnvironmentVariableW(wide.c_str(), buffer.data(), size);
 
         // It grew: the answer is then the size it NEEDS, terminator
         // included, so that is exactly the next buffer. A value that
@@ -163,8 +162,7 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
         // failure when the variable is also gone, which the last error
         // code is what distinguishes
         if (!got) {
-            if (::GetLastError() == ERROR_ENVVAR_NOT_FOUND)
-                return EnvRead::NotSet;
+            if (::GetLastError() == ERROR_ENVVAR_NOT_FOUND) return EnvRead::NotSet;
             value.clear();
             return EnvRead::Set;
         }
@@ -229,15 +227,13 @@ inline void setEnv(const Text &key, const Text &value) noexcept {
 
 // Parse account name from NetBIOS username (e.g. "domain\user")
 inline Text accountFromUsername(TextView username) noexcept {
-    if (auto comps = string::view::splitAtToken(username, '\\'); comps.right)
-        return comps.right;
+    if (auto comps = string::view::splitAtToken(username, '\\'); comps.right) return comps.right;
     return username;
 }
 
 // Parse domain name from NetBIOS username (e.g. "domain\user")
 inline Text domainFromUsername(TextView username) noexcept {
-    if (auto comps = string::view::splitAtToken(username, '\\'); comps.right)
-        return comps.left;
+    if (auto comps = string::view::splitAtToken(username, '\\'); comps.right) return comps.left;
     return {};
 }
 

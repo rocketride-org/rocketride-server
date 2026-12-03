@@ -28,55 +28,54 @@ namespace rocketride::store::filter::filesys::filesys {
 // we only provide the osPath since the service manager will
 // register generic toPath, toUrl and capabilities
 //-----------------------------------------------------------------
-static url::UrlConfig urlConfig{
-    {//------------------------------------------------------------
-     /// @details
-     ///	Define the protocol type
-     //------------------------------------------------------------
-     .protocol = Type,
+static url::UrlConfig urlConfig{{//------------------------------------------------------------
+                                 /// @details
+                                 ///	Define the protocol type
+                                 //------------------------------------------------------------
+                                 .protocol = Type,
 
-     //-------------------------------------------------------------
-     /// @details
-     ///		This function will convert a path, with the prefix
-     ///		removed, to a fully qualified path that can be sent
-     ///		to the OS.
-     ///
-     ///		For Linux:
-     ///			path: ("usr", "dir", "file.txt")
-     ///			ouputs: /usr/dir/file
-     ///
-     ///		For Windows:
-     ///			path: ("C:", "dir", "file.txt")
-     ///			ouputs: //./C:/dir/file.txt
-     ///
-     ///	@param[in] fromUrl
-     ///		The url
-     ///	@param[out]	osPath
-     ///		Receives the text representation of the path
-     ///	@returns
-     ///		Error
-     //------------------------------------------------------------
-     .osPath = [](const Url &fromUrl, Text &toPath) -> Error {
-         // Get the path
-         Path fromPath;
-         if (auto ccode = urlConfig.toPath(fromUrl, fromPath)) return ccode;
+                                 //-------------------------------------------------------------
+                                 /// @details
+                                 ///		This function will convert a path, with the prefix
+                                 ///		removed, to a fully qualified path that can be sent
+                                 ///		to the OS.
+                                 ///
+                                 ///		For Linux:
+                                 ///			path: ("usr", "dir", "file.txt")
+                                 ///			ouputs: /usr/dir/file
+                                 ///
+                                 ///		For Windows:
+                                 ///			path: ("C:", "dir", "file.txt")
+                                 ///			ouputs: //./C:/dir/file.txt
+                                 ///
+                                 ///	@param[in] fromUrl
+                                 ///		The url
+                                 ///	@param[out]	osPath
+                                 ///		Receives the text representation of the path
+                                 ///	@returns
+                                 ///		Error
+                                 //------------------------------------------------------------
+                                 .osPath = [](const Url &fromUrl, Text &toPath) -> Error {
+                                     // Get the path
+                                     Path fromPath;
+                                     if (auto ccode = urlConfig.toPath(fromUrl, fromPath)) return ccode;
 
 #ifdef ROCKETRIDE_PLAT_WIN
 
-         // For Windows, we can just use the plat function for now
-         toPath = fromPath.plat();
+                                     // For Windows, we can just use the plat function for now
+                                     toPath = fromPath.plat();
 #else
-         // For Linux, the path comes from a url, so it does not contain
-         // the leading /. For example, filesys://FileSystem/dir/file.txt
-         // the path passed will be dir/file.txt. This is okay for Windows
-         // since the first component is the drive letter, but for Linux
-         // we must add the leading /
-         if (!fromPath.isAbsolute())
-             toPath = "/" + fromPath.plat();
-         else
-             toPath = fromPath.plat();
+                                     // For Linux, the path comes from a url, so it does not contain
+                                     // the leading /. For example, filesys://FileSystem/dir/file.txt
+                                     // the path passed will be dir/file.txt. This is okay for Windows
+                                     // since the first component is the drive letter, but for Linux
+                                     // we must add the leading /
+                                     if (!fromPath.isAbsolute())
+                                         toPath = "/" + fromPath.plat();
+                                     else
+                                         toPath = fromPath.plat();
 #endif
-         return {};
-     }}};
+                                     return {};
+                                 }}};
 
 }  // namespace rocketride::store::filter::filesys::filesys

@@ -44,11 +44,9 @@ Error IBaseInstance::renderObject(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     // Output the begin tag
-    if ((ccode = sendTagBeginObject(target)) || object.objectFailed())
-        goto done;
+    if ((ccode = sendTagBeginObject(target)) || object.objectFailed()) goto done;
 
-    if ((ccode = renderStandardFile(target, object)) || object.objectFailed())
-        goto done;
+    if ((ccode = renderStandardFile(target, object)) || object.objectFailed()) goto done;
 
     // Output the end tag
     ccode = sendTagEndObject(target, ccode);
@@ -71,8 +69,7 @@ done:
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IBaseInstance::renderStandardFile(ServicePipe &target,
-                                        Entry &object) noexcept {
+Error IBaseInstance::renderStandardFile(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
     auto start = time::now();
     Dword sizeToRead = 0;
@@ -86,12 +83,10 @@ Error IBaseInstance::renderStandardFile(ServicePipe &target,
     if (ccode = Url::toPath(object.url(), path)) return ccode;
 
     Text bucket, key;
-    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key))
-        return refused;
+    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key)) return refused;
 
     // Define a request to read the file
-    const auto objectsReq =
-        Aws::S3::Model::GetObjectRequest().WithBucket(bucket).WithKey(key);
+    const auto objectsReq = Aws::S3::Model::GetObjectRequest().WithBucket(bucket).WithKey(key);
 
     // get the object from the bucket, on a client made again if an error
     // dropped it
@@ -105,8 +100,7 @@ Error IBaseInstance::renderStandardFile(ServicePipe &target,
         // trust gave the SDK's raw text with no sentence naming the CA
         // field - which is the one thing a person can act on. It also
         // left the client in place where every other failure drops it
-        object.completionCode(errorFromS3Error(
-            m_streamClient, _location, objectsResp.GetError(), bucket));
+        object.completionCode(errorFromS3Error(m_streamClient, _location, objectsResp.GetError(), bucket));
         return {};
     }
 
@@ -139,8 +133,7 @@ Error IBaseInstance::renderStandardFile(ServicePipe &target,
         auto dataBuffer = OutputData(pDataTag->data.data, sizeToRead);
 
         // Read the data and set the size we read
-        retrievedFile.rdbuf()->sgetn(dataBuffer.template cast<char>(),
-                                     sizeToRead);
+        retrievedFile.rdbuf()->sgetn(dataBuffer.template cast<char>(), sizeToRead);
 
         // Move on
         streamSize -= sizeToRead;
@@ -154,8 +147,7 @@ Error IBaseInstance::renderStandardFile(ServicePipe &target,
         if (object.objectFailed()) return {};
     }
 
-    LOGT("Rendering elapsed {}, completed {} object", time::now() - start,
-         object.name.get());
+    LOGT("Rendering elapsed {}, completed {} object", time::now() - start, object.name.get());
 
     // End the stream
     if (ccode = sendTagEndStream(target)) {
@@ -176,8 +168,7 @@ Error IBaseInstance::renderStandardFile(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IBaseInstance::sendTagMetadata(ServicePipe &target,
-                                     Entry &object) noexcept {
+Error IBaseInstance::sendTagMetadata(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     // Get the internal tag buffer
@@ -209,8 +200,7 @@ Error IBaseInstance::sendTagMetadata(ServicePipe &target,
 
     // Build the tag
     const auto pMetadata =
-        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
-            ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
     // Write it out
     return pDown->sendTag(target, pMetadata);
@@ -230,8 +220,7 @@ Error IBaseInstance::sendTagMetadata(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IBaseInstance::sendTagBeginStream(Aws::IOStream &fileStream,
-                                        ServicePipe &target, TAG *pTagBuffer,
+Error IBaseInstance::sendTagBeginStream(Aws::IOStream &fileStream, ServicePipe &target, TAG *pTagBuffer,
                                         Entry &object) noexcept {
     // Setup
     auto type = TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA;

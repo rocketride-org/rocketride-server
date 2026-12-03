@@ -45,17 +45,13 @@ public:
     virtual Url getUrl() const noexcept override;
 
     virtual Error open(const Url &url) noexcept override;
-    virtual ErrorOr<Text> getValue(TextView partition,
-                                   TextView key) noexcept override;
-    virtual Error setValue(TextView partition, TextView key,
-                           TextView value) noexcept override;
+    virtual ErrorOr<Text> getValue(TextView partition, TextView key) noexcept override;
+    virtual Error setValue(TextView partition, TextView key, TextView value) noexcept override;
     virtual Error deleteKey(TextView partition, TextView key) noexcept override;
     virtual Error deleteAll(TextView partition) noexcept override;
     virtual ErrorOr<Values> getAll(TextView partition) noexcept override;
-    virtual Error copyAll(TextView srcPartition,
-                          TextView destPartition) noexcept override;
-    virtual Error moveAll(TextView srcPartition, TextView destPartition,
-                          bool deleteDest,
+    virtual Error copyAll(TextView srcPartition, TextView destPartition) noexcept override;
+    virtual Error moveAll(TextView srcPartition, TextView destPartition, bool deleteDest,
                           bool skipEmptySource) noexcept override;
 
 private:

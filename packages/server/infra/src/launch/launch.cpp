@@ -82,9 +82,7 @@ void wipe(char *data, size_t count) noexcept {
 
 /// Milliseconds left before the deadline, 0 once it passed
 int64_t msLeft(Clock::time_point deadline) noexcept {
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          deadline - Clock::now())
-                          .count();
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
     return left > 0 ? left : 0;
 }
 
@@ -98,8 +96,7 @@ int64_t msLeft(Clock::time_point deadline) noexcept {
 Error checkSource() noexcept {
     HANDLE in = ::GetStdHandle(STD_INPUT_HANDLE);
     if (in == INVALID_HANDLE_VALUE || in == nullptr)
-        return APERR(Ec::Read,
-                     "the engine has no stdin to read the launch line from");
+        return APERR(Ec::Read, "the engine has no stdin to read the launch line from");
     DWORD mode = 0;
     if (::GetFileType(in) == FILE_TYPE_CHAR && ::GetConsoleMode(in, &mode))
         return APERR(Ec::InvalidParam,
@@ -123,10 +120,8 @@ Error refuseTrailing() noexcept {
         DWORD available = 0;
         if (!::PeekNamedPipe(in, nullptr, 0, nullptr, &available, nullptr)) {
             const DWORD error = ::GetLastError();
-            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF)
-                return {};
-            return APERR(error,
-                         "stdin could not be read after the launch line");
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) return {};
+            return APERR(error, "stdin could not be read after the launch line");
         }
         waiting = available;
     } else if (type == FILE_TYPE_DISK) {
@@ -137,13 +132,11 @@ Error refuseTrailing() noexcept {
         wipe(&next, 1);
         if (error) {
             if (error == ERROR_HANDLE_EOF) return {};
-            return APERR(error,
-                         "stdin could not be read after the launch line");
+            return APERR(error, "stdin could not be read after the launch line");
         }
         waiting = got;
     }
-    if (waiting)
-        return APERR(Ec::InvalidParam, "data follows the launch line on stdin");
+    if (waiting) return APERR(Ec::InvalidParam, "data follows the launch line on stdin");
     return {};
 }
 
@@ -164,12 +157,10 @@ Error refuseTrailing() noexcept {
 ///	@returns
 ///		The count read; 0 at the end of stdin; TimedOut past the deadline
 //-------------------------------------------------------------------------
-ErrorOr<size_t> readSome(char *into, size_t room,
-                         Clock::time_point deadline) noexcept {
+ErrorOr<size_t> readSome(char *into, size_t room, Clock::time_point deadline) noexcept {
     HANDLE in = ::GetStdHandle(STD_INPUT_HANDLE);
     if (in == INVALID_HANDLE_VALUE || in == nullptr)
-        return APERR(Ec::Read,
-                     "the engine has no stdin to read the launch line from");
+        return APERR(Ec::Read, "the engine has no stdin to read the launch line from");
     const DWORD type = ::GetFileType(in);
     DWORD want = static_cast<DWORD>(std::min<size_t>(room, MAXDWORD));
 
@@ -179,17 +170,13 @@ ErrorOr<size_t> readSome(char *into, size_t room,
 
         if (type == FILE_TYPE_PIPE) {
             DWORD available = 0;
-            if (!::PeekNamedPipe(in, nullptr, 0, nullptr, &available,
-                                 nullptr)) {
+            if (!::PeekNamedPipe(in, nullptr, 0, nullptr, &available, nullptr)) {
                 const DWORD error = ::GetLastError();
-                if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF)
-                    return size_t{0};
-                return APERR(error,
-                             "stdin could not be read for the launch line");
+                if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) return size_t{0};
+                return APERR(error, "stdin could not be read for the launch line");
             }
             if (!available) {
-                ::Sleep(
-                    static_cast<DWORD>(std::min<int64_t>(left, PipePollMs)));
+                ::Sleep(static_cast<DWORD>(std::min<int64_t>(left, PipePollMs)));
                 continue;
             }
             want = std::min(want, available);
@@ -198,8 +185,7 @@ ErrorOr<size_t> readSome(char *into, size_t room,
         DWORD got = 0;
         if (!::ReadFile(in, into, want, &got, nullptr)) {
             const DWORD error = ::GetLastError();
-            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF)
-                return size_t{0};
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) return size_t{0};
             return APERR(error, "stdin could not be read for the launch line");
         }
         return static_cast<size_t>(got);
@@ -233,8 +219,7 @@ Error refuseTrailing() noexcept {
         const int polled = ::poll(&ready, 1, 0);
         if (polled < 0) {
             if (errno == EINTR) continue;
-            return APERR(errno,
-                         "stdin could not be read after the launch line");
+            return APERR(errno, "stdin could not be read after the launch line");
         }
         if (polled == 0) return {};
 
@@ -246,12 +231,9 @@ Error refuseTrailing() noexcept {
         if (got < 0) {
             if (error == EINTR) continue;
             if (error == EAGAIN) return {};
-            return APERR(error,
-                         "stdin could not be read after the launch line");
+            return APERR(error, "stdin could not be read after the launch line");
         }
-        if (got > 0)
-            return APERR(Ec::InvalidParam,
-                         "data follows the launch line on stdin");
+        if (got > 0) return APERR(Ec::InvalidParam, "data follows the launch line on stdin");
         return {};
     }
 }
@@ -271,8 +253,7 @@ Error refuseTrailing() noexcept {
 ///	@returns
 ///		The count read; 0 at the end of stdin; TimedOut past the deadline
 //-------------------------------------------------------------------------
-ErrorOr<size_t> readSome(char *into, size_t room,
-                         Clock::time_point deadline) noexcept {
+ErrorOr<size_t> readSome(char *into, size_t room, Clock::time_point deadline) noexcept {
     while (true) {
         const auto left = msLeft(deadline);
         if (!left) return TimedOut;
@@ -305,27 +286,20 @@ ErrorOr<size_t> readSome(char *into, size_t room,
 ///		The line, parsed
 //-------------------------------------------------------------------------
 Error checkShape(const json::Value &parsed) noexcept {
-    if (!parsed.isObject())
-        return APERR(Ec::InvalidParam, "the launch line is not a JSON object");
-    if (!parsed.isMember("v") || !parsed["v"].isInt() ||
-        parsed["v"].asInt() != Version)
-        return APERR(Ec::InvalidParam,
-                     _ts("the launch line has an unknown version (this "
-                         "engine reads version ",
-                         Version, ")"));
-    if (parsed.isMember("egress") && !parsed["egress"].isNull() &&
-        !parsed["egress"].isObject())
-        return APERR(Ec::InvalidParam,
-                     "the launch line's egress is not an object");
+    if (!parsed.isObject()) return APERR(Ec::InvalidParam, "the launch line is not a JSON object");
+    if (!parsed.isMember("v") || !parsed["v"].isInt() || parsed["v"].asInt() != Version)
+        return APERR(Ec::InvalidParam, _ts("the launch line has an unknown version (this "
+                                           "engine reads version ",
+                                           Version, ")"));
+    if (parsed.isMember("egress") && !parsed["egress"].isNull() && !parsed["egress"].isObject())
+        return APERR(Ec::InvalidParam, "the launch line's egress is not an object");
     if (parsed.isMember("env")) {
         const auto &env = parsed["env"];
         bool strings = env.isObject();
         if (strings)
             for (const auto &value : env)
                 if (!value.isString()) strings = false;
-        if (!strings)
-            return APERR(Ec::InvalidParam,
-                         "the launch line's env is not an object of strings");
+        if (!strings) return APERR(Ec::InvalidParam, "the launch line's env is not an object of strings");
     }
     return {};
 }
@@ -342,8 +316,7 @@ Error checkShape(const json::Value &parsed) noexcept {
 //-------------------------------------------------------------------------
 Error read() noexcept {
     try {
-        const auto deadline =
-            Clock::now() + std::chrono::milliseconds(TimeoutMs);
+        const auto deadline = Clock::now() + std::chrono::milliseconds(TimeoutMs);
 
         // The line's text, wiped when it goes out of scope
         struct Buffer {
@@ -363,20 +336,14 @@ Error read() noexcept {
             auto got = readSome(text + used, room, deadline);
             if (!got) return got.ccode();
             if (*got == TimedOut)
-                return APERR(Ec::Timeout, _ts("no launch line on stdin within ",
-                                              TimeoutMs / 1000, " s"));
-            if (*got == 0)
-                return APERR(Ec::Read,
-                             "stdin closed before the launch line arrived");
+                return APERR(Ec::Timeout, _ts("no launch line on stdin within ", TimeoutMs / 1000, " s"));
+            if (*got == 0) return APERR(Ec::Read, "stdin closed before the launch line arrived");
 
-            const auto *newline =
-                static_cast<const char *>(std::memchr(text + used, '\n', *got));
+            const auto *newline = static_cast<const char *>(std::memchr(text + used, '\n', *got));
             used += *got;
             if (newline) {
                 length = static_cast<size_t>(newline - text);
-                if (length + 1 != used)
-                    return APERR(Ec::InvalidParam,
-                                 "data follows the launch line on stdin");
+                if (length + 1 != used) return APERR(Ec::InvalidParam, "data follows the launch line on stdin");
                 // The newline may end a read exactly: bytes already waiting
                 // past it are refused too, without waiting for more
                 if (auto ccode = refuseTrailing()) return ccode;
@@ -388,9 +355,7 @@ Error read() noexcept {
             if (used > MaxBytes) break;
         }
         if (!found || length > MaxBytes)
-            return APERR(
-                Ec::InvalidParam,
-                _ts("the launch line is over its cap of ", MaxBytes, " bytes"));
+            return APERR(Ec::InvalidParam, _ts("the launch line is over its cap of ", MaxBytes, " bytes"));
 
         // Step 2: parsed with a reader alone: json::parse logs what it
         // parsed, and the reader's messages can quote the text, so neither
@@ -413,14 +378,12 @@ Error read() noexcept {
             builder["allowComments"] = false;
             builder["failIfExtra"] = true;
             builder["strictRoot"] = true;
-            const std::unique_ptr<json::CharReader> reader{
-                builder.newCharReader()};
+            const std::unique_ptr<json::CharReader> reader{builder.newCharReader()};
             parsedOk = reader->parse(text, text + end, &parsed, nullptr);
         } catch (...) {
             parsedOk = false;
         }
-        if (!parsedOk)
-            return APERR(Ec::InvalidJson, "the launch line is not valid JSON");
+        if (!parsedOk) return APERR(Ec::InvalidJson, "the launch line is not valid JSON");
         if (auto ccode = checkShape(parsed)) return ccode;
 
         // Step 3: held for the task's load and the data server
@@ -476,15 +439,12 @@ json::Value egress() noexcept {
 //-------------------------------------------------------------------------
 Error merge(json::Value &task) noexcept {
     // Step 1: a task that names no line is left as it is
-    if (!task.isObject() || !task.isMember("launchLine") ||
-        task["launchLine"].isNull())
-        return {};
+    if (!task.isObject() || !task.isMember("launchLine") || task["launchLine"].isNull()) return {};
     const auto &due = task["launchLine"];
     if (!due.isInt() || due.asInt() != Version)
-        return APERR(Ec::InvalidParam,
-                     _ts("the task expects a launch line of a version this "
-                         "engine cannot read (it reads version ",
-                         Version, ")"));
+        return APERR(Ec::InvalidParam, _ts("the task expects a launch line of a version this "
+                                           "engine cannot read (it reads version ",
+                                           Version, ")"));
 
     // Step 2: the line, which only the process's task takes
     std::lock_guard guard{heldLock()};

@@ -66,15 +66,12 @@
 
 #if ROCKETRIDE_PLAT_WIN
 #define PYBIND(name, value, ...) def(#name, value, __VA_ARGS__)
-#define PYBIND_READONLY(name, value, ...) \
-    def_readonly(#name, value, __VA_ARGS__)
+#define PYBIND_READONLY(name, value, ...) def_readonly(#name, value, __VA_ARGS__)
 #define PYBIND_READWRITE(name, value) def_readwrite(#name, value, __VA_ARGS__)
 #else
 #define PYBIND(name, value, ...) def(#name, value __VA_OPT__(, ) __VA_ARGS__)
-#define PYBIND_READONLY(name, value, ...) \
-    def_readonly(#name, value __VA_OPT__(, ) __VA_ARGS__)
-#define PYBIND_READWRITE(name, value, ...) \
-    def_readwrite(#name, value __VA_OPT__(, ) __VA_ARGS__)
+#define PYBIND_READONLY(name, value, ...) def_readonly(#name, value __VA_OPT__(, ) __VA_ARGS__)
+#define PYBIND_READWRITE(name, value, ...) def_readwrite(#name, value __VA_OPT__(, ) __VA_ARGS__)
 #endif
 
 //-----------------------------------------------------------------------------
@@ -89,18 +86,13 @@
 //		valueName:	Name of the value member within the C++ class
 //
 //-----------------------------------------------------------------------------
-#define PYBIND_PROP_READONLY(cls, type, memberName, valueName)      \
-    def_property_readonly(#memberName, [](const cls &obj) -> type { \
-        return (type)obj.valueName;                                 \
-    })
+#define PYBIND_PROP_READONLY(cls, type, memberName, valueName) \
+    def_property_readonly(#memberName, [](const cls &obj) -> type { return (type)obj.valueName; })
 
-#define PYBIND_PROP_READWRITE(cls, type, memberName, valueName)     \
-    def_property(                                                   \
-        #memberName,                                                \
-        [](const cls &obj) -> type { return (type)obj.valueName; }, \
-        [](const cls &obj, const type value) -> void {              \
-            obj.valueName = value;                                  \
-        })
+#define PYBIND_PROP_READWRITE(cls, type, memberName, valueName)                  \
+    def_property(                                                                \
+        #memberName, [](const cls &obj) -> type { return (type)obj.valueName; }, \
+        [](const cls &obj, const type value) -> void { obj.valueName = value; })
 
 //-----------------------------------------------------------------------------
 //	PYBIND_PROP_READONLY_CUSTOM(memberName, lambdaRead)
@@ -112,8 +104,7 @@
 //		lambdaRead:	Called when python reads the value
 //		lambdaWrite:Called when python is setting the value
 //-----------------------------------------------------------------------------
-#define PYBIND_PROP_READONLY_CUSTOM(memberName, lambdaRead) \
-    def_property_readonly(#memberName, lambdaRead)
+#define PYBIND_PROP_READONLY_CUSTOM(memberName, lambdaRead) def_property_readonly(#memberName, lambdaRead)
 
 #define PYBIND_PROP_READWRITE_CUSTOM(memberName, lambdaRead, lambdaWrite) \
     def_property(#memberName, lambdaRead, lambdaWrite)
@@ -126,8 +117,7 @@
 //		value:	    The value of the static property in python
 //-----------------------------------------------------------------------------
 #define PYBIND_PROP_READONLY_STATIC(memberName, value) \
-    def_property_readonly_static(#memberName,          \
-                                 [](py::object /*self*/) { return (value); })
+    def_property_readonly_static(#memberName, [](py::object /*self*/) { return (value); })
 
 //-----------------------------------------------------------------------------
 //	PYBIND_FUNCTION, PYBIND_FUNCTION_STATIC
@@ -138,15 +128,11 @@
 //		lambda:		Function to bind
 //-----------------------------------------------------------------------------
 #if ROCKETRIDE_PLAT_WIN
-#define PYBIND_FUNCTION(memberName, lambda, ...) \
-    def(#memberName, lambda, __VA_ARGS__)
-#define PYBIND_FUNCTION_STATIC(memberName, lambda, ...) \
-    def_static(#memberName, lambda, __VA_ARGS__)
+#define PYBIND_FUNCTION(memberName, lambda, ...) def(#memberName, lambda, __VA_ARGS__)
+#define PYBIND_FUNCTION_STATIC(memberName, lambda, ...) def_static(#memberName, lambda, __VA_ARGS__)
 #else
-#define PYBIND_FUNCTION(memberName, lambda, ...) \
-    def(#memberName, lambda __VA_OPT__(, ) __VA_ARGS__)
-#define PYBIND_FUNCTION_STATIC(memberName, lambda, ...) \
-    def_static(#memberName, lambda __VA_OPT__(, ) __VA_ARGS__)
+#define PYBIND_FUNCTION(memberName, lambda, ...) def(#memberName, lambda __VA_OPT__(, ) __VA_ARGS__)
+#define PYBIND_FUNCTION_STATIC(memberName, lambda, ...) def_static(#memberName, lambda __VA_OPT__(, ) __VA_ARGS__)
 #endif
 
 //-----------------------------------------------------------------------------
@@ -155,20 +141,16 @@
 #define PYBIND_ENTRY_PROP_READONLY_EX(type, memberName, checkName, hasName) \
     PYBIND_PROP_READONLY_CUSTOM(memberName, [](const Entry &obj) -> type {  \
         return (type)obj.memberName();                                      \
-    }).PYBIND_PROP_READONLY_CUSTOM(hasName, [](const Entry &obj) -> bool {  \
-        return obj.checkName;                                               \
-    })
+    }).PYBIND_PROP_READONLY_CUSTOM(hasName, [](const Entry &obj) -> bool { return obj.checkName; })
 
 #define PYBIND_ENTRY_PROP_READONLY(type, memberName, hasName) \
     PYBIND_ENTRY_PROP_READONLY_EX(type, memberName, memberName, hasName)
 
-#define PYBIND_ENTRY_PROP_READWRITE_EX(type, memberName, checkName, hasName) \
-    PYBIND_PROP_READWRITE_CUSTOM(                                            \
-        memberName,                                                          \
-        [](const Entry &obj) -> type { return (type)obj.memberName(); },     \
-        [](Entry &obj, const type value) -> void { obj.memberName(value); }) \
-        .PYBIND_PROP_READONLY_CUSTOM(                                        \
-            hasName, [](const Entry &obj) -> bool { return obj.checkName; })
+#define PYBIND_ENTRY_PROP_READWRITE_EX(type, memberName, checkName, hasName)         \
+    PYBIND_PROP_READWRITE_CUSTOM(                                                    \
+        memberName, [](const Entry &obj) -> type { return (type)obj.memberName(); }, \
+        [](Entry &obj, const type value) -> void { obj.memberName(value); })         \
+        .PYBIND_PROP_READONLY_CUSTOM(hasName, [](const Entry &obj) -> bool { return obj.checkName; })
 
 #define PYBIND_ENTRY_PROP_READWRITE(type, memberName, hasName) \
     PYBIND_ENTRY_PROP_READWRITE_EX(type, memberName, memberName, hasName)
@@ -181,8 +163,7 @@
 namespace rocketride::store::python_base {
 // Set while a Python caller is inside getPipe(): the pipe gate's exception
 // goes there, so it is re-raised and released on the caller's thread
-static thread_local std::optional<pybind11::error_already_set> *pipeRefusal =
-    nullptr;
+static thread_local std::optional<pybind11::error_already_set> *pipeRefusal = nullptr;
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -239,12 +220,10 @@ static std::string escapeFrameStarts(const std::string &text, bool &lineStart) {
 ///	@param[in]	punctuation
 ///		The punctuation allowed besides letters and digits
 ///----------------------------------------------------------------------------
-static bool isFrameName(const std::string &text, size_t maxLength,
-                        std::string_view punctuation) {
+static bool isFrameName(const std::string &text, size_t maxLength, std::string_view punctuation) {
     if (text.empty() || text.size() > maxLength) return false;
     for (unsigned char ch : text)
-        if (!std::isalnum(ch) && punctuation.find(char(ch)) == std::string_view::npos)
-            return false;
+        if (!std::isalnum(ch) && punctuation.find(char(ch)) == std::string_view::npos) return false;
     return true;
 }
 
@@ -262,8 +241,7 @@ static bool isFrameName(const std::string &text, size_t maxLength,
 ///	@param[in]	data
 ///		The event's fields; empty sends no data member
 ///----------------------------------------------------------------------------
-static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
-                    const pybind11::kwargs &data) {
+static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type, const pybind11::kwargs &data) {
     if (!isFrameName(type, 64, "_.:-"))
         throw std::invalid_argument(
             "sendSSE: the event type must be 1 to 64 letters, digits, '_', "
@@ -272,8 +250,7 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
     payload["pipeId"] = json::Value(static_cast<json::UInt>(pipeId));
     payload["traceId"] = json::Value(static_cast<json::UInt64>(traceId));
     payload["type"] = json::Value(type);
-    if (pybind11::len(data))
-        payload["data"] = rocketride::python::pyjson::dictToJson(data);
+    if (pybind11::len(data)) payload["data"] = rocketride::python::pyjson::dictToJson(data);
     MONITOR(other, "SSE", payload.stringify(false));
 }
 
@@ -342,12 +319,11 @@ struct BoundState {
     /// The refusal: loud, naming the node, and logged once per instance (a
     /// worker retrying in a loop logs no more)
     [[noreturn]] void fail() const {
-        const std::string message =
-            (node.empty() ? std::string("?") : node) +
-            ": this instance belongs to a call that has finished (its pipe "
-            "was put back); it acts for no caller any more. Work that "
-            "outlives the call takes self.logger() inside it, and a sub-pipe "
-            "is taken and put back inside it";
+        const std::string message = (node.empty() ? std::string("?") : node) +
+                                    ": this instance belongs to a call that has finished (its pipe "
+                                    "was put back); it acts for no caller any more. Work that "
+                                    "outlives the call takes self.logger() inside it, and a sub-pipe "
+                                    "is taken and put back inside it";
         if (!warned.exchange(true)) LOG(Always, message);
         throw std::runtime_error(message);
     }
@@ -419,8 +395,7 @@ struct BoundInstance {
 ///	@returns
 ///		The handle, as a Python object
 ///----------------------------------------------------------------------------
-py::object makeBoundInstance(IServiceFilterInstance *instance,
-                             uint64_t generation) {
+py::object makeBoundInstance(IServiceFilterInstance *instance, uint64_t generation) {
     auto state = std::make_shared<BoundState>();
     state->instance = instance->instance;
     state->pipe = instance->pipe;
@@ -447,9 +422,7 @@ py::object makeBoundInstance(IServiceFilterInstance *instance,
 ///	@returns
 ///		The handle, as a Python object
 ///----------------------------------------------------------------------------
-static py::object makeBoundPipe(const ServicePipe &pipe,
-                                const ServiceEndpointWeak &endpoint,
-                                uint64_t generation) {
+static py::object makeBoundPipe(const ServicePipe &pipe, const ServiceEndpointWeak &endpoint, uint64_t generation) {
     auto state = std::make_shared<BoundState>();
     state->instance = pipe;
     state->pipe = pipe;
@@ -461,8 +434,8 @@ static py::object makeBoundPipe(const ServicePipe &pipe,
 
 /// What a getPipe() parent hands its sub-pipe
 struct ParentBinding {
-    uint64_t traceId = 0;   ///< The request tree to join, 0 for none
-    py::object caller;      ///< The caller to carry, a null handle for none
+    uint64_t traceId = 0;  ///< The request tree to join, 0 for none
+    py::object caller;     ///< The caller to carry, a null handle for none
 
     /// The parent's CAPTURED key, carried as it is rather than re-read from
     /// the caller dict: that dict is the object node code holds, so a node
@@ -494,14 +467,12 @@ static ParentBinding parentBinding(const py::object &parent) {
         const auto &bound = parent.cast<const BoundInstance &>();
         BoundCall call(*bound.state);
         const auto held = call.pipe().binding();
-        return {uint64_t(call.pipe().traceId), call.pipe().caller(),
-                call.pipe().callerKey(), held ? *held : Text{}};
+        return {uint64_t(call.pipe().traceId), call.pipe().caller(), call.pipe().callerKey(), held ? *held : Text{}};
     }
     if (py::isinstance<IServiceFilterInstance>(parent)) {
         const auto &pipe = parent.cast<IServiceFilterInstance *>()->pipe;
         const auto held = pipe->binding();
-        return {uint64_t(pipe->traceId), pipe->caller(), pipe->callerKey(),
-                held ? *held : Text{}};
+        return {uint64_t(pipe->traceId), pipe->caller(), pipe->callerKey(), held ? *held : Text{}};
     }
     throw py::type_error(
         "getPipe: parent must be a node's instance (self.instance) or a pipe "
@@ -538,9 +509,7 @@ struct BoundAccess {
     class Scope {
     public:
         explicit Scope(BoundInstance &self) : m_call(*self.state) {}
-        IServiceFilterInstance &instance() const noexcept {
-            return m_call.instance();
-        }
+        IServiceFilterInstance &instance() const noexcept { return m_call.instance(); }
 
     private:
         BoundCall m_call;
@@ -579,33 +548,22 @@ template <typename Access, typename Self, typename PyClass>
 void defineInstanceApi(PyClass &cls) {
     using I = IServiceFilterInstance;
     const auto m = [](auto method) { return member<Access, Self>(method); };
-    const auto f = [](auto function) {
-        return through<Access, Self>(function);
-    };
+    const auto f = [](auto function) { return through<Access, Self>(function); };
 
-    cls.def_property_readonly("pipeId", f(+[](I &self) -> uint32_t {
-                                  return uint32_t(self.pipeId);
-                              }))
+    cls.def_property_readonly("pipeId", f(+[](I &self) -> uint32_t { return uint32_t(self.pipeId); }))
 
         // The request tree this instance is serving - every instance of one
         // getPipe() shares the pipe object, so they all report the same id
-        .def_property_readonly("traceId", f(+[](I &self) -> uint64_t {
-                                   return uint64_t(self.pipe->traceId);
+        .def_property_readonly("traceId", f(+[](I &self) -> uint64_t { return uint64_t(self.pipe->traceId); }))
+        .def_property_readonly("traceLevel", f(+[](I &self) -> std::string {
+                                   auto name = IServiceEndpoint::traceLevelName(self.pipe->traceLevel);
+                                   return std::string(name.data(), name.length());
                                }))
-        .def_property_readonly(
-            "traceLevel", f(+[](I &self) -> std::string {
-                auto name =
-                    IServiceEndpoint::traceLevelName(self.pipe->traceLevel);
-                return std::string(name.data(), name.length());
-            }))
-        .def_property_readonly("pipeType", f(+[](I &self) -> const IPipeType & {
-                                   return self.pipeType;
-                               }))
+        .def_property_readonly("pipeType", f(+[](I &self) -> const IPipeType & { return self.pipeType; }))
 
         // Whether this instance is bound to the pipe's current binding -
         // a component a binding never touched is never constructed
-        .def_property_readonly(
-            "bound", f(+[](I &self) -> bool { return self.isBound(); }))
+        .def_property_readonly("bound", f(+[](I &self) -> bool { return self.isBound(); }))
 
         // The binding's caller context, held on the PIPE (plan 5.3): the
         // ENGINE sets it, at getPipe() - from the parent's pipe for a
@@ -619,17 +577,13 @@ void defineInstanceApi(PyClass &cls) {
         // without asking, which is the only thing node code needed a write
         // for
         .def_property_readonly(
-            "caller", f(+[](I &self) -> py::object {
-                return self.pipe->caller() ? self.pipe->caller() : py::none();
-            }))
+            "caller", f(+[](I &self) -> py::object { return self.pipe->caller() ? self.pipe->caller() : py::none(); }))
 
         // The node's IInstance for the current binding, constructed on
         // this first touch if the binding has not reached the node yet
         .def_property_readonly("pyInstance", f(+[](I &self) -> py::object {
-                                   IPythonInstanceBase *pySelf =
-                                       dynamic_cast<IPythonInstanceBase *>(&self);
-                                   return pySelf ? pySelf->boundInstance()
-                                                 : py::none();
+                                   IPythonInstanceBase *pySelf = dynamic_cast<IPythonInstanceBase *>(&self);
+                                   return pySelf ? pySelf->boundInstance() : py::none();
                                }))
 
         .def("sendOpen", m(&I::cb_sendOpen))
@@ -642,12 +596,12 @@ void defineInstanceApi(PyClass &cls) {
         .def("sendText", m(&I::cb_sendText))
         .def("sendTable", m(&I::cb_sendTable))
         .def("sendJson", m(&I::cb_sendJson))
-        .def("sendAudio", m(&I::cb_sendAudio), py::arg("action"),
-             py::arg("mimeType"), py::arg("streamData") = py::bytes())
-        .def("sendVideo", m(&I::cb_sendVideo), py::arg("action"),
-             py::arg("mimeType"), py::arg("streamData") = py::bytes())
-        .def("sendImage", m(&I::cb_sendImage), py::arg("action"),
-             py::arg("mimeType"), py::arg("streamData") = py::bytes())
+        .def("sendAudio", m(&I::cb_sendAudio), py::arg("action"), py::arg("mimeType"),
+             py::arg("streamData") = py::bytes())
+        .def("sendVideo", m(&I::cb_sendVideo), py::arg("action"), py::arg("mimeType"),
+             py::arg("streamData") = py::bytes())
+        .def("sendImage", m(&I::cb_sendImage), py::arg("action"), py::arg("mimeType"),
+             py::arg("streamData") = py::bytes())
         .def("sendQuestions", m(&I::cb_sendQuestions), py::arg("questions"))
         .def("sendAnswers", m(&I::cb_sendAnswers))
         .def("sendDocuments", m(&I::cb_sendDocuments))
@@ -655,19 +609,16 @@ void defineInstanceApi(PyClass &cls) {
         .def("sendClassificationContext", m(&I::cb_sendClassificationContext))
         .def("sendClose", m(&I::cb_sendClose))
 
-        .def("addPermissions", m(&I::cb_addPermissions), py::arg("dict"),
-             py::arg("throw_on_error") = false)
+        .def("addPermissions", m(&I::cb_addPermissions), py::arg("dict"), py::arg("throw_on_error") = false)
         .def("addUserGroupInfo", m(&I::cb_addUserGroupInfo))
         .def("addUserInfo", m(&I::cb_addUserInfo))
-        .def("addGroupInfo", m(&I::cb_addGroupInfo), py::arg("id"),
-             py::arg("authority"), py::arg("name"), py::arg("local"),
-             py::arg("groupMembers") = py::none())
+        .def("addGroupInfo", m(&I::cb_addGroupInfo), py::arg("id"), py::arg("authority"), py::arg("name"),
+             py::arg("local"), py::arg("groupMembers") = py::none())
 
         .def("hasListener", m(&I::cb_hasListener))
         .def("getListeners", m(&I::cb_getListeners))
         .def("getControllerNodeIds", m(&I::cb_getControllerNodeIds))
-        .def("control", m(&I::cb_control), py::arg("classType"),
-             py::arg("control"), py::arg("nodeId") = "")
+        .def("control", m(&I::cb_control), py::arg("classType"), py::arg("control"), py::arg("nodeId") = "")
         .def("open", m(&I::cb_open))
         .def("writeTagBeginObject", m(&I::cb_writeTagBeginObject))
         .def("writeTagBeginStream", m(&I::cb_writeTagBeginStream))
@@ -676,12 +627,12 @@ void defineInstanceApi(PyClass &cls) {
         .def("writeText", m(&I::cb_writeText))
         .def("writeTable", m(&I::cb_writeTable))
         .def("writeJson", m(&I::cb_writeJson))
-        .def("writeAudio", m(&I::cb_writeAudio), py::arg("action"),
-             py::arg("mimeType"), py::arg("streamData") = py::bytes())
-        .def("writeVideo", m(&I::cb_writeVideo), py::arg("action"),
-             py::arg("mimeType"), py::arg("streamData") = py::bytes())
-        .def("writeImage", m(&I::cb_writeImage), py::arg("action"),
-             py::arg("mimeType"), py::arg("streamData") = py::bytes())
+        .def("writeAudio", m(&I::cb_writeAudio), py::arg("action"), py::arg("mimeType"),
+             py::arg("streamData") = py::bytes())
+        .def("writeVideo", m(&I::cb_writeVideo), py::arg("action"), py::arg("mimeType"),
+             py::arg("streamData") = py::bytes())
+        .def("writeImage", m(&I::cb_writeImage), py::arg("action"), py::arg("mimeType"),
+             py::arg("streamData") = py::bytes())
         .def("writeQuestions", m(&I::cb_writeQuestions), py::arg("questions"))
         .def("writeAnswers", m(&I::cb_writeAnswers))
         .def("writeDocuments", m(&I::cb_writeDocuments))
@@ -703,39 +654,29 @@ void defineInstanceApi(PyClass &cls) {
         // Once true it stays true for the binding: the binder refuses every
         // lane but close from then on. A filter never put on a pipe serves
         // no request, so it answers false
-        .def("isRequestCancelled", f(+[](I &self) -> bool {
-                 return self.pipe && self.pipe->isCancelled();
-             }))
+        .def("isRequestCancelled", f(+[](I &self) -> bool { return self.pipe && self.pipe->isCancelled(); }))
 
         // A real-time event for the binding this pipe is serving, stamped
         // by the engine with its slot and request tree. Omit py::arg("type")
         // so the event type stays positional-only without colliding with a
         // 'type' key in **data (pybind11 checks arg names even with pos_only).
-        .def("sendSSE",
-             f(+[](I &self, const std::string &type, py::kwargs data) -> void {
-                 emitSSE(static_cast<uint32_t>(self.pipeId), self.pipe->traceId,
-                         type, data);
+        .def("sendSSE", f(+[](I &self, const std::string &type, py::kwargs data) -> void {
+                 emitSSE(static_cast<uint32_t>(self.pipeId), self.pipe->traceId, type, data);
              }))
 
         // One trace line for the binding this pipe is serving (a tool call
         // on a borrowed pipe), stamped and gated by the pipe like the
         // engine's own: the binding's slot, request tree and trace level
         .def("emitTrace",
-             f(+[](I &self, const std::string &op, const std::string &component,
-                   py::object trace) -> void {
-                 static const std::unordered_set<std::string> ops = {
-                     "BEGIN", "ENTER", "LEAVE", "END"};
+             f(+[](I &self, const std::string &op, const std::string &component, py::object trace) -> void {
+                 static const std::unordered_set<std::string> ops = {"BEGIN", "ENTER", "LEAVE", "END"};
                  if (!ops.count(op))
-                     throw std::invalid_argument(
-                         "emitTrace takes BEGIN, ENTER, LEAVE or END, not " +
-                         op);
+                     throw std::invalid_argument("emitTrace takes BEGIN, ENTER, LEAVE or END, not " + op);
                  if (!isFrameName(component, 256, "_.:-/@()"))
                      throw std::invalid_argument(
                          "emitTrace: the component must be 1 to 256 letters, "
                          "digits, '_', '.', ':', '-', '/', '@', '(' or ')'");
-                 self.pipe->emitTrace(
-                     TextView{op}, TextView{component},
-                     rocketride::python::pyjson::dictToJson(trace));
+                 self.pipe->emitTrace(TextView{op}, TextView{component}, rocketride::python::pyjson::dictToJson(trace));
              }),
              py::arg("op"), py::arg("component"), py::arg("trace") = py::none())
 
@@ -743,16 +684,13 @@ void defineInstanceApi(PyClass &cls) {
         // asyncio task that outlives the call: its events keep naming this
         // binding after the pipe moves on to the next holder
         .def("captureBinding", f(+[](I &self) -> BindingStamp {
-                 return BindingStamp{static_cast<uint32_t>(self.pipeId),
-                                     self.pipe->traceId};
+                 return BindingStamp{static_cast<uint32_t>(self.pipeId), self.pipe->traceId};
              }))
 
         .def_property_readonly("currentObject", f(+[](I &self) -> py::object {
                                    if (self.currentEntry)
                                        // Return a reference
-                                       return py::cast(
-                                           self.currentEntry,
-                                           py::return_value_policy::reference);
+                                       return py::cast(self.currentEntry, py::return_value_policy::reference);
                                    return py::none();
                                }));
 }
@@ -765,15 +703,13 @@ void defineInstanceApi(PyClass &cls) {
 ///----------------------------------------------------------------------------
 static py::object targetObjectUrl(IServiceFilterInstance &self) {
     auto *pySelf = dynamic_cast<IPythonInstanceBase *>(&self);
-    if (pySelf && pySelf->getTargetObjectUrl().fullpath())
-        return py::str(_ts(pySelf->getTargetObjectUrl()));
+    if (pySelf && pySelf->getTargetObjectUrl().fullpath()) return py::str(_ts(pySelf->getTargetObjectUrl()));
     return py::none();
 }
 
 static py::object targetObjectPath(IServiceFilterInstance &self) {
     auto *pySelf = dynamic_cast<IPythonInstanceBase *>(&self);
-    if (pySelf && pySelf->getTargetObjectPath())
-        return py::str(pySelf->getTargetObjectPath());
+    if (pySelf && pySelf->getTargetObjectPath()) return py::str(pySelf->getTargetObjectPath());
     return py::none();
 }
 
@@ -799,14 +735,11 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             if (p) std::rethrow_exception(p);
         } catch (const Error &ccode) {
             // Get the python Exception class
-            py::object exc_type =
-                py::module_::import("builtins").attr("Exception");
+            py::object exc_type = py::module_::import("builtins").attr("Exception");
 
             // Create the exeception message
-            auto msg = ccode.code().message() + ": " +
-                       std::string(ccode.message()) + " at (" +
-                       ccode.location().fileName() + ":" +
-                       std::to_string(ccode.location().line()) + ")";
+            auto msg = ccode.code().message() + ": " + std::string(ccode.message()) + " at (" +
+                       ccode.location().fileName() + ":" + std::to_string(ccode.location().line()) + ")";
 
             // Now, create the exception
             py::object exc_instance = exc_type(msg);
@@ -881,11 +814,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     engLib.PYBIND_FUNCTION(getVersion, []() {
         using namespace app;
         py::dict versionInfo;
-        versionInfo["version"] =
-            py::str(projectVersion().data(), projectVersion().size());
+        versionInfo["version"] = py::str(projectVersion().data(), projectVersion().size());
         versionInfo["hash"] = py::str(buildHash().data(), buildHash().size());
-        versionInfo["stamp"] =
-            py::str(buildStamp().data(), buildStamp().size());
+        versionInfo["stamp"] = py::str(buildStamp().data(), buildStamp().size());
         return versionInfo;
     });
 
@@ -925,9 +856,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///         Let long-running Python sources observe native cancellation
     ///         even when they have no objects to send to the scan callback.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(isCancelled, []() {
-        return async::cancelled();
-    });
+    engLib.PYBIND_FUNCTION(isCancelled, []() { return async::cancelled(); });
 
     //-------------------------------------------------------------
     /// @details
@@ -985,24 +914,26 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     // way today - rocketlib's wrapper is its only caller and passes both -
     // so this is not a break being fixed, it is one being prevented, and an
     // empty key already means exactly what the one-argument call meant
-    engLib.PYBIND_FUNCTION(releaseGlobals,
-                           [](py::str controlId, py::str globalKey) {
-        // The control as the slots are keyed, read while the GIL is held
-        const Text key = controlId.cast<std::string>();
+    engLib.PYBIND_FUNCTION(
+        releaseGlobals,
+        [](py::str controlId, py::str globalKey) {
+            // The control as the slots are keyed, read while the GIL is held
+            const Text key = controlId.cast<std::string>();
 
-        // WHICH CONFIGURATION, or every one of them. The server names the
-        // fingerprint it is retiring on a release that follows a
-        // configuration change; the other releases, and an older server,
-        // name none, and then every slot of the control goes as before
-        //
-        const Text fingerprint = globalKey.cast<std::string>();
+            // WHICH CONFIGURATION, or every one of them. The server names the
+            // fingerprint it is retiring on a release that follows a
+            // configuration change; the other releases, and an older server,
+            // name none, and then every slot of the control goes as before
+            //
+            const Text fingerprint = globalKey.cast<std::string>();
 
-        // The slot locks are taken with the GIL released, as the sweep
-        // thread takes them: a node's endGlobal and a binding waiting on
-        // the slot both need the interpreter meanwhile
-        rocketride::python::UnlockPython unlock;
-        IPythonGlobalBase::releaseGlobals(key, fingerprint);
-    }, py::arg("controlId"), py::arg("globalKey") = "");
+            // The slot locks are taken with the GIL released, as the sweep
+            // thread takes them: a node's endGlobal and a binding waiting on
+            // the slot both need the interpreter meanwhile
+            rocketride::python::UnlockPython unlock;
+            IPythonGlobalBase::releaseGlobals(key, fingerprint);
+        },
+        py::arg("controlId"), py::arg("globalKey") = "");
 
     //-------------------------------------------------------------
     /// @details
@@ -1020,8 +951,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
         // Trim trailing space (optional)
         std::string combinedStatus = oss.str();
-        if (!combinedStatus.empty() && combinedStatus.back() == ' ')
-            combinedStatus.pop_back();
+        if (!combinedStatus.empty() && combinedStatus.back() == ' ') combinedStatus.pop_back();
 
         // Call the MONITOR macro with the combined string
         MONITOR(status, combinedStatus.c_str());
@@ -1054,42 +984,38 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		snapshot line longer than it is never written, and never
     ///		marked written
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(
-        _bindMetrics,
-        [](py::object build, py::object written, py::object taskBegin,
-           py::object objectBegin, py::object objectEnd, py::object taskEnd,
-           size_t lineLimit) -> bool {
-            using Pipe = ::rocketride::store::filter::pipe::IFilterGlobal;
+    engLib.PYBIND_FUNCTION(_bindMetrics,
+                           [](py::object build, py::object written, py::object taskBegin, py::object objectBegin,
+                              py::object objectEnd, py::object taskEnd, size_t lineLimit) -> bool {
+                               using Pipe = ::rocketride::store::filter::pipe::IFilterGlobal;
 
-            // Bound already: the first binding stays
-            if (Pipe::metricsEntry) {
-                static std::atomic<bool> warned{false};
-                if (!warned.exchange(true))
-                    LOG(Always,
-                        "_bindMetrics: the engine's metrics are bound "
-                        "already; a second binding is refused");
-                return false;
-            }
+                               // Bound already: the first binding stays
+                               if (Pipe::metricsEntry) {
+                                   static std::atomic<bool> warned{false};
+                                   if (!warned.exchange(true))
+                                       LOG(Always,
+                                           "_bindMetrics: the engine's metrics are bound "
+                                           "already; a second binding is refused");
+                                   return false;
+                               }
 
-            // Every entry point must be callable, or the engine has none
-            for (const auto &fn :
-                 {build, written, taskBegin, objectBegin, objectEnd, taskEnd})
-                if (!PyCallable_Check(fn.ptr()))
-                    throw std::invalid_argument(
-                        "_bindMetrics: every entry point must be callable");
+                               // Every entry point must be callable, or the engine has none
+                               for (const auto &fn : {build, written, taskBegin, objectBegin, objectEnd, taskEnd})
+                                   if (!PyCallable_Check(fn.ptr()))
+                                       throw std::invalid_argument("_bindMetrics: every entry point must be callable");
 
-            // Leaked on purpose: nothing is released after the interpreter
-            auto *entry = new Pipe::MetricsEntry();
-            entry->build = build;
-            entry->written = written;
-            entry->taskBegin = taskBegin;
-            entry->objectBegin = objectBegin;
-            entry->objectEnd = objectEnd;
-            entry->taskEnd = taskEnd;
-            entry->lineLimit = lineLimit;
-            Pipe::metricsEntry = entry;
-            return true;
-        });
+                               // Leaked on purpose: nothing is released after the interpreter
+                               auto *entry = new Pipe::MetricsEntry();
+                               entry->build = build;
+                               entry->written = written;
+                               entry->taskBegin = taskBegin;
+                               entry->objectBegin = objectBegin;
+                               entry->objectEnd = objectEnd;
+                               entry->taskEnd = taskEnd;
+                               entry->lineLimit = lineLimit;
+                               Pipe::metricsEntry = entry;
+                               return true;
+                           });
 
     //-------------------------------------------------------------
     /// @details
@@ -1142,10 +1068,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             // The line the server reads: the frame's tag, the JSON, its end
             const size_t length = json.stringify(false).size() + 8;
             if (length > Pipe::metricsEntry->lineLimit)
-                throw std::runtime_error(
-                    "the snapshot's line (" + std::to_string(length) +
-                    " bytes) is longer than the server's reader takes (" +
-                    std::to_string(Pipe::metricsEntry->lineLimit) + ")");
+                throw std::runtime_error("the snapshot's line (" + std::to_string(length) +
+                                         " bytes) is longer than the server's reader takes (" +
+                                         std::to_string(Pipe::metricsEntry->lineLimit) + ")");
             MONITOR(metrics, json);
         } catch (const std::exception &e) {
             LOG(Always,
@@ -1165,9 +1090,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		used while at least one pipe was out, a running total
     ///		(rocketride::store::busy). The metrics snapshot carries it.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(busyCpuMs, []() -> double {
-        return static_cast<double>(rocketride::store::busy::busyCpuNs()) / 1e6;
-    });
+    engLib.PYBIND_FUNCTION(busyCpuMs,
+                           []() -> double { return static_cast<double>(rocketride::store::busy::busyCpuNs()) / 1e6; });
 
     //-------------------------------------------------------------
     /// @details
@@ -1189,17 +1113,15 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
         // First argument is the key, convert to uppercase
         std::string key = std::string(py::str(args[0]));
-        std::transform(key.begin(), key.end(), key.begin(),
-                       string::toUpper<char>);
+        std::transform(key.begin(), key.end(), key.begin(), string::toUpper<char>);
 
         // Only the tags node code may write
         static const std::unordered_set<std::string> nodeTags = {"CHN"};
         if (!nodeTags.count(key))
-            throw std::invalid_argument(
-                "monitorOther cannot write a " + key +
-                " line: an SSE event goes through the instance's sendSSE, "
-                "a trace line through the pipe's emitTrace, user notes "
-                "through monitorUser, and every other tag is the engine's");
+            throw std::invalid_argument("monitorOther cannot write a " + key +
+                                        " line: an SSE event goes through the instance's sendSSE, "
+                                        "a trace line through the pipe's emitTrace, user notes "
+                                        "through monitorUser, and every other tag is the engine's");
 
         if (args.size() < 2)
             throw std::runtime_error(
@@ -1232,9 +1154,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     engLib.PYBIND_FUNCTION(
         monitorUser,
         [](py::object notes) {
-            json::Value value = notes.is_none()
-                                    ? json::Value(json::arrayValue)
-                                    : pyjson::dictToJson(notes);
+            json::Value value = notes.is_none() ? json::Value(json::arrayValue) : pyjson::dictToJson(notes);
             if (!value.isArray())
                 throw std::invalid_argument(
                     "monitorUser takes a list of notes, or None to clear "
@@ -1258,8 +1178,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		This increments the completed operation counter and adds to
     ///		the total completed data size.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(monitorCompleted,
-                           [](int size) { MONITOR(addCompleted, 1, size); });
+    engLib.PYBIND_FUNCTION(monitorCompleted, [](int size) { MONITOR(addCompleted, 1, size); });
 
     //-------------------------------------------------------------
     /// @details
@@ -1268,8 +1187,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		failed to process. This increments the failed operation
     ///		counter and adds to the total failed data size.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(monitorFailed,
-                           [](int size) { MONITOR(addFailed, 1, size); });
+    engLib.PYBIND_FUNCTION(monitorFailed, [](int size) { MONITOR(addFailed, 1, size); });
 
     //-------------------------------------------------------------
     /// @details
@@ -1298,16 +1216,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     /// @details
     ///		Checks to see if all of the levels specified are enabled.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(
-        isLevelEnabled, [](Lvl level) { return log::isLevelEnabled(level); });
+    engLib.PYBIND_FUNCTION(isLevelEnabled, [](Lvl level) { return log::isLevelEnabled(level); });
 
     //-------------------------------------------------------------
     /// @details
     ///		Checks to see if all of the levels specified are enabled.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(isAppMonitor, []() {
-        return config::monitor()->isAppMonitor();
-    });
+    engLib.PYBIND_FUNCTION(isAppMonitor, []() { return config::monitor()->isAppMonitor(); });
 
     //-------------------------------------------------------------
     /// @details
@@ -1335,9 +1250,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // Get error code and message from params; the log writes them on
         // the engine's stdout, so no line of them may read as a frame
         bool lineStart = true;
-        for (; i < args.size(); ++i)
-            params.emplace_back(
-                escapeFrameStarts(std::string(py::str(args[i])), lineStart));
+        for (; i < args.size(); ++i) params.emplace_back(escapeFrameStarts(std::string(py::str(args[i])), lineStart));
 
         // Output it
         LOGX(logLevel, params);
@@ -1366,8 +1279,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 return;
             }
             std::vector<Text> names;
-            for (auto name : folders)
-                names.emplace_back(py::cast<std::string>(name));
+            for (auto name : folders) names.emplace_back(py::cast<std::string>(name));
             if (auto ccode = IServices::loadInstalled(names)) throw ccode;
         },
         py::arg("folders") = py::none());
@@ -1379,9 +1291,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		or an empty string when it was given none. The server asks,
     ///		to start its runs with the same folder.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(nodesSourceDir, []() -> std::string {
-        return app::nodesSourceDir().str().c_str();
-    });
+    engLib.PYBIND_FUNCTION(nodesSourceDir, []() -> std::string { return app::nodesSourceDir().str().c_str(); });
 
     //-------------------------------------------------------------
     /// @details
@@ -1391,23 +1301,22 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		top-level keys; the resolved schema is getServiceSchema.
     ///		Returns None for an unknown type.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(
-        getServiceDefinition, [](py::str &logicalType) -> py::object {
-            // Get the type as a std::string
-            const auto type = logicalType.cast<std::string>();
+    engLib.PYBIND_FUNCTION(getServiceDefinition, [](py::str &logicalType) -> py::object {
+        // Get the type as a std::string
+        const auto type = logicalType.cast<std::string>();
 
-            // Get the service type
-            const auto result = IServices::getServiceDefinition(type);
+        // Get the service type
+        const auto result = IServices::getServiceDefinition(type);
 
-            // Return none or an object
-            if (!result) return py::none();
+        // Return none or an object
+        if (!result) return py::none();
 
-            // Get a ptr to it
-            const auto defPtr = *result;
+        // Get a ptr to it
+        const auto defPtr = *result;
 
-            // Return the raw definition
-            return pyjson::jsonToDict(defPtr->serviceDefinition);
-        });
+        // Return the raw definition
+        return pyjson::jsonToDict(defPtr->serviceDefinition);
+    });
 
     //-------------------------------------------------------------
     /// @details
@@ -1417,23 +1326,22 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		is what rocketlib.resolveConfig consumes. Returns None for
     ///		an unknown type.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(
-        getServiceSchema, [](py::str &logicalType) -> py::object {
-            // Get the type as a std::string
-            const auto type = logicalType.cast<std::string>();
+    engLib.PYBIND_FUNCTION(getServiceSchema, [](py::str &logicalType) -> py::object {
+        // Get the type as a std::string
+        const auto type = logicalType.cast<std::string>();
 
-            // Get the service type
-            const auto result = IServices::getServiceDefinition(type);
+        // Get the service type
+        const auto result = IServices::getServiceDefinition(type);
 
-            // Return none or an object
-            if (!result) return py::none();
+        // Return none or an object
+        if (!result) return py::none();
 
-            // Get a ptr to it
-            const auto defPtr = *result;
+        // Get a ptr to it
+        const auto defPtr = *result;
 
-            // Return the resolved schema
-            return pyjson::jsonToDict(defPtr->serviceSchema);
-        });
+        // Return the resolved schema
+        return pyjson::jsonToDict(defPtr->serviceSchema);
+    });
 
     //-------------------------------------------------------------
     /// @details
@@ -1448,8 +1356,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         getServiceDefinitions,
         [](py::list custom, bool internal) -> py::object {
             // Get the service type, with the caller's custom services
-            auto scope =
-                IServices::withCustomServices(pyjson::dictToJson(custom));
+            auto scope = IServices::withCustomServices(pyjson::dictToJson(custom));
             if (!scope) {
                 // A custom service that does not parse is the caller's to fix
                 if (custom.size()) throw scope.ccode();
@@ -1483,8 +1390,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         [](py::list custom) -> py::object {
             // The caller's custom services, for this call only; one that
             // does not parse is the caller's to fix
-            auto scope =
-                IServices::withCustomServices(pyjson::dictToJson(custom));
+            auto scope = IServices::withCustomServices(pyjson::dictToJson(custom));
             if (!scope) throw scope.ccode();
 
             auto result = IServices::getCredentialTypes();
@@ -1498,27 +1404,21 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///     Get Python caller file/line so error/warning report the
     ///     .py file, not bindings.cpp
     ///------------------------------------------------------------
-    auto getPythonCallerLocation =
-        []() -> std::optional<std::tuple<std::string_view, int, std::string_view>> {
+    auto getPythonCallerLocation = []() -> std::optional<std::tuple<std::string_view, int, std::string_view>> {
         // The names are interned for the life of the process (the engine's
         // shared, leaked pool; see internLocationText in python/init.cpp),
         // because rocketride::Location holds string_views and Error keeps a Location
         // by value.
-        const auto intern = [](std::string value) -> std::string_view {
-            return internLocationText(std::move(value));
-        };
+        const auto intern = [](std::string value) -> std::string_view { return internLocationText(std::move(value)); };
 
         try {
             py::object frame = py::module_::import("sys").attr("_getframe")(0);
             py::str pathStr(frame.attr("f_code").attr("co_filename"));
             py::str funcStr(frame.attr("f_code").attr("co_name"));
-            std::string path =
-                pathStr.attr("encode")("utf-8").cast<std::string>();
+            std::string path = pathStr.attr("encode")("utf-8").cast<std::string>();
             int line = py::cast<int>(frame.attr("f_lineno"));
-            std::string func =
-                funcStr.attr("encode")("utf-8").cast<std::string>();
-            return std::make_tuple(intern(std::move(path)), line,
-                                   intern(std::move(func)));
+            std::string func = funcStr.attr("encode")("utf-8").cast<std::string>();
+            return std::make_tuple(intern(std::move(path)), line, intern(std::move(func)));
         } catch (...) {
             return std::nullopt;
         }
@@ -1526,8 +1426,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     // Report error/warning with Python caller location when available (so UI
     // shows .py file, not bindings.cpp)
-    auto reportWithPythonLocation = [getPythonCallerLocation](bool isError,
-                                                              py::args &args) {
+    auto reportWithPythonLocation = [getPythonCallerLocation](bool isError, py::args &args) {
         TextVector params;
         std::string messageStr;
         auto appendArg = [](const py::handle &arg, std::string &out) {
@@ -1537,10 +1436,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 out += std::string(py::str(arg));
         };
         for (const auto &arg : args) {
-            Text s =
-                py::isinstance<py::str>(arg)
-                    ? py::str(arg).attr("encode")("utf-8").cast<std::string>()
-                    : std::string(py::str(arg));
+            Text s = py::isinstance<py::str>(arg) ? py::str(arg).attr("encode")("utf-8").cast<std::string>()
+                                                  : std::string(py::str(arg));
             params.push_back(std::move(s));
             if (!messageStr.empty()) messageStr += ' ';
             appendArg(arg, messageStr);
@@ -1570,10 +1467,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		to python strings. This is output via the monitors
     ///		>ERR function
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(error,
-                           [reportWithPythonLocation](py::args &args) -> void {
-                               reportWithPythonLocation(true, args);
-                           });
+    engLib.PYBIND_FUNCTION(
+        error, [reportWithPythonLocation](py::args &args) -> void { reportWithPythonLocation(true, args); });
 
     //-------------------------------------------------------------
     /// @details
@@ -1582,10 +1477,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		to python strings. This is output via the monitors
     ///		>WRN function
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(warning,
-                           [reportWithPythonLocation](py::args &args) -> void {
-                               reportWithPythonLocation(false, args);
-                           });
+    engLib.PYBIND_FUNCTION(
+        warning, [reportWithPythonLocation](py::args &args) -> void { reportWithPythonLocation(false, args); });
 
     //-------------------------------------------------------------
     /// @details
@@ -1613,12 +1506,10 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         [](py::dict config, py::list custom) -> py::dict {
             // Validated with the caller's custom services
             auto root = pyjson::dictToJson(config);
-            auto scope =
-                IServices::withCustomServices(pyjson::dictToJson(custom));
+            auto scope = IServices::withCustomServices(pyjson::dictToJson(custom));
             if (!scope) throw scope.ccode();
 
-            auto result =
-                store::pipeline::validatePipelineOrComponent(std::move(root));
+            auto result = store::pipeline::validatePipelineOrComponent(std::move(root));
             if (!result) throw result.ccode();
             return pyjson::jsonToDict(*result);
         },
@@ -1653,14 +1544,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 py::dict item;
                 item["index"] = entry.index;
                 item["id"] = py::str(entry.id.data(), entry.id.size());
-                item["provider"] =
-                    py::str(entry.provider.data(), entry.provider.size());
+                item["provider"] = py::str(entry.provider.data(), entry.provider.size());
                 py::list inputs;
                 for (const auto &edge : entry.inputs) {
                     py::dict input;
                     input["from"] = edge.first;
-                    input["lane"] =
-                        py::str(edge.second.data(), edge.second.size());
+                    input["lane"] = py::str(edge.second.data(), edge.second.size());
                     inputs.append(input);
                 }
                 item["inputs"] = inputs;
@@ -1668,8 +1557,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 for (const auto &edge : entry.controls) {
                     py::dict control;
                     control["from"] = edge.first;
-                    control["classType"] =
-                        py::str(edge.second.data(), edge.second.size());
+                    control["classType"] = py::str(edge.second.data(), edge.second.size());
                     controls.append(control);
                 }
                 item["controls"] = controls;
@@ -1692,16 +1580,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///------------------------------------------------------------
     py::class_<Entry>(engLib, "Entry")
         .PYINIT(py::init<>())
-        .PYINIT(py::init([](const std::string &url) {
-            return Entry(std::move(Url(static_cast<TextView>(url))));
-        }))
+        .PYINIT(py::init([](const std::string &url) { return Entry(std::move(Url(static_cast<TextView>(url)))); }))
 
         .PYBIND_ENTRY_PROP_READONLY_EX(std::string, fileName, url, hasFileName)
         .PYBIND_ENTRY_PROP_READONLY_EX(std::string, path, url, hasPath)
-        .PYBIND_ENTRY_PROP_READONLY_EX(std::string, uniqueName, uniqueUrl,
-                                       hasUniqueName)
-        .PYBIND_ENTRY_PROP_READONLY_EX(std::string, uniquePath, uniqueUrl,
-                                       hasUniquePath)
+        .PYBIND_ENTRY_PROP_READONLY_EX(std::string, uniqueName, uniqueUrl, hasUniqueName)
+        .PYBIND_ENTRY_PROP_READONLY_EX(std::string, uniquePath, uniqueUrl, hasUniquePath)
         .PYBIND_ENTRY_PROP_READONLY(std::string &, changeKey, hasChangeKey)
 
         .PYBIND_ENTRY_PROP_READONLY(std::string &, url, hasUrl)
@@ -1729,33 +1613,27 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_ENTRY_PROP_READONLY(IJson, metadata, hasMetadata)
         .PYBIND_ENTRY_PROP_READONLY(IJson, response, hasResponse)
 
-        .PYBIND_PROP_READONLY_CUSTOM(
-            objectFailed,
-            [](const Entry &obj) -> bool { return obj.objectFailed(); })
-        .PYBIND_PROP_READONLY_CUSTOM(
-            objectSkipped,
-            [](const Entry &obj) -> bool { return obj.objectSkipped(); })
+        .PYBIND_PROP_READONLY_CUSTOM(objectFailed, [](const Entry &obj) -> bool { return obj.objectFailed(); })
+        .PYBIND_PROP_READONLY_CUSTOM(objectSkipped, [](const Entry &obj) -> bool { return obj.objectSkipped(); })
 
         // Read-only property exposing the completion code error details.
         // Returns a dict with message, file, line, function when the object
         // has failed, or None if no error is set.  Used by data_conn.py
         // close_sync() to surface pipeline errors to the dropper client.
-        .PYBIND_PROP_READONLY_CUSTOM(
-            completionError,
-            [](const Entry &obj) -> py::object {
-                if (!obj.completionCode())
-                    return py::none();
+        .PYBIND_PROP_READONLY_CUSTOM(completionError,
+                                     [](const Entry &obj) -> py::object {
+                                         if (!obj.completionCode()) return py::none();
 
-                auto err = obj.completionCode.get();
-                auto loc = err.location();
-                py::dict result;
-                result["message"] = std::string(err.message());
-                result["code"] = err.code().value();
-                result["file"] = loc.fileName();
-                result["line"] = loc.line();
-                result["function"] = loc.function();
-                return result;
-            })
+                                         auto err = obj.completionCode.get();
+                                         auto loc = err.location();
+                                         py::dict result;
+                                         result["message"] = std::string(err.message());
+                                         result["code"] = err.code().value();
+                                         result["file"] = loc.fileName();
+                                         result["line"] = loc.line();
+                                         result["function"] = loc.function();
+                                         return result;
+                                     })
 
         .PYBIND_ENTRY_PROP_READONLY(IJson, objectTags, hasObjectTags)
         .PYBIND_ENTRY_PROP_READONLY(IJson, instanceTags, hasInstanceTags)
@@ -1809,48 +1687,31 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     py::class_<IPipeType>(engLib, "IPipeType")
         .PYBIND_PROP_READONLY(IPipeType, std::string, id, id)
         .PYBIND_PROP_READONLY(IPipeType, std::string, logicalType, logicalType)
-        .PYBIND_PROP_READONLY(IPipeType, std::string, physicalType,
-                              physicalType);
+        .PYBIND_PROP_READONLY(IPipeType, std::string, physicalType, physicalType);
 
     //-------------------------------------------------------------
     /// @details
     ///		Declare the raw class and its python wrapper
     ///------------------------------------------------------------
     py::class_<IServiceEndpoint>(engLib, "IServiceEndpoint")
-        .PYBIND_PROP_READONLY(IServiceEndpoint, OPEN_MODE, openMode,
-                              config.openMode)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, ENDPOINT_MODE, endpointMode,
-                              config.endpointMode)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, OPEN_MODE, openMode, config.openMode)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, ENDPOINT_MODE, endpointMode, config.endpointMode)
         .PYBIND_PROP_READONLY(IServiceEndpoint, uint64_t, level, config.level)
         .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, name, config.name)
         .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, key, config.key)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, logicalType,
-                              config.logicalType)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, physicalType,
-                              config.physicalType)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, protocol,
-                              config.protocol)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, SERVICE_MODE, serviceMode,
-                              config.serviceMode)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, uint64_t, segmentSize,
-                              config.segmentSize)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, storePath,
-                              config.storePath)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, commonTargetPath,
-                              config.commonTargetPath)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, uint64_t, exportUpdateBehavior,
-                              config.exportUpdateBehavior)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string,
-                              exportUpdateBehaviorName,
-                              config.exportUpdateBehaviorName)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, jobConfig,
-                              config.jobConfig)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, taskConfig,
-                              config.taskConfig)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, serviceConfig,
-                              config.serviceConfig)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, parameters,
-                              config.parameters)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, logicalType, config.logicalType)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, physicalType, config.physicalType)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, protocol, config.protocol)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, SERVICE_MODE, serviceMode, config.serviceMode)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, uint64_t, segmentSize, config.segmentSize)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, storePath, config.storePath)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, commonTargetPath, config.commonTargetPath)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, uint64_t, exportUpdateBehavior, config.exportUpdateBehavior)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, std::string, exportUpdateBehaviorName, config.exportUpdateBehaviorName)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, jobConfig, config.jobConfig)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, taskConfig, config.taskConfig)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, serviceConfig, config.serviceConfig)
+        .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, parameters, config.parameters)
         .PYBIND_PROP_READONLY(IServiceEndpoint, ServiceEndpoint, target, target)
         .PYBIND_PROP_READONLY(IServiceEndpoint, IDict, bag, bag)
 
@@ -1889,9 +1750,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // to stand in for one
         .PYBIND_FUNCTION(
             getPipe,
-            [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
-               py::object parentObject, py::object callerObject,
-               std::optional<uint64_t> traceId) -> py::object {
+            [](IServiceEndpoint &self, std::optional<std::string> traceLevel, py::object parentObject,
+               py::object callerObject, std::optional<uint64_t> traceId) -> py::object {
                 // The tree to join and the caller to carry, read off the
                 // parent in one pass; an empty one starts a tree
                 const ParentBinding parent = parentBinding(parentObject);
@@ -1917,8 +1777,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // directly by the engine, with no chain mark, so asking
                 // InChain alone left endInstance and its kin outside the
                 // restriction
-                if (!callerObject.is_none()
-                    && (InChain::innermost() || LifecycleScope::inside()))
+                if (!callerObject.is_none() && (InChain::innermost() || LifecycleScope::inside()))
                     throw APERR(Ec::InvalidParam,
                                 "getPipe: caller is the server's to set - "
                                 "open a sub-pipe with parent= to run for "
@@ -1936,8 +1795,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
                 auto level = self.config.pipelineTraceLevel;
-                if (traceLevel
-                    && !IServiceEndpoint::parseTraceLevel(*traceLevel, level))
+                if (traceLevel && !IServiceEndpoint::parseTraceLevel(*traceLevel, level))
                     throw APERR(Ec::InvalidParam,
                                 "Unknown trace level - expected none, "
                                 "metadata, summary or full",
@@ -1950,8 +1808,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // Retrieve the pipe, letting others run meanwhile
                 auto result = [&] {
                     rocketride::python::UnlockPython unlock;
-                    return traceId ? self.getPipeAs(level, *traceId)
-                                   : self.getPipe(level, parent.traceId);
+                    return traceId ? self.getPipeAs(level, *traceId) : self.getPipe(level, parent.traceId);
                 }();
                 pipeRefusal = nullptr;
                 if (refusal) throw *refusal;
@@ -1971,7 +1828,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // surrogate, say) threw straight out through a function that
                 // already looked as though it handled failure
                 bool handedOver = false;
-                util::Guard giveBack{[] {}, [&] {
+                util::Guard giveBack{[] {},
+                                     [&] {
                                          if (handedOver) return;
                                          if (auto rc = self.putPipe(pipe))
                                              LOG(Always,
@@ -1987,27 +1845,23 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // under the GIL. putPipe() clears both, so a pipe
                 // from a reused slot carries none; one that does is not
                 // overwritten, it is refused, and the pipe goes back
-                if (const py::object &caller =
-                        parent.caller ? parent.caller : callerObject;
+                if (const py::object &caller = parent.caller ? parent.caller : callerObject;
                     caller && !caller.is_none()) {
-                    if (pipe->caller())
-                        throw APERR(Ec::InvalidCommand,
-                                    "getPipe: the pipe already has a caller");
+                    if (pipe->caller()) throw APERR(Ec::InvalidCommand, "getPipe: the pipe already has a caller");
 
                     // A SUB-PIPE adopts its parent's caller AND the key the
                     // engine captured for it; a new tree reads the key from
                     // the caller the opener named, which is the server's
                     if (parent.caller)
-                        pipe->adoptCaller(caller, parent.callerKey,
-                                          parent.binding);
+                        pipe->adoptCaller(caller, parent.callerKey, parent.binding);
                     else
                         pipe->setCaller(caller);
                 }
                 handedOver = true;
                 return makeBoundPipe(pipe, self.endpoint, generation);
             },
-            py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
-            py::arg("caller") = py::none(), py::arg("traceId") = py::none())
+            py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(), py::arg("caller") = py::none(),
+            py::arg("traceId") = py::none())
 
         .PYBIND_FUNCTION(
             putPipe,
@@ -2025,11 +1879,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 ServiceEndpoint owner;
                 uint64_t generation = 0;
                 if (py::isinstance<BoundInstance>(pipeObject)) {
-                    const auto &bound =
-                        pipeObject.cast<const BoundInstance &>();
+                    const auto &bound = pipeObject.cast<const BoundInstance &>();
                     pipe = bound.state->pipe.lock();
-                    if (!bound.state->instance.lock() ||
-                        !bound.state->live(pipe.get()))
+                    if (!bound.state->instance.lock() || !bound.state->live(pipe.get()))
                         throw std::runtime_error(putBackAlready);
                     owner = bound.state->endpoint.lock();
                     generation = bound.state->generation;
@@ -2040,8 +1892,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         generation = pipe->generation.load();
                     }
                 } else {
-                    throw std::runtime_error(
-                        "putPipe: pipe must be a pipe getPipe returned");
+                    throw std::runtime_error("putPipe: pipe must be a pipe getPipe returned");
                 }
 
                 // Only the endpoint that gave the pipe takes it back:
@@ -2093,9 +1944,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // handle's own generation, never the pipe's current one,
                 // which a later getPipe() may have moved on
                 uint64_t claimed = pipe->putGeneration.load();
-                if (claimed == generation ||
-                    !pipe->putGeneration.compare_exchange_strong(claimed,
-                                                                 generation))
+                if (claimed == generation || !pipe->putGeneration.compare_exchange_strong(claimed, generation))
                     throw std::runtime_error(putBackAlready);
 
                 // Nor while another thread drives the chain: a C++
@@ -2132,31 +1981,25 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
         .PYBIND(insertFilter, &IServiceEndpoint::insertFilter)
 
-        .PYBIND_PROP_READONLY_CUSTOM(
-            keystore,
-            [](const IServiceEndpoint &obj) -> keystore::KeyStorePtr {
-                if (auto ccode = obj.isKeyStoreInitialized()) throw ccode;
-                return obj.getKeyStore();
-            })
+        .PYBIND_PROP_READONLY_CUSTOM(keystore,
+                                     [](const IServiceEndpoint &obj) -> keystore::KeyStorePtr {
+                                         if (auto ccode = obj.isKeyStoreInitialized()) throw ccode;
+                                         return obj.getKeyStore();
+                                     })
 
-        .PYBIND_FUNCTION(
-            getToken,
-            [](IServiceEndpoint &obj, const std::string &key) -> std::string {
-                auto value = obj.getSyncToken(key);
-                if (value.hasCcode()) throw value.ccode();
+        .PYBIND_FUNCTION(getToken,
+                         [](IServiceEndpoint &obj, const std::string &key) -> std::string {
+                             auto value = obj.getSyncToken(key);
+                             if (value.hasCcode()) throw value.ccode();
 
-                return std::string(*value);
-            })
+                             return std::string(*value);
+                         })
 
-        .PYBIND_FUNCTION(setToken,
-                         [](IServiceEndpoint &obj, const std::string &key,
-                            const std::string &value) -> void {
-                             if (auto ccode = obj.setSyncToken(key, value))
-                                 throw ccode;
-                         });
+        .PYBIND_FUNCTION(setToken, [](IServiceEndpoint &obj, const std::string &key, const std::string &value) -> void {
+            if (auto ccode = obj.setSyncToken(key, value)) throw ccode;
+        });
 
-    py::class_<IPythonEndpointBase, IServiceEndpoint>(engLib,
-                                                      "IFilterEndpoint");
+    py::class_<IPythonEndpointBase, IServiceEndpoint>(engLib, "IFilterEndpoint");
 
     //-------------------------------------------------------------
     /// @details
@@ -2170,18 +2013,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		caller)
     ///------------------------------------------------------------
     py::class_<GlobalContext>(engLib, "IFilterGlobal")
-        .PYBIND_PROP_READONLY(GlobalContext, std::string, controlId,
-                              controlId)
+        .PYBIND_PROP_READONLY(GlobalContext, std::string, controlId, controlId)
         .PYBIND_PROP_READONLY(GlobalContext, std::string, id, id)
         .PYBIND_PROP_READONLY(GlobalContext, std::string, name, name)
-        .PYBIND_PROP_READONLY(GlobalContext, std::string, logicalType,
-                              logicalType)
-        .PYBIND_PROP_READONLY(GlobalContext, std::string, physicalType,
-                              physicalType)
-        .PYBIND_PROP_READONLY(GlobalContext, uint32_t, capabilities,
-                              capabilities)
-        .PYBIND_PROP_READONLY(GlobalContext, py::object, connConfig,
-                              connConfig);
+        .PYBIND_PROP_READONLY(GlobalContext, std::string, logicalType, logicalType)
+        .PYBIND_PROP_READONLY(GlobalContext, std::string, physicalType, physicalType)
+        .PYBIND_PROP_READONLY(GlobalContext, uint32_t, capabilities, capabilities)
+        .PYBIND_PROP_READONLY(GlobalContext, py::object, connConfig, connConfig);
 
     //-------------------------------------------------------------
     /// @details
@@ -2192,28 +2030,19 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .def_readonly("pipeId", &BindingStamp::pipeId)
         .def_readonly("traceId", &BindingStamp::traceId)
         // Omit py::arg("type") so 'type' in **data never collides (see defineInstanceApi)
-        .PYBIND_FUNCTION(
-            sendSSE,
-            [](const BindingStamp &self, const std::string &type,
-               py::kwargs data) {
-                emitSSE(self.pipeId, self.traceId, type, data);
-            });
+        .PYBIND_FUNCTION(sendSSE, [](const BindingStamp &self, const std::string &type, py::kwargs data) {
+            emitSSE(self.pipeId, self.traceId, type, data);
+        });
 
     //-------------------------------------------------------------
     /// @details
     ///		Declare the IServiceFilterInstance: the filter instance's API
     ///		(defineInstanceApi), and the instances it reaches, raw
     ///------------------------------------------------------------
-    py::class_<IServiceFilterInstance> filterInstance(engLib,
-                                                      "IServiceFilterInstance");
+    py::class_<IServiceFilterInstance> filterInstance(engLib, "IServiceFilterInstance");
     defineInstanceApi<RawAccess, IServiceFilterInstance>(filterInstance);
-    filterInstance
-        .PYBIND_PROP_READONLY(IServiceFilterInstance, IServiceFilterInstance *,
-                              next, pDown.get())
-        .PYBIND_PROP_READONLY_CUSTOM(
-            pipe, [](IServiceFilterInstance &self) -> ServicePipe {
-                return self.pipe;
-            });
+    filterInstance.PYBIND_PROP_READONLY(IServiceFilterInstance, IServiceFilterInstance *, next, pDown.get())
+        .PYBIND_PROP_READONLY_CUSTOM(pipe, [](IServiceFilterInstance &self) -> ServicePipe { return self.pipe; });
 
     //-------------------------------------------------------------
     /// @details
@@ -2231,55 +2060,40 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                    BoundAccess::Scope scope(self);
                                    auto &instance = scope.instance();
                                    if (!instance.pDown) return py::none();
-                                   return makeBoundInstance(
-                                       instance.pDown.get(),
-                                       self.state->generation);
+                                   return makeBoundInstance(instance.pDown.get(), self.state->generation);
                                })
         .def_property_readonly("pipe",
                                [](BoundInstance &self) -> py::object {
                                    BoundAccess::Scope scope(self);
                                    auto &instance = scope.instance();
                                    if (!instance.pipe) return py::none();
-                                   return makeBoundInstance(
-                                       instance.pipe.get(),
-                                       self.state->generation);
+                                   return makeBoundInstance(instance.pipe.get(), self.state->generation);
                                })
-        .def_property_readonly(
-            "targetObjectUrl",
-            through<BoundAccess, BoundInstance>(&targetObjectUrl))
-        .def_property_readonly(
-            "targetObjectPath",
-            through<BoundAccess, BoundInstance>(&targetObjectPath))
+        .def_property_readonly("targetObjectUrl", through<BoundAccess, BoundInstance>(&targetObjectUrl))
+        .def_property_readonly("targetObjectPath", through<BoundAccess, BoundInstance>(&targetObjectPath))
         .def("__repr__", [](const BoundInstance &self) -> std::string {
-            return "<IBoundInstance " + self.state->node +
-                   (self.state->live() ? "" : " (its call has finished)") + ">";
+            return "<IBoundInstance " + self.state->node + (self.state->live() ? "" : " (its call has finished)") + ">";
         });
 
-    py::class_<IPythonInstanceBase, IServiceFilterInstance>(engLib,
-                                                            "IFilterInstance")
-        .PYBIND_PROP_READONLY_CUSTOM(
-            pyInstance,
-            [](IPythonInstanceBase &self) -> py::object {
-                return self.boundInstance();
-            })
+    py::class_<IPythonInstanceBase, IServiceFilterInstance>(engLib, "IFilterInstance")
+        .PYBIND_PROP_READONLY_CUSTOM(pyInstance,
+                                     [](IPythonInstanceBase &self) -> py::object { return self.boundInstance(); })
 
-        .PYBIND_PROP_READONLY_CUSTOM(
-            targetObjectUrl,
-            [](IPythonInstanceBase &obj) -> py::object {
-                // It is safe to cast this as we provided it
-                if (obj.getTargetObjectUrl().fullpath())
-                    return py::str(_ts(obj.getTargetObjectUrl()));
-                else
-                    return py::none();
-            })
+        .PYBIND_PROP_READONLY_CUSTOM(targetObjectUrl,
+                                     [](IPythonInstanceBase &obj) -> py::object {
+                                         // It is safe to cast this as we provided it
+                                         if (obj.getTargetObjectUrl().fullpath())
+                                             return py::str(_ts(obj.getTargetObjectUrl()));
+                                         else
+                                             return py::none();
+                                     })
 
-        .PYBIND_PROP_READONLY_CUSTOM(
-            targetObjectPath, [](IPythonInstanceBase &obj) -> py::object {
-                if (obj.getTargetObjectPath())
-                    return py::str(obj.getTargetObjectPath());
-                else
-                    return py::none();
-            });
+        .PYBIND_PROP_READONLY_CUSTOM(targetObjectPath, [](IPythonInstanceBase &obj) -> py::object {
+            if (obj.getTargetObjectPath())
+                return py::str(obj.getTargetObjectPath());
+            else
+                return py::none();
+        });
 
     //-------------------------------------------------------------
     /// @details
@@ -2287,8 +2101,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///------------------------------------------------------------
     py::class_<keystore::KeyStore, keystore::KeyStorePtr>(engLib, "KeyStore")
         .PYBIND_FUNCTION(getValue,
-                         [](keystore::KeyStorePtr &keystore,
-                            const std::string &key) -> std::string {
+                         [](keystore::KeyStorePtr &keystore, const std::string &key) -> std::string {
                              auto value = keystore->getValue(key);
                              if (value.hasCcode()) throw value.ccode();
 
@@ -2296,54 +2109,41 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                          })
         .PYBIND_FUNCTION(
             getValue,
-            [](keystore::KeyStorePtr &keystore, const std::string &partition,
-               const std::string &key) -> std::string {
+            [](keystore::KeyStorePtr &keystore, const std::string &partition, const std::string &key) -> std::string {
                 auto value = keystore->getValue(partition, key);
                 if (value.hasCcode()) throw value.ccode();
 
                 return std::string(*value);
             })
-        .PYBIND_FUNCTION(
-            setValue,
-            [](keystore::KeyStorePtr &keystore, const std::string &key,
-               const std::string &value) -> void {
-                if (auto ccode = keystore->setValue(key, value)) throw ccode;
-            })
-        .PYBIND_FUNCTION(
-            setValue,
-            [](keystore::KeyStorePtr &keystore, const std::string &partition,
-               const std::string &key, const std::string &value) -> void {
-                if (auto ccode = keystore->setValue(partition, key, value))
-                    throw ccode;
-            })
+        .PYBIND_FUNCTION(setValue,
+                         [](keystore::KeyStorePtr &keystore, const std::string &key, const std::string &value) -> void {
+                             if (auto ccode = keystore->setValue(key, value)) throw ccode;
+                         })
+        .PYBIND_FUNCTION(setValue,
+                         [](keystore::KeyStorePtr &keystore, const std::string &partition, const std::string &key,
+                            const std::string &value) -> void {
+                             if (auto ccode = keystore->setValue(partition, key, value)) throw ccode;
+                         })
         .PYBIND_FUNCTION(getSecureValue,
-                         [](keystore::KeyStorePtr &keystore,
-                            const std::string &key) -> std::string {
+                         [](keystore::KeyStorePtr &keystore, const std::string &key) -> std::string {
                              // Get the value from the storage
                              auto value = keystore->getSecureValue(key);
                              if (value.hasCcode()) throw value.ccode();
 
                              return std::string(*value);
                          })
-        .PYBIND_FUNCTION(
-            setSecureValue,
-            [](keystore::KeyStorePtr &keystore, const std::string &key,
-               const std::string &value) -> void {
-                // Set the value to the storage
-                if (auto ccode = keystore->setSecureValue(key, value))
-                    throw ccode;
-            })
-        .PYBIND_FUNCTION(deleteAll,
-                         [](keystore::KeyStorePtr &keystore) -> void {
-                             if (auto ccode = keystore->deleteAll())
-                                 throw ccode;
+        .PYBIND_FUNCTION(setSecureValue,
+                         [](keystore::KeyStorePtr &keystore, const std::string &key, const std::string &value) -> void {
+                             // Set the value to the storage
+                             if (auto ccode = keystore->setSecureValue(key, value)) throw ccode;
                          })
         .PYBIND_FUNCTION(deleteAll,
-                         [](keystore::KeyStorePtr &keystore,
-                            const std::string &partition) -> void {
-                             if (auto ccode = keystore->deleteAll(partition))
-                                 throw ccode;
-                         });
+                         [](keystore::KeyStorePtr &keystore) -> void {
+                             if (auto ccode = keystore->deleteAll()) throw ccode;
+                         })
+        .PYBIND_FUNCTION(deleteAll, [](keystore::KeyStorePtr &keystore, const std::string &partition) -> void {
+            if (auto ccode = keystore->deleteAll(partition)) throw ccode;
+        });
 
     //-------------------------------------------------------------
     // @details
@@ -2360,8 +2160,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //				endpoint.putPipe(pipe)
     //			loader.endLoad()
     //-------------------------------------------------------------
-    py::class_<IServiceFilterInstancePipe, IServiceFilterInstance>(
-        engLib, "IServiceFilterPipe");
+    py::class_<IServiceFilterInstancePipe, IServiceFilterInstance>(engLib, "IServiceFilterPipe");
 
     // The handle `loader.target` hands out. It holds the loader's shared
     // state, and through it the endpoint's own reference, so a handle kept
@@ -2381,118 +2180,96 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     // endpoint object, not this handle, so it could outlive the handle and the
     // reference that keeps the endpoint alive
     py::class_<LoaderHandle>(engLib, "ILoaderTarget")
-        .def("__getattr__",
-             [](const LoaderHandle &handle,
-                const std::string &name) -> py::object {
-                 const LoaderTargetPtr &state = handle.state;
-                 if (!state || !state->endpoint)
-                     throw APERR(Ec::InvalidCommand,
-                                 "the loader has no endpoint");
-                 if (state->ended.load())
-                     throw APERR(Ec::InvalidCommand,
-                                 "the loader's endpoint has ended");
+        .def("__getattr__", [](const LoaderHandle &handle, const std::string &name) -> py::object {
+            const LoaderTargetPtr &state = handle.state;
+            if (!state || !state->endpoint) throw APERR(Ec::InvalidCommand, "the loader has no endpoint");
+            if (state->ended.load()) throw APERR(Ec::InvalidCommand, "the loader's endpoint has ended");
 
-                 // Which endpoint this handle forwards to: the loader's own,
-                 // or the nested one handed out by the endpoint branch below
-                 const ServiceEndpoint forward =
-                     handle.nested ? handle.nested : state->endpoint;
+            // Which endpoint this handle forwards to: the loader's own,
+            // or the nested one handed out by the endpoint branch below
+            const ServiceEndpoint forward = handle.nested ? handle.nested : state->endpoint;
 
-                 py::object endpoint = py::cast(
-                     forward.get(), py::return_value_policy::reference);
-                 py::object member = endpoint.attr(name.c_str());
+            py::object endpoint = py::cast(forward.get(), py::return_value_policy::reference);
+            py::object member = endpoint.attr(name.c_str());
 
-                 // An IJson is a VIEW, not a value: PYBIND_PROP_READONLY
-                 // builds it from a reference into the endpoint's config
-                 // (the macro at the top of this file returns (type)member),
-                 // and IJson's copy constructor keeps the SAME raw pointer,
-                 // so neither the property nor a copy of it owns anything.
-                 // A caller that kept one would read freed memory once the
-                 // endpoint went, and would also go on reading the config
-                 // after the end, which this handle exists to refuse.
-                 //
-                 // So hand out a SNAPSHOT: built through the class's own
-                 // dict constructor, the one constructor that owns its
-                 // value. It cannot dangle and it cannot see the endpoint
-                 // again. Built in Python rather than with py::cast of a C++
-                 // temporary, because casting one would invoke that same
-                 // non-owning copy constructor and leave the new instance
-                 // pointing into the dead temporary
-                 // AND IT SAYS SO WHEN IT IS WRITTEN TO. A snapshot is a
-                 // copy: a write to it would change the copy and vanish,
-                 // which is the one thing a reader must not be allowed to
-                 // believe worked. Marked as a snapshot, so every mutator
-                 // refuses with a sentence naming what to do instead -
-                 // write through the object that owns it, or keep what
-                 // toDict() hands back
-                 //
-                 // snapshotChild does exactly this, and a CHILD of a
-                 // snapshot needs the same treatment for the same reason,
-                 // so the root is built by the same function rather than
-                 // by a second copy of the reasoning here
-                 if (py::isinstance<IJson>(member))
-                     return rocketride::python::snapshotChild(
-                         *member.cast<IJson &>().getJsonValue());
+            // An IJson is a VIEW, not a value: PYBIND_PROP_READONLY
+            // builds it from a reference into the endpoint's config
+            // (the macro at the top of this file returns (type)member),
+            // and IJson's copy constructor keeps the SAME raw pointer,
+            // so neither the property nor a copy of it owns anything.
+            // A caller that kept one would read freed memory once the
+            // endpoint went, and would also go on reading the config
+            // after the end, which this handle exists to refuse.
+            //
+            // So hand out a SNAPSHOT: built through the class's own
+            // dict constructor, the one constructor that owns its
+            // value. It cannot dangle and it cannot see the endpoint
+            // again. Built in Python rather than with py::cast of a C++
+            // temporary, because casting one would invoke that same
+            // non-owning copy constructor and leave the new instance
+            // pointing into the dead temporary
+            // AND IT SAYS SO WHEN IT IS WRITTEN TO. A snapshot is a
+            // copy: a write to it would change the copy and vanish,
+            // which is the one thing a reader must not be allowed to
+            // believe worked. Marked as a snapshot, so every mutator
+            // refuses with a sentence naming what to do instead -
+            // write through the object that owns it, or keep what
+            // toDict() hands back
+            //
+            // snapshotChild does exactly this, and a CHILD of a
+            // snapshot needs the same treatment for the same reason,
+            // so the root is built by the same function rather than
+            // by a second copy of the reasoning here
+            if (py::isinstance<IJson>(member))
+                return rocketride::python::snapshotChild(*member.cast<IJson &>().getJsonValue());
 
-                 // AN ENDPOINT REACHED THROUGH THE HANDLE IS A HANDLE TOO.
-                 // `target` is the one endpoint-typed member IServiceEndpoint
-                 // has, and pybind hands it out NON-OWNING: the class carries
-                 // pybind11's default holder, so a shared-pointer property
-                 // comes back as a reference_internal view of the endpoint
-                 // the pointer named. A caller that kept that view would go
-                 // on reading an endpoint after endLoad - the one thing this
-                 // handle exists to refuse - and would outlive the reference
-                 // that keeps it alive. So it goes back as a handle on the
-                 // same state, holding the endpoint's own reference.
-                 //
-                 // The branch is reached by TYPE and resolved by pointer, so
-                 // a second endpoint member added to IServiceEndpoint is
-                 // refused here rather than handed out raw: it needs its own
-                 // line beside this one. A member that is not set is None, as
-                 // it was before
-                 if (py::isinstance<IServiceEndpoint>(member)) {
-                     if (member.cast<IServiceEndpoint *>() ==
-                         forward->target.get())
-                         return py::cast(LoaderHandle{state, forward->target});
-                     throw APERR(Ec::InvalidCommand, "the endpoint",
-                                 name.c_str(),
-                                 "cannot be reached through the loader");
-                 }
+            // AN ENDPOINT REACHED THROUGH THE HANDLE IS A HANDLE TOO.
+            // `target` is the one endpoint-typed member IServiceEndpoint
+            // has, and pybind hands it out NON-OWNING: the class carries
+            // pybind11's default holder, so a shared-pointer property
+            // comes back as a reference_internal view of the endpoint
+            // the pointer named. A caller that kept that view would go
+            // on reading an endpoint after endLoad - the one thing this
+            // handle exists to refuse - and would outlive the reference
+            // that keeps it alive. So it goes back as a handle on the
+            // same state, holding the endpoint's own reference.
+            //
+            // The branch is reached by TYPE and resolved by pointer, so
+            // a second endpoint member added to IServiceEndpoint is
+            // refused here rather than handed out raw: it needs its own
+            // line beside this one. A member that is not set is None, as
+            // it was before
+            if (py::isinstance<IServiceEndpoint>(member)) {
+                if (member.cast<IServiceEndpoint *>() == forward->target.get())
+                    return py::cast(LoaderHandle{state, forward->target});
+                throw APERR(Ec::InvalidCommand, "the endpoint", name.c_str(), "cannot be reached through the loader");
+            }
 
-                 if (!py::isinstance<py::function>(member)) return member;
+            if (!py::isinstance<py::function>(member)) return member;
 
-                 // Captures the state, so the wrapper itself keeps the
-                 // endpoint alive, and re-checks when it is called
-                 return py::cpp_function(
-                     [state, forward, name](py::args args, py::kwargs kwargs)
-                         -> py::object {
-                         if (state->ended.load())
-                             throw APERR(Ec::InvalidCommand,
-                                         "the loader's endpoint has ended");
-                         py::object self = py::cast(
-                             forward.get(),
-                             py::return_value_policy::reference);
-                         return self.attr(name.c_str())(*args, **kwargs);
-                     });
-             });
+            // Captures the state, so the wrapper itself keeps the
+            // endpoint alive, and re-checks when it is called
+            return py::cpp_function([state, forward, name](py::args args, py::kwargs kwargs) -> py::object {
+                if (state->ended.load()) throw APERR(Ec::InvalidCommand, "the loader's endpoint has ended");
+                py::object self = py::cast(forward.get(), py::return_value_policy::reference);
+                return self.attr(name.c_str())(*args, **kwargs);
+            });
+        });
 
     py::class_<ILoader>(engLib, "ILoader")
         .PYINIT(py::init<>())
         .PYBIND(beginLoad, &ILoader::beginLoad, py::arg("pipes") = py::dict())
-        .PYBIND_PROP_READONLY_CUSTOM(
-            target,
-            [](const ILoader &obj) -> py::object {
-                auto state = obj.handle();
-                return state && state->endpoint
-                           ? py::cast(LoaderHandle{state})
-                           : py::none();
-            })
+        .PYBIND_PROP_READONLY_CUSTOM(target,
+                                     [](const ILoader &obj) -> py::object {
+                                         auto state = obj.handle();
+                                         return state && state->endpoint ? py::cast(LoaderHandle{state}) : py::none();
+                                     })
         .PYBIND(endLoad, &ILoader::endLoad)
         .def_static(
             "getPipeStack",
             [](const py::dict &pipes, py::list custom) -> py::dict {
                 // Built with the caller's custom services
-                auto scope =
-                    IServices::withCustomServices(pyjson::dictToJson(custom));
+                auto scope = IServices::withCustomServices(pyjson::dictToJson(custom));
                 if (!scope) throw scope.ccode();
                 return ILoader::getPipeStack(pipes);
             },
@@ -2515,13 +2292,10 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             },
             [](IOBuffer &obj, py::bytes bytes) {
                 auto info = py::buffer(bytes).request();
-                if (info.size * info.itemsize >
-                    static_cast<py::ssize_t>(obj.dataSize))
-                    throw APERR(Ec::OutOfRange, "IOBuffer[", obj.dataSize,
-                                "]: writing py::bytes[",
+                if (info.size * info.itemsize > static_cast<py::ssize_t>(obj.dataSize))
+                    throw APERR(Ec::OutOfRange, "IOBuffer[", obj.dataSize, "]: writing py::bytes[",
                                 info.size * info.itemsize, "]: data to large");
-                std::memcpy(static_cast<void *>(&obj.data[0]), info.ptr,
-                            info.size * info.itemsize);
+                std::memcpy(static_cast<void *>(&obj.data[0]), info.ptr, info.size * info.itemsize);
                 obj.dataSize = static_cast<Dword>(info.size * info.itemsize);
             });
 
@@ -2532,14 +2306,10 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 #pragma push_macro("LOG")
 #undef LOG
     py::class_<config::Paths>(engLib, "Paths")
-        .PYBIND_PROP_READONLY_STATIC(DATA,
-                                     config::paths().data.plat(false).c_str())
-        .PYBIND_PROP_READONLY_STATIC(CACHE,
-                                     config::paths().cache.plat(false).c_str())
-        .PYBIND_PROP_READONLY_STATIC(
-            CONTROL, config::paths().control.plat(false).c_str())
-        .PYBIND_PROP_READONLY_STATIC(LOG,
-                                     config::paths().log.plat(false).c_str());
+        .PYBIND_PROP_READONLY_STATIC(DATA, config::paths().data.plat(false).c_str())
+        .PYBIND_PROP_READONLY_STATIC(CACHE, config::paths().cache.plat(false).c_str())
+        .PYBIND_PROP_READONLY_STATIC(CONTROL, config::paths().control.plat(false).c_str())
+        .PYBIND_PROP_READONLY_STATIC(LOG, config::paths().log.plat(false).c_str());
 #pragma pop_macro("LOG")
 
     //-------------------------------------------------------------
@@ -2705,48 +2475,34 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		Define the class with the protocol capatibilities
     ///------------------------------------------------------------
     py::class_<url::UrlConfig::PROTOCOL_CAPS>(engLib, "PROTOCOL_CAPS")
-        .PYBIND_PROP_READONLY_STATIC(SECURITY,
-                                     url::UrlConfig::PROTOCOL_CAPS::SECURITY)
-        .PYBIND_PROP_READONLY_STATIC(FILESYSTEM,
-                                     url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM)
-        .PYBIND_PROP_READONLY_STATIC(SUBSTREAM,
-                                     url::UrlConfig::PROTOCOL_CAPS::SUBSTREAM)
-        .PYBIND_PROP_READONLY_STATIC(NETWORK,
-                                     url::UrlConfig::PROTOCOL_CAPS::NETWORK)
-        .PYBIND_PROP_READONLY_STATIC(DATANET,
-                                     url::UrlConfig::PROTOCOL_CAPS::DATANET)
+        .PYBIND_PROP_READONLY_STATIC(SECURITY, url::UrlConfig::PROTOCOL_CAPS::SECURITY)
+        .PYBIND_PROP_READONLY_STATIC(FILESYSTEM, url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM)
+        .PYBIND_PROP_READONLY_STATIC(SUBSTREAM, url::UrlConfig::PROTOCOL_CAPS::SUBSTREAM)
+        .PYBIND_PROP_READONLY_STATIC(NETWORK, url::UrlConfig::PROTOCOL_CAPS::NETWORK)
+        .PYBIND_PROP_READONLY_STATIC(DATANET, url::UrlConfig::PROTOCOL_CAPS::DATANET)
         .PYBIND_PROP_READONLY_STATIC(SYNC, url::UrlConfig::PROTOCOL_CAPS::SYNC)
-        .PYBIND_PROP_READONLY_STATIC(INTERNAL,
-                                     url::UrlConfig::PROTOCOL_CAPS::INTERNAL)
-        .PYBIND_PROP_READONLY_STATIC(CATALOG,
-                                     url::UrlConfig::PROTOCOL_CAPS::CATALOG)
-        .PYBIND_PROP_READONLY_STATIC(NOMONITOR,
-                                     url::UrlConfig::PROTOCOL_CAPS::NOMONITOR)
-        .PYBIND_PROP_READONLY_STATIC(NOINCLUDE,
-                                     url::UrlConfig::PROTOCOL_CAPS::NOINCLUDE)
-        .PYBIND_PROP_READONLY_STATIC(INVOKE,
-                                     url::UrlConfig::PROTOCOL_CAPS::INVOKE)
-        .PYBIND_PROP_READONLY_STATIC(REMOTING,
-                                     url::UrlConfig::PROTOCOL_CAPS::REMOTING)
+        .PYBIND_PROP_READONLY_STATIC(INTERNAL, url::UrlConfig::PROTOCOL_CAPS::INTERNAL)
+        .PYBIND_PROP_READONLY_STATIC(CATALOG, url::UrlConfig::PROTOCOL_CAPS::CATALOG)
+        .PYBIND_PROP_READONLY_STATIC(NOMONITOR, url::UrlConfig::PROTOCOL_CAPS::NOMONITOR)
+        .PYBIND_PROP_READONLY_STATIC(NOINCLUDE, url::UrlConfig::PROTOCOL_CAPS::NOINCLUDE)
+        .PYBIND_PROP_READONLY_STATIC(INVOKE, url::UrlConfig::PROTOCOL_CAPS::INVOKE)
+        .PYBIND_PROP_READONLY_STATIC(REMOTING, url::UrlConfig::PROTOCOL_CAPS::REMOTING)
         .PYBIND_PROP_READONLY_STATIC(GPU, url::UrlConfig::PROTOCOL_CAPS::GPU)
         .PYBIND_PROP_READONLY_STATIC(DEPRECATED, url::UrlConfig::PROTOCOL_CAPS::DEPRECATED)
         .PYBIND_PROP_READONLY_STATIC(EXPERIMENTAL, url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL)
 
-        .PYBIND_FUNCTION_STATIC(
-            getProtocolCaps, [](const std::string &protocol) -> uint32_t {
-                uint32_t caps = 0;
-                if (auto ccode = url::UrlConfig::getCaps(protocol, caps))
-                    throw ccode;
-                return caps;
-            });
+        .PYBIND_FUNCTION_STATIC(getProtocolCaps, [](const std::string &protocol) -> uint32_t {
+            uint32_t caps = 0;
+            if (auto ccode = url::UrlConfig::getCaps(protocol, caps)) throw ccode;
+            return caps;
+        });
 
     //-------------------------------------------------------------
     /// @details
     ///		Define the class with the filter names
     ///------------------------------------------------------------
     class __FiltersStub {};
-    py::class_<__FiltersStub>(engLib, "Filters")
-        .PYBIND_PROP_READONLY_STATIC(CLASSIFY, "classify");
+    py::class_<__FiltersStub>(engLib, "Filters").PYBIND_PROP_READONLY_STATIC(CLASSIFY, "classify");
 
     //-------------------------------------------------------------
     /// @details
@@ -2826,39 +2582,33 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     py::class_<TAG>(engLib, "TAG")
         .PYBIND_PROP_READONLY(TAG, TAG_ID, tagId, tagId)
-        .PYBIND_PROP_READONLY_CUSTOM(
-            data,
-            [](const TAG &tag) -> py::object {
-                if (tag.tagId == TAG_ID::SDAT || tag.tagId == TAG_ID::OENC) {
-                    auto dataTag = reinterpret_cast<const TAG_VALUE_DATA &>(tag);
-                    auto data = reinterpret_cast<const char *>(dataTag.data.data);
-                    auto dataSize = static_cast<py::size_t>(dataTag.size);
-                    return py::bytes(data, dataSize);
-                } else {
-                    return py::none();
-                }
-            })
-        .PYBIND_PROP_READONLY_CUSTOM(
-            value,
-            [](const TAG &tag) -> py::str {
-                if (tag.tagId == TAG_ID::OMET) {
-                    auto strTag = reinterpret_cast<const TAG_VALUE_STRING &>(tag);
-                    auto value = reinterpret_cast<const char *>(strTag.data.value);
-                    auto valueSize = static_cast<py::size_t>(strTag.size);
-                    return py::str(value, valueSize);
-                } else {
-                    return py::none();
-                }
-            })
+        .PYBIND_PROP_READONLY_CUSTOM(data,
+                                     [](const TAG &tag) -> py::object {
+                                         if (tag.tagId == TAG_ID::SDAT || tag.tagId == TAG_ID::OENC) {
+                                             auto dataTag = reinterpret_cast<const TAG_VALUE_DATA &>(tag);
+                                             auto data = reinterpret_cast<const char *>(dataTag.data.data);
+                                             auto dataSize = static_cast<py::size_t>(dataTag.size);
+                                             return py::bytes(data, dataSize);
+                                         } else {
+                                             return py::none();
+                                         }
+                                     })
+        .PYBIND_PROP_READONLY_CUSTOM(value,
+                                     [](const TAG &tag) -> py::str {
+                                         if (tag.tagId == TAG_ID::OMET) {
+                                             auto strTag = reinterpret_cast<const TAG_VALUE_STRING &>(tag);
+                                             auto value = reinterpret_cast<const char *>(strTag.data.value);
+                                             auto valueSize = static_cast<py::size_t>(strTag.size);
+                                             return py::str(value, valueSize);
+                                         } else {
+                                             return py::none();
+                                         }
+                                     })
         .PYBIND_PROP_READONLY_CUSTOM(asBytes,
                                      [](const TAG &tag) -> py::bytes {
-                                         return py::bytes(
-                                             reinterpret_cast<const char *>(&tag),
-                                             sizeof(TAG) + tag.size);
+                                         return py::bytes(reinterpret_cast<const char *>(&tag), sizeof(TAG) + tag.size);
                                      })
         .PYBIND_PROP_READONLY(TAG, py::size_t, size, size)
-        .PYBIND(__len__, [](const TAG &tag) -> py::size_t {
-            return sizeof(TAG) + tag.size;
-        });
+        .PYBIND(__len__, [](const TAG &tag) -> py::size_t { return sizeof(TAG) + tag.size; });
 };
 }  // namespace rocketride::store::python_base

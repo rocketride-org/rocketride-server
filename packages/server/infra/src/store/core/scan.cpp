@@ -50,26 +50,18 @@ Error Scanner::addEntry(ScanContext &context, Entry &object) noexcept {
 
     if (scanProtocolCaps & Url::PROTOCOL_CAPS::SYNC) {
         // The object of sync endpoint MUST have an operation.
-        if (!object.operation)
-            return APERRT(Ec::InvalidState,
-                          "Object operation is not set by sync endpoint");
+        if (!object.operation) return APERRT(Ec::InvalidState, "Object operation is not set by sync endpoint");
 
         // The object of sync endpoint MUST have a name.
-        if (!object.uniqueName)
-            return APERRT(Ec::InvalidState,
-                          "Object uniqueName is not set by sync endpoint");
+        if (!object.uniqueName) return APERRT(Ec::InvalidState, "Object uniqueName is not set by sync endpoint");
 
-        if (object.isObject() &&
-            object.operation() != Entry::OPERATION::REMOVE && !object.changeKey)
-            return APERRT(Ec::InvalidState,
-                          "Object changeKey is not set by sync endpoint");
+        if (object.isObject() && object.operation() != Entry::OPERATION::REMOVE && !object.changeKey)
+            return APERRT(Ec::InvalidState, "Object changeKey is not set by sync endpoint");
 
         // Put the object to the current object stack
         // Object might be modified during the call
-        if (auto ccode = context.entryStack.push(
-                object,
-                m_directMode && scanProtocolCaps & Url::PROTOCOL_CAPS::SYNC,
-                scanProtocol))
+        if (auto ccode = context.entryStack.push(object, m_directMode && scanProtocolCaps & Url::PROTOCOL_CAPS::SYNC,
+                                                 scanProtocol))
             return ccode;
 
         // Compute the name
@@ -85,18 +77,15 @@ Error Scanner::addEntry(ScanContext &context, Entry &object) noexcept {
                 // Update the flags of included object
                 object.flags(flags);
             } else {
-                if (context.entryStack.scanType() ==
-                    Entry::SyncScanType::FULL) {
+                if (context.entryStack.scanType() == Entry::SyncScanType::FULL) {
                     // Skip excluded object duing Full Sync Scan
                     return {};
-                } else if (context.entryStack.scanType() ==
-                           Entry::SyncScanType::DELTA) {
+                } else if (context.entryStack.scanType() == Entry::SyncScanType::DELTA) {
                     if (object.operation() != Entry::OPERATION::REMOVE)
                         // Mark excluded object as removed duing Delta Sync Scan
                         object.operation.set(Entry::OPERATION::REMOVE);
                 } else {
-                    return APERRT(Ec::OutOfRange, "Unknown Sync Scan Type:",
-                                  context.entryStack.scanType());
+                    return APERRT(Ec::OutOfRange, "Unknown Sync Scan Type:", context.entryStack.scanType());
                 }
             }
         } else {
@@ -119,8 +108,7 @@ Error Scanner::addEntry(ScanContext &context, Entry &object) noexcept {
             if (m_endpoint->isExcludedByFileName(objectPath)) return {};
 
             // And submit it
-            if (auto ccode = addScanContainer(objectPath))
-                return APERRT(ccode, "Failed to submit", objectPath);
+            if (auto ccode = addScanContainer(objectPath)) return APERRT(ccode, "Failed to submit", objectPath);
 
             // We don't write containers out to the output file
             return {};
@@ -135,28 +123,23 @@ Error Scanner::addEntry(ScanContext &context, Entry &object) noexcept {
     }
 
     // Helper lambda to write sync containers as objects as well
-    const auto writeSyncContainers =
-        localfcn(Entry & object, const Path &path)->Error {
+    const auto writeSyncContainers = localfcn(Entry & object, const Path &path)->Error {
         return addScanObject(context, object, path);
     };
 
     // If we are sync or not
     if (scanProtocolCaps & Url::PROTOCOL_CAPS::SYNC) {
         // Output the containers from the stack, which are not written yet
-        if (auto ccode =
-                context.entryStack.writeContainers(writeSyncContainers))
-            return ccode;
+        if (auto ccode = context.entryStack.writeContainers(writeSyncContainers)) return ccode;
 
         // Do not output the current container, as it is already output with
         // writeContainers
         if (object.isObject())
             // Output the current object
-            if (auto ccode = addScanObject(context, object, objectPath))
-                return ccode;
+            if (auto ccode = addScanObject(context, object, objectPath)) return ccode;
     } else {
         // Output the current object
-        if (auto ccode = addScanObject(context, object, objectPath))
-            return ccode;
+        if (auto ccode = addScanObject(context, object, objectPath)) return ccode;
     }
 
     // Update the counts and sizes
@@ -202,8 +185,7 @@ Error Scanner::checkLicenseLimits() {
                 "License limit reached: total objects size exceeded, current "
                 "size {}, limit {}",
                 m_accumCounts.size, m_licenseLimits.size);
-            MONERR(warning, Ec::LicenseLimit,
-                   "Total object size limit reached.");
+            MONERR(warning, Ec::LicenseLimit, "Total object size limit reached.");
         }
 
         // Return the error
@@ -251,8 +233,7 @@ Error Scanner::scanContainer(ScanContext &context, Path &path) noexcept {
     }
 
     // Create the addObject callback and capture checkLicenseLimits explicitly
-    const store::ScanAddObject addObject = [this,
-                                            &context](Entry &object) -> Error {
+    const store::ScanAddObject addObject = [this, &context](Entry &object) -> Error {
         {
             // Check license limits before processing
             auto guard = m_lock.acquire();
@@ -318,8 +299,7 @@ Error Scanner::scanProcess() noexcept {
             }
 
             // Send the error to the monitor
-            MONERR(error, pathError, "Scanning path failed", *path, ":",
-                   pathError);
+            MONERR(error, pathError, "Scanning path failed", *path, ":", pathError);
 
             // Keep the first failure of this thread, for its own result
             if (!scanError) scanError = pathError;
@@ -377,13 +357,9 @@ Error Scanner::scanService() noexcept {
             // containers will be added, so the queue can be flushed Skip queue
             // operations for NOINCLUDE nodes since they don't use the scan
             // queue
-            if ((ccode = m_queue.waitForIdle()) &&
-                !(scanProtocolCaps &
-                  url::UrlConfig::PROTOCOL_CAPS::NOINCLUDE)) {
+            if ((ccode = m_queue.waitForIdle()) && !(scanProtocolCaps & url::UrlConfig::PROTOCOL_CAPS::NOINCLUDE)) {
                 // Log a message
-                MONERR(warning, ccode,
-                       "Unable to wait on endpoint queue completion",
-                       scanProtocol);
+                MONERR(warning, ccode, "Unable to wait on endpoint queue completion", scanProtocol);
             }
 
             // Wait until we're done
@@ -393,8 +369,7 @@ Error Scanner::scanService() noexcept {
             // service
             if ((ccode = m_queue.flush())) {
                 // Log a message
-                MONERR(warning, ccode, "Unable to flush endpoint queue",
-                       scanProtocol);
+                MONERR(warning, ccode, "Unable to flush endpoint queue", scanProtocol);
             }
         });
 
@@ -411,8 +386,7 @@ Error Scanner::scanService() noexcept {
             uint32_t selectionHash = m_endpoint->getSelectionsHash();
             auto selectionToken = string::format("{,x,8}"_tv, selectionHash);
             LOGT("Selection token", selectionToken);
-            if (auto ccode = m_endpoint->beginSyncScan(selectionToken))
-                return ccode;
+            if (auto ccode = m_endpoint->beginSyncScan(selectionToken)) return ccode;
         }
 
         // If this does not support includes
@@ -421,8 +395,7 @@ Error Scanner::scanService() noexcept {
             Path path = "/";
 
             // Log it
-            LOGT("Scanning root {} on endpoint {}", path ? path : "/",
-                 scanProtocol);
+            LOGT("Scanning root {} on endpoint {}", path ? path : "/", scanProtocol);
 
             // Add the path to the scan list
             if (auto ccode = addScanContainer(path)) return ccode;
@@ -432,8 +405,7 @@ Error Scanner::scanService() noexcept {
 
             // Add the paths to the scan queue
             for (auto path : paths) {
-                LOGT("Scanning root {} on endpoint {}", path ? path : "/",
-                     scanProtocol);
+                LOGT("Scanning root {} on endpoint {}", path ? path : "/", scanProtocol);
 
                 // Add the path to the scan list
                 if (auto ccode = addScanContainer(path)) return ccode;
@@ -481,26 +453,18 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     auto &serviceConfig = endpoint->config.serviceConfig;
 
     // Look these up first as the lookupAssign will create the keys
-    m_unlimitedCount = !taskConfig.isMember("maxObjectCountLimit") ||
-                       taskConfig["maxObjectCountLimit"].isNull() ||
-                       (taskConfig["maxObjectCountLimit"].isString() &&
-                        taskConfig["maxObjectCountLimit"].asString().empty());
-    m_unlimitedSize = !taskConfig.isMember("maxObjectSizeLimit") ||
-                      taskConfig["maxObjectSizeLimit"].isNull() ||
-                      (taskConfig["maxObjectSizeLimit"].isString() &&
-                       taskConfig["maxObjectSizeLimit"].asString().empty());
+    m_unlimitedCount =
+        !taskConfig.isMember("maxObjectCountLimit") || taskConfig["maxObjectCountLimit"].isNull() ||
+        (taskConfig["maxObjectCountLimit"].isString() && taskConfig["maxObjectCountLimit"].asString().empty());
+    m_unlimitedSize =
+        !taskConfig.isMember("maxObjectSizeLimit") || taskConfig["maxObjectSizeLimit"].isNull() ||
+        (taskConfig["maxObjectSizeLimit"].isString() && taskConfig["maxObjectSizeLimit"].asString().empty());
 
     // Get the values
     if (auto ccode =
-            (m_unlimitedCount
-                 ? Error{}
-                 : taskConfig.lookupAssign("maxObjectCountLimit",
-                                           m_licenseLimits.count)) ||
-            (m_unlimitedSize ? Error{}
-                             : taskConfig.lookupAssign("maxObjectSizeLimit",
-                                                       m_licenseLimits.size)) ||
-            taskConfig.lookupAssign("threadCount", m_threadCount) ||
-            serviceConfig.lookupAssign("type", scanProtocol) ||
+            (m_unlimitedCount ? Error{} : taskConfig.lookupAssign("maxObjectCountLimit", m_licenseLimits.count)) ||
+            (m_unlimitedSize ? Error{} : taskConfig.lookupAssign("maxObjectSizeLimit", m_licenseLimits.size)) ||
+            taskConfig.lookupAssign("threadCount", m_threadCount) || serviceConfig.lookupAssign("type", scanProtocol) ||
             serviceConfig.lookupAssign("key", scanServiceKey))
         return ccode;
 
@@ -527,8 +491,7 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     }
 
     // Check the thread count
-    if (m_threadCount < 1 || m_threadCount > 64)
-        return APERRT(Ec::InvalidState, "Invalid thread count", m_threadCount);
+    if (m_threadCount < 1 || m_threadCount > 64) return APERRT(Ec::InvalidState, "Invalid thread count", m_threadCount);
 
     LOGTT(Perf, "Thread count", Count(m_threadCount));
 
@@ -538,9 +501,8 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     // so it doesn't hang... We need a longer term solution for this
     // as, even with the higher value, it can still hang, but it is
     // unlikely
-    if (auto ccode =
-            m_queue.start(_location, "scanner", m_threadCount, std::numeric_limits<size_t>::max(),
-                          std::bind(&Scanner::scanProcess, this))) {
+    if (auto ccode = m_queue.start(_location, "scanner", m_threadCount, std::numeric_limits<size_t>::max(),
+                                   std::bind(&Scanner::scanProcess, this))) {
         // Log a message
         MONERR(error, ccode, "Failed to start scan queue");
         return ccode;
@@ -550,8 +512,7 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     // declared in the condition: the scan's result is what this function
     // returns, and a ccode declared in the if would end with the if, taking
     // the failure with it and leaving the run to end completed
-    if ((ccode = scanService()))
-        MONERR(error, ccode, "Failed to scan the service");
+    if ((ccode = scanService())) MONERR(error, ccode, "Failed to scan the service");
 
     // Whether a stop came while the scan ran, read as its work ends: one
     // that comes after it does not explain what it found
@@ -573,8 +534,7 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
 
     // A scan the stop cut short found nothing because it stopped
     if (!m_accumCounts.count && !stopped) {
-        MONERR(warning, Ec::Warning,
-               "Files not found — path(s) may be invalid or empty");
+        MONERR(warning, Ec::Warning, "Files not found — path(s) may be invalid or empty");
     }
 
     return ccode;

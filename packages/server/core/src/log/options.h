@@ -80,10 +80,8 @@ struct Options {
 
     // Returns true if any flags set above are true
     explicit operator bool() const noexcept {
-        return includeFile || customPrefixCb || disableAllColors ||
-               forceDecoration || includeDateTime || includeDiskLoad ||
-               includeFunction || includeMemory || includeThreadId ||
-               includeThreadName;
+        return includeFile || customPrefixCb || disableAllColors || forceDecoration || includeDateTime ||
+               includeDiskLoad || includeFunction || includeMemory || includeThreadId || includeThreadName;
     }
 
     template <typename JsonT>

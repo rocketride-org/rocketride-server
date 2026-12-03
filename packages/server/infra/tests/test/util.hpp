@@ -34,8 +34,6 @@ inline auto testSignatureString() {
     return "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"_tv;
 }
 
-inline auto testSignature() {
-    return _fs<crypto::Sha512Hash>(testSignatureString());
-}
+inline auto testSignature() { return _fs<crypto::Sha512Hash>(testSignatureString()); }
 
 }  // namespace rocketride::test

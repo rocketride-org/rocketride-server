@@ -42,9 +42,8 @@ Text LongUncGen("\\\\?\\UNC\\");
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error permissions::mapId(
-    TextView sidStr, std::unordered_set<Text> &mappedSids,
-    perms::PermissionInformation &permissionInfo) noexcept {
+Error permissions::mapId(TextView sidStr, std::unordered_set<Text> &mappedSids,
+                         perms::PermissionInformation &permissionInfo) noexcept {
     // If we don't have a sid to map, done
     if (!sidStr) return {};
 
@@ -65,39 +64,34 @@ Error permissions::mapId(
     // If this is a group or user sid
     if (identity->isGroup) {
         // Create a group record
-        perms::GroupRecord group{
-            .id = sidStr,
-            .local = identity->type == perms::WindowsIdentity::Type::typeLocal,
-            .authority = identity->domain,
-            .name = identity->username};
+        perms::GroupRecord group{.id = sidStr,
+                                 .local = identity->type == perms::WindowsIdentity::Type::typeLocal,
+                                 .authority = identity->domain,
+                                 .name = identity->username};
 
         // Expand the group - Note that the "Domain Users" group will always be
         // empty (see
         // https://stackoverflow.com/questions/525021/domain-users-group-is-empty-when-i-use-directoryservices-member-property)
-        auto ccode = perms::expandGroup(
-            *identity, [&](const perms::Sid &memberSid) noexcept -> Error {
-                // Recursively map the member SID
-                auto renderedMemberedSid = _ts(memberSid);
-                auto ccode =
-                    mapId(renderedMemberedSid, mappedSids, permissionInfo);
-                if (ccode) return ccode;
+        auto ccode = perms::expandGroup(*identity, [&](const perms::Sid &memberSid) noexcept -> Error {
+            // Recursively map the member SID
+            auto renderedMemberedSid = _ts(memberSid);
+            auto ccode = mapId(renderedMemberedSid, mappedSids, permissionInfo);
+            if (ccode) return ccode;
 
-                group.memberIds.emplace_back(renderedMemberedSid);
-                return {};
-            });
+            group.memberIds.emplace_back(renderedMemberedSid);
+            return {};
+        });
 
         // Warn if the error is anything other than that the group could not be
         // found
-        if (ccode && ccode != Ec::NotFound)
-            MONERR(warning, ccode, "Unable to expand group", identity);
+        if (ccode && ccode != Ec::NotFound) MONERR(warning, ccode, "Unable to expand group", identity);
 
         permissionInfo.add(group);
     } else {
-        perms::UserRecord userRecord{
-            .id = sidStr,
-            .local = identity->type == perms::WindowsIdentity::Type::typeLocal,
-            .authority = identity->domain,
-            .name = identity->username};
+        perms::UserRecord userRecord{.id = sidStr,
+                                     .local = identity->type == perms::WindowsIdentity::Type::typeLocal,
+                                     .authority = identity->domain,
+                                     .name = identity->username};
         permissionInfo.add(userRecord);
     }
 
@@ -167,9 +161,8 @@ Text ExtractAndRemoveServerName(Text &path) {
 ///		Error
 //-----------------------------------------------------------------
 template <log::Lvl LvlT>
-Error permissions::getPermissions(
-    Entry &entry, Text &osPath, perms::PermissionInformation &permissions,
-    store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
+Error permissions::getPermissions(Entry &entry, Text &osPath, perms::PermissionInformation &permissions,
+                                  store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
     LOGT("Getting permissions for", entry);
 
     // Clear permissions in case we fail
@@ -184,9 +177,7 @@ Error permissions::getPermissions(
         return {};
 
     if (endpoint.Type == "smb") {
-        if (auto ccode =
-                getEffectivePermissions(rights.value(), osPath, endpoint))
-            return ccode;
+        if (auto ccode = getEffectivePermissions(rights.value(), osPath, endpoint)) return ccode;
     }
     // Save permissions, so we can check for changes next time we process this
     // item
@@ -218,12 +209,9 @@ Error permissions::getPermissions(
 ///		Error
 //-----------------------------------------------------------------
 template <log::Lvl LvlT>
-Error permissions::getEffectivePermissions(
-    perms::PermissionSet &entryPermission, Text &osPath,
-    store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
-    auto appendServerName = [&](Text servername, Text path) {
-        return Text(LongUncGen) + servername + path;
-    };
+Error permissions::getEffectivePermissions(perms::PermissionSet &entryPermission, Text &osPath,
+                                           store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
+    auto appendServerName = [&](Text servername, Text path) { return Text(LongUncGen) + servername + path; };
 
     Text servername = ExtractAndRemoveServerName(osPath);
     Text parentPath = appendServerName(servername, osPath);
@@ -275,9 +263,7 @@ Error permissions::getEffectivePermissions(
         // check for "Other" execute permission on parent
         auto otherParentPerms =
             std::find_if(parentSt.perms.begin(), parentSt.perms.end(),
-                         [](const perms::Permission val) {
-                             return val.principalId == perms::WORLD_SID;
-                         });
+                         [](const perms::Permission val) { return val.principalId == perms::WORLD_SID; });
         if (otherParentPerms != parentSt.perms.end()) {
             executeOther = otherParentPerms->rights.canExecute.value_or(false);
         } else
@@ -287,17 +273,14 @@ Error permissions::getEffectivePermissions(
         while (it != entryPermission.perms.end()) {
             // all rights are already false, continue
             // if any of the right is not set, get the values
-            if (!(it->rights.canExecute.value_or(true) ||
-                  it->rights.canRead.value_or(true) ||
+            if (!(it->rights.canExecute.value_or(true) || it->rights.canRead.value_or(true) ||
                   it->rights.canWrite.value_or(true))) {
                 ++it;
                 continue;
             }
             auto parentIt =
                 std::find_if(parentSt.perms.begin(), parentSt.perms.end(),
-                             [&it](const perms::Permission val) {
-                                 return val.principalId == it->principalId;
-                             });
+                             [&it](const perms::Permission val) { return val.principalId == it->principalId; });
             bool value = true;
             if (parentIt != parentSt.perms.end()) {
                 value = parentIt->rights.canExecute.value_or(false);
@@ -305,13 +288,11 @@ Error permissions::getEffectivePermissions(
                 if (!executeOther) value = false;
             }
             if (!value) {
-                perms::Rights rights{
-                    .canRead = false, .canWrite = false, .canExecute = false};
+                perms::Rights rights{.canRead = false, .canWrite = false, .canExecute = false};
 
                 Text principalId = it->principalId;
                 it = entryPermission.perms.erase(it);
-                entryPermission.perms.insert(perms::Permission{
-                    .principalId = _ts(principalId), .rights = rights});
+                entryPermission.perms.insert(perms::Permission{.principalId = _ts(principalId), .rights = rights});
             } else {
                 ++it;
             }

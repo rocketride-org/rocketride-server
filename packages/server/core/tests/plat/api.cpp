@@ -60,8 +60,7 @@ TEST_CASE("plat::envValue reads a value of any length") {
     const Text key = _ts("APLIB_ENV_LEN_", Uuid::create());
 
     SECTION("the lengths around the old 1024-byte buffer") {
-        for (const size_t length : {size_t(1), size_t(1023), size_t(1024),
-                                    size_t(1025), size_t(8192)}) {
+        for (const size_t length : {size_t(1), size_t(1023), size_t(1024), size_t(1025), size_t(8192)}) {
             INFO("length " << length);
             const Text written(length, 'x');
             plat::setEnv(key, written);
@@ -112,8 +111,7 @@ TEST_CASE("plat::envValue reads a value of any length") {
 
     SECTION("a name nothing has set is NotSet, and leaves the value alone") {
         Text read = "untouched";
-        REQUIRE(plat::envValue(_ts("APLIB_ENV_NONE_", Uuid::create()), read)
-                == plat::EnvRead::NotSet);
+        REQUIRE(plat::envValue(_ts("APLIB_ENV_NONE_", Uuid::create()), read) == plat::EnvRead::NotSet);
         REQUIRE(read == "untouched");
         REQUIRE_FALSE(plat::env(_ts("APLIB_ENV_NONE_", Uuid::create())));
     }
@@ -121,8 +119,7 @@ TEST_CASE("plat::envValue reads a value of any length") {
 
 TEST_CASE("plat::accountFromUsername") {
     REQUIRE(plat::accountFromUsername("domain\\user") == "user"_tv);
-    REQUIRE(plat::accountFromUsername("user@domain.local") ==
-            "user@domain.local"_tv);
+    REQUIRE(plat::accountFromUsername("user@domain.local") == "user@domain.local"_tv);
 }
 
 TEST_CASE("plat::domainFromUsername") {

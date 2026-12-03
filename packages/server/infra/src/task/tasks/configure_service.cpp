@@ -26,8 +26,7 @@
 namespace rocketride::task::configure_service {
 Error Task::exec() noexcept {
     // Configure service or pipeline based on the task configuration
-    if (taskConfig().isMember("pipeline") ||
-        taskConfig().isMember("component")) {
+    if (taskConfig().isMember("pipeline") || taskConfig().isMember("component")) {
         // Make a config that includes only the pipeline or component node that
         // needs to be validated.
         auto config = json::Value{};
@@ -36,13 +35,11 @@ Error Task::exec() noexcept {
         else if (taskConfig().isMember("component"))
             config["component"] = taskConfig()["component"];
         else
-            return APERR(Ec::InvalidCommand,
-                         "No pipeline or component configuration provided");
+            return APERR(Ec::InvalidCommand, "No pipeline or component configuration provided");
 
         // Validate the pipeline or component configuration provided with the
         // task
-        auto validatedConfig =
-            store::pipeline::validatePipelineOrComponent(config);
+        auto validatedConfig = store::pipeline::validatePipelineOrComponent(config);
         if (!validatedConfig) return validatedConfig.ccode();
 
         // Notify the monitor and exit, with every config leaf MASKED.
@@ -88,11 +85,10 @@ Error Task::exec() noexcept {
         if (!service) return service.ccode();
 
         // Get a source endpoint
-        auto endpoint = IServiceEndpoint::getSourceEndpoint(
-            {.jobConfig = jobConfig(),
-             .taskConfig = taskConfig(),
-             .serviceConfig = serviceConfig,
-             .openMode = OPEN_MODE::CONFIG});
+        auto endpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                             .taskConfig = taskConfig(),
+                                                             .serviceConfig = serviceConfig,
+                                                             .openMode = OPEN_MODE::CONFIG});
         if (!endpoint) return endpoint.ccode();
 
         MONITOR(status, "Validating endpoint");
@@ -129,11 +125,9 @@ Error Task::exec() noexcept {
     if (auto ccode = configure()) MONERR(error, ccode, ccode.message());
 
     // Collect errors and warnings from the monitor
-    json::Value errors = json::ValueType::arrayValue,
-                warnings = json::ValueType::arrayValue;
+    json::Value errors = json::ValueType::arrayValue, warnings = json::ValueType::arrayValue;
     for (auto &error : MONITOR(errors)) errors.append(formatMessage(error));
-    for (auto &warning : MONITOR(warnings))
-        warnings.append(formatMessage(warning));
+    for (auto &warning : MONITOR(warnings)) warnings.append(formatMessage(warning));
     monitor["errors"] = errors;
     monitor["warnings"] = warnings;
 

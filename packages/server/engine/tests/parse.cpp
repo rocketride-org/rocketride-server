@@ -30,9 +30,7 @@ namespace rocketride::store {
  */
 class GenericParseFilterTest : public test::IFilterTest {
 public:
-    GenericParseFilterTest(
-        TextVector filters,
-        json::Value testConfig = json::Value(json::ValueType::nullValue))
+    GenericParseFilterTest(TextVector filters, json::Value testConfig = json::Value(json::ValueType::nullValue))
         : test::IFilterTest(filters, testConfig) {}
 
     Text getText() const noexcept { return getText(getEntry()); }
@@ -73,10 +71,8 @@ public:
  */
 class ParseFilterTest : public GenericParseFilterTest {
 public:
-    ParseFilterTest(
-        json::Value testConfig = json::Value(json::ValueType::nullValue))
-        : GenericParseFilterTest(
-              {"rocketride.parse"_itv, "rocketride.response"}, testConfig) {}
+    ParseFilterTest(json::Value testConfig = json::Value(json::ValueType::nullValue))
+        : GenericParseFilterTest({"rocketride.parse"_itv, "rocketride.response"}, testConfig) {}
 };
 
 /**
@@ -85,9 +81,7 @@ public:
 class ParseFilterTestWithOCR : public GenericParseFilterTest {
 public:
     ParseFilterTestWithOCR()
-        : GenericParseFilterTest(
-              {"rocketride.parse"_itv, "rocketride.ocr",
-               "rocketride.response"}) {}
+        : GenericParseFilterTest({"rocketride.parse"_itv, "rocketride.ocr", "rocketride.response"}) {}
 };
 
 TEST_CASE("store::parse") {
@@ -111,8 +105,7 @@ TEST_CASE("store::parse") {
 
         // Pass the text through the tag system to the parser
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*pipe, strlen(pText), (void *)pText));
+        REQUIRE_NO_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText));
         REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
 
         // Close it
@@ -183,8 +176,7 @@ TEST_CASE("store::parse") {
 
         // Tougher case - it must recognize the TM symbol
         REQUIRE_NO_ERROR(filter.sendFile("rocketride.txt"));
-        REQUIRE(filter.getText() ==
-                Utf8{u"RocketRide \u2122 RocketRide \n\n\n"});
+        REQUIRE(filter.getText() == Utf8{u"RocketRide \u2122 RocketRide \n\n\n"});
 
         // Shouldn't get anything since it's an image only file with no ocr
         REQUIRE_NO_ERROR(filter.sendFile("ocr.bmp", Entry::FLAGS::INDEX));
@@ -251,8 +243,7 @@ TEST_CASE("store::parse") {
         // more data
         const char *pText = "This object is never closed";
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*pipe, strlen(pText), (void *)pText));
+        REQUIRE_NO_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText));
 
         // The end returns although the object was never closed
         REQUIRE_NO_ERROR(filter.disconnect());
@@ -275,12 +266,10 @@ TEST_CASE("store::parse") {
         // Write part of the data, then end the filters
         const char *pText = "Part of the data";
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*pipe, strlen(pText), (void *)pText));
+        REQUIRE_NO_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText));
         REQUIRE_NO_ERROR(filter.endFilters(*pipe));
 
-        REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText),
-                      Ec::InvalidCommand);
+        REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText), Ec::InvalidCommand);
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }
@@ -318,13 +307,11 @@ TEST_CASE("store::parse") {
         // Parse the object to its close, then end the filters
         const char *pText = "This object is closed";
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*pipe, strlen(pText), (void *)pText));
+        REQUIRE_NO_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText));
         REQUIRE_NO_ERROR(filter.closeObject(*pipe));
         REQUIRE_NO_ERROR(filter.endFilters(*pipe));
 
-        REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText),
-                      Ec::InvalidCommand);
+        REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText), Ec::InvalidCommand);
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }
@@ -351,27 +338,22 @@ TEST_CASE("store::parse") {
             REQUIRE_NO_ERROR((*pipe)->open(entry));
             REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
             REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-            if (!body.empty())
-                REQUIRE_NO_ERROR(
-                    filter.writeTagData(*pipe, body.size(), body.data()));
+            if (!body.empty()) REQUIRE_NO_ERROR(filter.writeTagData(*pipe, body.size(), body.data()));
             REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
             REQUIRE_NO_ERROR(filter.closeObject(*pipe));
             REQUIRE_FALSE(entry.objectFailed());
             return filter.getText(entry);
         };
 
-        REQUIRE(runCase(false, "hello unset size"_tv)
-                    .contains("hello unset size"));
-        REQUIRE(runCase(true, "hello zero size"_tv)
-                    .contains("hello zero size"));
+        REQUIRE(runCase(false, "hello unset size"_tv).contains("hello unset size"));
+        REQUIRE(runCase(true, "hello zero size"_tv).contains("hello zero size"));
         REQUIRE(runCase(false, ""_tv).empty());
         REQUIRE(runCase(true, ""_tv).empty());
 
         // Non-.txt binary document (PDF) with no declared size: Tika receives
         // length hint 0 and still parses the document cleanly
         {
-            const file::Path pdfPath =
-                app::execDir() / "datasets" / "minimal.pdf";
+            const file::Path pdfPath = app::execDir() / "datasets" / "minimal.pdf";
             const ErrorOr<Buffer> pdfContent = file::fetch(pdfPath);
             REQUIRE_NO_ERROR(pdfContent);
 
@@ -384,8 +366,7 @@ TEST_CASE("store::parse") {
             REQUIRE_NO_ERROR((*pdfPipe)->open(pdfEntry));
             REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pdfPipe, pdfEntry));
             REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pdfPipe));
-            REQUIRE_NO_ERROR(filter.writeTagData(
-                *pdfPipe, pdfContent->size(), pdfContent->data()));
+            REQUIRE_NO_ERROR(filter.writeTagData(*pdfPipe, pdfContent->size(), pdfContent->data()));
             REQUIRE_NO_ERROR(filter.writeTagEndStream(*pdfPipe));
             REQUIRE_NO_ERROR(filter.closeObject(*pdfPipe));
             REQUIRE_FALSE(pdfEntry.objectFailed());
@@ -419,8 +400,7 @@ TEST_CASE("store::parse") {
         ParseFilterTest filter;
         REQUIRE_NO_ERROR(filter.connect());
 
-        auto cancelAndReuse = [&](bool setSize, TextView partial,
-                                  TextView nextBody) {
+        auto cancelAndReuse = [&](bool setSize, TextView partial, TextView nextBody) {
             auto cancelled = filter.getDummyEntry("aborted.txt"_tv);
             cancelled.flags(Entry::FLAGS::INDEX);
             if (setSize)
@@ -434,9 +414,7 @@ TEST_CASE("store::parse") {
             REQUIRE_NO_ERROR((*pipe)->open(cancelled));
             REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, cancelled));
             REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-            if (!partial.empty())
-                REQUIRE_NO_ERROR(filter.writeTagData(*pipe, partial.size(),
-                                                     partial.data()));
+            if (!partial.empty()) REQUIRE_NO_ERROR(filter.writeTagData(*pipe, partial.size(), partial.data()));
 
             REQUIRE((*pipe)->requestCancel());
             REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled);
@@ -454,8 +432,7 @@ TEST_CASE("store::parse") {
             REQUIRE_NO_ERROR((*pipe2)->open(next));
             REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe2, next));
             REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe2));
-            REQUIRE_NO_ERROR(filter.writeTagData(*pipe2, nextBody.size(),
-                                                 nextBody.data()));
+            REQUIRE_NO_ERROR(filter.writeTagData(*pipe2, nextBody.size(), nextBody.data()));
             REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe2));
             REQUIRE_NO_ERROR(filter.closeObject(*pipe2));
             REQUIRE_FALSE(next.objectFailed());
@@ -466,8 +443,7 @@ TEST_CASE("store::parse") {
         };
 
         cancelAndReuse(true, "aborted-sized-chunk"_tv, "fresh sized body"_tv);
-        cancelAndReuse(false, "aborted-unsized-chunk"_tv,
-                       "fresh unsized body"_tv);
+        cancelAndReuse(false, "aborted-unsized-chunk"_tv, "fresh unsized body"_tv);
         cancelAndReuse(true, ""_tv, "fresh after empty cancel"_tv);
 
         REQUIRE_NO_ERROR(filter.disconnect());
@@ -496,9 +472,7 @@ TEST_CASE("store::parse") {
             REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
 
             const TextView oversized = "0123456789abcdefX"_tv;  // 17 > 16
-            REQUIRE_ERROR(filter.writeTagData(*pipe, oversized.size(),
-                                              oversized.data()),
-                          Ec::Excluded);
+            REQUIRE_ERROR(filter.writeTagData(*pipe, oversized.size(), oversized.data()), Ec::Excluded);
             REQUIRE(entry.objectFailed());
             REQUIRE(entry.completionCode().code() == Ec::Excluded);
             REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
@@ -519,13 +493,10 @@ TEST_CASE("store::parse") {
             REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
             REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
 
-            const TextView chunk1 = "12345678"_tv;    // 8 <= 16
-            const TextView chunk2 = "901234567"_tv;   // 17 > 16
-            REQUIRE_NO_ERROR(
-                filter.writeTagData(*pipe, chunk1.size(), chunk1.data()));
-            REQUIRE_ERROR(
-                filter.writeTagData(*pipe, chunk2.size(), chunk2.data()),
-                Ec::Excluded);
+            const TextView chunk1 = "12345678"_tv;   // 8 <= 16
+            const TextView chunk2 = "901234567"_tv;  // 17 > 16
+            REQUIRE_NO_ERROR(filter.writeTagData(*pipe, chunk1.size(), chunk1.data()));
+            REQUIRE_ERROR(filter.writeTagData(*pipe, chunk2.size(), chunk2.data()), Ec::Excluded);
             REQUIRE(entry.objectFailed());
             REQUIRE(entry.completionCode().code() == Ec::Excluded);
             REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
@@ -574,8 +545,7 @@ TEST_CASE("store::parse") {
             auto pipe = filter.openObject(name, Entry::FLAGS::INDEX);
             REQUIRE_NO_ERROR(pipe);
             REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
-            REQUIRE_NO_ERROR(filter.writeTagData(
-                *pipe, bytes.size(), const_cast<char *>(bytes.data())));
+            REQUIRE_NO_ERROR(filter.writeTagData(*pipe, bytes.size(), const_cast<char *>(bytes.data())));
             REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
             REQUIRE_NO_ERROR(filter.closeObject(*pipe));
 
@@ -586,8 +556,7 @@ TEST_CASE("store::parse") {
                 const auto &msg = mon->warnings().back().message();
                 lastWarning.assign(msg.data(), msg.size());
             }
-            REQUIRE(lastWarning.find(std::string(name.data(), name.size())) !=
-                    std::string::npos);
+            REQUIRE(lastWarning.find(std::string(name.data(), name.size())) != std::string::npos);
             REQUIRE(lastWarning.size() > name.size() + 4);
         };
 
@@ -595,8 +564,7 @@ TEST_CASE("store::parse") {
         for (int i = 0; i < 50; ++i) badPdf.append("garbage\0\1", 9);
         feedCorrupt("bad.pdf"_tv, badPdf);
 
-        std::string badDocx =
-            std::string("PK\x03\x04", 4) + std::string(200, 'x');
+        std::string badDocx = std::string("PK\x03\x04", 4) + std::string(200, 'x');
         feedCorrupt("bad.docx"_tv, badDocx);
 
         REQUIRE_NO_ERROR(filter.disconnect());
@@ -624,13 +592,11 @@ TEST_CASE("store::ocr_parse", "[.]") {
         // REQUIRE(filter.getText() == Utf8{u"titf"});
 
         // Should parse the image and get something back
-        REQUIRE_NO_ERROR(filter.sendFile(
-            "ocr.bmp", Entry::FLAGS::INDEX | Entry::FLAGS::OCR));
+        REQUIRE_NO_ERROR(filter.sendFile("ocr.bmp", Entry::FLAGS::INDEX | Entry::FLAGS::OCR));
         REQUIRE(filter.getText() == Utf8{u"TEST"});
 
         // Really tough case - mahjong tiles couldn't be OCRed now - so skip it
-        REQUIRE_NO_ERROR(filter.sendFile(
-            "mahjong.png", Entry::FLAGS::INDEX | Entry::FLAGS::OCR));
+        REQUIRE_NO_ERROR(filter.sendFile("mahjong.png", Entry::FLAGS::INDEX | Entry::FLAGS::OCR));
         // REQUIRE(filter.getText() == Utf8{u"titf"});
     }
 }

@@ -85,8 +85,7 @@ constexpr auto IsSameTypeV = IsSameType<T, Y>::value;
     };                                       \
                                              \
     template <typename... Types>             \
-    constexpr bool Is##Name##V =             \
-        Is##Name<::rocketride::traits::StripT<Types...>>::value
+    constexpr bool Is##Name##V = Is##Name<::rocketride::traits::StripT<Types...>>::value
 
 #else
 
@@ -120,15 +119,13 @@ namespace detail {
 template <typename...>
 using void_t = void;
 
-template <typename Default, typename AlwaysVoid,
-          template <typename...> typename Op, typename... Args>
+template <typename Default, typename AlwaysVoid, template <typename...> typename Op, typename... Args>
 struct Detector {
     using value_t = std::false_type;
     using type = Default;
 };
 
-template <typename Default, template <typename...> typename Op,
-          typename... Args>
+template <typename Default, template <typename...> typename Op, typename... Args>
 struct Detector<Default, void_t<Op<Args...>>, Op, Args...> {
     using value_t = std::true_type;
     using type = Op<Args...>;
@@ -137,18 +134,15 @@ struct Detector<Default, void_t<Op<Args...>>, Op, Args...> {
 }  // namespace detail
 
 template <template <typename...> typename Op, typename... Args>
-using IsDetected =
-    typename detail::Detector<nonesuch, void, Op, Args...>::value_t;
+using IsDetected = typename detail::Detector<nonesuch, void, Op, Args...>::value_t;
 
 template <template <typename...> typename Op, typename... Args>
 using DetectedT = typename detail::Detector<nonesuch, void, Op, Args...>::type;
 
-template <typename Default, template <typename...> typename Op,
-          typename... Args>
+template <typename Default, template <typename...> typename Op, typename... Args>
 using DetectedOr = detail::Detector<Default, void, Op, Args...>;
 
-template <typename Expected, template <typename...> typename Op,
-          typename... Args>
+template <typename Expected, template <typename...> typename Op, typename... Args>
 using IsDetectedExact = std::is_same<Expected, DetectedT<Op, Args...>>;
 
 template <typename>
@@ -168,9 +162,7 @@ using ReturnTypeV = typename ReturnType<T...>::Type;
 template <typename StreamClass, typename T>
 class HasStreamInOverload {
     template <typename SStreamClass, typename TT>
-    static auto test(int)
-        -> decltype(std::declval<SStreamClass &>() >> std::declval<TT &>(),
-                    std::true_type());
+    static auto test(int) -> decltype(std::declval<SStreamClass &>() >> std::declval<TT &>(), std::true_type());
 
     template <typename, typename>
     static auto test(...) -> std::false_type;
@@ -180,17 +172,14 @@ public:
 };
 
 template <typename StreamClass, typename T>
-constexpr bool HasStreamInOverloadV =
-    HasStreamInOverload<StreamClass, T>::value;
+constexpr bool HasStreamInOverloadV = HasStreamInOverload<StreamClass, T>::value;
 
 // @description
 // This trait checks if the operator == comparison would work on the two types
 template <typename L, typename R>
 class HasGlobalEqualityOperator {
     template <typename LL, typename RR>
-    static auto test(int)
-        -> decltype(std::declval<LL &>() == std::declval<RR &>(),
-                    std::true_type());
+    static auto test(int) -> decltype(std::declval<LL &>() == std::declval<RR &>(), std::true_type());
 
     template <typename, typename>
     static auto test(...) -> std::false_type;
@@ -200,17 +189,14 @@ public:
 };
 
 template <typename L, typename R>
-constexpr bool HasGlobalEqualityOperatorV =
-    HasGlobalEqualityOperator<L, R>::value;
+constexpr bool HasGlobalEqualityOperatorV = HasGlobalEqualityOperator<L, R>::value;
 
 // This trait evals to true if the type can be used with the << operator on the
 // given stream class.
 template <typename StreamClass, typename T>
 class HasStreamOutOverload {
     template <typename SStreamClass, typename TT>
-    static auto test(int) -> decltype(std::declval<SStreamClass &>()
-                                          << std::declval<const TT &>(),
-                                      std::true_type());
+    static auto test(int) -> decltype(std::declval<SStreamClass &>() << std::declval<const TT &>(), std::true_type());
 
     template <typename, typename>
     static auto test(...) -> std::false_type;
@@ -220,8 +206,7 @@ public:
 };
 
 template <typename StreamClass, typename T>
-constexpr bool HasStreamOutOverloadV =
-    HasStreamOutOverload<StreamClass, T>::value;
+constexpr bool HasStreamOutOverloadV = HasStreamOutOverload<StreamClass, T>::value;
 
 // ElemT - Gets the element value type
 template <typename T>
@@ -280,9 +265,7 @@ template <typename, typename = void>
 struct PodType : std::false_type {};
 
 template <typename T>
-struct PodType<
-    T, std::conditional_t<false, std::void_t<typename T::PodType>, void>>
-    : T::PodType {};
+struct PodType<T, std::conditional_t<false, std::void_t<typename T::PodType>, void>> : T::PodType {};
 
 template <typename T>
 constexpr bool PodTypeV = PodType<T>::value;
@@ -292,12 +275,10 @@ constexpr bool PodTypeV = PodType<T>::value;
 // will override the is_trivial check
 template <typename T>
 constexpr auto IsPodV =
-    (std::is_trivial_v<T> && std::is_standard_layout_v<T>) ||
-    (std::is_standard_layout_v<T> && PodTypeV<T>);
+    (std::is_trivial_v<T> && std::is_standard_layout_v<T>) || (std::is_standard_layout_v<T> && PodTypeV<T>);
 
 template <typename T>
-constexpr auto IsPodPairV =
-    IsPodV<typename T::first_type> && IsPodV<typename T::second_type>;
+constexpr auto IsPodPairV = IsPodV<typename T::first_type> && IsPodV<typename T::second_type>;
 
 template <typename T>
 constexpr auto IsErrorV = IsSameTypeV<T, Error>;
@@ -314,9 +295,7 @@ constexpr bool IsFilesystemPathV = IsSameTypeV<T, std::filesystem::path>;
 // IsSequenceContainer
 template <typename T>
 struct IsSequenceContainer {
-    static constexpr bool value = IsArrayV<T> || IsDequeV<T> ||
-                                  IsForwardListV<T> || IsListV<T> ||
-                                  IsVectorV<T>;
+    static constexpr bool value = IsArrayV<T> || IsDequeV<T> || IsForwardListV<T> || IsListV<T> || IsVectorV<T>;
 };
 
 template <typename T>
@@ -325,9 +304,8 @@ constexpr bool IsSequenceContainerV = IsSequenceContainer<T>::value;
 // IsAssociativeContainer
 template <typename T>
 struct IsAssociativeContainer {
-    static constexpr bool value = IsMultiMapV<T> || IsMapV<T> ||
-                                  IsFlatMapV<T> || IsSetV<T> || IsFlatSetV<T> ||
-                                  IsFlatMultiMapV<T>;
+    static constexpr bool value =
+        IsMultiMapV<T> || IsMapV<T> || IsFlatMapV<T> || IsSetV<T> || IsFlatSetV<T> || IsFlatMultiMapV<T>;
 };
 
 template <typename T>
@@ -340,15 +318,13 @@ struct IsUnorderedAssociativeContainer {
 };
 
 template <typename T>
-constexpr bool IsUnorderedAssociativeContainerV =
-    IsUnorderedAssociativeContainer<T>::value;
+constexpr bool IsUnorderedAssociativeContainerV = IsUnorderedAssociativeContainer<T>::value;
 
 // IsContainer
 template <typename T>
 struct IsContainer {
-    static constexpr bool value = IsSequenceContainerV<T> ||
-                                  IsAssociativeContainerV<T> ||
-                                  IsUnorderedAssociativeContainerV<T>;
+    static constexpr bool value =
+        IsSequenceContainerV<T> || IsAssociativeContainerV<T> || IsUnorderedAssociativeContainerV<T>;
 };
 
 template <typename T>
@@ -365,10 +341,9 @@ using std::begin;
 using std::end;
 
 template <typename T>
-using IterableCheck = std::void_t<
-    std::enable_if_t<std::is_same_v<decltype(begin(std::declval<T>())),
-                                    decltype(end(std::declval<T>()))>>,
-    decltype(*begin(std::declval<T>()))>;
+using IterableCheck =
+    std::void_t<std::enable_if_t<std::is_same_v<decltype(begin(std::declval<T>())), decltype(end(std::declval<T>()))>>,
+                decltype(*begin(std::declval<T>()))>;
 
 template <typename T, typename = void>
 struct IsIterable : std::false_type {};
@@ -389,9 +364,7 @@ template <typename, typename = void>
 struct HasPointer : std::false_type {};
 
 template <typename T>
-struct HasPointer<
-    T, std::conditional_t<false, std::void_t<typename T::pointer>, void>>
-    : std::true_type {};
+struct HasPointer<T, std::conditional_t<false, std::void_t<typename T::pointer>, void>> : std::true_type {};
 
 template <typename T>
 constexpr bool HasPointerV = HasPointer<T>::value;
@@ -401,9 +374,7 @@ template <typename, typename = void>
 struct HasValueType : std::false_type {};
 
 template <typename T>
-struct HasValueType<
-    T, std::conditional_t<false, std::void_t<typename T::value_type>, void>>
-    : std::true_type {};
+struct HasValueType<T, std::conditional_t<false, std::void_t<typename T::value_type>, void>> : std::true_type {};
 
 template <typename T>
 constexpr bool HasValueTypeV = HasValueType<T>::value;
@@ -413,9 +384,7 @@ template <typename, typename = void>
 struct HasElementType : std::false_type {};
 
 template <typename T>
-struct HasElementType<
-    T, std::conditional_t<false, std::void_t<typename T::element_type>, void>>
-    : std::true_type {};
+struct HasElementType<T, std::conditional_t<false, std::void_t<typename T::element_type>, void>> : std::true_type {};
 
 template <typename T>
 constexpr bool HasElementTypeV = HasElementType<T>::value;
@@ -425,9 +394,8 @@ template <typename, typename = void>
 struct HasAllocatorType : std::false_type {};
 
 template <typename T>
-struct HasAllocatorType<
-    T, std::conditional_t<false, std::void_t<typename T::allocator_type>, void>>
-    : std::true_type {};
+struct HasAllocatorType<T, std::conditional_t<false, std::void_t<typename T::allocator_type>, void>> : std::true_type {
+};
 
 template <typename T>
 constexpr bool HasAllocatorTypeV = HasAllocatorType<T>::value;
@@ -447,8 +415,7 @@ constexpr bool IsPtrV = IsPtr<std::decay_t<Types>>::value;
 
 // IsSmartPtr
 template <typename T>
-constexpr bool IsSmartPtrV =
-    (IsPtrV<T> || IsUniquePtrV<T> || IsWeakPtrV<T> || IsSharedPtrV<T>);
+constexpr bool IsSmartPtrV = (IsPtrV<T> || IsUniquePtrV<T> || IsWeakPtrV<T> || IsSharedPtrV<T>);
 
 // IsPointerish
 template <typename T>
@@ -475,15 +442,13 @@ using IfNone = typename std::negation<std::disjunction<Ps<T>...>>::value;
 
 // Common methods we may want to detect
 template <typename TestType>
-using DetectResizeMethod =
-    decltype(std::declval<TestType &>().resize(std::declval<size_t>()));
+using DetectResizeMethod = decltype(std::declval<TestType &>().resize(std::declval<size_t>()));
 
 template <typename TestType>
 using DetectSizeMethod = decltype(std::declval<TestType &>().size());
 
 template <typename TestType>
-using DetectReserveMethod =
-    decltype(std::declval<TestType &>().reserve(std::declval<size_t>()));
+using DetectReserveMethod = decltype(std::declval<TestType &>().reserve(std::declval<size_t>()));
 
 template <typename ArgType>
 using DetectCloseMethodPtr = decltype(std::declval<ArgType>()->close());
@@ -492,8 +457,7 @@ template <typename ArgType>
 using DetectRemoveMethodPtr = decltype(std::declval<ArgType>()->remove());
 
 template <typename ArgType, typename ModeType>
-using DetectOpenMethod =
-    decltype(std::declval<ArgType &>()->open(std::declval<const ModeType>)());
+using DetectOpenMethod = decltype(std::declval<ArgType &>()->open(std::declval<const ModeType>)());
 
 // This is a way to detect internal types of containers, instantiate your type
 // in it then you can access its inner definitions e.g.:
@@ -522,17 +486,13 @@ struct ContainerTraits {
     static constexpr auto IsSequence = traits::IsSequenceContainerV<T>;
     static constexpr auto IsAssociative = traits::IsAssociativeContainerV<T>;
 
-    static constexpr auto HasResize =
-        traits::IsDetectedExact<void, traits::DetectResizeMethod, T>{};
-    static constexpr auto HasSize =
-        traits::IsDetectedExact<size_t, traits::DetectSizeMethod, T>{};
-    static constexpr auto HasReserve =
-        traits::IsDetectedExact<void, traits::DetectReserveMethod, T>{};
+    static constexpr auto HasResize = traits::IsDetectedExact<void, traits::DetectResizeMethod, T>{};
+    static constexpr auto HasSize = traits::IsDetectedExact<size_t, traits::DetectSizeMethod, T>{};
+    static constexpr auto HasReserve = traits::IsDetectedExact<void, traits::DetectReserveMethod, T>{};
 };
 
 template <typename Iterator>
-using IdentifyIteratorValueType =
-    typename std::iterator_traits<Iterator>::value_type;
+using IdentifyIteratorValueType = typename std::iterator_traits<Iterator>::value_type;
 
 // Alias VoidType
 template <class... T>
@@ -540,8 +500,7 @@ using VoidType = void;
 
 // Detect the iterator category from a type
 template <typename Iterator>
-using IteratorCategoryT =
-    typename std::iterator_traits<Iterator>::iterator_category;
+using IteratorCategoryT = typename std::iterator_traits<Iterator>::iterator_category;
 
 // IsIterator
 template <class T, class = void>
@@ -554,20 +513,16 @@ template <class T>
 struct IsIterator : std::bool_constant<IsIteratorV<T>> {};
 
 template <typename T>
-using DetectOutputIterator =
-    decltype(std::iterator_traits<T>::iterator_category());
+using DetectOutputIterator = decltype(std::iterator_traits<T>::iterator_category());
 
 template <typename T>
-inline constexpr auto IsOutputIteratorV =
-    traits::IsDetectedExact<std::output_iterator_tag, DetectOutputIterator,
-                            T>{};
+inline constexpr auto IsOutputIteratorV = traits::IsDetectedExact<std::output_iterator_tag, DetectOutputIterator, T>{};
 
 template <typename T>
 using IfOutputIterator = std::enable_if_t<IsOutputIteratorV<T>>;
 
 // IsCopyable
 template <typename T>
-inline constexpr auto IsCopyableV =
-    std::is_copy_constructible_v<T> || std::is_copy_assignable_v<T>;
+inline constexpr auto IsCopyableV = std::is_copy_constructible_v<T> || std::is_copy_assignable_v<T>;
 
 }  // namespace rocketride::traits

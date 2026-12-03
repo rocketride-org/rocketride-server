@@ -26,11 +26,9 @@
 namespace rocketride::file {
 
 struct PlatStatInfo final : public ::WIN32_FIND_DATAW {
-    PlatStatInfo(const ::WIN32_FIND_DATAW& info) noexcept {
-        std::memcpy(this, &info, sizeof(info));
-    }
+    PlatStatInfo(const ::WIN32_FIND_DATAW &info) noexcept { std::memcpy(this, &info, sizeof(info)); }
     PlatStatInfo() noexcept = default;
-    PlatStatInfo& operator=(const ::WIN32_FIND_DATAW& info) noexcept {
+    PlatStatInfo &operator=(const ::WIN32_FIND_DATAW &info) noexcept {
         if (&info == this) return *this;
         std::memcpy(this, &info, sizeof(info));
         return *this;

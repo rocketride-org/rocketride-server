@@ -51,8 +51,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
 
         // Determine if a function is supported or not - probed on the
         // class once, never per instance
-        auto bindMethod =
-            localfcn(PythonMethod pyMethod, const char *pyMethodName) {
+        auto bindMethod = localfcn(PythonMethod pyMethod, const char *pyMethodName) {
             // If this doesn't have it at all, it is not bound - happens if the
             // function is not defined in the IInstance class and it is not
             // derived from IInstanceBase
@@ -73,8 +72,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
 
             // Get the method from the instance class - not our instatiation
             // of the instance class
-            const auto pyInstanceClassMethod =
-                pyInstanceClass.attr(pyMethodName);
+            const auto pyInstanceClassMethod = pyInstanceClass.attr(pyMethodName);
 
             // If it is getting the method from the base class, not bound
             if (pyInstanceClassMethod.is(pyBaseClassMethod)) return;
@@ -98,8 +96,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
         // node's class overrides rocketlib's base, which defines both. A
         // node that defines both is flushed through `flush` alone, never
         // both, and the log says so once per node, not once per pipe
-        if ((m_pyMethods & PythonMethod::Flush) &&
-            (m_pyMethods & PythonMethod::Closing)) {
+        if ((m_pyMethods & PythonMethod::Flush) && (m_pyMethods & PythonMethod::Closing)) {
             m_pyMethods = m_pyMethods & ~PythonMethod::Closing;
             if (!m_global.m_flushAndClosingLogged.exchange(true))
                 LOG(Always, "WARNING: node", m_global.m_modulePath,
@@ -118,8 +115,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
         bindMethod(PythonMethod::WriteQuestions, "writeQuestions");
         bindMethod(PythonMethod::WriteAnswers, "writeAnswers");
         bindMethod(PythonMethod::WriteClassifications, "writeClassifications");
-        bindMethod(PythonMethod::WriteClassificationContext,
-                   "writeClassificationContext");
+        bindMethod(PythonMethod::WriteClassificationContext, "writeClassificationContext");
         bindMethod(PythonMethod::WriteDocuments, "writeDocuments");
 
         bindMethod(PythonMethod::GetPermissions, "getPermissions");
@@ -161,9 +157,7 @@ py::object &IPythonInstanceBase::boundInstance() {
 
     if (auto ccode = bindToGeneration()) throw ccode;
 
-    if (!m_pyInstance)
-        throw APERR(Ec::InvalidCommand, "The node instance is not bound",
-                    pipeType.id);
+    if (!m_pyInstance) throw APERR(Ec::InvalidCommand, "The node instance is not bound", pipeType.id);
 
     return m_pyInstance;
 }
@@ -208,8 +202,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         py::object carried;
         if (pipe) {
             const auto &captured = pipe->callerKey();
-            key = SlotKey{captured.controlId, captured.orgId, captured.userId,
-                          captured.fingerprint};
+            key = SlotKey{captured.controlId, captured.orgId, captured.userId, captured.fingerprint};
             carried = captured.config;
         }
         // And the binding goes with it: a node asking for its credential in
@@ -244,8 +237,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // instance serves every binding the slot takes, so the IInstance
         // holds it through a handle that refuses a use once this binding's
         // pipe is put back or serves another binding
-        m_pyInstance.attr("instance") =
-            makeBoundInstance(this, m_boundGeneration.load());
+        m_pyInstance.attr("instance") = makeBoundInstance(this, m_boundGeneration.load());
 
         // <deprecated>
         //		This is for compatability but it is ambiguous
@@ -253,8 +245,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // <deprecated>
 
         // The binding's caller context, when the opener stamped one
-        if (pipe && pipe->caller())
-            m_pyInstance.attr("_caller") = pipe->caller();
+        if (pipe && pipe->caller()) m_pyInstance.attr("_caller") = pipe->caller();
 
         // If it has a begin instance, call it
         if (m_pyMethods & PythonMethod::BeginInstance) {

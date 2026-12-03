@@ -62,8 +62,7 @@ public:
         return *this;
     }
 
-    DataView(DataType *data, size_t size) noexcept
-        : m_data(data), m_size(size) {}
+    DataView(DataType *data, size_t size) noexcept : m_data(data), m_size(size) {}
 
     template <typename AllocatorType>
     DataView(Data<DataType, AllocatorType> &data) noexcept {
@@ -82,9 +81,8 @@ public:
     // Construct from immutable container
     template <typename T, typename = std::enable_if_t<traits::HasValueTypeV<T>>>
     DataView(const T &data, std::optional<size_t> size = {}) noexcept {
-        static_assert(
-            sizeof(DataT) == sizeof(typename T::value_type),
-            "Cannot construct view from fundamentally different type sizes");
+        static_assert(sizeof(DataT) == sizeof(typename T::value_type),
+                      "Cannot construct view from fundamentally different type sizes");
         if (!data.empty()) m_data = reinterpret_cast<DataT *>(&data.front());
         m_size = size.value_or<size_t>(data.size());
         ASSERT(m_size <= data.size());
@@ -93,9 +91,8 @@ public:
     // Construct from mutable container
     template <typename T, typename = std::enable_if_t<traits::HasValueTypeV<T>>>
     DataView(T &data, std::optional<size_t> size = {}) noexcept {
-        static_assert(
-            sizeof(DataT) == sizeof(typename T::value_type),
-            "Cannot construct view from fundamentally different type sizes");
+        static_assert(sizeof(DataT) == sizeof(typename T::value_type),
+                      "Cannot construct view from fundamentally different type sizes");
         if (!data.empty()) m_data = reinterpret_cast<DataT *>(&data.front());
         m_size = size.value_or<size_t>(data.size());
     }
@@ -103,9 +100,7 @@ public:
     // Construct from C-style array
     template <size_t N, typename T>
     DataView(T (&data)[N]) noexcept {
-        static_assert(
-            sizeof(DataT) == sizeof(T),
-            "Cannot construct view from fundamentally different type sizes");
+        static_assert(sizeof(DataT) == sizeof(T), "Cannot construct view from fundamentally different type sizes");
         m_data = reinterpret_cast<DataT *>(&data[0]);
         m_size = N;
     }
@@ -119,24 +114,19 @@ public:
 
     decltype(auto) at(size_t offset = 0, size_t expectedLength = 1) noexcept {
         ASSERT_MSG(offset < m_size || (offset == m_size && expectedLength == 0),
-                   "Attempt to access data view at invalid offset:", offset,
-                   "Buffer size:", m_size);
-        ASSERT_MSG(
-            offset + expectedLength <= m_size,
-            "Attempt to request more data view then is available at offset:",
-            offset, "Expected size:", expectedLength, "Buffer size:", m_size);
+                   "Attempt to access data view at invalid offset:", offset, "Buffer size:", m_size);
+        ASSERT_MSG(offset + expectedLength <= m_size,
+                   "Attempt to request more data view then is available at offset:", offset,
+                   "Expected size:", expectedLength, "Buffer size:", m_size);
         return *(m_data + offset);
     }
 
-    decltype(auto) at(size_t offset = 0,
-                      size_t expectedLength = 1) const noexcept {
+    decltype(auto) at(size_t offset = 0, size_t expectedLength = 1) const noexcept {
         ASSERT_MSG(offset < m_size || (offset == m_size && expectedLength == 0),
-                   "Attempt to access data view at invalid offset:", offset,
-                   "Buffer size:", m_size);
-        ASSERT_MSG(
-            offset + expectedLength <= m_size,
-            "Attempt to request more data view then is available at offset:",
-            offset, "Expected size:", expectedLength, "Buffer size:", m_size);
+                   "Attempt to access data view at invalid offset:", offset, "Buffer size:", m_size);
+        ASSERT_MSG(offset + expectedLength <= m_size,
+                   "Attempt to request more data view then is available at offset:", offset,
+                   "Expected size:", expectedLength, "Buffer size:", m_size);
         return *(m_data + offset);
     }
 
@@ -175,13 +165,11 @@ public:
     bool empty() const noexcept { return size() == 0; }
 
     bool operator<(const DataView &rhs) const noexcept {
-        return std::memcmp(m_data, rhs.m_data, std::min(size(), rhs.size())) <
-               0;
+        return std::memcmp(m_data, rhs.m_data, std::min(size(), rhs.size())) < 0;
     }
 
     template <typename T = DataType>
-    DataView<const T> sliceAt(size_t offset = 0,
-                              std::optional<size_t> size = {}) const noexcept {
+    DataView<const T> sliceAt(size_t offset = 0, std::optional<size_t> size = {}) const noexcept {
         auto avail = sizeAt(offset);
         auto requested = size.value_or(avail);
         if (requested > avail) requested = avail;
@@ -210,9 +198,7 @@ public:
 
     template <typename T = DataType>
     size_t copyAt(size_t offset, const Data<T> &other) noexcept {
-        static_assert(
-            sizeof(DataT) == sizeof(T),
-            "Cannot copy view from fundamentally different type sizes");
+        static_assert(sizeof(DataT) == sizeof(T), "Cannot copy view from fundamentally different type sizes");
         auto len = size(other.size());
         if (!len) return 0;
 
@@ -227,9 +213,7 @@ public:
 
     template <typename T = DataType>
     size_t copyConsumeAt(size_t offset, const Data<T> &other) noexcept {
-        static_assert(
-            sizeof(DataT) == sizeof(T),
-            "Cannot copy view from fundamentally different type sizes");
+        static_assert(sizeof(DataT) == sizeof(T), "Cannot copy view from fundamentally different type sizes");
         auto len = sizeAt(offset, other.size());
         if (!len) return 0;
 
@@ -247,9 +231,7 @@ public:
 
     template <typename T = DataType>
     size_t copyAt(size_t offset, DataView<const T> other) noexcept {
-        static_assert(
-            sizeof(DataT) == sizeof(T),
-            "Cannot copy view from fundamentally different type sizes");
+        static_assert(sizeof(DataT) == sizeof(T), "Cannot copy view from fundamentally different type sizes");
         auto len = sizeAt(offset, other.size());
         if (!len) return 0;
 
@@ -264,9 +246,7 @@ public:
 
     template <typename T = DataType>
     size_t copyAt(size_t offset, DataView<T> other) noexcept {
-        static_assert(
-            sizeof(DataT) == sizeof(T),
-            "Cannot copy view from fundamentally different type sizes");
+        static_assert(sizeof(DataT) == sizeof(T), "Cannot copy view from fundamentally different type sizes");
         auto len = sizeAt(offset, other.size());
         if (!len) return 0;
 
@@ -281,9 +261,7 @@ public:
 
     template <typename T = DataType>
     size_t copyConsumeAt(size_t offset, DataView<T> &other) noexcept {
-        static_assert(
-            sizeof(DataT) == sizeof(T),
-            "Cannot copy view from fundamentally different type sizes");
+        static_assert(sizeof(DataT) == sizeof(T), "Cannot copy view from fundamentally different type sizes");
         auto len = sizeAt(offset, other.size());
         if (!len) return 0;
 
@@ -311,14 +289,12 @@ public:
 
     template <typename T>
     bool operator==(const DataView<T> &other) const noexcept {
-        return other.size() == size() &&
-               memcmp(data(), other.data(), size()) == 0;
+        return other.size() == size() && memcmp(data(), other.data(), size()) == 0;
     }
 
     template <typename T>
     bool operator==(const Data<T> &other) const noexcept {
-        return other.size() == size() &&
-               memcmp(data(), other.data(), size()) == 0;
+        return other.size() == size() && memcmp(data(), other.data(), size()) == 0;
     }
 
     template <typename T>
@@ -332,8 +308,7 @@ public:
     }
 
     DataView &operator+=(size_t distance) noexcept {
-        ASSERT_MSG(m_size >= distance,
-                   "Attempting to increment beyond the bounds of a data view");
+        ASSERT_MSG(m_size >= distance, "Attempting to increment beyond the bounds of a data view");
         m_data = m_data + distance;
         m_size -= distance;
         if (!m_size) m_data = nullptr;
@@ -359,14 +334,11 @@ public:
 
     DataView operator+(int distance) noexcept {
         ASSERT_MSG(m_size > 0, "Attempting to increment an empty data view");
-        ASSERT_MSG(m_size >= distance,
-                   "Attempting to increment an empty data view");
+        ASSERT_MSG(m_size >= distance, "Attempting to increment an empty data view");
         return sliceAt(distance);
     }
 
-    operator string::StrView<ElemType>() const noexcept {
-        return {data(), size()};
-    }
+    operator string::StrView<ElemType>() const noexcept { return {data(), size()}; }
 
     operator DataType *() noexcept {
         if (empty()) return nullptr;
@@ -383,13 +355,11 @@ public:
     const DataType *data() const noexcept { return m_data; }
 
     template <typename T = DataType>
-    decltype(auto) castAt(size_t offset,
-                          std::optional<size_t> expectedLength = {}) noexcept {
+    decltype(auto) castAt(size_t offset, std::optional<size_t> expectedLength = {}) noexcept {
         if constexpr (traits::IsStrViewV<T>) {
-            static_assert(
-                sizeof(DataType) == sizeof(traits::IdentifyValueType<T>),
-                "Cannot cast to TextView with fundamentally different type "
-                "size");
+            static_assert(sizeof(DataType) == sizeof(traits::IdentifyValueType<T>),
+                          "Cannot cast to TextView with fundamentally different type "
+                          "size");
             auto len = expectedLength.value_or(size());
             return T{&at(offset, len), len};
         } else if constexpr (IsConst) {
@@ -401,10 +371,8 @@ public:
         }
     }
 
-    template <typename T = DataType,
-              typename = std::enable_if_t<std::is_standard_layout_v<T>>>
-    decltype(auto) castAt(size_t offset,
-                          std::optional<size_t> expectedLength = {}) const noexcept {
+    template <typename T = DataType, typename = std::enable_if_t<std::is_standard_layout_v<T>>>
+    decltype(auto) castAt(size_t offset, std::optional<size_t> expectedLength = {}) const noexcept {
         return reinterpret_cast<const T *>(&at(offset, expectedLength));
     }
 
@@ -420,9 +388,7 @@ public:
 
     DataType &operator[](size_t index) noexcept { return at(index); }
 
-    const DataType &operator[](size_t index) const noexcept {
-        return at(index);
-    }
+    const DataType &operator[](size_t index) const noexcept { return at(index); }
 
     DataType &operator*() noexcept { return at(0); }
 
@@ -480,8 +446,7 @@ private:
 // Allow DataView to operate in a hash
 template <typename DataT>
 struct std::hash<::rocketride::memory::DataView<DataT>> {
-    size_t operator()(
-        const ::rocketride::memory::DataView<DataT> &view) const noexcept {
+    size_t operator()(const ::rocketride::memory::DataView<DataT> &view) const noexcept {
         // Cast to uint8_t string view for hashing
         auto strView = static_cast<::rocketride::string::StrView<uint8_t>>(view);
 
@@ -490,8 +455,7 @@ struct std::hash<::rocketride::memory::DataView<DataT>> {
         // standard library
         size_t hash = 0;
         for (auto byte : strView) {
-            hash ^= std::hash<uint8_t>{}(byte) + 0x9e3779b9 + (hash << 6) +
-                    (hash >> 2);
+            hash ^= std::hash<uint8_t>{}(byte) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
         }
         return hash;
     }

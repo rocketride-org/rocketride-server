@@ -53,8 +53,8 @@ public:
     // commit): with at least one started, the queue runs with those, and
     // shortfall() says how many and why; with none started it fails, the
     // OS's reason in the error
-    Error start(Location location, TextView namePrefix, uint32_t threadCount,
-                size_t queueDepth, CallbackType &&callback) noexcept {
+    Error start(Location location, TextView namePrefix, uint32_t threadCount, size_t queueDepth,
+                CallbackType &&callback) noexcept {
         // Stop if we are already started, and drop the stopped threads: each
         // keeps the callback it was built with, and Thread::start would run
         // it again beside the new ones
@@ -84,18 +84,15 @@ public:
 
             // None started: the queue cannot run
             if (!started) {
-                auto failed =
-                    APERRT(ccode, _ts("Failed to start thread 1 of ", threadCount,
-                                      " for ", namePrefix, ": ", ccode.message()));
+                auto failed = APERRT(ccode, _ts("Failed to start thread 1 of ", threadCount, " for ", namePrefix, ": ",
+                                                ccode.message()));
                 m_threads.clear();
                 return failed;
             }
 
             // Some did: the queue runs with those, and says why the rest did not
-            m_shortfall =
-                APERR(Ec::Warning, _ts("Started ", started, " of ", threadCount,
-                                       " ", namePrefix,
-                                       " threads: ", ccode.message()));
+            m_shortfall = APERR(Ec::Warning, _ts("Started ", started, " of ", threadCount, " ", namePrefix,
+                                                 " threads: ", ccode.message()));
             break;
         }
 
@@ -114,9 +111,7 @@ public:
     const Error &shortfall() const noexcept { return m_shortfall; }
 
     // For tests: start each thread through starter instead of Thread::start
-    void setStarter(StarterType &&starter) noexcept {
-        m_starter = std::move(starter);
-    }
+    void setStarter(StarterType &&starter) noexcept { m_starter = std::move(starter); }
 
     // Force stops all the threads and deinits the queues
     void stop() noexcept {
@@ -153,9 +148,7 @@ public:
             // If this is the end, join on the threads
             for (auto &thread : m_threads) {
                 if (auto joinCode = thread.join())
-                    ccode = APERRT(joinCode, "Failed to join on thread",
-                                   thread.name()) ||
-                            ccode;
+                    ccode = APERRT(joinCode, "Failed to join on thread", thread.name()) || ccode;
             }
 
             // Clear the thread list
@@ -168,8 +161,7 @@ public:
             // indicates the threads are doing no work (but we'll still wake up
             // if someone sets the global cancel flag ala sleepCheck)
             while (Parent::popWaitCount() != m_threads.size()) {
-                if (auto ccode = async::sleepCheck(_location, .5s))
-                    return ccode;
+                if (auto ccode = async::sleepCheck(_location, .5s)) return ccode;
             }
         }
 

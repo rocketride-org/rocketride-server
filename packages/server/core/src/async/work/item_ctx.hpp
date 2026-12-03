@@ -27,9 +27,7 @@ namespace rocketride::async::work {
 
 // The item context represents the shared state held in the
 // work manage, and referenced by the work item object
-class ItemCtx : public RunCtx,
-                public ChildOf<Executor>,
-                public SharedFromThis<ItemCtx> {
+class ItemCtx : public RunCtx, public ChildOf<Executor>, public SharedFromThis<ItemCtx> {
 public:
     // Default log level
     static constexpr auto LogLevel = Lvl::Work;
@@ -38,11 +36,8 @@ public:
     friend class Executor;
 
     // Construct a work
-    ItemCtx(Executor &executor, Location location, Text name,
-            Callback &&cb) noexcept
-        : ChildOf<Executor>(executor),
-          RunCtx(location, name),
-          m_callback(std::move(cb)) {
+    ItemCtx(Executor &executor, Location location, Text name, Callback &&cb) noexcept
+        : ChildOf<Executor>(executor), RunCtx(location, name), m_callback(std::move(cb)) {
         LOGTL(m_location, "Constructed");
     }
 
@@ -54,22 +49,18 @@ public:
     // Render this work as a string
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
-        if (m_state == ItemState::Complete)
-            return _tsb(buff, name(), " (", m_state, ") ", error());
+        if (m_state == ItemState::Complete) return _tsb(buff, name(), " (", m_state, ") ", error());
         return _tsb(buff, name(), " (", m_state, ")");
     }
 
     // Waits for an item state to occur
     template <bool Invert = false>
-    Error waitState(ItemState state,
-                    std::optional<time::Duration> maxWait = {}) noexcept {
+    Error waitState(ItemState state, std::optional<time::Duration> maxWait = {}) noexcept {
         auto guard = lock();
         if constexpr (Invert)
-            return APERRT(
-                m_cond.wait(guard, [&] { return m_state != state; }, maxWait));
+            return APERRT(m_cond.wait(guard, [&] { return m_state != state; }, maxWait));
         else
-            return APERRT(
-                m_cond.wait(guard, [&] { return m_state == state; }, maxWait));
+            return APERRT(m_cond.wait(guard, [&] { return m_state == state; }, maxWait));
     }
 
     // Gets the current task state
@@ -109,21 +100,18 @@ public:
 
     auto submitted(bool includeExecuting = true) const noexcept {
         auto guard = lock();
-        return (m_state == ItemState::Execute && includeExecuting) ||
-               m_state == ItemState::Submit;
+        return (m_state == ItemState::Execute && includeExecuting) || m_state == ItemState::Submit;
     }
 
     auto executing(bool includePending = true) const noexcept {
         auto guard = lock();
-        return (m_state == ItemState::Submit && includePending) ||
-               m_state == ItemState::Execute;
+        return (m_state == ItemState::Submit && includePending) || m_state == ItemState::Execute;
     }
 
     template <typename Predicate>
     auto wait(async::MutexLock::Guard &guard, Predicate &&pred,
               std::optional<time::Duration> amount = {}) const noexcept {
-        return m_cond.wait(guard, amount, std::forward<Predicate>(pred),
-                           amount);
+        return m_cond.wait(guard, amount, std::forward<Predicate>(pred), amount);
     }
 
 private:

@@ -54,15 +54,12 @@ void runKeyStoreTests(TextView keystoreName) {
     //-------------------------------
     SECTION("not-opened") {
         REQUIRE_ERROR(keystore.getValue("partition1", "key1"), Ec::NotOpen);
-        REQUIRE_ERROR(keystore.setValue("partition1", "key1", "value11"),
-                      Ec::NotOpen);
+        REQUIRE_ERROR(keystore.setValue("partition1", "key1", "value11"), Ec::NotOpen);
         REQUIRE_ERROR(keystore.deleteKey("partition1", "key1"), Ec::NotOpen);
         REQUIRE_ERROR(keystore.deleteAll("partition1"), Ec::NotOpen);
         REQUIRE_ERROR(keystore.getAll("partition1"), Ec::NotOpen);
-        REQUIRE_ERROR(keystore.copyAll("partition1", "partition2"),
-                      Ec::NotOpen);
-        REQUIRE_ERROR(keystore.moveAll("partition1", "partition2", true, false),
-                      Ec::NotOpen);
+        REQUIRE_ERROR(keystore.copyAll("partition1", "partition2"), Ec::NotOpen);
+        REQUIRE_ERROR(keystore.moveAll("partition1", "partition2", true, false), Ec::NotOpen);
     }
 
     REQUIRE_NO_ERROR(keystore.open(keystoreName));
@@ -70,9 +67,7 @@ void runKeyStoreTests(TextView keystoreName) {
     //-------------------------------
     // KeyStoreNet open Section
     //-------------------------------
-    SECTION("open") {
-        REQUIRE_ERROR(keystore.open(keystoreName), Ec::AlreadyOpened);
-    }
+    SECTION("open") { REQUIRE_ERROR(keystore.open(keystoreName), Ec::AlreadyOpened); }
 
     //-------------------------------
     // KeyStoreNet setValue Section
@@ -84,8 +79,7 @@ void runKeyStoreTests(TextView keystoreName) {
         REQUIRE_NO_ERROR(keystore.setValue("partition2", "key2", "value22"));
         // default partition
         REQUIRE_NO_ERROR(keystore.setValue("defaultkey1", "defaultvalue1"));
-        REQUIRE_NO_ERROR(keystore.setValue(KeyStore::PARTITION_DEFAULT,
-                                           "defaultkey2", "defaultvalue2"));
+        REQUIRE_NO_ERROR(keystore.setValue(KeyStore::PARTITION_DEFAULT, "defaultkey2", "defaultvalue2"));
     }
 
     //-------------------------------
@@ -101,9 +95,7 @@ void runKeyStoreTests(TextView keystoreName) {
         REQUIRE_VALUE(keystore.getValue("partition3", "key1"), "");
         // default partition
         REQUIRE_VALUE(keystore.getValue("defaultkey1"), "defaultvalue1");
-        REQUIRE_VALUE(
-            keystore.getValue(KeyStore::PARTITION_DEFAULT, "defaultkey2"),
-            "defaultvalue2");
+        REQUIRE_VALUE(keystore.getValue(KeyStore::PARTITION_DEFAULT, "defaultkey2"), "defaultvalue2");
     }
 
     //-------------------------------
@@ -141,9 +133,7 @@ void runKeyStoreTests(TextView keystoreName) {
     SECTION("getAll") {
         REQUIRE_NO_ERROR(keystore.setValue("partition1", "key1", "value11"));
 
-        REQUIRE_VALUE(
-            keystore.getAll("partition1"),
-            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
         REQUIRE_VALUE(keystore.getAll("partition2"), KeyStore::Values());
         REQUIRE_VALUE(keystore.getAll("partition3"), KeyStore::Values());
     }
@@ -154,12 +144,8 @@ void runKeyStoreTests(TextView keystoreName) {
     SECTION("copyAll") {
         REQUIRE_NO_ERROR(keystore.copyAll("partition1", "partition2"));
 
-        REQUIRE_VALUE(
-            keystore.getAll("partition1"),
-            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
-        REQUIRE_VALUE(
-            keystore.getAll("partition2"),
-            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition2"), KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
         REQUIRE_VALUE(keystore.getAll("partition3"), KeyStore::Values());
     }
 
@@ -170,22 +156,16 @@ void runKeyStoreTests(TextView keystoreName) {
         REQUIRE_NO_ERROR(keystore.deleteAll("partition2"));
 
         // move without check for empty
-        REQUIRE_NO_ERROR(
-            keystore.moveAll("partition1", "partition2", true, false));
+        REQUIRE_NO_ERROR(keystore.moveAll("partition1", "partition2", true, false));
 
         REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values());
-        REQUIRE_VALUE(
-            keystore.getAll("partition2"),
-            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition2"), KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
         REQUIRE_VALUE(keystore.getAll("partition3"), KeyStore::Values());
 
         // move with check for empty - should not replace anything
-        REQUIRE_NO_ERROR(
-            keystore.moveAll("partition1", "partition2", true, true));
+        REQUIRE_NO_ERROR(keystore.moveAll("partition1", "partition2", true, true));
         REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values());
-        REQUIRE_VALUE(
-            keystore.getAll("partition2"),
-            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition2"), KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
 
         // checking erasure of destination partition
         REQUIRE_NO_ERROR(keystore.deleteAll("partition1"));
@@ -194,18 +174,11 @@ void runKeyStoreTests(TextView keystoreName) {
         REQUIRE_NO_ERROR(keystore.setValue("partition1", "key2", "value12"));
         REQUIRE_NO_ERROR(keystore.setValue("partition2", "key3", "value31"));
         REQUIRE_NO_ERROR(keystore.setValue("partition2", "key4", "value42"));
-        REQUIRE_VALUE(
-            keystore.getAll("partition1"),
-            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
-        REQUIRE_VALUE(
-            keystore.getAll("partition2"),
-            KeyStore::Values({{"key3", "value31"}, {"key4", "value42"}}));
-        REQUIRE_NO_ERROR(
-            keystore.moveAll("partition1", "partition2", true, true));
+        REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition2"), KeyStore::Values({{"key3", "value31"}, {"key4", "value42"}}));
+        REQUIRE_NO_ERROR(keystore.moveAll("partition1", "partition2", true, true));
         REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values());
-        REQUIRE_VALUE(
-            keystore.getAll("partition2"),
-            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition2"), KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
 
         // checking that destination partition is not cleaned up
         REQUIRE_NO_ERROR(keystore.deleteAll("partition1"));
@@ -214,20 +187,13 @@ void runKeyStoreTests(TextView keystoreName) {
         REQUIRE_NO_ERROR(keystore.setValue("partition1", "key2", "value12"));
         REQUIRE_NO_ERROR(keystore.setValue("partition2", "key3", "value31"));
         REQUIRE_NO_ERROR(keystore.setValue("partition2", "key4", "value42"));
-        REQUIRE_VALUE(
-            keystore.getAll("partition1"),
-            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}}));
+        REQUIRE_VALUE(keystore.getAll("partition2"), KeyStore::Values({{"key3", "value31"}, {"key4", "value42"}}));
+        REQUIRE_NO_ERROR(keystore.moveAll("partition1", "partition2", false, true));
+        REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values());
         REQUIRE_VALUE(
             keystore.getAll("partition2"),
-            KeyStore::Values({{"key3", "value31"}, {"key4", "value42"}}));
-        REQUIRE_NO_ERROR(
-            keystore.moveAll("partition1", "partition2", false, true));
-        REQUIRE_VALUE(keystore.getAll("partition1"), KeyStore::Values());
-        REQUIRE_VALUE(keystore.getAll("partition2"),
-                      KeyStore::Values({{"key1", "value11"},
-                                        {"key2", "value12"},
-                                        {"key3", "value31"},
-                                        {"key4", "value42"}}));
+            KeyStore::Values({{"key1", "value11"}, {"key2", "value12"}, {"key3", "value31"}, {"key4", "value42"}}));
     }
 }
 
@@ -264,18 +230,14 @@ void runKeyStoreServiceTests(TextView keystoreName) {
     //-------------------------------
     SECTION("serviceSetValue") {
         REQUIRE_NO_ERROR(keystore->setValue("partition1", "key1", "value11"));
-        REQUIRE_NO_ERROR(
-            servicekeystore->setValue("partition1", "key2", "value12"));
+        REQUIRE_NO_ERROR(servicekeystore->setValue("partition1", "key2", "value12"));
         REQUIRE_NO_ERROR(keystore->setValue("partition2", "key1", "value21"));
-        REQUIRE_NO_ERROR(
-            servicekeystore->setValue("partition2", "key2", "value22"));
+        REQUIRE_NO_ERROR(servicekeystore->setValue("partition2", "key2", "value22"));
         // default partition
         REQUIRE_NO_ERROR(keystore->setValue("defaultkey1", "defaultvalue1"));
+        REQUIRE_NO_ERROR(servicekeystore->setValue("defaultkey2", "defaultvalue2"));
         REQUIRE_NO_ERROR(
-            servicekeystore->setValue("defaultkey2", "defaultvalue2"));
-        REQUIRE_NO_ERROR(keystore->setValue(
-            _ts(serviceKey, "/", KeyStore::PARTITION_DEFAULT), "defaultkey3",
-            "defaultvalue3"));
+            keystore->setValue(_ts(serviceKey, "/", KeyStore::PARTITION_DEFAULT), "defaultkey3", "defaultvalue3"));
     }
 
     //-------------------------------
@@ -283,30 +245,21 @@ void runKeyStoreServiceTests(TextView keystoreName) {
     //-------------------------------
     SECTION("serviceGetValue") {
         REQUIRE_VALUE(keystore->getValue("partition1", "key1"), "value11");
-        REQUIRE_VALUE(servicekeystore->getValue("partition1", "key2"),
-                      "value12");
-        REQUIRE_VALUE(
-            keystore->getValue(_ts(serviceKey, "/", "partition1"), "key2"),
-            "value12");
+        REQUIRE_VALUE(servicekeystore->getValue("partition1", "key2"), "value12");
+        REQUIRE_VALUE(keystore->getValue(_ts(serviceKey, "/", "partition1"), "key2"), "value12");
         REQUIRE_VALUE(keystore->getValue("partition1", "key3"), "");
 
         REQUIRE_VALUE(keystore->getValue("partition2", "key1"), "value21");
-        REQUIRE_VALUE(servicekeystore->getValue("partition2", "key2"),
-                      "value22");
-        REQUIRE_VALUE(
-            keystore->getValue(_ts(serviceKey, "/", "partition2"), "key2"),
-            "value22");
+        REQUIRE_VALUE(servicekeystore->getValue("partition2", "key2"), "value22");
+        REQUIRE_VALUE(keystore->getValue(_ts(serviceKey, "/", "partition2"), "key2"), "value22");
         REQUIRE_VALUE(keystore->getValue("partition2", "key3"), "");
 
         REQUIRE_VALUE(keystore->getValue("partition3", "key1"), "");
 
         // default partition
         REQUIRE_VALUE(keystore->getValue("defaultkey1"), "defaultvalue1");
-        REQUIRE_VALUE(servicekeystore->getValue("defaultkey2"),
-                      "defaultvalue2");
-        REQUIRE_VALUE(keystore->getValue(
-                          _ts(serviceKey, "/", KeyStore::PARTITION_DEFAULT),
-                          "defaultkey3"),
+        REQUIRE_VALUE(servicekeystore->getValue("defaultkey2"), "defaultvalue2");
+        REQUIRE_VALUE(keystore->getValue(_ts(serviceKey, "/", KeyStore::PARTITION_DEFAULT), "defaultkey3"),
                       "defaultvalue3");
     }
 }
@@ -316,17 +269,13 @@ TEST_CASE("keystore/net", "[.]") {
     runKeyStoreTests<KeyStoreNet>(static_cast<TextView>(optKeyStoreNetUrl));
 }
 
-TEST_CASE("keystore/file") {
-    runKeyStoreTests<KeyStoreFile>(defaultKeyStoreFile);
-}
+TEST_CASE("keystore/file") { runKeyStoreTests<KeyStoreFile>(defaultKeyStoreFile); }
 
 TEST_CASE("keystoreservice/net", "[.]") {
     REQUIRE(optKeyStoreNetUrl);
     runKeyStoreServiceTests<KeyStoreNet>(static_cast<TextView>(optKeyStoreNetUrl));
 }
 
-TEST_CASE("keystoreservice/file") {
-    runKeyStoreServiceTests<KeyStoreFile>(defaultKeyStoreFile);
-}
+TEST_CASE("keystoreservice/file") { runKeyStoreServiceTests<KeyStoreFile>(defaultKeyStoreFile); }
 
 }  // namespace rocketride::keystore

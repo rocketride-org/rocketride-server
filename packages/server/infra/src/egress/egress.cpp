@@ -94,8 +94,7 @@ Text certificatesDecode(TextView text, Text &certificates) noexcept {
                 if (PEM_write_bio_X509(out, one)) {
                     char *data = nullptr;
                     const long size = BIO_get_mem_data(out, &data);
-                    if (data && size > 0)
-                        certificates += TextView{data, static_cast<size_t>(size)};
+                    if (data && size > 0) certificates += TextView{data, static_cast<size_t>(size)};
                 }
                 BIO_free(out);
             }
@@ -148,8 +147,7 @@ Text certificatesDecode(TextView text, Text &certificates) noexcept {
 ///	@returns
 ///		True when a roots FILE was found
 //-------------------------------------------------------------------------
-bool chooseRootsFile(const file::Path &engineFile,
-                     const std::vector<file::Path> &systemFiles,
+bool chooseRootsFile(const file::Path &engineFile, const std::vector<file::Path> &systemFiles,
                      file::Path &chosen) noexcept {
     // A ROOTS BUNDLE IS A FILE. file::exists is an access() check, which
     // a DIRECTORY satisfies too: a directory at the engine's own path was
@@ -184,8 +182,7 @@ bool chooseRootsFile(const file::Path &engineFile,
 
         // The TARGET must pass the same pair: a link to a directory is
         // not a bundle, and one that resolves to nothing is not one
-        return file::isFile(target) && file::exists(target) ? target
-                                                            : file::Path{};
+        return file::isFile(target) && file::exists(target) ? target : file::Path{};
     };
 
     if (const auto target = resolved(engineFile); target) {
@@ -223,10 +220,10 @@ std::vector<file::Path> systemRootsCandidates() noexcept {
     return {};
 #else
     return {
-        file::Path{"/etc/ssl/certs/ca-certificates.crt"},   // Debian, Ubuntu
-        file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},      // RHEL, Fedora
-        file::Path{"/etc/ssl/ca-bundle.pem"},                // SUSE
-        file::Path{"/etc/ssl/cert.pem"},                     // Alpine, macOS
+        file::Path{"/etc/ssl/certs/ca-certificates.crt"},  // Debian, Ubuntu
+        file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},    // RHEL, Fedora
+        file::Path{"/etc/ssl/ca-bundle.pem"},              // SUSE
+        file::Path{"/etc/ssl/cert.pem"},                   // Alpine, macOS
     };
 #endif
 }
@@ -241,8 +238,7 @@ std::vector<file::Path> systemRootsCandidates() noexcept {
 ///		True when a roots FILE was found
 //-------------------------------------------------------------------------
 bool engineRootsFile(file::Path &chosen) noexcept {
-    return chooseRootsFile(crypto::commonCertPath(), systemRootsCandidates(),
-                           chosen);
+    return chooseRootsFile(crypto::commonCertPath(), systemRootsCandidates(), chosen);
 }
 
 namespace {
@@ -254,11 +250,8 @@ constexpr char Redacted[] = "***";
 /// key, in any case
 bool isSecretKey(TextView name) noexcept {
     Text lower{name};
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return (char)std::tolower(c); });
-    return lower.find("token") != Text::npos ||
-           lower.find("secret") != Text::npos ||
-           lower.find("key") != Text::npos;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    return lower.find("token") != Text::npos || lower.find("secret") != Text::npos || lower.find("key") != Text::npos;
 }
 
 /// Every value of each object member named env, at any depth, reads ***;
@@ -273,8 +266,7 @@ void maskEnvs(json::Value &value) noexcept {
     for (const auto &name : value.getMemberNames()) {
         auto &member = value[name];
         if (name == "env" && member.isObject()) {
-            for (const auto &key : member.getMemberNames())
-                member[key] = Redacted;
+            for (const auto &key : member.getMemberNames()) member[key] = Redacted;
         } else {
             maskEnvs(member);
         }
@@ -310,15 +302,12 @@ void maskComponentConfigs(json::Value &value) noexcept {
     if (!value.isObject()) return;
     for (const auto &name : value.getMemberNames()) {
         auto &member = value[name];
-        if (name == "pipeline" && member.isObject() &&
-            member.isMember("components") && member["components"].isArray()) {
+        if (name == "pipeline" && member.isObject() && member.isMember("components") &&
+            member["components"].isArray()) {
             for (auto &component : member["components"])
-                if (component.isObject() && component.isMember("config"))
-                    maskLeaves(component["config"]);
+                if (component.isObject() && component.isMember("config")) maskLeaves(component["config"]);
         }
-        if (name == "component" && member.isObject() &&
-            member.isMember("config"))
-            maskLeaves(member["config"]);
+        if (name == "component" && member.isObject() && member.isMember("config")) maskLeaves(member["config"]);
         maskComponentConfigs(member);
     }
 }
@@ -357,9 +346,7 @@ TrustBundle &TrustBundle::operator=(TrustBundle &&other) noexcept {
 ///	@param[in]	certificate
 ///		The connection's CA, as PEM text
 //-------------------------------------------------------------------------
-ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
-    return make(certificate, {});
-}
+ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept { return make(certificate, {}); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -371,18 +358,15 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
 ///	@param[in]	operatorCertificates
 ///		The server's outbound CA, as PEM text; empty for none
 //-------------------------------------------------------------------------
-ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
-                                       TextView operatorCertificates) noexcept {
+ErrorOr<TrustBundle> TrustBundle::make(TextView certificate, TextView operatorCertificates) noexcept {
     if (certificate.empty() && operatorCertificates.empty())
-        return APERR(Ec::InvalidParam,
-                     "A trust bundle was asked for with no certificate");
+        return APERR(Ec::InvalidParam, "A trust bundle was asked for with no certificate");
     // The server's CA decodes as the connection's does; a damaged one is
     // the server's setting, and the error says so (the server checked it
     // at its start, so this is a line damaged on its way)
     Text operators;
     if (!operatorCertificates.empty()) {
-        if (auto problem = certificatesDecode(operatorCertificates, operators);
-            !problem.empty())
+        if (auto problem = certificatesDecode(operatorCertificates, operators); !problem.empty())
             return APERR(Ec::InvalidParam,
                          "The server's outbound CA certificates could not "
                          "be read");
@@ -399,8 +383,7 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
     // among them would otherwise be copied into the engine's cache
     Text certificates;
     if (!certificate.empty()) {
-        if (auto problem = certificatesDecode(certificate, certificates);
-            !problem.empty())
+        if (auto problem = certificatesDecode(certificate, certificates); !problem.empty())
             return APERR(Ec::InvalidParam, problem);
     }
 
@@ -473,14 +456,12 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
         // APERR, not APERRT: the latter takes *this and this is a free
         // function, so it compiles only where this block is skipped
         if (::chmod(folder.gen().c_str(), S_IRWXU) != 0)
-            return APERR(errno,
-                         "The trust folder's permissions could not be set");
+            return APERR(errno, "The trust folder's permissions could not be set");
 #endif
     }
 
     TrustBundle made;
-    made.m_path = folder / _ts("conn-", async::processId(), "-",
-                               counter.fetch_add(1), ".pem");
+    made.m_path = folder / _ts("conn-", async::processId(), "-", counter.fetch_add(1), ".pem");
     // Step 4: OWNER-ONLY BEFORE IT HOLDS ANYTHING. The file is created
     // empty, narrowed, and only then written: narrowing it afterwards left
     // a window in which the whole bundle sat at the directory's default
@@ -523,17 +504,14 @@ Text operatorCertificates() noexcept {
 ///	@param[in]	operatorPem
 ///		The server's outbound CA, as PEM text; empty for none
 //-------------------------------------------------------------------------
-ErrorOr<std::optional<TrustBundle>> connectionTrust(const json::Value &fields,
-                                          TextView operatorPem) noexcept {
+ErrorOr<std::optional<TrustBundle>> connectionTrust(const json::Value &fields, TextView operatorPem) noexcept {
     // A CONNECTION'S CA IS ALWAYS PARSED NOW. It used to be ignored beside
     // the off switch - the switch was the stronger instruction, so a
     // damaged certificate could not fail a start the switch said should not
     // care - and with no switch left there is nothing to ignore it for: a
     // CA that cannot be read is a connection a person has to fix, and the
     // refusal below says which field to fix it in
-    const Text ca = fields.isObject()
-                        ? fields.lookup<Text>("caCertificate", "")
-                        : Text{};
+    const Text ca = fields.isObject() ? fields.lookup<Text>("caCertificate", "") : Text{};
     if (ca.empty() && operatorPem.empty()) return std::optional<TrustBundle>{};
     if (ca.empty()) {
         // The server's CA alone: only beside roots this engine can read
@@ -582,15 +560,13 @@ ErrorOr<std::optional<TrustBundle>> connectionTrust(const json::Value &fields) n
 ///	@returns
 ///		The fields, short name to value, or an error
 //-------------------------------------------------------------------------
-ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
-                                      const Text &type,
+ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config, const Text &type,
                                       const std::vector<Text> &scopes) noexcept {
     // Step 1: which node is asking, from the record the server put in its
     // config. Never from anything the node chose: it is the component id the
     // server matches its own credential record by
     const auto &service = config.serviceConfig;
-    if (!service.isObject() || !service.isMember(CredentialKey)
-        || !service[CredentialKey].isObject())
+    if (!service.isObject() || !service.isMember(CredentialKey) || !service[CredentialKey].isObject())
         return APERR(Ec::InvalidParam,
                      "This node has no credential record: its config holds "
                      "no connection under 'credential' (choose one for it in "
@@ -600,9 +576,7 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
         return APERR(Ec::InvalidParam,
                      "This node's credential record names no node, so the "
                      "server cannot tell which node is asking");
-    if (type.empty())
-        return APERR(Ec::InvalidParam,
-                     "A credential was asked for with no type");
+    if (type.empty()) return APERR(Ec::InvalidParam, "A credential was asked for with no type");
 
     // Step 2: one request, through the engine's own channel. The GIL is held
     // for the send and let go again; a refusal comes back as the server's own
@@ -634,10 +608,8 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
             // A fetch with no binding current is the control's own work,
             // and the server answers it as such on an engine holding one
             // control; a shared engine refuses it (no_binding)
-            const py::object doors =
-                py::module_::import("rocketlib").attr("doors");
-            const py::object answer =
-                doors.attr("_send")("credential.get", arguments);
+            const py::object doors = py::module_::import("rocketlib").attr("doors");
+            const py::object answer = doors.attr("_send")("credential.get", arguments);
 
             // (body, data): the fields are the body's
             const py::object body = py::cast<py::tuple>(answer)[0];
@@ -652,18 +624,13 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
                 // assumed, and the refusal names the two types, which are
                 // the names of forms and not values
                 if (answered.contains("type")) {
-                    const auto served =
-                        Text{py::str(answered["type"]).cast<std::string>()};
+                    const auto served = Text{py::str(answered["type"]).cast<std::string>()};
                     if (served != type)
                         throw std::runtime_error(
-                            std::string{_ts("the server answered a ", served,
-                                            " credential for a ", type,
-                                            " request")});
+                            std::string{_ts("the server answered a ", served, " credential for a ", type, " request")});
                 }
 
-                if (answered.contains("fields"))
-                    fields = rocketride::python::pyjson::dictToJson(
-                        answered["fields"]);
+                if (answered.contains("fields")) fields = rocketride::python::pyjson::dictToJson(answered["fields"]);
             }
         } catch (py::error_already_set &e) {
             // THE SERVER'S SENTENCE, AND NOTHING OF THIS ENGINE'S INSIDES.
@@ -679,12 +646,11 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
             } catch (...) {
                 // A value that will not render as text: the type's name is
                 // better than nothing, and better than a traceback
-                served = Text{e.type() ? py::str(e.type())
-                                             .cast<std::string>()
-                                       : std::string{"the server refused it"}};
+                served = Text{e.type() ? py::str(e.type()).cast<std::string>() : std::string{"the server refused it"}};
             }
-            failure = APERR(Ec::InvalidParam, "This node's credential was not "
-                                              "served:",
+            failure = APERR(Ec::InvalidParam,
+                            "This node's credential was not "
+                            "served:",
                             served);
         } catch (const std::exception &e) {
             // NOT ONLY Python's. This function is noexcept, and the block
@@ -692,20 +658,15 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
             // pyjson::dictToJson ends with a bare std::runtime_error for a
             // type it does not know. Either would have terminated the
             // engine rather than failed the open
-            failure = APERR(Ec::InvalidParam,
-                            "This node's credential could not be read:",
-                            e.what());
+            failure = APERR(Ec::InvalidParam, "This node's credential could not be read:", e.what());
         } catch (...) {
             // Nothing escapes a noexcept function, whatever it is
-            failure = APERR(Ec::InvalidParam,
-                            "This node's credential could not be read");
+            failure = APERR(Ec::InvalidParam, "This node's credential could not be read");
         }
     }
     if (failure) return failure;
 
-    if (!fields.isObject())
-        return APERR(Ec::InvalidParam,
-                     "The credential served for this node carries no fields");
+    if (!fields.isObject()) return APERR(Ec::InvalidParam, "The credential served for this node carries no fields");
     return fields;
 }
 

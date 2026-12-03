@@ -29,8 +29,7 @@ namespace rocketride::store::python_base {
 ///		Constructor - creates underlying python objects and binds them
 ///		to the handles.
 //-------------------------------------------------------------------------
-IPythonEndpointBase::IPythonEndpointBase(const FactoryArgs &args) noexcept
-    : Parent(args) {
+IPythonEndpointBase::IPythonEndpointBase(const FactoryArgs &args) noexcept : Parent(args) {
     // Get our service definition
     auto service = IServices::getServiceDefinition(args.filter.logicalType);
     if (!service) {
@@ -41,9 +40,8 @@ IPythonEndpointBase::IPythonEndpointBase(const FactoryArgs &args) noexcept
 
     // Determine the package to import from serviceDef.nodePath, if specified,
     // or from pipeType.logicalType - otherwise
-    auto servicePath = serviceDef.nodePath
-                           ? static_cast<TextView>(serviceDef.nodePath)
-                           : static_cast<TextView>(pipeType.logicalType);
+    auto servicePath =
+        serviceDef.nodePath ? static_cast<TextView>(serviceDef.nodePath) : static_cast<TextView>(pipeType.logicalType);
 
     // Load the <path>.IEndpoint submodule - file-per-class is the contract
     rocketride::python::LockPython lock;
@@ -60,15 +58,13 @@ IPythonEndpointBase::IPythonEndpointBase(const FactoryArgs &args) noexcept
     // Define this so we can set a breakpoint if we need to
     auto python = localfcn()->Error {
         // This is not optional
-        if (!py::hasattr(m_pyModule, "IEndpoint"))
-            return APERR(Ec::InvalidModule, "Class IEndpoint is missing");
+        if (!py::hasattr(m_pyModule, "IEndpoint")) return APERR(Ec::InvalidModule, "Class IEndpoint is missing");
 
         // Create the python endpoint instance
         m_pyEndpoint = m_pyModule.attr("IEndpoint")();
 
         // Initialize the python endpoint with this host service
-        m_pyEndpoint.attr("endpoint") =
-            py::cast(static_cast<IServiceEndpoint *>(this));
+        m_pyEndpoint.attr("endpoint") = py::cast(static_cast<IServiceEndpoint *>(this));
 
         // WHICH NODE this is, the engine's own record of it. A self-driven
         // source may ask for its credential in beginEndpoint, and the
@@ -109,19 +105,14 @@ IPythonEndpointBase::~IPythonEndpointBase() noexcept {
 ///		pipeline.source), since the constructor runs before setConfig and
 ///		only sees the provider name in pipeType.id.
 //-------------------------------------------------------------------------
-Error IPythonEndpointBase::setConfig(
-    const json::Value &jobConfig, const json::Value &taskConfig,
-    const json::Value &serviceConfig) noexcept {
-    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig))
-        return ccode;
+Error IPythonEndpointBase::setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
+                                     const json::Value &serviceConfig) noexcept {
+    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig)) return ccode;
 
     if (m_boundError) return {};
 
-    auto lookupString = [](const json::Value &obj, const char *section,
-                           const char *key) noexcept -> Text {
-        if (!obj.isObject() || !obj.isMember(section) ||
-            !obj[section].isObject())
-            return {};
+    auto lookupString = [](const json::Value &obj, const char *section, const char *key) noexcept -> Text {
+        if (!obj.isObject() || !obj.isMember(section) || !obj[section].isObject()) return {};
         const auto &sub = obj[section];
         if (!sub.isMember(key) || !sub[key].isString()) return {};
         return sub[key].asString();
@@ -130,8 +121,7 @@ Error IPythonEndpointBase::setConfig(
     Text node = lookupString(config.serviceConfig, "credential", "node");
     if (node.empty() && config.serviceMode == SERVICE_MODE::SOURCE) {
         node = lookupString(config.serviceConfig, "pipeline", "source");
-        if (node.empty())
-            node = lookupString(config.taskConfig, "pipeline", "source");
+        if (node.empty()) node = lookupString(config.taskConfig, "pipeline", "source");
     }
     if (node.empty()) return {};
 
@@ -159,8 +149,7 @@ Error IPythonEndpointBase::beginEndpoint(OPEN_MODE openMode_) noexcept {
         //  Config.openMode is needed in Python's IEndpont::beginEndpoint, but
         //  is not passed there. It is set in Parent::beginEndpoint. Reset is
         //  required because Parent::beginEndpoint checks it.
-        util::Guard pipes{[&] { config.openMode = openMode_; },
-                          [&] { config.openMode = OPEN_MODE::NONE; }};
+        util::Guard pipes{[&] { config.openMode = openMode_; }, [&] { config.openMode = OPEN_MODE::NONE; }};
 
         // Define this so we can set a breakpoint if we need to
         auto python = localfcn()->Error {
@@ -193,8 +182,7 @@ Error IPythonEndpointBase::beginEndpoint(OPEN_MODE openMode_) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IPythonEndpointBase::signal(const Text &signal,
-                                  json::Value &param) noexcept {
+Error IPythonEndpointBase::signal(const Text &signal, json::Value &param) noexcept {
     // End the python endpoint
     const auto python = localfcn()->Error {
         // If it doesn't have the signal function, done

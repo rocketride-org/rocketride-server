@@ -28,64 +28,50 @@ namespace rocketride::log {
 // log output apis:
 // Prefix version take an arbitrary type and render it as a string to include
 // in the decoration
-template <typename Prefix, size_t MaxFields = Format::DefMaxFields,
-          typename... Args>
+template <typename Prefix, size_t MaxFields = Format::DefMaxFields, typename... Args>
 void writeEx(const FormatOptions &options, Location location,
-             std::optional<std::reference_wrapper<const Prefix>> prefix,
-             const string::FormatStr<MaxFields> &fmt, Args &&...args) noexcept;
+             std::optional<std::reference_wrapper<const Prefix>> prefix, const string::FormatStr<MaxFields> &fmt,
+             Args &&...args) noexcept;
 
 template <typename Prefix, typename FmtT, typename... Args>
-inline auto writePrefix(const FormatOptions &options, Location location,
-                        const Prefix &prefix, const FmtT &fmtType,
+inline auto writePrefix(const FormatOptions &options, Location location, const Prefix &prefix, const FmtT &fmtType,
                         Args &&...args) noexcept {
     // Allow a non string for the first arg
     if constexpr (std::is_convertible_v<FmtT, TextView>) {
         string::FormatStr<Format::DefMaxFields> fmt{fmtType};
-        return writeEx<Prefix>(options, location, {prefix}, fmt,
-                               std::forward<Args>(args)...);
+        return writeEx<Prefix>(options, location, {prefix}, fmt, std::forward<Args>(args)...);
     } else
-        return writeEx<Prefix>(options, location, {prefix}, {}, fmtType,
-                               std::forward<Args>(args)...);
+        return writeEx<Prefix>(options, location, {prefix}, {}, fmtType, std::forward<Args>(args)...);
 }
 
 template <typename Prefix, typename FmtT, typename... Args>
-inline auto writePrefix(Location location, const Prefix &prefix,
-                        const FmtT &fmtType, Args &&...args) noexcept {
+inline auto writePrefix(Location location, const Prefix &prefix, const FmtT &fmtType, Args &&...args) noexcept {
     // Allow a non string for the first arg
     if constexpr (std::is_convertible_v<FmtT, TextView>) {
         string::FormatStr<Format::DefMaxFields> fmt{fmtType};
-        return writeEx<Prefix>(FormatOptions{0, 0, ' '}, location, {prefix},
-                               fmt, std::forward<Args>(args)...);
+        return writeEx<Prefix>(FormatOptions{0, 0, ' '}, location, {prefix}, fmt, std::forward<Args>(args)...);
     } else
-        return writeEx<Prefix>(FormatOptions{0, 0, ' '}, location, {prefix}, {},
-                               std::forward<Args>(args)...);
+        return writeEx<Prefix>(FormatOptions{0, 0, ' '}, location, {prefix}, {}, std::forward<Args>(args)...);
 }
 
-template <size_t MaxFields = Format::DefMaxFields, typename FmtT,
-          typename... Args>
-auto write(FormatOptions fmtOptions, Location location, const FmtT &fmtType,
-           Args &&...args) noexcept {
+template <size_t MaxFields = Format::DefMaxFields, typename FmtT, typename... Args>
+auto write(FormatOptions fmtOptions, Location location, const FmtT &fmtType, Args &&...args) noexcept {
     // Allow a non string for the first arg
     if constexpr (std::is_convertible_v<FmtT, TextView>) {
         string::FormatStr<Format::DefMaxFields> fmt{fmtType};
-        return writeEx<int>(fmtOptions, location, {}, fmt,
-                            std::forward<Args>(args)...);
+        return writeEx<int>(fmtOptions, location, {}, fmt, std::forward<Args>(args)...);
     } else
-        return writeEx<int>(fmtOptions, location, {}, {}, fmtType,
-                            std::forward<Args>(args)...);
+        return writeEx<int>(fmtOptions, location, {}, {}, fmtType, std::forward<Args>(args)...);
 }
 
 template <typename FmtT, typename... Args>
-inline auto write(Location location, const FmtT &fmtType,
-                  Args &&...args) noexcept {
+inline auto write(Location location, const FmtT &fmtType, Args &&...args) noexcept {
     // Allow a non string for the first arg
     if constexpr (std::is_convertible_v<FmtT, TextView>) {
         string::FormatStr<Format::DefMaxFields> fmt{fmtType};
-        return writeEx<int>(FormatOptions{0, 0, ' '}, location, {}, fmt,
-                            std::forward<Args>(args)...);
+        return writeEx<int>(FormatOptions{0, 0, ' '}, location, {}, fmt, std::forward<Args>(args)...);
     } else
-        return writeEx<int>(FormatOptions{0, 0, ' '}, location, {}, {}, fmtType,
-                            std::forward<Args>(args)...);
+        return writeEx<int>(FormatOptions{0, 0, ' '}, location, {}, {}, fmtType, std::forward<Args>(args)...);
 }
 
 }  // namespace rocketride::log

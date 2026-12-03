@@ -40,8 +40,7 @@ struct SysInfo {
         val["diskUtilization"] = systemDiskUtilization;
 
         auto diskUsageToJson = [](TextView path, const plat::DiskUsage &du,
-                                  bool includeUtiliation =
-                                      true) -> json::Value {
+                                  bool includeUtiliation = true) -> json::Value {
             json::Value json;
             json["path"] = path;
             json["diskSize"] = du.spaceTotal / 1_gb;
@@ -63,29 +62,25 @@ struct SysInfo {
     }
 
     static Error __fromJson(SysInfo &key, const json::Value &val) noexcept {
-        if (!val.isObject())
-            return APERR(Ec::InvalidJson, "Expected object", val);
+        if (!val.isObject()) return APERR(Ec::InvalidJson, "Expected object", val);
 
-        if (auto ccode = val.lookupAssign("platform", key.platform))
-            return ccode;
+        if (auto ccode = val.lookupAssign("platform", key.platform)) return ccode;
 
         int systemDiskUtilization = {};
         if (!val.lookupAssign("diskUtilization", systemDiskUtilization))
             key.systemDiskUtilization = systemDiskUtilization;
 
-        auto diskUsageFromJson = [](const json::Value &json)
-            -> ErrorOr<std::pair<Text, plat::DiskUsage>> {
+        auto diskUsageFromJson = [](const json::Value &json) -> ErrorOr<std::pair<Text, plat::DiskUsage>> {
             Text path;
             Size diskSize, diskFree;
             int utilization = 0;
-            if (auto ccode = json.lookupAssign("path", path) ||
-                             json.lookupAssign("diskSize", diskSize) ||
+            if (auto ccode = json.lookupAssign("path", path) || json.lookupAssign("diskSize", diskSize) ||
                              json.lookupAssign("diskFree", diskFree) ||
                              json.lookupAssign("diskUtilization", utilization))
                 return ccode;
 
-            return std::make_pair<Text, plat::DiskUsage>(
-                std::move(path), {diskSize * 1_gb, diskFree * 1_gb, utilization});
+            return std::make_pair<Text, plat::DiskUsage>(std::move(path),
+                                                         {diskSize * 1_gb, diskFree * 1_gb, utilization});
         };
 
         for (auto &item : val["disks"]) {
@@ -97,8 +92,7 @@ struct SysInfo {
 
         auto &paths = val["paths"];
         if (paths) {
-            TextView sysPaths[] = {"data"_tv, "control"_tv, "cache"_tv,
-                                   "log"_tv};
+            TextView sysPaths[] = {"data"_tv, "control"_tv, "cache"_tv, "log"_tv};
             for (auto &item : sysPaths) {
                 auto &path = paths[item];
                 if (!path) continue;
@@ -123,14 +117,11 @@ inline ErrorOr<SysInfo> sysInfo() {
     else
         info.platform = std::move(platform);
 
-    if (auto systemDiskUtilization = plat::systemDiskUtilization())
-        info.systemDiskUtilization = *systemDiskUtilization;
+    if (auto systemDiskUtilization = plat::systemDiskUtilization()) info.systemDiskUtilization = *systemDiskUtilization;
 
-    if (auto systemCPUCount = plat::cpuCount())
-        info.systemCPUCount = systemCPUCount;
+    if (auto systemCPUCount = plat::cpuCount()) info.systemCPUCount = systemCPUCount;
 
-    if (auto systemGPUSize = plat::gpuSize())
-        info.systemGPUSize = systemGPUSize;
+    if (auto systemGPUSize = plat::gpuSize()) info.systemGPUSize = systemGPUSize;
 
 #ifdef ROCKETRIDE_PLAT_WIN
     using DiskScanner = file::DriveLetterScanner;
@@ -141,8 +132,7 @@ inline ErrorOr<SysInfo> sysInfo() {
     DiskScanner diskScanner;
     if (auto ccode = diskScanner.open()) return ccode;
     while (auto disk = diskScanner.next()) {
-        if (auto diskUsage = plat::diskUsage(*disk))
-            info.diskStats.emplace(*disk, std::move(diskUsage));
+        if (auto diskUsage = plat::diskUsage(*disk)) info.diskStats.emplace(*disk, std::move(diskUsage));
     }
 
     // Get the free space on all of our system paths

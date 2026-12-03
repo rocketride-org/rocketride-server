@@ -66,8 +66,7 @@ static std::chrono::microseconds processCpuTime() {
     rusage usage{};
     ::getrusage(RUSAGE_SELF, &usage);
     return std::chrono::seconds(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
-           std::chrono::microseconds(usage.ru_utime.tv_usec +
-                                     usage.ru_stime.tv_usec);
+           std::chrono::microseconds(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
 }
 
 TEST_CASE("stdinMonitor") {
@@ -108,8 +107,7 @@ TEST_CASE("stdinMonitor") {
 
         ::close(ends[1]);
         // The limit only keeps a failure from hanging the suite
-        REQUIRE(seen.wait_for(std::chrono::seconds(60)) ==
-                std::future_status::ready);
+        REQUIRE(seen.wait_for(std::chrono::seconds(60)) == std::future_status::ready);
     }
 }
 

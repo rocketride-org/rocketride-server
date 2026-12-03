@@ -82,25 +82,19 @@ static bool spellsEnvMacro(const StrT &text) noexcept {
     static const char needle[] = "$env[";
     const size_t length = sizeof(needle) - 1;
     if (text.size() < length) return false;
-    const auto lower = [](char chr) -> char {
-        return (chr >= 'A' && chr <= 'Z') ? char(chr - 'A' + 'a') : chr;
-    };
+    const auto lower = [](char chr) -> char { return (chr >= 'A' && chr <= 'Z') ? char(chr - 'A' + 'a') : chr; };
     for (size_t start = 0; start + length <= text.size(); ++start) {
         size_t same = 0;
-        while (same < length && lower(char(text[start + same])) == needle[same])
-            ++same;
+        while (same < length && lower(char(text[start + same])) == needle[same]) ++same;
         if (same == length) return true;
     }
     return false;
 }
 
-static bool findEnvMacro(const json::Value &value, const Text &at,
-                         Text &where) noexcept {
+static bool findEnvMacro(const json::Value &value, const Text &at, Text &where) noexcept {
     const auto spells = [](const auto &text) { return spellsEnvMacro(text); };
 
-    const auto path = [&at](TextView part) -> Text {
-        return at.empty() ? Text{part} : _ts(at, ".", part);
-    };
+    const auto path = [&at](TextView part) -> Text { return at.empty() ? Text{part} : _ts(at, ".", part); };
 
     if (value.isArray()) {
         size_t index = 0;
@@ -131,14 +125,11 @@ static bool findEnvMacro(const json::Value &value, const Text &at,
     return false;
 }
 
-bool envMacroAt(const json::Value &task, Text &where) noexcept {
-    return findEnvMacro(task, {}, where);
-}
+bool envMacroAt(const json::Value &task, Text &where) noexcept { return findEnvMacro(task, {}, where); }
 
 // Defined below, beside the failure that uses it, and declared here because
 // this exported entry point sits with its sibling envMacroAt
-static bool findUnexpandedEnv(const json::Value &value, const Text &at,
-                              Text &where, Text &key) noexcept;
+static bool findUnexpandedEnv(const json::Value &value, const Text &at, Text &where, Text &key) noexcept;
 
 bool unexpandedEnvAt(const json::Value &task, Text &where, Text &key) noexcept {
     return findUnexpandedEnv(task, {}, where, key);
@@ -186,8 +177,7 @@ Error refuseEnvMacroInText(TextView config) noexcept {
     return refuseEnvMacroInTree(*written, true);
 }
 
-Error refuseEnvMacroInTree(const json::Value &task,
-                           bool taskVarsBootstrapped) noexcept {
+Error refuseEnvMacroInTree(const json::Value &task, bool taskVarsBootstrapped) noexcept {
     const auto refuse = [](TextView when, TextView where) {
         return APERRL(Job, Ec::InvalidParam,
                       "This engine serves hosted accounts and does not read "
@@ -238,22 +228,18 @@ Error refuseEnvMacroInTree(const json::Value &task,
     // is the only spelling add can expand - it makes no %name%
     // substitution of its own - so by here there is nothing left to read
     if (taskVarsBootstrapped) {
-        if (auto taskVars = substituted.isObject()
-                                ? substituted.lookup<util::Vars>("vars")
-                                : util::Vars{};
-            taskVars) {
+        if (auto taskVars = substituted.isObject() ? substituted.lookup<util::Vars>("vars") : util::Vars{}; taskVars) {
             substituted.expandVarsTree(taskVars);
             if (envMacroAt(substituted, where))
-                return refuse("is spelled once the task's own vars are "
-                              "substituted,",
-                              where);
+                return refuse(
+                    "is spelled once the task's own vars are "
+                    "substituted,",
+                    where);
         }
     }
 
     substituted.expandVarsTree(config::vars());
-    if (envMacroAt(substituted, where))
-        return refuse("is spelled once this engine's vars are substituted,",
-                      where);
+    if (envMacroAt(substituted, where)) return refuse("is spelled once this engine's vars are substituted,", where);
 
     return {};
 }
@@ -283,17 +269,13 @@ Error refuseEnvMacroInTree(const json::Value &task,
 ///	@returns
 ///		True when a string is still carrying the macro
 //-------------------------------------------------------------------------
-static bool findUnexpandedEnv(const json::Value &value, const Text &at,
-                              Text &where, Text &key) noexcept {
-    const auto path = [&at](TextView part) -> Text {
-        return at.empty() ? Text{part} : _ts(at, ".", part);
-    };
+static bool findUnexpandedEnv(const json::Value &value, const Text &at, Text &where, Text &key) noexcept {
+    const auto path = [&at](TextView part) -> Text { return at.empty() ? Text{part} : _ts(at, ".", part); };
 
     if (value.isArray()) {
         size_t index = 0;
         for (const auto &item : value) {
-            if (findUnexpandedEnv(item, path(_ts(index)), where, key))
-                return true;
+            if (findUnexpandedEnv(item, path(_ts(index)), where, key)) return true;
             ++index;
         }
         return false;
@@ -301,8 +283,7 @@ static bool findUnexpandedEnv(const json::Value &value, const Text &at,
 
     if (value.isObject()) {
         for (const auto &name : value.getMemberNames())
-            if (findUnexpandedEnv(value[name], path(name), where, key))
-                return true;
+            if (findUnexpandedEnv(value[name], path(name), where, key)) return true;
         return false;
     }
 
@@ -420,22 +401,19 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
                           "at",
                           where, "- no value is set for", key);
 
-        return APERRL(Job, Ec::InvalidParam,
-                      "This engine could not expand the $ENV[...] macro at",
-                      where, "- the variable it names could not be read, and "
-                             "its text is of length",
+        return APERRL(Job, Ec::InvalidParam, "This engine could not expand the $ENV[...] macro at", where,
+                      "- the variable it names could not be read, and "
+                      "its text is of length",
                       key.size());
     }
 
     // At this point we need setup some global state from the top level options
-    if (auto paths = value.lookup<config::Paths>("paths"))
-        config::paths() = std::move(paths);
+    if (auto paths = value.lookup<config::Paths>("paths")) config::paths() = std::move(paths);
 
     // Allow paths to be overridden from the command line
     if (PathsBase) config::paths() = static_cast<file::Path>(*PathsBase);
     if (PathsData) config::paths().data = static_cast<file::Path>(*PathsData);
-    if (PathsControl)
-        config::paths().control = static_cast<file::Path>(*PathsControl);
+    if (PathsControl) config::paths().control = static_cast<file::Path>(*PathsControl);
     if (PathsCache) config::paths().cache = static_cast<file::Path>(*PathsCache);
     if (PathsLog) config::paths().log = static_cast<file::Path>(*PathsLog);
 
@@ -474,10 +452,8 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
         Text prefix;
         prefix = std::move(taskId);
         for (auto &ch : prefix) {
-            const bool fileSafe =
-                (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ||
-                ch == '+' || ch == '-';
+            const bool fileSafe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+                                  ch == '.' || ch == '_' || ch == '+' || ch == '-';
             if (!fileSafe) ch = '_';
         }
         dev::crashDumpPrefix() = std::move(prefix);
@@ -500,8 +476,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
 
         // A job the stop cancelled did not fail: >EXIT reports the stop
         if (auto ccode = job->execute()) {
-            if (!monitor::isStopCancel(ccode))
-                MONITOR(status, "Failed: " + ccode.message());
+            if (!monitor::isStopCancel(ccode)) MONITOR(status, "Failed: " + ccode.message());
             return MONCCODE(error, ccode);
         }
         return {};
@@ -514,12 +489,10 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     auto jobsArray = value.lookup("jobs");
     if (jobsArray) {
         if (!jobsArray.isArray())
-            return APERRL(Always, Ec::InvalidJson,
-                          "Commands key should be array", jobsArray.type());
+            return APERRL(Always, Ec::InvalidJson, "Commands key should be array", jobsArray.type());
         auto jobs = _fjc<std::vector<json::Value>>(jobsArray);
         if (!jobs) return APERRL(Always, jobs.ccode(), "Failed to parse jobs");
-        if (jobs->empty())
-            return APERRL(Job, Ec::InvalidParam, "No jobs specified");
+        if (jobs->empty()) return APERRL(Job, Ec::InvalidParam, "No jobs specified");
 
         for (auto &&jobObj : *jobs) {
             if (auto ccode = executeJob(jobObj)) return ccode;
@@ -544,8 +517,7 @@ Error executeTaskString(TextView config) noexcept {
 
     auto taskObject = json::parse(config);
     // Not the text itself: it may hold the engine's token (egress.token)
-    if (!taskObject)
-        return APERRL(Job, taskObject.ccode(), "Failed to parse job config");
+    if (!taskObject) return APERRL(Job, taskObject.ccode(), "Failed to parse job config");
 
     // Execute the task - no task file
     return executeTask(path, *taskObject);
@@ -561,21 +533,17 @@ Error executeTaskString(TextView config) noexcept {
 Error executeTaskManifestFile(const file::Path &path) noexcept {
     // Load it, parse it
     auto contents = file::fetchString(path);
-    if (!contents)
-        return APERRL(Job, contents.ccode(), "Failed to load job file", path);
+    if (!contents) return APERRL(Job, contents.ccode(), "Failed to load job file", path);
 
     // Before the parse, because the parse is itself an expansion pass
     if (auto ccode = refuseHostedEnvMacro(*contents)) return ccode;
 
     // Parse it into json
     auto manifestObject = json::parse(*contents);
-    if (!manifestObject)
-        return APERRL(Job, manifestObject.ccode(), "Failed to load job file",
-                      path);
+    if (!manifestObject) return APERRL(Job, manifestObject.ccode(), "Failed to load job file", path);
 
     // Logged parsed, every egress secret redacted: never the raw text
-    LOG(Job, "Task manifest:\n",
-        egress::redacted(*manifestObject).stringify(true));
+    LOG(Job, "Task manifest:\n", egress::redacted(*manifestObject).stringify(true));
 
     // Grab the task options from the manifest
     auto taskOptions = (*manifestObject)["taskOptions"];
@@ -598,14 +566,12 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     // The launch line it expects does ride through: executeTask's
     // launch::merge takes the line, or refuses the manifest without one,
     // as it does a .json task
-    if (manifestObject->isMember("launchLine"))
-        taskObject["launchLine"] = (*manifestObject)["launchLine"];
+    if (manifestObject->isMember("launchLine")) taskObject["launchLine"] = (*manifestObject)["launchLine"];
 
     // The app may put the traces flags in the taskOptions section.
     // Copy the traces flags from the taskOptions to the task section in this
     // case.
-    if (auto levels = taskOptions.lookup<Text>("trace");
-        levels && !taskObject.lookup<Text>("trace"))
+    if (auto levels = taskOptions.lookup<Text>("trace"); levels && !taskObject.lookup<Text>("trace"))
         taskObject["trace"] = levels;
 
     // Execute the job
@@ -622,16 +588,14 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
 Error executeTaskConfigFile(const file::Path &path) noexcept {
     // Load it, parse it
     auto contents = file::fetchString(path);
-    if (!contents)
-        return APERRL(Job, contents.ccode(), "Failed to load job file", path);
+    if (!contents) return APERRL(Job, contents.ccode(), "Failed to load job file", path);
 
     // Before the parse, because the parse is itself an expansion pass
     if (auto ccode = refuseHostedEnvMacro(*contents)) return ccode;
 
     // Parse it into json
     auto taskObject = json::parse(*contents);
-    if (!taskObject)
-        return APERRL(Job, taskObject.ccode(), "Failed to load job file", path);
+    if (!taskObject) return APERRL(Job, taskObject.ccode(), "Failed to load job file", path);
 
     // Logged parsed, every egress secret redacted: the task file holds the
     // engine's token (egress.token), which no log line may carry
@@ -674,9 +638,7 @@ Error executeArgument(file::Path &path) noexcept {
         FileScanner scanner(scanPath);
 
         if (auto ccode = scanner.open(); ccode)
-            return APERRL(Job, Ec::InvalidParam,
-                          "Invalid argument, could not find", parentPath,
-                          ccode);
+            return APERRL(Job, Ec::InvalidParam, "Invalid argument, could not find", parentPath, ccode);
 
         while (true) {
             // Get the next file
@@ -698,8 +660,7 @@ Error executeArgument(file::Path &path) noexcept {
     };
 
     // Do we have a wildcard path specified?
-    if (cmdPath.find('*') != string::npos ||
-        cmdPath.find('?') != string::npos) {
+    if (cmdPath.find('*') != string::npos || cmdPath.find('?') != string::npos) {
         // Get the parent path
         file::Path parent = path.parent();
 
@@ -726,9 +687,7 @@ Error executeArgument(file::Path &path) noexcept {
     } else {
         // Stat thefile
         ErrorOr<file::StatInfo> fsInfo = file::stat(path);
-        if (fsInfo.check())
-            return APERRL(Job, Ec::InvalidParam,
-                          "Invalid argument, could not find file", path);
+        if (fsInfo.check()) return APERRL(Job, Ec::InvalidParam, "Invalid argument, could not find file", path);
 
         // If this is a directory
         if (fsInfo->isDir) {
@@ -745,16 +704,12 @@ Error executeArgument(file::Path &path) noexcept {
     }
 
     // Make sure we've got something
-    if (!cmdFiles.size())
-        return APERRL(Job, Ec::InvalidParam,
-                      "Invalid argument, could not find any tasks to execute");
+    if (!cmdFiles.size()) return APERRL(Job, Ec::InvalidParam, "Invalid argument, could not find any tasks to execute");
 
     // Sorts the given paths - this way we can run the, in a deterministic
     // sequence
     std::sort(cmdFiles.begin(), cmdFiles.end(),
-              [&](const file::Path &lhs, const file::Path &rhs) {
-                  return lhs < rhs;
-              });
+              [&](const file::Path &lhs, const file::Path &rhs) { return lhs < rhs; });
 
     // Execute all the files specified
     file::Path jobFile;
@@ -792,9 +747,7 @@ Error executeArgument(file::Path &path) noexcept {
         }
 
         // Error out
-        return APERRL(Job, Ec::InvalidParam,
-                      "Invalid argument, extension not .json or .task",
-                      jobFile);
+        return APERRL(Job, Ec::InvalidParam, "Invalid argument, extension not .json or .task", jobFile);
     }
     return {};
 }
@@ -866,9 +819,7 @@ Error Main() noexcept {
 #if ROCKETRIDE_PLAT_WIN
     // Block the system from sleeping while the engine is running
     if (!::SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_CONTINUOUS))
-        LOG(Always,
-            APERR(::GetLastError(),
-                  "Failed to block hibernation while engine is running"));
+        LOG(Always, APERR(::GetLastError(), "Failed to block hibernation while engine is running"));
 #endif
 
     // If this is a python command line

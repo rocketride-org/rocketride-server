@@ -33,9 +33,7 @@ class ExecuteStatusTask final : public task::ITask {
 public:
     using ITask::ITask;
 
-    static constexpr auto Factory =
-        Factory::makeFactory<ExecuteStatusTask, task::ITask>(
-            "executeStatusTest");
+    static constexpr auto Factory = Factory::makeFactory<ExecuteStatusTask, task::ITask>("executeStatusTest");
 
 protected:
     Error beginTask() noexcept override { return {}; }
@@ -50,9 +48,7 @@ public:
 
     std::vector<Text> statuses;
 
-    void status(TextView status) noexcept override {
-        statuses.emplace_back(status);
-    }
+    void status(TextView status) noexcept override { statuses.emplace_back(status); }
     void updateMonitor() noexcept override {}
 };
 
@@ -64,11 +60,9 @@ struct ExecuteStatusRun {
 
 ExecuteStatusRun runStatusTask(Text type) {
     REQUIRE_NO_ERROR(Factory::registerFactory(ExecuteStatusTask::Factory));
-    util::Guard factoryScope{
-        [] { Factory::deregisterFactory(ExecuteStatusTask::Factory); }};
+    util::Guard factoryScope{[] { Factory::deregisterFactory(ExecuteStatusTask::Factory); }};
 
-    auto capture = makePtr<ExecuteStatusMonitor>(
-        _location, monitor::Monitor::FactoryArgs{"executeStatusTest"});
+    auto capture = makePtr<ExecuteStatusMonitor>(_location, monitor::Monitor::FactoryArgs{"executeStatusTest"});
     REQUIRE(capture);
     auto *recorder = (*capture).get();
 
@@ -95,11 +89,9 @@ TEST_CASE("task::executeTask reports a failed job as Failed") {
         REQUIRE(run.errors == 1);
     }
     SECTION("a cancel error without a stop request") {
-        g_statusJobError =
-            APERR(Ec::Cancelled, "Too many consecutive failures:", 5);
+        g_statusJobError = APERR(Ec::Cancelled, "Too many consecutive failures:", 5);
         auto run = runStatusTask("executeStatusTest");
-        REQUIRE(run.statuses ==
-                std::vector<Text>{"Failed: Too many consecutive failures: 5"});
+        REQUIRE(run.statuses == std::vector<Text>{"Failed: Too many consecutive failures: 5"});
         REQUIRE(run.errors == 1);
     }
     SECTION("a job that cannot be created") {

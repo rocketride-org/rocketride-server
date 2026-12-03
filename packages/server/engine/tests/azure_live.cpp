@@ -49,8 +49,6 @@
 
 #include "egress/credential_standin.hpp"
 
-
-
 namespace rocketride::store::filter::azure::test_live {
 
 using namespace rocketride::store;
@@ -90,9 +88,7 @@ constexpr const char *Body = "the direct client wrote this";
 //-------------------------------------------------------------------------
 Entry liveEntry(TextView path) {
     Url url;
-    if (auto ccode = Url::toUrl("rocketride.azure"_itv,
-                                rocketride::store::Path{_ts(Account, "/", path)},
-                                url))
+    if (auto ccode = Url::toUrl("rocketride.azure"_itv, rocketride::store::Path{_ts(Account, "/", path)}, url))
         throw ccode;
     Entry entry(url);
     entry.objectId("obj1");
@@ -175,8 +171,7 @@ json::Value taskOf(const json::Value &node) {
 }
 
 ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
-    if (mode == OPEN_MODE::SOURCE && !node.isMember("include"))
-        node["include"].append(_ts(Listed, "/live"));
+    if (mode == OPEN_MODE::SOURCE && !node.isMember("include")) node["include"].append(_ts(Listed, "/live"));
 
     // A TARGET NAMES THE CONTAINER IT WRITES INTO, in its store path, as
     // every target config does: without one the node has no container to
@@ -191,22 +186,17 @@ ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
     // store path, which a real run computes across its sources. Without it
     // the account and container of the source would be repeated inside the
     // written object's name
-    if (mode == OPEN_MODE::TARGET)
-        job["config"]["commonTargetPath"] = _ts(Account, "/", Listed);
+    if (mode == OPEN_MODE::TARGET) job["config"]["commonTargetPath"] = _ts(Account, "/", Listed);
 
     auto config = job["config"];
     auto service = config["service"];
     // ENDPOINT_PARAM is taken by rvalue reference, so each branch builds
     // its own rather than one being passed twice
     if (mode == OPEN_MODE::TARGET)
-        return IServiceEndpoint::getTargetEndpoint({.jobConfig = job,
-                                                    .taskConfig = config,
-                                                    .serviceConfig = service,
-                                                    .openMode = mode});
-    return IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
-                                                .taskConfig = config,
-                                                .serviceConfig = service,
-                                                .openMode = mode});
+        return IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = job, .taskConfig = config, .serviceConfig = service, .openMode = mode});
+    return IServiceEndpoint::getSourceEndpoint(
+        {.jobConfig = job, .taskConfig = config, .serviceConfig = service, .openMode = mode});
 }
 
 }  // namespace
@@ -216,9 +206,7 @@ ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
 //-------------------------------------------------------------------------
 TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
     const auto where = liveEndpoint();
-    if (where.empty())
-
-        SKIP("RR_LIVE_AZURITE is not set: the live azure cases did nothing");
+    if (where.empty()) SKIP("RR_LIVE_AZURITE is not set: the live azure cases did nothing");
     const auto certificate = liveCertificate();
     REQUIRE_FALSE(certificate.empty());
 
@@ -267,8 +255,7 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
         // answer, and this harness creates its endpoints directly rather
         // than through a task, so what it sees here is evidence about this
         // path only
-        WARN("beginEndpoint's credential request carried a binding: "
-             << (served.asked()[0].hasBinding ? "yes" : "no"));
+        WARN("beginEndpoint's credential request carried a binding: " << (served.asked()[0].hasBinding ? "yes" : "no"));
 
         // LIST what is there now
         std::vector<Text> found;
@@ -338,9 +325,7 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
 //-------------------------------------------------------------------------
 TEST_CASE("azure-live: a credential fetch names the binding when one is current") {
     const auto where = liveEndpoint();
-    if (where.empty())
-
-        SKIP("RR_LIVE_AZURITE is not set: the binding cases did nothing");
+    if (where.empty()) SKIP("RR_LIVE_AZURITE is not set: the binding cases did nothing");
     const auto certificate = liveCertificate();
     REQUIRE_FALSE(certificate.empty());
     REQUIRE_FALSE(liveKey().empty());
@@ -349,8 +334,7 @@ TEST_CASE("azure-live: a credential fetch names the binding when one is current"
     // engine: a fetch that names no binding cannot be resolved to a
     // control, so it is refused no_binding. That makes the engine's half
     // provable rather than merely observable
-    test::CredentialStandIn served{
-        {{"azure_blob", connection(certificate)}}};
+    test::CredentialStandIn served{{{"azure_blob", connection(certificate)}}};
     served.requireBinding(true);
 
     SECTION("with a binding current, the fetch is SERVED") {
@@ -387,16 +371,13 @@ TEST_CASE("azure-live: a credential fetch names the binding when one is current"
 //-------------------------------------------------------------------------
 TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
     const auto where = liveEndpoint();
-    if (where.empty())
-
-        SKIP("RR_LIVE_AZURITE is not set: the live TLS cases did nothing");
+    if (where.empty()) SKIP("RR_LIVE_AZURITE is not set: the live TLS cases did nothing");
     const auto certificate = liveCertificate();
     REQUIRE_FALSE(certificate.empty());
     REQUIRE_FALSE(liveKey().empty());
 
     SECTION("verification ON with the connection's own CA reaches the store") {
-        test::CredentialStandIn served{
-            {{"azure_blob", connection(certificate)}}};
+        test::CredentialStandIn served{{{"azure_blob", connection(certificate)}}};
         auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
         REQUIRE_NO_ERROR(source);
         auto pipe = (*source)->getPipe();

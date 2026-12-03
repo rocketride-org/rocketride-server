@@ -61,9 +61,7 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
     return {};
 }
 
-IFilterGlobal::~IFilterGlobal() noexcept {
-    rocketride::python::dropPyObject(m_metrics);
-}
+IFilterGlobal::~IFilterGlobal() noexcept { rocketride::python::dropPyObject(m_metrics); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -125,17 +123,13 @@ Error IFilterGlobal::endObjectMetrics(size_t pipeId, Entry &entry) noexcept {
 ///     Returns an error if the operation is not in PIPELINE mode, if the task
 ///     ID is not set, if the entry points are not bound, or if the hook fails
 //-------------------------------------------------------------------------
-Error IFilterGlobal::callMetrics(py::object MetricsEntry::*hook,
-                                 size_t pipeId, Entry *entry) noexcept {
+Error IFilterGlobal::callMetrics(py::object MetricsEntry::*hook, size_t pipeId, Entry *entry) noexcept {
     if (m_openMode != OPEN_MODE::PIPELINE)
-        return APERR(Ec::InvalidCommand,
-                     "Metrics can only be used in PIPELINE mode");
+        return APERR(Ec::InvalidCommand, "Metrics can only be used in PIPELINE mode");
 
-    if (!m_taskId)
-        return APERR(Ec::InvalidParam, "Task ID is required for metrics");
+    if (!m_taskId) return APERR(Ec::InvalidParam, "Task ID is required for metrics");
 
-    if (!metricsEntry)
-        return APERR(Ec::NotFound, "The engine's metrics are not bound");
+    if (!metricsEntry) return APERR(Ec::NotFound, "The engine's metrics are not bound");
 
     auto python = localfcn {
         // The hook the engine holds

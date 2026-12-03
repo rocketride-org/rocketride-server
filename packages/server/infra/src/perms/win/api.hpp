@@ -35,8 +35,7 @@ inline ErrorOr<Sid> getSid(const wchar_t *username) noexcept {
     wchar_t domain[256];
     auto domainLength = static_cast<DWORD>(std::size(domain));
     SID_NAME_USE sidUse;
-    if (!::LookupAccountNameW(nullptr, username, sid, &sidLength, domain,
-                              &domainLength, &sidUse))
+    if (!::LookupAccountNameW(nullptr, username, sid, &sidLength, domain, &domainLength, &sidUse))
         return APERRL(Permissions, ::GetLastError());
 
     return Sid::fromPtr(sid);
@@ -46,8 +45,7 @@ inline ErrorOr<Sid> getSid(const wchar_t *username) noexcept {
 inline ErrorOr<Sid> getMachineSid() noexcept {
     wchar_t machineName[MAX_COMPUTERNAME_LENGTH + 1];
     auto machineNameLength = static_cast<DWORD>(std::size(machineName));
-    if (!::GetComputerNameExW(ComputerNameNetBIOS, machineName,
-                              &machineNameLength))
+    if (!::GetComputerNameExW(ComputerNameNetBIOS, machineName, &machineNameLength))
         return APERRL(Permissions, ::GetLastError());
 
     return getSid(machineName);
@@ -66,8 +64,7 @@ inline ErrorOr<Sid> getCurrentUserSid() noexcept {
     if (!userInfo) return APERRL(Permissions, Ec::OutOfMemory);
     util::Guard userInfoCleanup([=]() { free(userInfo); });
 
-    if (!::GetTokenInformation(hProcessToken.get(), TokenUser, userInfo, length,
-                               &length))
+    if (!::GetTokenInformation(hProcessToken.get(), TokenUser, userInfo, length, &length))
         return APERRL(Permissions, ::GetLastError());
 
     return Sid::fromPtr(userInfo->User.Sid);
@@ -79,8 +76,7 @@ inline bool isLocalSid(const Sid &sid) noexcept {
     return true;
 }
 
-inline bool compareSidAuthorities(PSID_IDENTIFIER_AUTHORITY lhs,
-                                  PSID_IDENTIFIER_AUTHORITY rhs) noexcept {
+inline bool compareSidAuthorities(PSID_IDENTIFIER_AUTHORITY lhs, PSID_IDENTIFIER_AUTHORITY rhs) noexcept {
     return std::memcmp(lhs, rhs, sizeof(SID_IDENTIFIER_AUTHORITY)) == 0;
 }
 
@@ -101,8 +97,7 @@ inline bool isGroupSidUse(SID_NAME_USE sidUse) noexcept {
 
 // Gets a user or group's effective rights from an file's DACL
 // WARNING: Slow and unreliable
-inline ErrorOr<ACCESS_MASK> getSidEffectiveRights(const Sid &sid,
-                                                  PACL dacl) noexcept {
+inline ErrorOr<ACCESS_MASK> getSidEffectiveRights(const Sid &sid, PACL dacl) noexcept {
     ASSERT(sid && dacl);
 
     TRUSTEEW trustee{.pMultipleTrustee = nullptr,
@@ -111,10 +106,8 @@ inline ErrorOr<ACCESS_MASK> getSidEffectiveRights(const Sid &sid,
                      .TrusteeType = TRUSTEE_IS_UNKNOWN,
                      .ptstrName = sid.ptr<wchar_t>()};
     ACCESS_MASK effectiveRights;
-    if (auto error =
-            ::GetEffectiveRightsFromAclW(dacl, &trustee, &effectiveRights))
-        return APERRL(Permissions, error,
-                      "Unable to calculate effective rights", sid);
+    if (auto error = ::GetEffectiveRightsFromAclW(dacl, &trustee, &effectiveRights))
+        return APERRL(Permissions, error, "Unable to calculate effective rights", sid);
     return effectiveRights;
 }
 
@@ -139,9 +132,8 @@ struct WindowsIdentity {
 
 inline WindowsIdentity::Type getIdentityType(const Sid &sid) noexcept {
     if (isLocalSid(sid)) {
-        if (compareSidAuthorities(
-                ::GetSidIdentifierAuthority(sid.ptr()),
-                const_cast<PSID_IDENTIFIER_AUTHORITY>(&AzureAdSidAuthority)))
+        if (compareSidAuthorities(::GetSidIdentifierAuthority(sid.ptr()),
+                                  const_cast<PSID_IDENTIFIER_AUTHORITY>(&AzureAdSidAuthority)))
             return WindowsIdentity::Type::typeAzureAD;
         else
             return WindowsIdentity::Type::typeLocal;
@@ -150,8 +142,7 @@ inline WindowsIdentity::Type getIdentityType(const Sid &sid) noexcept {
 }
 
 // Retrieve the Windows user or group for a given SID
-inline ErrorOr<WindowsIdentity> sidToWindowsIdentity(
-    const Sid &sid, const Text &systemName) noexcept {
+inline ErrorOr<WindowsIdentity> sidToWindowsIdentity(const Sid &sid, const Text &systemName) noexcept {
     // Lookup the SID
     ASSERT(sid);
     wchar_t username[1_kb];
@@ -160,52 +151,40 @@ inline ErrorOr<WindowsIdentity> sidToWindowsIdentity(
     auto domainLength = static_cast<DWORD>(std::size(domain));
     SID_NAME_USE sidUse;
 
-    if (!::LookupAccountSidW(nullptr, sid.ptr(), username, &usernameLength,
-                             domain, &domainLength, &sidUse)) {
+    if (!::LookupAccountSidW(nullptr, sid.ptr(), username, &usernameLength, domain, &domainLength, &sidUse)) {
         if (!systemName.empty()) {
             Utf16 systemNameU16 = systemName;
-            if (!::LookupAccountSidW(systemNameU16.c_str(), sid.ptr(), username,
-                                     &usernameLength, domain, &domainLength,
+            if (!::LookupAccountSidW(systemNameU16.c_str(), sid.ptr(), username, &usernameLength, domain, &domainLength,
                                      &sidUse)) {
-                return APERRL(Permissions, ::GetLastError(),
-                              "Unable to resolve SID to Windows identity");
+                return APERRL(Permissions, ::GetLastError(), "Unable to resolve SID to Windows identity");
             }
         } else {
-            return APERRL(Permissions, ::GetLastError(),
-                          "Unable to resolve SID to Windows identity");
+            return APERRL(Permissions, ::GetLastError(), "Unable to resolve SID to Windows identity");
         }
     }
 
     return WindowsIdentity{
-        sid,
-        Utf16(domain, domainLength),
-        Utf16(username, usernameLength),
-        getIdentityType(sid),
-        isGroupSidUse(sidUse),
+        sid, Utf16(domain, domainLength), Utf16(username, usernameLength), getIdentityType(sid), isGroupSidUse(sidUse),
     };
 }
 
 inline Sid ownerSid(PSECURITY_DESCRIPTOR sd) noexcept {
     PSID ownerSid = nullptr;
     BOOL ignored;
-    if (::GetSecurityDescriptorOwner(sd, &ownerSid, &ignored) && ownerSid)
-        return Sid::fromPtr(ownerSid);
+    if (::GetSecurityDescriptorOwner(sd, &ownerSid, &ignored) && ownerSid) return Sid::fromPtr(ownerSid);
     return {};
 }
 
 inline Sid ownerGid(Text &parentPath) noexcept {
     PSID ownerGid = nullptr;
     PSECURITY_DESCRIPTOR pSecurityDescriptor;
-    auto result = ::GetNamedSecurityInfo(
-        parentPath, SE_FILE_OBJECT,
-        GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, NULL, &ownerGid,
-        NULL, NULL, &pSecurityDescriptor);
+    auto result =
+        ::GetNamedSecurityInfo(parentPath, SE_FILE_OBJECT, GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, NULL,
+                               &ownerGid, NULL, NULL, &pSecurityDescriptor);
 
     PACL dacl = nullptr;
     BOOL ignored;
-    if (!::GetSecurityDescriptorDacl(pSecurityDescriptor, &ignored, &dacl,
-                                     &ignored))
-        return {};
+    if (!::GetSecurityDescriptorDacl(pSecurityDescriptor, &ignored, &dacl, &ignored)) return {};
 
     // If the function succeeds but no DCAL is returned, the object has no
     // permissions set
@@ -235,19 +214,17 @@ inline Sid ownerGid(Text &parentPath) noexcept {
 }
 
 template <typename AllocT = std::allocator<uint8_t>>
-ErrorOr<memory::Data<uint8_t, AllocT>> fileSecurityDescriptor(
-    const file::Path &path, const AllocT &allocator = {}) noexcept {
+ErrorOr<memory::Data<uint8_t, AllocT>> fileSecurityDescriptor(const file::Path &path,
+                                                              const AllocT &allocator = {}) noexcept {
     // Allocate an initial buffer of 512 bytes (SECURITY_DESCRIPTOR_MIN_LENGTH
     // is 40 and is usually too small)
     memory::Data<uint8_t, AllocT> sdBuffer(allocator);
     sdBuffer.resize(512);
 
-    static constexpr SECURITY_INFORMATION si = OWNER_SECURITY_INFORMATION |
-                                     GROUP_SECURITY_INFORMATION |
-                                     DACL_SECURITY_INFORMATION;
+    static constexpr SECURITY_INFORMATION si =
+        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     DWORD lengthNeeded = {};
-    if (::GetFileSecurityW(path.plat(), si, sdBuffer.data(),
-                           sdBuffer.sizeAs<DWORD>(), &lengthNeeded)) {
+    if (::GetFileSecurityW(path.plat(), si, sdBuffer.data(), sdBuffer.sizeAs<DWORD>(), &lengthNeeded)) {
         // Don't resize the sdBuffer to lengthNeeded, which will be 0 if the
         // buffer was big enough
         return sdBuffer;
@@ -257,22 +234,18 @@ ErrorOr<memory::Data<uint8_t, AllocT>> fileSecurityDescriptor(
     // descriptor, reallocate and try again
     if (::GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
         sdBuffer.resize(lengthNeeded, false);
-        if (::GetFileSecurityW(path.plat(), si, sdBuffer.data(),
-                               sdBuffer.sizeAs<DWORD>(), &lengthNeeded))
+        if (::GetFileSecurityW(path.plat(), si, sdBuffer.data(), sdBuffer.sizeAs<DWORD>(), &lengthNeeded))
             return sdBuffer;
     }
 
-    return APERRL(Permissions, ::GetLastError(), "GetFileSecurity failed",
-                  path);
+    return APERRL(Permissions, ::GetLastError(), "GetFileSecurity failed", path);
 }
 
 template <typename Callback>
-Error expandLocalGroup(const WindowsIdentity &group,
-                       Callback &&callback) noexcept {
-    if (!group.isGroup || (group.type != WindowsIdentity::Type::typeLocal &&
-                           group.type != WindowsIdentity::Type::typeDomain))
-        return APERRL(Permissions, Ec::InvalidParam, "Not a local group",
-                      group);
+Error expandLocalGroup(const WindowsIdentity &group, Callback &&callback) noexcept {
+    if (!group.isGroup ||
+        (group.type != WindowsIdentity::Type::typeLocal && group.type != WindowsIdentity::Type::typeDomain))
+        return APERRL(Permissions, Ec::InvalidParam, "Not a local group", group);
 
     LOG(Permissions, "Expanding local group:", group);
     PLOCALGROUP_MEMBERS_INFO_0 members;
@@ -283,10 +256,9 @@ Error expandLocalGroup(const WindowsIdentity &group,
     while (status == ERROR_MORE_DATA) {
         // Query the group members (may contain either domain or local users)
         bool useDomain = !group.sid.builtinSecurityGroup();
-        status = ::NetLocalGroupGetMembers(
-            useDomain ? group.domain.c_str() : nullptr, group.username, 0,
-            reinterpret_cast<LPBYTE *>(&members), MAX_PREFERRED_LENGTH, &entriesRead,
-            &totalEntries, &resumeHandle);
+        status = ::NetLocalGroupGetMembers(useDomain ? group.domain.c_str() : nullptr, group.username, 0,
+                                           reinterpret_cast<LPBYTE *>(&members), MAX_PREFERRED_LENGTH, &entriesRead,
+                                           &totalEntries, &resumeHandle);
         switch (status) {
             case NERR_Success:
             case ERROR_MORE_DATA:
@@ -300,21 +272,17 @@ Error expandLocalGroup(const WindowsIdentity &group,
                 return {};
 
             case NERR_GroupNotFound:
-                return APERRL(Permissions, Ec::NotFound,
-                              "Local group not found", group);
+                return APERRL(Permissions, Ec::NotFound, "Local group not found", group);
 
             default:
-                return APERRL(Permissions, status,
-                              "Failed to expand local group", group);
+                return APERRL(Permissions, status, "Failed to expand local group", group);
         }
         util::Guard membersCleanup([=]() { ::NetApiBufferFree(members); });
 
         for (decltype(entriesRead) i = 0; i < entriesRead; ++i) {
             if (!perms::Sid::supported(members[i].lgrmi0_sid)) continue;
             const auto memberSid = perms::Sid::fromPtr(members[i].lgrmi0_sid);
-            if (auto ccode = callback(memberSid);
-                ccode && ccode != Ec::NotFound)
-                return ccode;
+            if (auto ccode = callback(memberSid); ccode && ccode != Ec::NotFound) return ccode;
         }
     }
     return {};
@@ -323,10 +291,8 @@ Error expandLocalGroup(const WindowsIdentity &group,
 // The "Domain Users" group is a computed group with no actual members and must
 // be expanded differently [APPLAT-805]
 template <typename Callback>
-Error expandDomainUsersGroup(const Sid &domainSid,
-                             Callback &&callback) noexcept {
-    if (!domainSid)
-        return APERRL(Permissions, Ec::InvalidParam, "Domain SID is null");
+Error expandDomainUsersGroup(const Sid &domainSid, Callback &&callback) noexcept {
+    if (!domainSid) return APERRL(Permissions, Ec::InvalidParam, "Domain SID is null");
 
     // ADSI requires COM; COM must be initialized (and uninitialized) from the
     // worker thread ComInit::init will initialize COM once and store the result
@@ -341,36 +307,28 @@ Error expandDomainUsersGroup(const Sid &domainSid,
         perms::adsi::DirectoryObject domain{domainSid};
         domainDn = domain.dn();
         if (!domainDn)
-            return APERRL(Permissions, Ec::Unexpected,
-                          "Unable to determine domain's distinguished name",
-                          domainSid);
+            return APERRL(Permissions, Ec::Unexpected, "Unable to determine domain's distinguished name", domainSid);
     } catch (const Error &ccode) {
-        return APERRL(Permissions, ccode, "Failed to open domain object",
-                      domainSid);
+        return APERRL(Permissions, ccode, "Failed to open domain object", domainSid);
     }
 
     // Use a directory search to enumerate all users in the domain
     LOG(Permissions, "Querying all users in the domain:", domainDn);
     try {
-        perms::adsi::DirectorySearch search{_fmt("LDAP://{}", domainDn),
-                                            "(&(objectCategory=User))"};
+        perms::adsi::DirectorySearch search{_fmt("LDAP://{}", domainDn), "(&(objectCategory=User))"};
         while (auto userSid = search.next()) {
-            if (auto ccode = callback(*userSid); ccode && ccode != Ec::NotFound)
-                return ccode;
+            if (auto ccode = callback(*userSid); ccode && ccode != Ec::NotFound) return ccode;
         }
         return {};
     } catch (const Error &ccode) {
-        return APERRL(Permissions, ccode, "Failed to enumerate domain users",
-                      domainSid);
+        return APERRL(Permissions, ccode, "Failed to enumerate domain users", domainSid);
     }
 }
 
 template <typename Callback>
-Error expandDomainGroup(const WindowsIdentity &group,
-                        Callback &&callback) noexcept {
+Error expandDomainGroup(const WindowsIdentity &group, Callback &&callback) noexcept {
     if (!group.isGroup || group.type != WindowsIdentity::Type::typeDomain)
-        return APERRL(Permissions, Ec::InvalidParam, "Not a domain group",
-                      group);
+        return APERRL(Permissions, Ec::InvalidParam, "Not a domain group", group);
 
     // The "Domain Users" group is a computed group with no actual members and
     // must be expanded differently [APPLAT-805]
@@ -396,21 +354,18 @@ Error expandDomainGroup(const WindowsIdentity &group,
             auto memberDn = memberDns.value(i);
             try {
                 perms::adsi::DirectoryObject member(memberDn);
-                if (auto memberSid = member.sid())
-                    memberSids.emplace_back(std::move(memberSid));
+                if (auto memberSid = member.sid()) memberSids.emplace_back(std::move(memberSid));
             } catch (const Error &ccode) {
                 // Log the member that failed
                 LOG(Permissions, "Failed to map group member", ccode, memberDn);
             }
         }
     } catch (const Error &ccode) {
-        return APERRL(Permissions, ccode, "Failed to expand domain group",
-                      group);
+        return APERRL(Permissions, ccode, "Failed to expand domain group", group);
     }
 
     for (auto &memberSid : memberSids) {
-        if (auto ccode = callback(memberSid); ccode && ccode != Ec::NotFound)
-            return ccode;
+        if (auto ccode = callback(memberSid); ccode && ccode != Ec::NotFound) return ccode;
     }
     return {};
 }

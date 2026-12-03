@@ -38,8 +38,7 @@ namespace rocketride::store {
 ///	@param[in]	serviceConfig
 ///		The service configuration for the endpoint
 //------------------------------------------------------------------
-Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
-                                  const json::Value &_taskConfig,
+Error IServiceEndpoint::setConfig(const json::Value &_jobConfig, const json::Value &_taskConfig,
                                   const json::Value &_serviceConfig) noexcept {
     Error ccode;
 
@@ -81,8 +80,7 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     else if (mode == "target")
         config.serviceMode = SERVICE_MODE::TARGET;
     else
-        return APERR(Ec::InvalidParam, "Invalid service mode", mode,
-                     "specified");
+        return APERR(Ec::InvalidParam, "Invalid service mode", mode, "specified");
 
     // A STORED SEALED VALUE IS NEITHER OPENED, CHECKED NOR REFUSED HERE ANY
     // MORE. This read used to decrypt the config's sealed block and put each
@@ -106,9 +104,7 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     // account, at its endpoint's setup). This read refuses neither
 
     // Save the parameters
-    if (auto ccode =
-            config.serviceConfig.lookupAssign("parameters", config.parameters))
-        return ccode;
+    if (auto ccode = config.serviceConfig.lookupAssign("parameters", config.parameters)) return ccode;
 
     // Validate the pipeline configuration if it is
     if (config.serviceConfig.isMember("pipeline")) {
@@ -123,8 +119,7 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     // not storePath, so, if they did, look for the
     // storePath in the basePath value
     config.parameters.lookupAssign("storePath", config.storePath);
-    if (!config.storePath)
-        config.parameters.lookupAssign("basePath", config.storePath);
+    if (!config.storePath) config.parameters.lookupAssign("basePath", config.storePath);
 
     // Lookup the export update behavior
     config.taskConfig.lookupAssign("update", config.exportUpdateBehaviorName);
@@ -159,8 +154,7 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
 ///	@returns
 ///		true when the name was recognized
 //-------------------------------------------------------------------------
-bool IServiceEndpoint::parseTraceLevel(TextView name,
-                                       PIPELINE_TRACE_LEVEL &level) noexcept {
+bool IServiceEndpoint::parseTraceLevel(TextView name, PIPELINE_TRACE_LEVEL &level) noexcept {
     // Case-insensitive compare against a lower-case name, without
     // allocating: this is noexcept, so a copy of the wire name has no place
     // here. "Full" and "SUMMARY" name the same levels as their lower case
@@ -169,8 +163,7 @@ bool IServiceEndpoint::parseTraceLevel(TextView name,
         while (lower[length]) length++;
         if (name.length() != length) return false;
         for (size_t i = 0; i < length; i++)
-            if (std::tolower((unsigned char)name.data()[i]) != lower[i])
-                return false;
+            if (std::tolower((unsigned char)name.data()[i]) != lower[i]) return false;
         return true;
     };
 

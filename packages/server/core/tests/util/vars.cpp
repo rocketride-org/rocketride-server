@@ -116,8 +116,7 @@ TEST_CASE("util::Vars") {
         // Not all %-wrapped strings are aliases
         vars.add("foo", "rock ");
         vars.add("cat", " stone ");
-        REQUIRE(vars.expand("%foo%bar%var%cat%dog%mouse%") ==
-                "rock bar%var stone dog%mouse%");
+        REQUIRE(vars.expand("%foo%bar%var%cat%dog%mouse%") == "rock bar%var stone dog%mouse%");
     }
 
     // The note that used to sit here warned against expanding a $ENV[...]
@@ -209,8 +208,7 @@ TEST_CASE("util::Vars") {
 
             // And with a tail, since the trailing items are spliced back on
             // after the value and a long one must not displace them
-            REQUIRE(vars.expand(Text{"$ENV[RR_TEST_LONG_VALUE]/models"})
-                    == _ts(written, "/models"));
+            REQUIRE(vars.expand(Text{"$ENV[RR_TEST_LONG_VALUE]/models"}) == _ts(written, "/models"));
         }
     }
 
@@ -225,8 +223,7 @@ TEST_CASE("util::Vars") {
         plat::setEnv("RR_TEST_LONG_A", first);
         plat::setEnv("RR_TEST_LONG_B", second);
 
-        REQUIRE(vars.expand(Text{"$ENV[RR_TEST_LONG_A,RR_TEST_LONG_B]"})
-                == _ts(first, second));
+        REQUIRE(vars.expand(Text{"$ENV[RR_TEST_LONG_A,RR_TEST_LONG_B]"}) == _ts(first, second));
     }
 
     SECTION("a key set to NOTHING is missing, in a multi-key form") {

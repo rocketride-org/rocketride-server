@@ -60,8 +60,7 @@ public:
 
     // Alias a trait for detecting objects that implement operator ->
     template <typename T>
-    using HasDeref =
-        std::negation<std::is_void<decltype(std::declval<T &>().operator->())>>;
+    using HasDeref = std::negation<std::is_void<decltype(std::declval<T &>().operator->())>>;
 
     // Enable certain castings if type is numeric
     template <typename T>
@@ -84,9 +83,7 @@ public:
     static constexpr auto IsPtr = error::ResultTraits<ResultT>::IsSmartPtr;
 
     // Two primary states, hasCcode (failure), hasValue (success)
-    bool hasCcode() const noexcept {
-        return std::holds_alternative<Error>(*this) && ccode().isSet();
-    }
+    bool hasCcode() const noexcept { return std::holds_alternative<Error>(*this) && ccode().isSet(); }
 
     bool hasValue() const noexcept { return std::holds_alternative<ResultType>(*this); }
 
@@ -109,20 +106,17 @@ public:
 
     // Ccode accessor
     const Error &ccode() const & noexcept(false) {
-        if (!std::holds_alternative<Error>(*this))
-            throw APERR(Ec::Bug, "Access of ccode when no ccode present");
+        if (!std::holds_alternative<Error>(*this)) throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::get<Error>(*this);
     }
 
     Error &ccode() & noexcept(false) {
-        if (!std::holds_alternative<Error>(*this))
-            throw APERR(Ec::Bug, "Access of ccode when no ccode present");
+        if (!std::holds_alternative<Error>(*this)) throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::get<Error>(*this);
     }
 
     Error &&ccode() && noexcept(false) {
-        if (!std::holds_alternative<Error>(*this))
-            throw APERR(Ec::Bug, "Access of ccode when no ccode present");
+        if (!std::holds_alternative<Error>(*this)) throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::move(std::get<Error>(static_cast<ErrorOr &&>(*this)));
     }
 
@@ -162,23 +156,17 @@ public:
 
     ResultType &operator*() & noexcept(false) { return value(); }
 
-    ResultType &&operator*() && noexcept(false) {
-        return std::move(static_cast<ErrorOr &&>(*this).value());
-    }
+    ResultType &&operator*() && noexcept(false) { return std::move(static_cast<ErrorOr &&>(*this).value()); }
 
     // No throw valueOr conditional return
-    ResultType &valueOr(ResultType &def) & noexcept {
-        return hasValue() ? value() : def;
-    }
+    ResultType &valueOr(ResultType &def) & noexcept { return hasValue() ? value() : def; }
 
     ResultType &&valueOr(ResultType &&def) && noexcept {
         if (hasValue()) return std::move(static_cast<ErrorOr &&>(*this).value());
         return std::move(def);
     }
 
-    const ResultType &valueOr(const ResultType &def) const & noexcept {
-        return hasValue() ? value() : def;
-    }
+    const ResultType &valueOr(const ResultType &def) const & noexcept { return hasValue() ? value() : def; }
 
     // Cast to an std::error_code, explicit
     explicit operator std::error_code() const noexcept {
@@ -217,9 +205,7 @@ public:
     }
 
     // Error casting (no non const ref access)
-    explicit operator const Error &() const & noexcept(false) {
-        return check();
-    }
+    explicit operator const Error &() const & noexcept(false) { return check(); }
 
     [[nodiscard]] explicit operator Error &&() && noexcept(false) {
         return std::move(static_cast<ErrorOr &&>(*this).check());
@@ -234,19 +220,14 @@ public:
     // Throws error if set or "unset error" bug otherwise
     void rethrow() noexcept(false) { throw ccode(); }
 
-    template <typename ResultTT,
-              typename =
-                  std::enable_if_t<std::is_convertible_v<ResultTT, ResultType>>>
+    template <typename ResultTT, typename = std::enable_if_t<std::is_convertible_v<ResultTT, ResultType>>>
     ErrorOr(const ErrorOr<ResultTT> &err) noexcept(false) {
         operator=(err);
     }
 
-    template <typename ResultTT,
-              typename =
-                  std::enable_if_t<std::is_convertible_v<ResultTT, ResultType>>>
+    template <typename ResultTT, typename = std::enable_if_t<std::is_convertible_v<ResultTT, ResultType>>>
     decltype(auto) operator=(const ErrorOr<ResultTT> &err) noexcept(false) {
-        if constexpr (std::is_arithmetic_v<ResultType> &&
-                      std::is_arithmetic_v<ResultTT>) {
+        if constexpr (std::is_arithmetic_v<ResultType> && std::is_arithmetic_v<ResultTT>) {
             if (err.hasValue())
                 *this = _nc<ResultType>(err.value());
             else
@@ -270,8 +251,7 @@ public:
             return _tsbo(buf, opts, value());
         else if (hasCcode()) {
             if (opts.errorOrOk()) return _tsbo(buf, opts, ccode());
-            return APERR(Ec::Bug, "Attempt to render ErrorOr with ccode",
-                         ccode());
+            return APERR(Ec::Bug, "Attempt to render ErrorOr with ccode", ccode());
         } else if (!opts.errorOrOk())
             return APERR(Ec::Bug, "Attempt to render empty ErrorOr");
         return {};

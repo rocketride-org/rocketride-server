@@ -30,8 +30,7 @@ private:
         LoggingMethods(const java::Jni &jni) noexcept(false) {
             m_class = jni.getClass("com/rocketride/Logging");
             m_initMethodId = jni.getStaticMethodId(m_class, "init", "(I)V");
-            m_testMonitorMethodId =
-                jni.getStaticMethodId(m_class, "testMonitor", "()V");
+            m_testMonitorMethodId = jni.getStaticMethodId(m_class, "testMonitor", "()V");
         }
 
         jclass m_class;
@@ -50,14 +49,12 @@ public:
 
     static void init(const java::Jni &jni) noexcept(false) {
         auto &methodIds = methods(jni);
-        jni.invokeStaticMethod(methodIds.m_class, methodIds.m_initMethodId,
-                               static_cast<jint>(getLogLevel()));
+        jni.invokeStaticMethod(methodIds.m_class, methodIds.m_initMethodId, static_cast<jint>(getLogLevel()));
     }
 
     static void testMonitor(const java::Jni &jni) noexcept(false) {
         auto &methodIds = methods(jni);
-        jni.invokeStaticMethod(methodIds.m_class,
-                               methodIds.m_testMonitorMethodId);
+        jni.invokeStaticMethod(methodIds.m_class, methodIds.m_testMonitorMethodId);
     }
 
 private:
@@ -120,11 +117,9 @@ inline void logCallback(JNIEnv *env, jclass clazz, jstring string) noexcept {
 ///------------------------------------------------------------------------
 inline void logRegisterCallbacks() noexcept(false) {
     // Register native callbacks
-    JNINativeMethod nativeMethodTable[] = {
-        {const_cast<char *>("logCallback"),
-         const_cast<char *>("(Ljava/lang/String;)V"),
-         reinterpret_cast<void *>(&logCallback)}};
-    registerNativeCallbacks("com/rocketride/Logging", nativeMethodTable,
-                            std::size(nativeMethodTable));
+    JNINativeMethod nativeMethodTable[] = {{const_cast<char *>("logCallback"),
+                                            const_cast<char *>("(Ljava/lang/String;)V"),
+                                            reinterpret_cast<void *>(&logCallback)}};
+    registerNativeCallbacks("com/rocketride/Logging", nativeMethodTable, std::size(nativeMethodTable));
 }
 }  // namespace rocketride::java

@@ -86,8 +86,7 @@ enum class EnvRefusal {
     Unread   ///< Set, and could not be read (plat::EnvRead::Unread)
 };
 
-ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text, size_t length,
-                                       EnvRefusal why) noexcept;
+ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text, size_t length, EnvRefusal why) noexcept;
 
 // Vars is a contextual macro expansion utility to expand
 // custom keys enclosed by %'s
@@ -110,8 +109,7 @@ public:
     //      to the macro and expands, and a second copy of this loop in the
     //      check would be one more place to disagree with this one
     template <typename ChrT, typename TraitsT, typename AllocT>
-    decltype(auto) expandVarsInplace(
-        string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
+    decltype(auto) expandVarsInplace(string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
         if (!str || m_vars.empty()) return str;
 
         size_t cursor = 0;
@@ -130,19 +128,16 @@ public:
 
             // Step 3: Find the closing '%'
             size_t end = str.find('%', start + 1);
-            if (end == std::string::npos)
-                break;  // No closing '%', stop processing
+            if (end == std::string::npos) break;  // No closing '%', stop processing
 
             // Extract token name
-            string::Str<Utf8Chr, string::NoCase<char>,
-                            std::allocator<char>>
-                token = str.substr(start + 1, end - start - 1);
+            string::Str<Utf8Chr, string::NoCase<char>, std::allocator<char>> token =
+                str.substr(start + 1, end - start - 1);
 
             // Step 4: Replace %key% if found, otherwise continue from end '%'
             if (auto iter = m_vars.find(token); iter != m_vars.end()) {
                 str.replace(start, end - start + 1, iter->second);
-                cursor =
-                    start + iter->second.size();  // Move past the replacement
+                cursor = start + iter->second.size();  // Move past the replacement
             } else {
                 // Treat the closing '%' as the new starting '%'
                 cursor = end;
@@ -162,8 +157,7 @@ public:
     //      never did, which is a widening of exactly the behaviour a hosted
     //      engine refuses
     template <typename ChrT, typename TraitsT, typename AllocT>
-    decltype(auto) expandInplace(
-        string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
+    decltype(auto) expandInplace(string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
         if (!str || m_vars.empty()) return str;
 
         expandVarsInplace(str);
@@ -190,8 +184,7 @@ public:
     template <typename Val>
     static auto __fromJson(Vars &vars, const Val &val) noexcept {
         if (val.isObject()) {
-            for (auto &&key : val.keys())
-                vars.add(std::move(key), val.template lookup<Text>(key));
+            for (auto &&key : val.keys()) vars.add(std::move(key), val.template lookup<Text>(key));
         }
     }
 
@@ -199,8 +192,7 @@ public:
 
 private:
     template <typename ChrT, typename TraitsT, typename AllocT>
-    string::Str<ChrT, TraitsT, AllocT> &expandEnvInplace(
-        string::Str<ChrT, TraitsT, AllocT> &val) const noexcept {
+    string::Str<ChrT, TraitsT, AllocT> &expandEnvInplace(string::Str<ChrT, TraitsT, AllocT> &val) const noexcept {
         // Allow $ENV[key1,key2] to expand to the system env value
         if (val.startsWith("$ENV[") && val.contains("]")) {
             // THE ONE PLACE THE ENVIRONMENT IS READ, AND THE ONE PLACE THE
@@ -217,8 +209,7 @@ private:
             // is thrown either - this is noexcept and its callers are
             // everywhere - so the record is the log line and the refusal
             // belongs to whoever can fail the task
-            if (refuseEnvRead(val.data(), val.size(), EnvRefusal::Sealed))
-                return val;
+            if (refuseEnvRead(val.data(), val.size(), EnvRefusal::Sealed)) return val;
 
             string::Str<ChrT, TraitsT, AllocT> res(val.get_allocator());
 
@@ -247,8 +238,7 @@ private:
                 // is a template over several string traits, and only the
                 // pointer-and-length constructor takes all of them
                 Text value;
-                const auto answer =
-                    plat::envValue(Text{key.data(), key.size()}, value);
+                const auto answer = plat::envValue(Text{key.data(), key.size()}, value);
 
                 // AN EMPTY VALUE IS MISSING HERE, as it always was. The
                 // test used to be `!plat::env(key)`, which is false for
@@ -272,10 +262,7 @@ private:
             // Left exactly as written, and recorded once. The task-side
             // check fails the task that carries it, naming the member
             if (missing || !res)
-                if (refuseEnvRead(val.data(), val.size(),
-                                  unread ? EnvRefusal::Unread
-                                         : EnvRefusal::NotSet))
-                    return val;
+                if (refuseEnvRead(val.data(), val.size(), unread ? EnvRefusal::Unread : EnvRefusal::NotSet)) return val;
 
             val = res.append(trailing);
         }

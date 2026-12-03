@@ -34,19 +34,17 @@ namespace rocketride::store::filter::sharepoint {
 ///    @param[in]    callback
 ///        Pass a Entry with all the information filled
 //-----------------------------------------------------------------
-Error IFilterEndpoint::scanObjects(Path &path,
-                                   const ScanAddObject &callback) noexcept {
+Error IFilterEndpoint::scanObjects(Path &path, const ScanAddObject &callback) noexcept {
     // Create getSyncToken callback
-    const msservices::GetSyncTokenCallBack getSyncTokenFn =
-        [this](TextView key) -> ErrorOr<Text> { return getSyncToken(key); };
+    const msservices::GetSyncTokenCallBack getSyncTokenFn = [this](TextView key) -> ErrorOr<Text> {
+        return getSyncToken(key);
+    };
     // Create setSyncToken callback
-    const msservices::SetSyncTokenCallBack setSyncTokenFn =
-        [this](TextView key, TextView value) -> Error {
+    const msservices::SetSyncTokenCallBack setSyncTokenFn = [this](TextView key, TextView value) -> Error {
         return setSyncToken(key, value);
     };
 
-    if (auto ccode = m_msSharepointNode->getItems(
-            path, callback, setSyncTokenFn, getSyncTokenFn)) {
+    if (auto ccode = m_msSharepointNode->getItems(path, callback, setSyncTokenFn, getSyncTokenFn)) {
         // Graph's own "not there" (a site, item or listing it answers 404
         // for) is logged and the path scanned as empty. Any other failure
         // (a request that failed through its retries, an answer of another

@@ -56,8 +56,7 @@ struct StatInfo {
     json::Value internal;
 
     auto __jsonSchema() const noexcept {
-        return json::makeSchema(isDir, "isDir", size, "size", id, "id",
-                                modifyTime, "modifyTime", internal, "internal");
+        return json::makeSchema(isDir, "isDir", size, "size", id, "id", modifyTime, "modifyTime", internal, "internal");
     }
 };
 

@@ -33,8 +33,8 @@ namespace rocketride::perms {
 ///    Error
 //-------------------------------------------------------------------------
 ErrorOr<Text> outputPermission(
-    const std::variant<std::reference_wrapper<const PermissionSet>, std::reference_wrapper<const GroupRecord>, std::reference_wrapper<const UserRecord>>
-        &arg) noexcept;
+    const std::variant<std::reference_wrapper<const PermissionSet>, std::reference_wrapper<const GroupRecord>,
+                       std::reference_wrapper<const UserRecord>> &arg) noexcept;
 
 #if ROCKETRIDE_PLAT_WIN
 //-------------------------------------------------------------------------

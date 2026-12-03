@@ -65,8 +65,7 @@ inline ErrorOr<std::vector<file::Path>> getModulePaths() noexcept {
     std::set<Text> modulePaths;
     for (auto &line : maps->split('\n')) {
         auto components = line.split(' ');
-        if (components.size() == 6 && components[5].startsWith("/"))
-            modulePaths.insert(components[5]);
+        if (components.size() == 6 && components[5].startsWith("/")) modulePaths.insert(components[5]);
     }
 
     // Convert set of unique path strings to vector of paths

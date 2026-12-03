@@ -137,9 +137,7 @@ Text harnessCertificate() {
 //-------------------------------------------------------------------------
 Entry liveEntry(TextView path) {
     Url url;
-    if (auto ccode = Url::toUrl("rocketride.objstore"_itv,
-                                rocketride::store::Path{path}, url))
-        throw ccode;
+    if (auto ccode = Url::toUrl("rocketride.objstore"_itv, rocketride::store::Path{path}, url)) throw ccode;
     Entry entry(url);
     entry.objectId("obj1");
     entry.version(1);
@@ -192,8 +190,7 @@ json::Value settings(TextView mode) {
 ///		Which endpoint to open
 //-------------------------------------------------------------------------
 ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
-    if (mode == OPEN_MODE::SOURCE && !node.isMember("include"))
-        node["include"].append(_ts(Listed, "/live/*"));
+    if (mode == OPEN_MODE::SOURCE && !node.isMember("include")) node["include"].append(_ts(Listed, "/live/*"));
 
     // A TARGET NAMES THE BUCKET IT WRITES INTO, in its store path: without
     // one the node has no bucket to build an object URL from. It writes
@@ -217,14 +214,10 @@ ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
     // ENDPOINT_PARAM is taken by rvalue reference, so each branch builds
     // its own rather than one being passed twice
     if (mode == OPEN_MODE::TARGET)
-        return IServiceEndpoint::getTargetEndpoint({.jobConfig = job,
-                                                    .taskConfig = config,
-                                                    .serviceConfig = service,
-                                                    .openMode = mode});
-    return IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
-                                                .taskConfig = config,
-                                                .serviceConfig = service,
-                                                .openMode = mode});
+        return IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = job, .taskConfig = config, .serviceConfig = service, .openMode = mode});
+    return IServiceEndpoint::getSourceEndpoint(
+        {.jobConfig = job, .taskConfig = config, .serviceConfig = service, .openMode = mode});
 }
 
 }  // namespace
@@ -234,8 +227,9 @@ ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
 //-------------------------------------------------------------------------
 TEST_CASE("objstore-live: the direct client reads, writes, lists and deletes") {
     if (liveEndpoint().empty())
-        SKIP("RR_LIVE_OBJSTORE is not set: this case needs a real store, "
-             "and a pass without one would mean nothing");
+        SKIP(
+            "RR_LIVE_OBJSTORE is not set: this case needs a real store, "
+            "and a pass without one would mean nothing");
 
     test::CredentialStandIn served{{{ConnectionType, connection()}}};
 
@@ -268,17 +262,15 @@ TEST_CASE("objstore-live: the direct client reads, writes, lists and deletes") {
         // client built in beginEndpoint is the control's own work, and this
         // harness opens its endpoints directly rather than through a task,
         // so what it sees is evidence about this path only
-        WARN("beginEndpoint's credential request carried a binding: "
-             << (served.asked()[0].hasBinding ? "yes" : "no"));
+        WARN("beginEndpoint's credential request carried a binding: " << (served.asked()[0].hasBinding ? "yes" : "no"));
 
         // LIST what is there now, at the store
         std::vector<Text> found;
         rocketride::store::Path path{_ts(Listed, "/live")};
-        REQUIRE_NO_ERROR(
-            (*source)->scanObjects(path, [&](Entry &seen) -> Error {
-                if (!seen.isContainer()) found.push_back(seen.name());
-                return {};
-            }));
+        REQUIRE_NO_ERROR((*source)->scanObjects(path, [&](Entry &seen) -> Error {
+            if (!seen.isContainer()) found.push_back(seen.name());
+            return {};
+        }));
         REQUIRE_FALSE(found.empty());
 
         // STAT the copy the node wrote, where its own mapping put it, then
@@ -301,8 +293,9 @@ TEST_CASE("objstore-live: the direct client reads, writes, lists and deletes") {
 //-------------------------------------------------------------------------
 TEST_CASE("objstore-live: a bucket the node does not list never leaves") {
     if (liveEndpoint().empty())
-        SKIP("RR_LIVE_OBJSTORE is not set: this case needs a real store, "
-             "and a pass without one would mean nothing");
+        SKIP(
+            "RR_LIVE_OBJSTORE is not set: this case needs a real store, "
+            "and a pass without one would mean nothing");
 
     // beta EXISTS in the store - the seeder makes it - so this is not the
     // store saying no. The node refuses it before any request leaves, which
@@ -323,8 +316,7 @@ TEST_CASE("objstore-live: a bucket the node does not list never leaves") {
     // request leaves. Measured, at the store's own access log: a scan of
     // the unlisted bucket puts no line in it, and the listed one does
     rocketride::store::Path unlisted{_ts(Unlisted, "/live")};
-    const auto refused = (*source)->scanObjects(
-        unlisted, [](Entry &) -> Error { return {}; });
+    const auto refused = (*source)->scanObjects(unlisted, [](Entry &) -> Error { return {}; });
     REQUIRE(refused);
     INFO(refused.message());
     REQUIRE(refused.message().find(Unlisted) != Text::npos);
@@ -346,8 +338,9 @@ TEST_CASE("objstore-live: a bucket the node does not list never leaves") {
 //-------------------------------------------------------------------------
 // THE CONNECTION'S OWN CA, over TLS: the one claim no other case reaches
 //-------------------------------------------------------------------------
-TEST_CASE("objstore-live: the connection's TLS settings decide what is "
-          "trusted") {
+TEST_CASE(
+    "objstore-live: the connection's TLS settings decide what is "
+    "trusted") {
     // WHY THIS CASE EXISTS, and why it is the only one of its kind here.
     // A connection may name its own CA, trusted BESIDE the engine's roots,
     // and the node applies it by pointing the SDK's caFile at a bundle it
@@ -373,15 +366,17 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
     const bool windows = false;
 #endif
     if (windows)
-        SKIP("this SDK build's S3 client verifies against the Windows "
-             "certificate store and ignores a connection's CA file, so the "
-             "node does not apply the field here: the case proves nothing "
-             "on Windows and runs on Linux");
+        SKIP(
+            "this SDK build's S3 client verifies against the Windows "
+            "certificate store and ignores a connection's CA file, so the "
+            "node does not apply the field here: the case proves nothing "
+            "on Windows and runs on Linux");
 
     const auto endpoint = harness("RR_LIVE_S3");
     if (endpoint.empty())
-        SKIP("RR_LIVE_S3 is not set: this case needs the TLS harness's own "
-             "store, and a pass without it would mean nothing");
+        SKIP(
+            "RR_LIVE_S3 is not set: this case needs the TLS harness's own "
+            "store, and a pass without it would mean nothing");
     const auto certificate = harnessCertificate();
     REQUIRE_FALSE(certificate.empty());
     const auto key = harness("RR_LIVE_S3_KEY");
@@ -443,8 +438,9 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
     SECTION("an expired certificate is refused, CA or no CA") {
         const auto expired = harness("RR_LIVE_S3_EXPIRED");
         if (expired.empty())
-            SKIP("RR_LIVE_S3_EXPIRED is not set: without that endpoint "
-                 "there is nothing to refuse");
+            SKIP(
+                "RR_LIVE_S3_EXPIRED is not set: without that endpoint "
+                "there is nothing to refuse");
 
         // The CA that issued it IS trusted, and the certificate is still
         // refused: the dates are checked too
@@ -471,8 +467,9 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
     SECTION("a certificate naming another host is refused") {
         const auto wrong = harness("RR_LIVE_S3_WRONGHOST");
         if (wrong.empty())
-            SKIP("RR_LIVE_S3_WRONGHOST is not set: without that endpoint "
-                 "there is nothing to refuse");
+            SKIP(
+                "RR_LIVE_S3_WRONGHOST is not set: without that endpoint "
+                "there is nothing to refuse");
 
         // Again the issuer is trusted: what fails is the NAME, which is
         // the check a connection's CA must not be able to turn off

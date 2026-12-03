@@ -29,7 +29,7 @@ TEST_CASE("crypto::Keyring") {
     using namespace crypto;
 
     static constexpr auto hexKey =
-        "43326B8C90A8C37A0EE2B3D87580AA413DF843D0BCFED3D6D56160DA5B0039B2"_tv;
+        "43326B8C90A8C37A0EE2B3D87580AA413DF843D0BCFED3D6D56160DA5B0039B2"_tv;  // gitleaks:allow
     static constexpr auto keyId = "TestKey"_tv;
     const Key key(engineCipher(), hexKey, keyId);
 
@@ -64,9 +64,7 @@ TEST_CASE("crypto::Keyring") {
     }
 
     SECTION("Keyrings with multiple keys") {
-        const Key otherKey(
-            engineCipher(),
-            "DCD1F6F43214D186A8371DDECFED868F221C9EF84F71781C93A9950D1383561B"_tv);
+        const Key otherKey(engineCipher(), "DCD1F6F43214D186A8371DDECFED868F221C9EF84F71781C93A9950D1383561B"_tv);
 
         Keyring keyring1;
         keyring1.addKey(key);

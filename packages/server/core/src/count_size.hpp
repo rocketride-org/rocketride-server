@@ -27,9 +27,7 @@ namespace rocketride {
 
 // Helper class to abstract a pair of info items, a count and a size
 struct CountSize {
-    explicit operator bool() const noexcept {
-        return static_cast<bool>(size) || static_cast<bool>(count);
-    }
+    explicit operator bool() const noexcept { return static_cast<bool>(size) || static_cast<bool>(count); }
 
     decltype(auto) operator+=(const CountSize &other) noexcept {
         if (this == &other) return *this;
@@ -45,13 +43,9 @@ struct CountSize {
         return *this;
     }
 
-    bool operator<(const CountSize &other) const noexcept {
-        return count < other.count || size < other.size;
-    }
+    bool operator<(const CountSize &other) const noexcept { return count < other.count || size < other.size; }
 
-    bool operator<=(const CountSize &other) const noexcept {
-        return count <= other.count || size <= other.size;
-    }
+    bool operator<=(const CountSize &other) const noexcept { return count <= other.count || size <= other.size; }
 
     auto reset() noexcept {
         size = {};

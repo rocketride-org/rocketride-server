@@ -41,19 +41,15 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // include paths were checked against the list when the config was read
     const auto verifyBucket = localfcn()->Error {
         for (const auto &bucket : m_storeConfig.buckets) {
-            if (bucket.size() > 255)
-                return APERR(Ec::Error, "Bucket name is too long", bucket);
-            if (bucket == "." || bucket == "..")
-                return APERR(Ec::Error, "A bucket name cannot be", bucket);
+            if (bucket.size() > 255) return APERR(Ec::Error, "Bucket name is too long", bucket);
+            if (bucket == "." || bucket == "..") return APERR(Ec::Error, "A bucket name cannot be", bucket);
             for (const auto chr : bucket) {
-                if (chr == '*' || chr == '?' || chr == '[' || chr == ']' ||
-                    chr == '!')
+                if (chr == '*' || chr == '?' || chr == '[' || chr == ']' || chr == '!')
                     return APERR(Ec::Error,
                                  "A bucket name is one bucket, never a "
                                  "pattern:",
                                  bucket);
-                if (chr == '/' || chr == '\\' || chr == '%' ||
-                    static_cast<unsigned char>(chr) < 0x20 || chr == 0x7f)
+                if (chr == '/' || chr == '\\' || chr == '%' || static_cast<unsigned char>(chr) < 0x20 || chr == 0x7f)
                     return APERR(Ec::Error,
                                  "A bucket name cannot hold '/', '\\', '%' or "
                                  "a control character:",
@@ -72,13 +68,10 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // keeps the looser check above: its names are the store's to rule on
     const auto verifyAwsBucket = localfcn()->Error {
         for (const auto &bucket : m_storeConfig.buckets) {
-            if (bucket.empty())
-                return APERR(Ec::Error, "An Amazon S3 bucket name is empty");
+            if (bucket.empty()) return APERR(Ec::Error, "An Amazon S3 bucket name is empty");
             for (const auto chr : bucket)
-                if (!((chr >= 'a' && chr <= 'z') ||
-                      (chr >= 'A' && chr <= 'Z') ||
-                      (chr >= '0' && chr <= '9') || chr == '.' || chr == '-' ||
-                      chr == '_'))
+                if (!((chr >= 'a' && chr <= 'z') || (chr >= 'A' && chr <= 'Z') || (chr >= '0' && chr <= '9') ||
+                      chr == '.' || chr == '-' || chr == '_'))
                     return APERR(Ec::Error,
                                  "An Amazon S3 bucket name can only hold "
                                  "letters, numbers, periods, hyphens and "

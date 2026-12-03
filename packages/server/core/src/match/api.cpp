@@ -68,8 +68,7 @@ std::optional<plat::Type> parseAndRemoveOsQualifier(Text &pattern) noexcept {
 }
 
 // Construct a match from a path string
-Error createPathMatcher(Text path, uint32_t flags, Glob &matcher,
-                        bool caseAware) noexcept {
+Error createPathMatcher(Text path, uint32_t flags, Glob &matcher, bool caseAware) noexcept {
     // Trim it first
     path.trim();
 
@@ -86,14 +85,11 @@ Error createPathMatcher(Text path, uint32_t flags, Glob &matcher,
     // Save the path
     matcher = {std::move(path), flags, caseAware};
 
-    if (matcher.failed())
-        return {matcher.ccode(), _location, "Invalid glob", path};
+    if (matcher.failed()) return {matcher.ccode(), _location, "Invalid glob", path};
 
     return {};
 }
 
 // checks if a given path contains wildcards
-bool containsWildcard(const Text &pattern) noexcept {
-    return pattern.find_first_of("*?["_t) != Text::npos;
-}
+bool containsWildcard(const Text &pattern) noexcept { return pattern.find_first_of("*?["_t) != Text::npos; }
 }  // namespace rocketride::glob

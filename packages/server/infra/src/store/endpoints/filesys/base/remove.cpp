@@ -42,18 +42,14 @@ namespace rocketride::store::filter::filesys::base {
 template <log::Lvl LvlT>
 Error IBaseInstance<LvlT>::removeObject(Entry &entry) noexcept {
     // Create the target path
-    if (auto ccode = endpoint->mapPath(entry.url(), m_targetObjectUrl))
-        return ccode;
+    if (auto ccode = endpoint->mapPath(entry.url(), m_targetObjectUrl)) return ccode;
 
-    if (!m_endpoint.m_excludeSymlinks && entry.objectTags &&
-        entry.objectTags().isMember("symlink")) {
+    if (!m_endpoint.m_excludeSymlinks && entry.objectTags && entry.objectTags().isMember("symlink")) {
         bool isSymlink = false;
-        if (auto ccode = entry.objectTags().lookupAssign("symlink", isSymlink))
-            return ccode;
+        if (auto ccode = entry.objectTags().lookupAssign("symlink", isSymlink)) return ccode;
 
         entry.completionCode(
-            APERR(Ec::Skipped, "Deleting not supported: repeated",
-                  isSymlink ? "symlink" : "directory", entry.url()));
+            APERR(Ec::Skipped, "Deleting not supported: repeated", isSymlink ? "symlink" : "directory", entry.url()));
         return {};
     }
 
@@ -63,14 +59,12 @@ Error IBaseInstance<LvlT>::removeObject(Entry &entry) noexcept {
 
     // Validate file path
     if (!file::exists(path)) {
-        entry.completionCode(APERR(Ec::Unexpected, "Path does not exist",
-                                   (TextView)m_targetObjectUrl));
+        entry.completionCode(APERR(Ec::Unexpected, "Path does not exist", (TextView)m_targetObjectUrl));
         return {};
     }
 
     if (!file::isFile(path)) {
-        entry.completionCode(APERR(Ec::Unexpected, "Object is not a file",
-                                   (TextView)m_targetObjectUrl));
+        entry.completionCode(APERR(Ec::Unexpected, "Object is not a file", (TextView)m_targetObjectUrl));
         return {};
     }
 

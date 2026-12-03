@@ -34,8 +34,7 @@
 namespace rocketride::plat {
 
 // The .dmp files currently in the crash-dump directory.
-static std::set<std::filesystem::path> dumpsIn(
-    const std::filesystem::path &dir) {
+static std::set<std::filesystem::path> dumpsIn(const std::filesystem::path &dir) {
     std::set<std::filesystem::path> out;
     std::error_code ec;
     if (!std::filesystem::exists(dir, ec)) return out;
@@ -48,10 +47,8 @@ static std::set<std::filesystem::path> dumpsIn(
 // its own dump before it dies, so this polls only as a safety net (5 s cap)
 // until `expected` are there, then gives a stray extra dump from the
 // out-of-process handler one more second, so a count above `expected` shows.
-static std::set<std::filesystem::path> settledDumps(
-    const std::filesystem::path &dir, size_t expected) {
-    for (int i = 0; i < 50 && dumpsIn(dir).size() < expected; ++i)
-        ::usleep(100 * 1000);
+static std::set<std::filesystem::path> settledDumps(const std::filesystem::path &dir, size_t expected) {
+    for (int i = 0; i < 50 && dumpsIn(dir).size() < expected; ++i) ::usleep(100 * 1000);
     ::usleep(1000 * 1000);
     return dumpsIn(dir);
 }
@@ -63,8 +60,7 @@ static std::set<std::filesystem::path> settledDumps(
 // (its crashDumpLocation()). `crashDb` overrides the child's crash DB
 // directory -- the parent has already resolved (and cached) its own.
 // `dumpsFlag` is the child's --dumps argument; with nullptr it gets none.
-static int runCrashChild(const std::filesystem::path &dumpDir,
-                         const char *mode, const char *crashDb = nullptr,
+static int runCrashChild(const std::filesystem::path &dumpDir, const char *mode, const char *crashDb = nullptr,
                          const char *dumpsFlag = "--dumps") {
     auto exe = _ts(app::execPath());
     // Resolve the handler here (parent) and hand it to the child explicitly: a
@@ -72,9 +68,7 @@ static int runCrashChild(const std::filesystem::path &dumpDir,
     // handler sitting next to the binary. Honor a caller-provided override (CI,
     // relocated installs); otherwise use the handler next to the binary.
     const char *handlerEnv = ::getenv("RR_CRASHPAD_HANDLER");
-    auto handler = (handlerEnv && *handlerEnv)
-                       ? std::string(handlerEnv)
-                       : _ts(app::execDir() / "crashpad_handler");
+    auto handler = (handlerEnv && *handlerEnv) ? std::string(handlerEnv) : _ts(app::execDir() / "crashpad_handler");
     const std::string dumpDirStr = dumpDir.string();
 
     pid_t pid = ::fork();
@@ -84,8 +78,7 @@ static int runCrashChild(const std::filesystem::path &dumpDir,
         ::setenv("RR_CRASHPAD_HANDLER", handler.c_str(), 1);
         ::setenv("RR_CRASH_DUMP_DIR", dumpDirStr.c_str(), 1);
         if (crashDb) ::setenv("RR_CRASHDB_DIR", crashDb, 1);
-        char *const argv[] = {const_cast<char *>(exe.c_str()),
-                              const_cast<char *>(dumpsFlag), nullptr};
+        char *const argv[] = {const_cast<char *>(exe.c_str()), const_cast<char *>(dumpsFlag), nullptr};
         ::execv(exe.c_str(), argv);
         ::_exit(127);  // exec failed
     }
@@ -118,8 +111,7 @@ TEST_CASE("crashpad") {
     // temp dir, is shared: infra_tests's crash tests run beside core_tests in CI and
     // write their own dumps there, and remove them again, so counting dumps
     // there miscounted whenever the two overlapped.
-    const auto root = std::filesystem::temp_directory_path()
-                      / ("rr-crashpad-test-" + std::to_string(::getpid()));
+    const auto root = std::filesystem::temp_directory_path() / ("rr-crashpad-test-" + std::to_string(::getpid()));
     const auto crashDir = root / "dumps";
     std::error_code rootEc;
     std::filesystem::remove_all(root, rootEc);
@@ -230,7 +222,7 @@ TEST_CASE("crashpad") {
         int status = runCrashChild(crashDir, "crash", dir.c_str());
         REQUIRE(WIFSIGNALED(status));
 
-        struct ::stat st {};
+        struct ::stat st{};
         REQUIRE(::stat(dir.c_str(), &st) == 0);
         REQUIRE((st.st_mode & 0777) == 0700);
 
@@ -239,9 +231,8 @@ TEST_CASE("crashpad") {
         // out-of-process and can outlive the child, so poll for it.
         bool landed = false;
         for (int i = 0; i < 50 && !landed; ++i) {
-            landed = !(dumpsIn(dir / "pending").empty()
-                       && dumpsIn(dir / "completed").empty())
-                     || !dumpsIn(crashDir).empty();
+            landed =
+                !(dumpsIn(dir / "pending").empty() && dumpsIn(dir / "completed").empty()) || !dumpsIn(crashDir).empty();
             if (!landed) ::usleep(100 * 1000);  // 100ms * 50 = 5s cap
         }
         REQUIRE(landed);

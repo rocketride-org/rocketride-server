@@ -33,22 +33,19 @@ public:
     // Declare a detector alias for detecting whether the LockType
     // supports count tracking for recursion handling
     template <typename T>
-    using TracksCount =
-        traits::IsDetectedExact<int, traits::DetectCountMethod, T>;
+    using TracksCount = traits::IsDetectedExact<int, traits::DetectCountMethod, T>;
 
     // Declare a detector alias for detecting whether the LockType
     // supports ownerId tracking
     template <typename T>
-    using TracksOwnerId =
-        traits::IsDetectedExact<Tid, traits::DetectOwnerIdMethod, T>;
+    using TracksOwnerId = traits::IsDetectedExact<Tid, traits::DetectOwnerIdMethod, T>;
 
     // Wait for a condition, specialize it to auto unwind our recursive
     // mutexes to a count of 1, allowing integration with the system condition
     // which _only_ ever unwinds one time.
     template <typename LockType, typename Predicate>
     std::error_code wait(std::unique_lock<LockType> &guard, Predicate &&pred,
-                   std::optional<time::Duration> maxWait = {},
-                   bool global = true) noexcept {
+                         std::optional<time::Duration> maxWait = {}, bool global = true) noexcept {
         bool timedOut = false;
         bool wasCancelled = false;
 
@@ -61,8 +58,7 @@ public:
 
         auto wait = [&]() noexcept {
             if (maxWait)
-                timedOut =
-                    !m_cond.wait_for(guard, maxWait->asMilliseconds(), wrapper);
+                timedOut = !m_cond.wait_for(guard, maxWait->asMilliseconds(), wrapper);
             else
                 m_cond.wait(guard, wrapper);
         };
@@ -129,13 +125,10 @@ private:
     template <typename LockType>
     static void assertLocked(std::unique_lock<LockType> &guard) noexcept {
         if constexpr (TracksOwnerId<LockType>{})
-            ASSERT_MSG(
-                guard.mutex() && guard.mutex()->ownerId() == threadId(),
-                "Attempting to notify without holding the lock is racy");
+            ASSERT_MSG(guard.mutex() && guard.mutex()->ownerId() == threadId(),
+                       "Attempting to notify without holding the lock is racy");
         else
-            ASSERT_MSG(
-                guard.mutex(),
-                "Attempting to notify without holding the lock is racy");
+            ASSERT_MSG(guard.mutex(), "Attempting to notify without holding the lock is racy");
     }
 
     // Contextual cancellation of this condition

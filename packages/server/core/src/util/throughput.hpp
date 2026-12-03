@@ -51,13 +51,10 @@ public:
         void __toString(Buffer &buf) const noexcept {
             // For the count precision don't bother if its above 10, its not
             // very helpful saying 1,000.41 files /sec
-            _tsb(buf,
-                 string::toHumanCount(
-                     util::adjustPrecision(rateCount, rateCount < 10 ? 2 : 0)),
-                 "/sec: ");
+            _tsb(buf, string::toHumanCount(util::adjustPrecision(rateCount, rateCount < 10 ? 2 : 0)), "/sec: ");
             if (rateSize)
-                _tsb(buf, count, " (", _nc<Size>(rateSize).toString(false),
-                     "/sec) Total:", size.toString(false), " [", runTime, "]");
+                _tsb(buf, count, " (", _nc<Size>(rateSize).toString(false), "/sec) Total:", size.toString(false), " [",
+                     runTime, "]");
             else
                 _tsb(buf, "(", count, ") [", runTime, "]");
         }
@@ -80,8 +77,7 @@ public:
     // We provide a now call mostly so unit tests can mock this so we can
     //  manually be in control of the clock.
     virtual Interval currentTimestamp() const noexcept {
-        return time::duration_cast<Interval>(
-            time::nowSystem().time_since_epoch());
+        return time::duration_cast<Interval>(time::nowSystem().time_since_epoch());
     }
 
     // Starts the throughput virtual timer (no actual thread is allocated)

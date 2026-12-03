@@ -207,11 +207,10 @@ APUTIL_DEFINE_ENUM(AVI_ACTION, 0, 3, BEGIN = _begin, WRITE, END);
 /// @details
 ///		Define the open modes of an endpoint
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM(OPEN_MODE, 0, 17, NONE = _begin, TARGET, SOURCE,
-                   SOURCE_INDEX,
+APUTIL_DEFINE_ENUM(OPEN_MODE, 0, 17, NONE = _begin, TARGET, SOURCE, SOURCE_INDEX,
 
-                   SCAN, CONFIG, INDEX, CLASSIFY, INSTANCE, CLASSIFY_FILE, HASH,
-                   STAT, REMOVE, TRANSFORM, PIPELINE, PIPELINE_CONFIG);
+                   SCAN, CONFIG, INDEX, CLASSIFY, INSTANCE, CLASSIFY_FILE, HASH, STAT, REMOVE, TRANSFORM, PIPELINE,
+                   PIPELINE_CONFIG);
 
 //-------------------------------------------------------------------------
 /// @details
@@ -237,8 +236,7 @@ APUTIL_DEFINE_ENUM(PARAM_TYPE, 0, 3, NONE = 0, READONLY = 1, SECURE = 2);
 ///	@details
 ///		Define the identifiers of our update behavior during export
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM(EXPORT_UPDATE_BEHAVIOR, 0, 3, UNKNOWN = 0, SKIP = 1,
-                   UPDATE = 2);
+APUTIL_DEFINE_ENUM(EXPORT_UPDATE_BEHAVIOR, 0, 3, UNKNOWN = 0, SKIP = 1, UPDATE = 2);
 
 //-------------------------------------------------------------------------
 /// @details
@@ -248,18 +246,16 @@ APUTIL_DEFINE_ENUM(EXPORT_UPDATE_BEHAVIOR, 0, 3, UNKNOWN = 0, SKIP = 1,
 ///		SUMMARY  = 2  + data summaries (lengths, counts, types)
 ///		FULL     = 3  + full payload data (text content, etc)
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM(PIPELINE_TRACE_LEVEL, 0, 4, NONE = 0, METADATA = 1,
-                   SUMMARY = 2, FULL = 3);
+APUTIL_DEFINE_ENUM(PIPELINE_TRACE_LEVEL, 0, 4, NONE = 0, METADATA = 1, SUMMARY = 2, FULL = 3);
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Define the state of sync scan tokens
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM(
-    SYNC_SCAN_STATE, 0, 3,
-    STATE = _begin,  // Tokens committed and ready for next sync scan.
-    SCANNING,        // Sync scan started using committed tokens.
-    SCANNED);        // Scan scan completed, new tokens not committed yet.
+APUTIL_DEFINE_ENUM(SYNC_SCAN_STATE, 0, 3,
+                   STATE = _begin,  // Tokens committed and ready for next sync scan.
+                   SCANNING,        // Sync scan started using committed tokens.
+                   SCANNED);        // Scan scan completed, new tokens not committed yet.
 
 //-----------------------------------------------------------------------------
 // This is the scope operator for lambda functions - all variables are

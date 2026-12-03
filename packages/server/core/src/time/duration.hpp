@@ -46,8 +46,7 @@ public:
     // in an hour etc, with the last entry hosting a zero to indicate its the
     // end
     static constexpr std::pair<uint32_t, TextView> Intervals[] = {
-        {1000, "ns"}, {1000, "us"}, {1000, "ms"}, {60, "s"},
-        {60, "min"},  {24, "h"},    {7, "d"},     {0, "w"},
+        {1000, "ns"}, {1000, "us"}, {1000, "ms"}, {60, "s"}, {60, "min"}, {24, "h"}, {7, "d"}, {0, "w"},
     };
     static constexpr auto MaxIntervals = sizeof(Intervals) / sizeof(Intervals[0]);
 
@@ -60,13 +59,10 @@ public:
 
     // Construct from a chrono duration of any rep and period
     template <typename Rep, typename Period>
-    Duration(duration<Rep, Period> duration) noexcept
-        : m_ns(duration_cast<nanoseconds>(duration)) {}
+    Duration(duration<Rep, Period> duration) noexcept : m_ns(duration_cast<nanoseconds>(duration)) {}
 
     // Construct from a day type
-    Duration(date::day days) noexcept
-        : m_ns(duration_cast<nanoseconds>(
-              hours(static_cast<unsigned>(days) * 24))) {}
+    Duration(date::day days) noexcept : m_ns(duration_cast<nanoseconds>(hours(static_cast<unsigned>(days) * 24))) {}
 
     // Convert this duration to some other duration type
     template <typename DurationType>
@@ -76,19 +72,12 @@ public:
 
     // Specific duration aliases for ease of syntax
     auto asNanoseconds() const noexcept { return m_ns; }
-    auto asMicroseconds() const noexcept {
-        return duration_cast<microseconds>(m_ns);
-    }
-    auto asMilliseconds() const noexcept {
-        return duration_cast<milliseconds>(m_ns);
-    }
+    auto asMicroseconds() const noexcept { return duration_cast<microseconds>(m_ns); }
+    auto asMilliseconds() const noexcept { return duration_cast<milliseconds>(m_ns); }
     auto asSeconds() const noexcept { return duration_cast<seconds>(m_ns); }
     auto asMinutes() const noexcept { return duration_cast<minutes>(m_ns); }
     auto asHours() const noexcept { return duration_cast<hours>(m_ns); }
-    auto asDays() const noexcept {
-        return date::day{_nc<unsigned>(duration_cast<hours>(m_ns).count()) /
-                         24};
-    }
+    auto asDays() const noexcept { return date::day{_nc<unsigned>(duration_cast<hours>(m_ns).count()) / 24}; }
 
     // Casting operator to a chrono duration
     template <typename Rep, typename Period>
@@ -103,12 +92,8 @@ public:
     }
 
     // Equality, comparison, arithmetic overloads
-    bool operator!=(const Duration &duration) const noexcept {
-        return m_ns != duration.m_ns;
-    }
-    bool operator==(const Duration &duration) const noexcept {
-        return m_ns == duration.m_ns;
-    }
+    bool operator!=(const Duration &duration) const noexcept { return m_ns != duration.m_ns; }
+    bool operator==(const Duration &duration) const noexcept { return m_ns == duration.m_ns; }
     Duration operator*(int amount) const noexcept { return m_ns * amount; }
     Duration &operator*=(int value) noexcept {
         m_ns *= value;
@@ -136,18 +121,10 @@ public:
         return copy;
     }
 
-    bool operator<(const Duration &duration) const noexcept {
-        return m_ns < duration.m_ns;
-    }
-    bool operator<=(const Duration &duration) const noexcept {
-        return m_ns <= duration.m_ns;
-    }
-    bool operator>(const Duration &duration) const noexcept {
-        return m_ns > duration.m_ns;
-    }
-    bool operator>=(const Duration &duration) const noexcept {
-        return m_ns >= duration.m_ns;
-    }
+    bool operator<(const Duration &duration) const noexcept { return m_ns < duration.m_ns; }
+    bool operator<=(const Duration &duration) const noexcept { return m_ns <= duration.m_ns; }
+    bool operator>(const Duration &duration) const noexcept { return m_ns > duration.m_ns; }
+    bool operator>=(const Duration &duration) const noexcept { return m_ns >= duration.m_ns; }
 
     // Explicit boolean cast, returns true if non zero
     explicit operator bool() const noexcept { return m_ns != 0ns; }
@@ -167,14 +144,12 @@ protected:
 // comparison operator
 
 template <typename Rep, typename Period>
-inline bool operator<=(const duration<Rep, Period> &lhs,
-                       Duration rhs) noexcept {
+inline bool operator<=(const duration<Rep, Period> &lhs, Duration rhs) noexcept {
     return duration_cast<nanoseconds>(lhs) <= rhs.asNanoseconds();
 }
 
 template <typename Rep, typename Period>
-inline bool operator>=(const duration<Rep, Period> &lhs,
-                       Duration rhs) noexcept {
+inline bool operator>=(const duration<Rep, Period> &lhs, Duration rhs) noexcept {
     return duration_cast<nanoseconds>(lhs) >= rhs.asNanoseconds();
 }
 
@@ -189,14 +164,12 @@ inline bool operator>(const duration<Rep, Period> &lhs, Duration rhs) noexcept {
 }
 
 template <typename Rep, typename Period>
-inline bool operator==(const duration<Rep, Period> &lhs,
-                       Duration rhs) noexcept {
+inline bool operator==(const duration<Rep, Period> &lhs, Duration rhs) noexcept {
     return duration_cast<nanoseconds>(lhs) == rhs.asNanoseconds();
 }
 
 template <typename Rep, typename Period>
-inline bool operator!=(const duration<Rep, Period> &lhs,
-                       Duration rhs) noexcept {
+inline bool operator!=(const duration<Rep, Period> &lhs, Duration rhs) noexcept {
     return duration_cast<nanoseconds>(lhs) != rhs.asNanoseconds();
 }
 

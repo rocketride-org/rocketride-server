@@ -37,8 +37,7 @@ public:
     bool stopAtEnd = false;
 
 protected:
-    Error addScanObject(rocketride::store::scan::ScanContext &, Entry &,
-                        const file::Path &) noexcept override {
+    Error addScanObject(rocketride::store::scan::ScanContext &, Entry &, const file::Path &) noexcept override {
         return {};
     }
 
@@ -81,22 +80,16 @@ bool scanWarnedNotFound(bool stop) {
     // the suite's; the scanner raises the stop
     test::TestStop stopScope{false};
 
-    auto capture = makePtr<ScanStopMonitor>(
-        _location, rocketride::monitor::Monitor::FactoryArgs{"scanStopTest"});
+    auto capture = makePtr<ScanStopMonitor>(_location, rocketride::monitor::Monitor::FactoryArgs{"scanStopTest"});
     REQUIRE(capture);
     auto *recorder = (*capture).get();
 
     auto previous = std::move(rocketride::config::monitor());
-    rocketride::config::monitor() =
-        castMovePtr<rocketride::monitor::Monitor>(std::move(*capture));
-    util::Guard monitorScope{
-        [&] { rocketride::config::monitor() = std::move(previous); }};
+    rocketride::config::monitor() = castMovePtr<rocketride::monitor::Monitor>(std::move(*capture));
+    util::Guard monitorScope{[&] { rocketride::config::monitor() = std::move(previous); }};
 
     auto endpoint = IServiceEndpoint::getSourceEndpoint(
-        {.jobConfig = task,
-         .taskConfig = config,
-         .serviceConfig = service,
-         .openMode = OPEN_MODE::SOURCE});
+        {.jobConfig = task, .taskConfig = config, .serviceConfig = service, .openMode = OPEN_MODE::SOURCE});
     REQUIRE_NO_ERROR(endpoint);
 
     {
@@ -110,20 +103,15 @@ bool scanWarnedNotFound(bool stop) {
     REQUIRE_NO_ERROR((*endpoint)->endEndpoint());
 
     for (auto &warning : recorder->warnings())
-        if (Text{warning.message()}.find("Files not found") != Text::npos)
-            return true;
+        if (Text{warning.message()}.find("Files not found") != Text::npos) return true;
     return false;
 }
 }  // namespace
 
 TEST_CASE("store::scan: a stop is no empty scan") {
-    SECTION("a scan that found nothing warns") {
-        REQUIRE(scanWarnedNotFound(false));
-    }
+    SECTION("a scan that found nothing warns") { REQUIRE(scanWarnedNotFound(false)); }
 
-    SECTION("a scan the stop cut short does not warn") {
-        REQUIRE_FALSE(scanWarnedNotFound(true));
-    }
+    SECTION("a scan the stop cut short does not warn") { REQUIRE_FALSE(scanWarnedNotFound(true)); }
 }
 
 }  // namespace rocketride::store

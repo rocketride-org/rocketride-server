@@ -26,8 +26,7 @@
 namespace rocketride::string {
 
 // Expandable array of generic Str type strings
-template <typename CharT, typename TraitT = std::char_traits<CharT>,
-          typename AllocT = std::allocator<CharT>>
+template <typename CharT, typename TraitT = std::char_traits<CharT>, typename AllocT = std::allocator<CharT>>
 class StrVector : public std::vector<Str<CharT, TraitT, AllocT>> {
     using StringType = Str<CharT, TraitT, AllocT>;
     using CharType = CharT;
@@ -80,8 +79,7 @@ public:
 
     // Assignment from disparate types
     template <typename Character, typename Traits, typename Allocator>
-    decltype(auto) operator=(
-        const StrVector<Character, Traits, Allocator> &vec) noexcept {
+    decltype(auto) operator=(const StrVector<Character, Traits, Allocator> &vec) noexcept {
         util::transform(*this, vec);
         return *this;
     }
@@ -106,17 +104,13 @@ public:
     // Sorts the given text vector
     void sort(void) noexcept {
         // Sort the strings
-        std::sort(begin(), end(),
-                  [](const auto &a, const auto &b) { return a < b; });
+        std::sort(begin(), end(), [](const auto &a, const auto &b) { return a < b; });
     }
 
     // Finds a string in this vector
     int indexOf(const StringType &find) const noexcept {
         // Loop through the elements and locate it
-        if (auto iter =
-                std::find_if(begin(), end(),
-                             [&find](const auto &str) { return str == find; });
-            iter != end())
+        if (auto iter = std::find_if(begin(), end(), [&find](const auto &str) { return str == find; }); iter != end())
             return numericCast<int>(std::distance(begin(), iter));
 
         // Nope, not found

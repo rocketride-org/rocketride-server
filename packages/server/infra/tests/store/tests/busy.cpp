@@ -82,8 +82,8 @@ TEST_CASE("store::busy") {
 
     auto config = task["config"];
     auto service = config["service"];
-    auto endpoint = IServiceEndpoint::getTargetEndpoint(
-        {.jobConfig = task, .taskConfig = config, .serviceConfig = service});
+    auto endpoint =
+        IServiceEndpoint::getTargetEndpoint({.jobConfig = task, .taskConfig = config, .serviceConfig = service});
     REQUIRE_NO_ERROR(endpoint);
     REQUIRE_NO_ERROR(endpoint->beginEndpoint(OPEN_MODE::SCAN));
 

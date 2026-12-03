@@ -39,8 +39,7 @@ TEST_CASE("entry::a field of the wrong type is an error") {
     SECTION("makeEntry") {
         REQUIRE(Entry::makeEntry(parent, withField("name", "ok.txt")).hasValue());
 
-        REQUIRE(Entry::makeEntry(parent, withField("name", json::objectValue))
-                    .hasCcode());
+        REQUIRE(Entry::makeEntry(parent, withField("name", json::objectValue)).hasCcode());
         REQUIRE(Entry::makeEntry(parent, withField("size", -1)).hasCcode());
         REQUIRE(Entry::makeEntry(parent, withField("flags", "x")).hasCcode());
     }
@@ -50,8 +49,7 @@ TEST_CASE("entry::a field of the wrong type is an error") {
         REQUIRE_NO_ERROR(Entry::__fromJson(entry, withField("size", 10), true));
         REQUIRE(entry.size() == 10);
 
-        REQUIRE(Entry::__fromJson(entry, withField("name", json::objectValue),
-                                  true));
+        REQUIRE(Entry::__fromJson(entry, withField("name", json::objectValue), true));
         REQUIRE(Entry::__fromJson(entry, withField("size", -1), true));
         REQUIRE(Entry::__fromJson(entry, withField("flags", "x"), true));
     }

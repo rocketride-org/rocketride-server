@@ -69,8 +69,7 @@ size_t standInChunk(char *buffer, size_t size, size_t count, void *user) {
 }
 
 /// Sends one request with libcurl, straight to the stand-in (no proxy)
-StandInResult standInSend(TextView method, const Text &url,
-                          std::vector<Text> headers = {}, TextView body = {},
+StandInResult standInSend(TextView method, const Text &url, std::vector<Text> headers = {}, TextView body = {},
                           bool chunked = false) {
     StandInResult result;
     CURL *easy = curl_easy_init();
@@ -79,8 +78,7 @@ StandInResult standInSend(TextView method, const Text &url,
     curl_slist *list = nullptr;
     if (chunked) headers.push_back("Transfer-Encoding: chunked");
     headers.push_back("Expect:");
-    for (const auto &header : headers)
-        list = curl_slist_append(list, header.c_str());
+    for (const auto &header : headers) list = curl_slist_append(list, header.c_str());
 
     const Text methodText{method};
     StandInChunks chunks{body};
@@ -98,9 +96,7 @@ StandInResult standInSend(TextView method, const Text &url,
         curl_easy_setopt(easy, CURLOPT_UPLOAD, 1L);
         curl_easy_setopt(easy, CURLOPT_READFUNCTION, standInChunk);
         curl_easy_setopt(easy, CURLOPT_READDATA, &chunks);
-        if (!chunked)
-            curl_easy_setopt(easy, CURLOPT_INFILESIZE_LARGE,
-                             (curl_off_t)body.size());
+        if (!chunked) curl_easy_setopt(easy, CURLOPT_INFILESIZE_LARGE, (curl_off_t)body.size());
     } else if (method != "GET") {
         curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, methodText.c_str());
         if (!body.empty()) {
@@ -135,36 +131,28 @@ TEST_CASE("egress: the stand-in proxy serves S3-style requests") {
         // proxy's s3 rules refuse it
         if (request.path == "/h/s3/")
             return test::StandInReply{
-                403, {{"Content-Type", "application/json"}},
-                R"({"error": "request_not_allowed"})"};
+                403, {{"Content-Type", "application/json"}}, R"({"error": "request_not_allowed"})"};
         if (request.method == "GET" && request.path == "/h/s3/reports")
-            return test::StandInReply{
-                200, {{"Content-Type", "application/xml"}}, Text{ListBucketResult}};
+            return test::StandInReply{200, {{"Content-Type", "application/xml"}}, Text{ListBucketResult}};
         if (request.method == "HEAD")
-            return test::StandInReply{
-                200, {{"Content-Length", "5"}, {"ETag", "\"abc\""}}, ""};
+            return test::StandInReply{200, {{"Content-Length", "5"}, {"ETag", "\"abc\""}}, ""};
         if (request.method == "DELETE") return test::StandInReply{204, {}, ""};
         return test::StandInReply{200, {{"ETag", "\"abc\""}}, ""};
     }};
     REQUIRE(proxy);
 
     // ListObjectsV2, the label and token where the proxy reads them
-    auto list = standInSend(
-        "GET", proxy.url("/h/s3/reports?list-type=2&prefix=2026%2F&delimiter=%2F"),
-        {"Authorization: AWS4-HMAC-SHA256 Credential=label/20261202/us-east-1/s3/aws4_request",
-         "x-amz-security-token: engine-token",
-         "x-amz-content-sha256: UNSIGNED-PAYLOAD"});
+    auto list = standInSend("GET", proxy.url("/h/s3/reports?list-type=2&prefix=2026%2F&delimiter=%2F"),
+                            {"Authorization: AWS4-HMAC-SHA256 Credential=label/20261202/us-east-1/s3/aws4_request",
+                             "x-amz-security-token: engine-token", "x-amz-content-sha256: UNSIGNED-PAYLOAD"});
     REQUIRE(list.status == 200);
     REQUIRE(list.body == ListBucketResult);
 
     // PutObject with a length, HeadObject, DeleteObject, ListBuckets
-    REQUIRE(standInSend("PUT", proxy.url("/h/s3/reports/2026/q4.csv"),
-                        {"Content-Type: text/csv"}, "a,b\n1")
-                .status == 200);
-    REQUIRE(standInSend("HEAD", proxy.url("/h/s3/reports/2026/q4.csv")).status ==
+    REQUIRE(standInSend("PUT", proxy.url("/h/s3/reports/2026/q4.csv"), {"Content-Type: text/csv"}, "a,b\n1").status ==
             200);
-    REQUIRE(standInSend("DELETE", proxy.url("/h/s3/reports/2026/q4.csv")).status ==
-            204);
+    REQUIRE(standInSend("HEAD", proxy.url("/h/s3/reports/2026/q4.csv")).status == 200);
+    REQUIRE(standInSend("DELETE", proxy.url("/h/s3/reports/2026/q4.csv")).status == 204);
     auto buckets = standInSend("GET", proxy.url("/h/s3/"));
     REQUIRE(buckets.status == 403);
     REQUIRE(buckets.body == R"({"error": "request_not_allowed"})");
@@ -181,8 +169,7 @@ TEST_CASE("egress: the stand-in proxy serves S3-style requests") {
     REQUIRE(params["delimiter"] == "%2F");
     REQUIRE(requests[0].header("x-amz-security-token") == "engine-token");
     REQUIRE(requests[0].header("x-amz-content-sha256") == "UNSIGNED-PAYLOAD");
-    REQUIRE(requests[0].header("authorization").find("Credential=label/") !=
-            Text::npos);
+    REQUIRE(requests[0].header("authorization").find("Credential=label/") != Text::npos);
 
     REQUIRE(requests[1].method == "PUT");
     REQUIRE(requests[1].path == "/h/s3/reports/2026/q4.csv");
@@ -200,31 +187,24 @@ TEST_CASE("egress: the stand-in proxy serves Azure-style requests") {
         auto params = request.params();
         if (request.method == "GET" && params["comp"] == "list")
             return test::StandInReply{
-                200, {{"Content-Type", "application/xml"}, {"x-ms-version", "2026-06-06"}},
-                Text{EnumerationResults}};
+                200, {{"Content-Type", "application/xml"}, {"x-ms-version", "2026-06-06"}}, Text{EnumerationResults}};
         if (request.method == "PUT") return test::StandInReply{201, {}, ""};
         return test::StandInReply{200, {}, ""};
     }};
     REQUIRE(proxy);
 
-    const std::vector<Text> headers{"x-rr-credential: label",
-                                    "x-rr-engine: engine-token",
-                                    "x-ms-version: 2026-06-06"};
+    const std::vector<Text> headers{"x-rr-credential: label", "x-rr-engine: engine-token", "x-ms-version: 2026-06-06"};
 
     // ListBlobsByHierarchy, StageBlock (chunked, as a stream of unknown
     // length goes), CommitBlockList
-    auto list = standInSend(
-        "GET",
-        proxy.url("/h/azure_blob/docs?restype=container&comp=list&prefix=a&delimiter=%2F"),
-        headers);
+    auto list =
+        standInSend("GET", proxy.url("/h/azure_blob/docs?restype=container&comp=list&prefix=a&delimiter=%2F"), headers);
     REQUIRE(list.status == 200);
     REQUIRE(list.body == EnumerationResults);
-    REQUIRE(standInSend("PUT",
-                        proxy.url("/h/azure_blob/docs/a.txt?comp=block&blockid=YmxvY2sx"),
-                        headers, "hello, blob", true)
+    REQUIRE(standInSend("PUT", proxy.url("/h/azure_blob/docs/a.txt?comp=block&blockid=YmxvY2sx"), headers,
+                        "hello, blob", true)
                 .status == 201);
-    REQUIRE(standInSend("PUT", proxy.url("/h/azure_blob/docs/a.txt?comp=blocklist"),
-                        headers,
+    REQUIRE(standInSend("PUT", proxy.url("/h/azure_blob/docs/a.txt?comp=blocklist"), headers,
                         R"(<?xml version="1.0" encoding="utf-8"?><BlockList><Latest>YmxvY2sx</Latest></BlockList>)")
                 .status == 201);
 
@@ -244,9 +224,7 @@ TEST_CASE("egress: the stand-in proxy serves Azure-style requests") {
 
     // clear() forgets them; reply() changes the answer from now on
     proxy.clear();
-    proxy.reply([](const test::StandInRequest &) {
-        return test::StandInReply{503, {{"Retry-After", "1"}}, "busy"};
-    });
+    proxy.reply([](const test::StandInRequest &) { return test::StandInReply{503, {{"Retry-After", "1"}}, "busy"}; });
     auto busy = standInSend("GET", proxy.url("/h/azure_blob/docs/a.txt"), headers);
     REQUIRE(busy.status == 503);
     REQUIRE(busy.body == "busy");
@@ -259,9 +237,8 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     // A reply far larger than the socket buffers, so the stand-in's send
     // blocks on a client that never reads
     const Text huge(64 * 1024 * 1024, 'z');
-    auto proxy = std::make_unique<Proxy>([&](const test::StandInRequest &) {
-        return test::StandInReply{200, {}, huge};
-    });
+    auto proxy =
+        std::make_unique<Proxy>([&](const test::StandInRequest &) { return test::StandInReply{200, {}, huge}; });
     REQUIRE(*proxy);
 
     // A raw client: it sends one request and never reads. Closed at the
@@ -281,13 +258,10 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((unsigned short)proxy->port());
-    REQUIRE(::connect(client.socket, reinterpret_cast<sockaddr *>(&address),
-                      sizeof(address)) == 0);
+    REQUIRE(::connect(client.socket, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0);
     // Host names the stand-in, as R310's guard requires
-    const Text request =
-        _ts("GET /huge HTTP/1.1\r\nHost: 127.0.0.1:", proxy->port(), "\r\n\r\n");
-    REQUIRE(::send(client.socket, request.data(), (int)request.size(), 0) ==
-            (int)request.size());
+    const Text request = _ts("GET /huge HTTP/1.1\r\nHost: 127.0.0.1:", proxy->port(), "\r\n\r\n");
+    REQUIRE(::send(client.socket, request.data(), (int)request.size(), 0) == (int)request.size());
 
     // The request arrived, and the reply has had time to fill the buffers
     for (int wait = 0; wait < 500 && proxy->requests().empty(); ++wait)
@@ -302,12 +276,12 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     // No Catch assertion on that path: under --abort even a non-fatal check
     // throws, and unwinding would destroy the future and hang on it
     auto start = std::chrono::steady_clock::now();
-    auto stopping =
-        std::async(std::launch::async, [&proxy] { proxy.reset(); });
+    auto stopping = std::async(std::launch::async, [&proxy] { proxy.reset(); });
     if (stopping.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
-        std::fputs("egress stand-in: the fixture did not stop within 5 s; "
-                   "its destructor is hung on a blocked send. Aborting.\n",
-                   stderr);
+        std::fputs(
+            "egress stand-in: the fixture did not stop within 5 s; "
+            "its destructor is hung on a blocked send. Aborting.\n",
+            stderr);
         std::fflush(stderr);
         std::abort();
     }
@@ -338,16 +312,13 @@ StandInRaw standInRaw(int port, const Text &request) {
 #else
     timeval wait{5, 0};
 #endif
-    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&wait,
-                 sizeof(wait));
+    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&wait, sizeof(wait));
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((unsigned short)port);
-    bool sent = ::connect(socket, reinterpret_cast<sockaddr *>(&address),
-                          sizeof(address)) == 0 &&
-                ::send(socket, request.data(), (int)request.size(), 0) ==
-                    (int)request.size();
+    bool sent = ::connect(socket, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0 &&
+                ::send(socket, request.data(), (int)request.size(), 0) == (int)request.size();
     if (sent) {
         char chunk[4096];
         for (;;) {
@@ -362,8 +333,7 @@ StandInRaw standInRaw(int port, const Text &request) {
     ::close(socket);
 #endif
     REQUIRE(sent);
-    if (result.reply.starts_with("HTTP/1.1 "))
-        result.status = std::atoi(result.reply.c_str() + 9);
+    if (result.reply.starts_with("HTTP/1.1 ")) result.status = std::atoi(result.reply.c_str() + 9);
     return result;
 }
 
@@ -390,12 +360,9 @@ TEST_CASE("egress: the stand-in takes R310's target rule exactly") {
 
     SECTION("an absolute-form target at its own authority is served in origin form") {
         for (const auto &[target, host] : std::vector<std::pair<Text, Text>>{
-                 {_ts("http://", self, "/h/azure_blob/docs?restype=container"),
-                  self},
-                 {_ts("http://localhost:", port, "/h/azure_blob/docs?restype=container"),
-                  _ts("localhost:", port)},
-                 {_ts("HTTP://", self, "/h/azure_blob/docs?restype=container"),
-                  self}}) {
+                 {_ts("http://", self, "/h/azure_blob/docs?restype=container"), self},
+                 {_ts("http://localhost:", port, "/h/azure_blob/docs?restype=container"), _ts("localhost:", port)},
+                 {_ts("HTTP://", self, "/h/azure_blob/docs?restype=container"), self}}) {
             INFO(target);
             proxy.clear();
             auto reply = send(target, {host});
@@ -419,13 +386,10 @@ TEST_CASE("egress: the stand-in takes R310's target rule exactly") {
         const Text foreign = test::StandInProxy::ForeignTarget;
         const Text disagrees = test::StandInProxy::HostDisagrees;
         const Text foreignHost = test::StandInProxy::ForeignHost;
-        for (const auto &[target, hosts, sentence] :
-             std::vector<std::tuple<Text, std::vector<Text>, Text>>{
+        for (const auto &[target, hosts, sentence] : std::vector<std::tuple<Text, std::vector<Text>, Text>>{
                  // Another authority, and this host on another port
                  {"http://example.com/h/x", {"example.com"}, foreign},
-                 {_ts("http://127.0.0.1:", port + 1, "/h/x"),
-                  {_ts("127.0.0.1:", port + 1)},
-                  foreign},
+                 {_ts("http://127.0.0.1:", port + 1, "/h/x"), {_ts("127.0.0.1:", port + 1)}, foreign},
                  // Userinfo
                  {_ts("http://user@", self, "/h/x"), {self}, foreign},
                  {_ts("http://user:pass@", self, "/h/x"), {self}, foreign},

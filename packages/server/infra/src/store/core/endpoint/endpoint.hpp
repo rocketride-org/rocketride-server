@@ -81,10 +81,9 @@ using IPipeFilters = std::vector<IPipeFilterType>;
 ///		The region's ordered pipeStack indices, or Ec::InvalidParam if the
 ///		region contains a cycle.
 //-------------------------------------------------------------------------
-ErrorOr<std::vector<int>> computeLifecycleOrder(
-    const std::vector<std::tuple<int, int, std::string>> &connections,
-    int root = -1, const std::unordered_set<int> &barriers = {},
-    const std::unordered_set<int> &claimed = {}) noexcept;
+ErrorOr<std::vector<int>> computeLifecycleOrder(const std::vector<std::tuple<int, int, std::string>> &connections,
+                                                int root = -1, const std::unordered_set<int> &barriers = {},
+                                                const std::unordered_set<int> &claimed = {}) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -126,10 +125,9 @@ struct LifecycleRegions {
 ///		The lifecycle partition, or Ec::InvalidParam on a cycle in any region
 ///		or a rejected ownership shape.
 //-------------------------------------------------------------------------
-ErrorOr<LifecycleRegions> computeLifecycleRegions(
-    const std::vector<std::tuple<int, int, std::string>> &connections,
-    const std::vector<int> &invokedNodes,
-    const std::vector<std::string> &nodeLabels = {}) noexcept;
+ErrorOr<LifecycleRegions> computeLifecycleRegions(const std::vector<std::tuple<int, int, std::string>> &connections,
+                                                  const std::vector<int> &invokedNodes,
+                                                  const std::vector<std::string> &nodeLabels = {}) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -203,8 +201,7 @@ struct PipelineStack {
 ///		The canonical stack, or Ec::InvalidParam when two components share
 ///		an id or a stack member names no provider
 //-------------------------------------------------------------------------
-ErrorOr<PipelineStack> computePipelineStack(
-    const json::Value &pipeline, const std::string &sourceId) noexcept;
+ErrorOr<PipelineStack> computePipelineStack(const json::Value &pipeline, const std::string &sourceId) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -230,8 +227,8 @@ struct IPipeType {
         : id(identifier), logicalType(logical), physicalType(physical) {}
 
     // Constructor for four parameters
-    IPipeType(const Text &identifier, const uint32_t capabilities,
-              const Text &logical, const Text &physical, json::Value &config)
+    IPipeType(const Text &identifier, const uint32_t capabilities, const Text &logical, const Text &physical,
+              json::Value &config)
         : id(identifier),
           capabilities(capabilities),
           logicalType(logical),
@@ -299,28 +296,21 @@ public:
     /// @details
     ///		Static factory hook to create the appropriate type
     //-----------------------------------------------------------------
-    static ErrorOr<ServiceEndpointPtr> __factory(Location location,
-                                                 uint32_t requiredFlags,
-                                                 FactoryArgs args) noexcept {
-        return Factory::find<IServiceEndpoint>(location, requiredFlags,
-                                               args.filter.physicalType, args);
+    static ErrorOr<ServiceEndpointPtr> __factory(Location location, uint32_t requiredFlags, FactoryArgs args) noexcept {
+        return Factory::find<IServiceEndpoint>(location, requiredFlags, args.filter.physicalType, args);
     }
 
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
     virtual ~IServiceEndpoint();
-    explicit IServiceEndpoint(const FactoryArgs &args) noexcept
-        : pipeType(args.filter) {
-        LOGPIPE();
-    };
+    explicit IServiceEndpoint(const FactoryArgs &args) noexcept : pipeType(args.filter) { LOGPIPE(); };
 
     //-----------------------------------------------------------------
     // Public functions - these are callbacks into the task
     //-----------------------------------------------------------------
     virtual Error taskWriteText(const Text &text) noexcept;
-    virtual Error taskWriteWarning(const Entry &entry,
-                                   const Error &ccode) noexcept;
+    virtual Error taskWriteWarning(const Entry &entry, const Error &ccode) noexcept;
 
     //-----------------------------------------------------------------
     // Public functions
@@ -347,23 +337,19 @@ public:
     // joins that live tree: the pipe is stamped with THAT id and inherits
     // the tree's trace level. The argless form binds at the endpoint's
     // default level (the task file's pipelineTraceLevel).
-    virtual ErrorOr<ServicePipe> getPipe(PIPELINE_TRACE_LEVEL traceLevel,
-                                         uint64_t traceId = 0) noexcept;
+    virtual ErrorOr<ServicePipe> getPipe(PIPELINE_TRACE_LEVEL traceLevel, uint64_t traceId = 0) noexcept;
     virtual ErrorOr<ServicePipe> getPipe() noexcept;
 
     // Hands out a pipe that starts a request tree under an id its CALLER
     // chose: the server numbers its requests itself (1, 2, 3 ... per
     // engine), so it knows a request's id before the request runs. The id
     // is below CONST_ENGINE_TRACE_BASE and no busy pipe holds it.
-    ErrorOr<ServicePipe> getPipeAs(PIPELINE_TRACE_LEVEL traceLevel,
-                                   uint64_t newTraceId) noexcept;
+    ErrorOr<ServicePipe> getPipeAs(PIPELINE_TRACE_LEVEL traceLevel, uint64_t newTraceId) noexcept;
 
     // The one implementation the forms above run: join the live tree
     // traceId, or start a tree as newTraceId, or (both 0) start one under
     // the engine's own next id
-    ErrorOr<ServicePipe> bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
-                                  uint64_t traceId,
-                                  uint64_t newTraceId) noexcept;
+    ErrorOr<ServicePipe> bindPipe(PIPELINE_TRACE_LEVEL traceLevel, uint64_t traceId, uint64_t newTraceId) noexcept;
 
     // Runs before getPipe() hands out a pipe; an error refuses it
     static inline std::function<Error()> pipeGate;
@@ -410,31 +396,24 @@ public:
     ServiceInstance stackFilter(size_t pipeId, size_t index) noexcept;
 
     // Trace level names on the wire: none / metadata / summary / full
-    static bool parseTraceLevel(TextView name,
-                                PIPELINE_TRACE_LEVEL &level) noexcept;
+    static bool parseTraceLevel(TextView name, PIPELINE_TRACE_LEVEL &level) noexcept;
     static TextView traceLevelName(PIPELINE_TRACE_LEVEL level) noexcept;
 
     //-----------------------------------------------------------------
     // Public functions - Statics to get a specified type and
     // allocate a new endpoint
     //-----------------------------------------------------------------
-    static ErrorOr<Text> getLogicalType(
-        const json::Value &serviceConfig) noexcept;
-    static ErrorOr<Text> getPhysicalType(
-        const json::Value &serviceConfig) noexcept;
-    static ErrorOr<ServiceEndpoint> getEndpoint(ENDPOINT_MODE endpointMode,
-                                                ENDPOINT_PARAM &param) noexcept;
-    static ErrorOr<ServiceEndpoint> getSourceEndpoint(
-        ENDPOINT_PARAM &&param) noexcept;
-    static ErrorOr<ServiceEndpoint> getTargetEndpoint(
-        ENDPOINT_PARAM &&param) noexcept;
+    static ErrorOr<Text> getLogicalType(const json::Value &serviceConfig) noexcept;
+    static ErrorOr<Text> getPhysicalType(const json::Value &serviceConfig) noexcept;
+    static ErrorOr<ServiceEndpoint> getEndpoint(ENDPOINT_MODE endpointMode, ENDPOINT_PARAM &param) noexcept;
+    static ErrorOr<ServiceEndpoint> getSourceEndpoint(ENDPOINT_PARAM &&param) noexcept;
+    static ErrorOr<ServiceEndpoint> getTargetEndpoint(ENDPOINT_PARAM &&param) noexcept;
 
     //-----------------------------------------------------------------
     // Public functions - Object/container scanner - may be
     // implemented if endpoint can act as a source
     //-----------------------------------------------------------------
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept;
     virtual Error commitScan() noexcept;
     virtual Error resetScan() noexcept;
 
@@ -445,8 +424,7 @@ public:
     virtual Error bindTask(task::IPipeTaskBase *pTask) noexcept;
     virtual Error getPipeFilters(IPipeFilters &filters) noexcept;
     virtual size_t getNumberFilters() noexcept { return m_numberFilters; }
-    virtual Error insertFilter(const Text &filterName,
-                               const json::Value &filterConfig);
+    virtual Error insertFilter(const Text &filterName, const json::Value &filterConfig);
 
     //-----------------------------------------------------------------
     // Public functions - Sync Tokens support
@@ -639,8 +617,7 @@ protected:
     ///		is the endpoints opportunity to examine/change any config
     ///		information needed
     //-----------------------------------------------------------------
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept;
 
     //-----------------------------------------------------------------

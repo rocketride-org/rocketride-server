@@ -43,16 +43,14 @@ Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // The account label in the storage account's form, and each container
     // a name Azure takes: the same checks the node runs when it starts
     // (BlobConfig::__fromJson), reported here as the save's errors
-    if (auto problem = BlobConfig::accountProblem(m_blobConfig.account);
-        !problem.empty())
+    if (auto problem = BlobConfig::accountProblem(m_blobConfig.account); !problem.empty())
         MONERR(error, Ec::InvalidParam, problem);
 
     if (!m_blobConfig.deleted && m_blobConfig.containers.empty())
         MONERR(error, Ec::InvalidParam, "Containers are missing");
 
     for (const auto &container : m_blobConfig.containers)
-        if (auto problem = BlobConfig::containerProblem(container);
-            !problem.empty())
+        if (auto problem = BlobConfig::containerProblem(container); !problem.empty())
             MONERR(error, Ec::InvalidParam, problem, container);
 
     MONITOR(status,

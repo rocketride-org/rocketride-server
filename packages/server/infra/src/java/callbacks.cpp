@@ -30,15 +30,12 @@ namespace rocketride::java {
 ///	@param[in]	method
 ///		The method information to register
 ///----------------------------------------------------------------
-void registerNativeCallback(jclass clazz,
-                            const JNINativeMethod &method) noexcept(false) {
+void registerNativeCallback(jclass clazz, const JNINativeMethod &method) noexcept(false) {
     GET_JAVA_JNI_THROW(jni);
     GET_JAVA_ENV_THROW(env);
 
-    if (auto result = env.RegisterNatives(clazz, &method, 1);
-        result != JNI_OK) {
-        APERR_THROW(Ec::Java, "Failed to register native callback",
-                    jni.getClassName(clazz), method.name,
+    if (auto result = env.RegisterNatives(clazz, &method, 1); result != JNI_OK) {
+        APERR_THROW(Ec::Java, "Failed to register native callback", jni.getClassName(clazz), method.name,
                     renderJniError(result));
     }
 }
@@ -51,8 +48,7 @@ void registerNativeCallback(jclass clazz,
 ///	@param[in]	method
 ///		The method information to register
 ///----------------------------------------------------------------
-void registerNativeCallback(const char *className,
-                            const JNINativeMethod &method) noexcept(false) {
+void registerNativeCallback(const char *className, const JNINativeMethod &method) noexcept(false) {
     GET_JAVA_ENV_THROW(env);
 
     auto clazz = env.FindClass(className);
@@ -70,8 +66,7 @@ void registerNativeCallback(const char *className,
 ///	@param[in]	functionCount
 ///		The number of methods to register
 ///----------------------------------------------------------------
-void registerNativeCallbacks(const char *className,
-                             const JNINativeMethod *functionTable,
+void registerNativeCallbacks(const char *className, const JNINativeMethod *functionTable,
                              size_t functionCount) noexcept(false) {
     GET_JAVA_ENV_THROW(env);
 

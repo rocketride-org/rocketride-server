@@ -54,8 +54,7 @@ using memory_resource = boost::container::pmr::memory_resource;
 ///		virtual void put(IndexType index, StoreType data) noexcept;
 ///
 //---------------------------------------------------------------------
-template <typename IndexType = uint32_t, typename StoreType = uint32_t,
-          size_t BUCKET_ELEMENTS_COUNT = 256000u>
+template <typename IndexType = uint32_t, typename StoreType = uint32_t, size_t BUCKET_ELEMENTS_COUNT = 256000u>
 class BucketArrayBase {
 public:
     struct SecondaryBlock;
@@ -64,8 +63,7 @@ public:
     //---------------------------------------------------------
     // Constructor creates main block
     //---------------------------------------------------------
-    BucketArrayBase(memory_resource *allocator) noexcept
-        : m_resourseAllocator(allocator) {
+    BucketArrayBase(memory_resource *allocator) noexcept : m_resourseAllocator(allocator) {
         ASSERT(m_resourseAllocator);
 
         // allocate main block on creation
@@ -97,9 +95,7 @@ public:
     ///		Returns the number of elements inside this
     ///		bucket array
     //---------------------------------------------------------
-    inline size_t getBucketElementsCount() const noexcept {
-        return BUCKET_ELEMENTS_COUNT;
-    }
+    inline size_t getBucketElementsCount() const noexcept { return BUCKET_ELEMENTS_COUNT; }
 
     //---------------------------------------------------------
     ///	@returns
@@ -113,8 +109,7 @@ public:
         size_t bucket = index / BUCKET_ELEMENTS_COUNT;
         size_t offset = index % BUCKET_ELEMENTS_COUNT;
 
-        if (!m_mainBlock[bucket] || !m_mainBlock[bucket][offset])
-            return nullptr;
+        if (!m_mainBlock[bucket] || !m_mainBlock[bucket][offset]) return nullptr;
 
         return &m_mainBlock[bucket][offset];
     }
@@ -195,8 +190,7 @@ public:
         //---------------------------------------------------------
         // Constructor
         //---------------------------------------------------------
-        BucketArrayIterator(SecondaryBlock **mainBlock, size_t i,
-                            size_t j) noexcept
+        BucketArrayIterator(SecondaryBlock **mainBlock, size_t i, size_t j) noexcept
             : m_mainBlock(mainBlock), m_i(i), m_j(j) {}
 
         //---------------------------------------------------------
@@ -213,8 +207,7 @@ public:
         ///		block under this iterator
         //---------------------------------------------------------
         std::pair<IndexType, const SecondaryBlock *> get() const noexcept {
-            IndexType index =
-                static_cast<IndexType>(m_i * BUCKET_ELEMENTS_COUNT + m_j);
+            IndexType index = static_cast<IndexType>(m_i * BUCKET_ELEMENTS_COUNT + m_j);
 
             if (!(*this)) return {index, nullptr};
 
@@ -272,11 +265,9 @@ public:
     };
 
 protected:
-    memory_resource *m_resourseAllocator =
-        nullptr;  // resourse allocator that manages slabs of preallocated
-                  // memory
-    SecondaryBlock **m_mainBlock =
-        nullptr;  // array of pointers to secondary blocks
+    memory_resource *m_resourseAllocator = nullptr;  // resourse allocator that manages slabs of preallocated
+                                                     // memory
+    SecondaryBlock **m_mainBlock = nullptr;          // array of pointers to secondary blocks
 };
 
 }  // namespace memory

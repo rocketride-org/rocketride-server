@@ -43,10 +43,8 @@ namespace rocketride::store::filter::azure {
 ///	@param[in]	failure
 ///		The SDK's exception
 //-------------------------------------------------------------------------
-inline bool providerNotFound(
-    const Azure::Core::RequestFailedException &failure) noexcept {
-    if (failure.StatusCode != Azure::Core::Http::HttpStatusCode::NotFound)
-        return false;
+inline bool providerNotFound(const Azure::Core::RequestFailedException &failure) noexcept {
+    if (failure.StatusCode != Azure::Core::Http::HttpStatusCode::NotFound) return false;
     return failure.RawResponse != nullptr;
 }
 
@@ -74,31 +72,29 @@ inline bool providerNotFound(
 ///	@param[in]	failure
 ///		The SDK's exception
 //-------------------------------------------------------------------------
-inline Error requestError(
-    Location location, TextView desc,
-    const Azure::Core::RequestFailedException &failure) noexcept {
+inline Error requestError(Location location, TextView desc,
+                          const Azure::Core::RequestFailedException &failure) noexcept {
     using Azure::Core::Http::HttpStatusCode;
 
     // No response at all: nothing reached the account, or nothing came
     // back. A private CA that the engine does not trust lands here, and it
     // is the one cause a person can act on, so it is named
     if (!failure.RawResponse)
-        return APERRLL(
-            Error, Ec::RequestFailed, location, desc,
-            // THE ADVICE NO LONGER OFFERS THE OFF SWITCH, because there is
-            // none: a connection cannot turn the certificate check off any
-            // more, and a stored "false" from before the removal means
-            // nothing. A self-signed account is its own authority, so its
-            // certificate goes in the same field a private CA's does
-            _ts(": the storage account could not be reached: ", failure.what(),
-                ". For an account behind a private CA, or a self-signed "
-                "account, give that certificate in its Azure Blob Storage "
-                "connection's CA certificate (optional) field in Settings > "
-                "Agent Connections. Certificate verification can no longer "
-                "be turned off"));
+        return APERRLL(Error, Ec::RequestFailed, location, desc,
+                       // THE ADVICE NO LONGER OFFERS THE OFF SWITCH, because there is
+                       // none: a connection cannot turn the certificate check off any
+                       // more, and a stored "false" from before the removal means
+                       // nothing. A self-signed account is its own authority, so its
+                       // certificate goes in the same field a private CA's does
+                       _ts(": the storage account could not be reached: ", failure.what(),
+                           ". For an account behind a private CA, or a self-signed "
+                           "account, give that certificate in its Azure Blob Storage "
+                           "connection's CA certificate (optional) field in Settings > "
+                           "Agent Connections. Certificate verification can no longer "
+                           "be turned off"));
 
-    const bool refused = failure.StatusCode == HttpStatusCode::Unauthorized ||
-                         failure.StatusCode == HttpStatusCode::Forbidden;
+    const bool refused =
+        failure.StatusCode == HttpStatusCode::Unauthorized || failure.StatusCode == HttpStatusCode::Forbidden;
 
     // A REFUSAL WITH NO BODY TO EXPLAIN IT. A HEAD's answer carries none,
     // so the account names neither a code nor a reason. The proxy used to
@@ -118,18 +114,15 @@ inline Error requestError(
         if (refused)
             return APERRLL(
                 Error, Ec::NoPermissions, location, desc,
-                _ts(": the storage account refused this request (HTTP ",
-                    static_cast<int>(failure.StatusCode), named,
+                _ts(": the storage account refused this request (HTTP ", static_cast<int>(failure.StatusCode), named,
                     "); check the connection's key and its permissions on "
                     "this container"));
         return APERRLL(Error, Ec::Exception, location, desc,
-                       _ts(": the storage account answered HTTP ",
-                           static_cast<int>(failure.StatusCode), named,
+                       _ts(": the storage account answered HTTP ", static_cast<int>(failure.StatusCode), named,
                            " with no response body"));
     }
 
-    return APERRLL(Error, refused ? Ec::NoPermissions : Ec::Exception, location,
-                   desc, failure.what());
+    return APERRLL(Error, refused ? Ec::NoPermissions : Ec::Exception, location, desc, failure.what());
 }
 
 //-------------------------------------------------------------------------
@@ -159,8 +152,7 @@ inline Error requestError(
 ///		Its arguments
 //-------------------------------------------------------------------------
 template <typename Call, typename... Args>
-inline Error callAndCatch(Location location, TextView desc, const Call &call,
-                          Args &...args) noexcept {
+inline Error callAndCatch(Location location, TextView desc, const Call &call, Args &...args) noexcept {
     try {
         std::invoke(call, args...);
         return {};
@@ -169,8 +161,7 @@ inline Error callAndCatch(Location location, TextView desc, const Call &call,
     } catch (const std::exception &e) {
         return APERRLL(Error, Ec::Exception, location, desc, e);
     } catch (...) {
-        return APERRLL(Error, Ec::Exception, location, desc,
-                       ": the Azure SDK failed in a way it does not describe");
+        return APERRLL(Error, Ec::Exception, location, desc, ": the Azure SDK failed in a way it does not describe");
     }
 }
 

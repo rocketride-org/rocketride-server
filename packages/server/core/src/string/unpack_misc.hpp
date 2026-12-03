@@ -26,15 +26,13 @@
 namespace rocketride::string::detail {
 
 template <typename B>
-inline Error unpackSystemStamp(time::SystemStamp &stamp,
-                               const FormatOptions &opts, B &buf) noexcept {
+inline Error unpackSystemStamp(time::SystemStamp &stamp, const FormatOptions &opts, B &buf) noexcept {
     time_t epoch;
 
     // We accept two forms, seconds since epoch (hex or otherwise), or
     // human date time format in either ISO8601 format our default format
     if (auto ccode = unpackIntegral(epoch, opts, buf)) {
-        auto res =
-            time::parseDateTime(buf.toString(), time::ISO_8601_DATE_TIME_FMT);
+        auto res = time::parseDateTime(buf.toString(), time::ISO_8601_DATE_TIME_FMT);
         if (!res) res = time::parseDateTime(buf.toString(), time::DEF_FMT);
         if (!res) return ccode;
         stamp = std::move(*res);
@@ -46,8 +44,7 @@ inline Error unpackSystemStamp(time::SystemStamp &stamp,
 }
 
 template <typename T, typename B>
-inline Error unpackOptional(T &arg, const FormatOptions &opts,
-                            B &buf) noexcept {
+inline Error unpackOptional(T &arg, const FormatOptions &opts, B &buf) noexcept {
     if (buf.empty()) {
         arg = std::nullopt;
         return {};
@@ -57,8 +54,7 @@ inline Error unpackOptional(T &arg, const FormatOptions &opts,
 }
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, B &buf,
-                    PackTag::Misc) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, B &buf, PackTag::Misc) noexcept {
     if constexpr (traits::IsSameTypeV<T, Lvl>) {
         return log::__fromString(arg, buf);
     } else if constexpr (traits::HasStreamInOverloadV<std::stringstream, T>) {
@@ -66,9 +62,7 @@ inline Error unpack(T &arg, const FormatOptions &opts, B &buf,
             auto stream = opts.allocateUnpackStream<T>();
             stream << buf.toString();
             stream >> arg;
-            if (stream.fail())
-                return {Ec::StringParse, _location,
-                        "Failed to parse type:", util::typeName<T>()};
+            if (stream.fail()) return {Ec::StringParse, _location, "Failed to parse type:", util::typeName<T>()};
             return {};
         });
     } else if constexpr (traits::IsSameTypeV<T, time::SystemStamp>) {
@@ -76,8 +70,7 @@ inline Error unpack(T &arg, const FormatOptions &opts, B &buf,
     } else if constexpr (traits::IsOptionalV<T>) {
         return unpackOptional(arg, opts, buf);
     } else
-        return APERRL(Always, Ec::Bug,
-                      "No way to pack type:", util::typeName<T>());
+        return APERRL(Always, Ec::Bug, "No way to pack type:", util::typeName<T>());
 }
 
 }  // namespace rocketride::string::detail

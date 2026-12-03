@@ -41,8 +41,7 @@ struct MyInterface {
     // method stored in it returns a pointer to this root
     using FactoryRoot = MyInterface;
 
-    static ErrorOr<Ptr<MyInterface>> __factory(
-        Location location, uint32_t flags, const FactoryArgs &args) noexcept {
+    static ErrorOr<Ptr<MyInterface>> __factory(Location location, uint32_t flags, const FactoryArgs &args) noexcept {
         return Factory::find<MyInterface>(location, flags, args.name, args);
     }
 
@@ -62,8 +61,7 @@ struct MyInterface {
 struct MyDerived1 : public MyInterface {
     using MyInterface::MyInterface;
 
-    static constexpr auto Factory =
-        Factory::makeFactory<MyDerived1, MyInterface>("name1");
+    static constexpr auto Factory = Factory::makeFactory<MyDerived1, MyInterface>("name1");
 
     uint32_t type() noexcept override { return 1; }
 };
@@ -71,8 +69,7 @@ struct MyDerived1 : public MyInterface {
 struct MyDerived2 : public MyInterface {
     using MyInterface::MyInterface;
 
-    static constexpr auto Factory =
-        Factory::makeFactory<MyDerived2, MyInterface>("name2");
+    static constexpr auto Factory = Factory::makeFactory<MyDerived2, MyInterface>("name2");
 
     uint32_t type() noexcept override { return 2; }
 };
@@ -87,16 +84,14 @@ struct MyIntermediate : public MyInterface {
 struct MyDerived3 : public MyIntermediate {
     using MyIntermediate::MyIntermediate;
 
-    static constexpr auto Factory =
-        Factory::makeFactory<MyDerived3, MyIntermediate>("name3");
+    static constexpr auto Factory = Factory::makeFactory<MyDerived3, MyIntermediate>("name3");
 
     uint32_t type() noexcept override { return 3; }
     uint32_t intermediateType() noexcept override { return 33; }
 };
 
 // A derived interface stores and calls factory methods at its root's type
-static_assert(std::is_same_v<Factory::Method<MyIntermediate>,
-                             Factory::Method<MyInterface>>);
+static_assert(std::is_same_v<Factory::Method<MyIntermediate>, Factory::Method<MyInterface>>);
 
 TEST_CASE("Factory") {
     Factory::registerFactory(MyDerived1::Factory);
@@ -121,8 +116,7 @@ TEST_CASE("Factory with an interface derived from the factory root") {
         REQUIRE((*root)->type() == 3);
 
         // Created and returned as the derived interface
-        auto derived = Factory::find<MyIntermediate>(
-            _location, 0, "NAME3", MyInterface::FactoryArgs{"NAME3"});
+        auto derived = Factory::find<MyIntermediate>(_location, 0, "NAME3", MyInterface::FactoryArgs{"NAME3"});
         REQUIRE(derived);
         REQUIRE((*derived)->m_name == "NAME3");
         REQUIRE((*derived)->intermediateType() == 33);
@@ -160,50 +154,44 @@ TEST_CASE("Factory refuses a node module built against another layout") {
     bool initialized = true;
 
     SECTION("a wrong stamp is refused, loudly naming the library, and init never runs") {
-        auto refusal = Factory::admitNode("stale"_itv, lib, kEngine,
-                                          &staleStamp, &initializeNode,
-                                          initialized);
+        auto refusal = Factory::admitNode("stale"_itv, lib, kEngine, &staleStamp, &initializeNode, initialized);
         REQUIRE(refusal.contains(_ts("The node module ", lib)));
         REQUIRE(refusal.contains("stale"));
-        REQUIRE(refusal.contains(
-            "was built against another engine's class layout (its stamp 7, "
-            "this engine's 42); it is refused. Rebuild it against this "
-            "engine"));
+        REQUIRE(
+            refusal.contains("was built against another engine's class layout (its stamp 7, "
+                             "this engine's 42); it is refused. Rebuild it against this "
+                             "engine"));
         REQUIRE(initCalls == 0);
         REQUIRE_FALSE(initialized);
     }
 
     SECTION("a module exporting no stamp is refused too, and init never runs") {
-        auto refusal = Factory::admitNode("stale"_itv, lib, kEngine, nullptr,
-                                          &initializeNode, initialized);
+        auto refusal = Factory::admitNode("stale"_itv, lib, kEngine, nullptr, &initializeNode, initialized);
         REQUIRE(refusal.contains(_ts("The node module ", lib)));
         REQUIRE(refusal.contains(_ts("exports no ", ROCKETRIDE_NODE_ABI)));
-        REQUIRE(refusal.contains("it is refused. Rebuild it against this "
-                                 "engine"));
+        REQUIRE(
+            refusal.contains("it is refused. Rebuild it against this "
+                             "engine"));
         REQUIRE(initCalls == 0);
         REQUIRE_FALSE(initialized);
     }
 
     SECTION("a matching stamp is admitted and initialized") {
-        auto refusal = Factory::admitNode("fresh"_itv, lib, kEngine,
-                                          &engineStamp, &initializeNode,
-                                          initialized);
+        auto refusal = Factory::admitNode("fresh"_itv, lib, kEngine, &engineStamp, &initializeNode, initialized);
         REQUIRE(refusal.empty());
         REQUIRE(initCalls == 1);
         REQUIRE(initialized);
 
         // An init that fails is admitted, and reported as not initialized
         initAnswer = false;
-        refusal = Factory::admitNode("fresh"_itv, lib, kEngine, &engineStamp,
-                                     &initializeNode, initialized);
+        refusal = Factory::admitNode("fresh"_itv, lib, kEngine, &engineStamp, &initializeNode, initialized);
         REQUIRE(refusal.empty());
         REQUIRE(initCalls == 2);
         REQUIRE_FALSE(initialized);
     }
 
     SECTION("an engine that set no stamp checks nothing") {
-        auto refusal = Factory::admitNode("any"_itv, lib, 0, nullptr,
-                                          &initializeNode, initialized);
+        auto refusal = Factory::admitNode("any"_itv, lib, 0, nullptr, &initializeNode, initialized);
         REQUIRE(refusal.empty());
         REQUIRE(initCalls == 1);
         REQUIRE(initialized);

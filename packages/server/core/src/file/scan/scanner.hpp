@@ -26,9 +26,8 @@
 namespace rocketride::file::scan {
 
 // A scanner takes a generic type that implements a scan of something
-template <
-    typename ChrT, typename AllocT, Lvl LevelT,
-    template <typename ChrTT, typename AlocTT, Lvl LevelTT> typename ScannerT>
+template <typename ChrT, typename AllocT, Lvl LevelT,
+          template <typename ChrTT, typename AlocTT, Lvl LevelTT> typename ScannerT>
 class Scanner final {
 public:
     using ScannerType = ScannerT<ChrT, AllocT, LevelT>;
@@ -41,8 +40,7 @@ public:
     // whether EntryType in the scanSner is void or not
     static constexpr auto HasEntry = !std::is_void_v<EntryType>;
 
-    Scanner(PathType path = {}, const AllocT &allocator = {}) noexcept
-        : m_path(std::move(path), allocator) {}
+    Scanner(PathType path = {}, const AllocT &allocator = {}) noexcept : m_path(std::move(path), allocator) {}
 
     // Initiate a find from the start of the dir
     template <typename... Args>
@@ -55,8 +53,7 @@ public:
     // Read the next scanned item, if we have an entry type
     // defined it will return a std::pair<StrType, EntryType>, otherwise
     // just a StrType (both wrapped in an ErrorOr)
-    auto next() noexcept -> ErrorOr<
-        std::conditional_t<HasEntry, std::pair<StrType, EntryType>, StrType>> {
+    auto next() noexcept -> ErrorOr<std::conditional_t<HasEntry, std::pair<StrType, EntryType>, StrType>> {
         if constexpr (HasEntry) {
             StrType name{m_path.get_allocator()};
             EntryType entry;
@@ -83,9 +80,7 @@ public:
 
     // Return absolute path of scanned name (will fail to compile if unsupported
     // by scanner API)
-    PathType pathOf(const StrType &name) noexcept {
-        return m_enum.pathOf(name);
-    }
+    PathType pathOf(const StrType &name) noexcept { return m_enum.pathOf(name); }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
