@@ -64,6 +64,7 @@ from ..task_credentials import (
     record_requirements,
 )
 from ..task_convert import convert_pipeline
+from ..types import SessionChanged
 from ..pipeline import (
     MultipleSourcesError,
     resolve_implied_source,
@@ -437,7 +438,7 @@ class MiscCommands(DAPConn):
             if args.get(APP_ARGUMENT) is not None:
                 pipeline, ref = await resolve_app_pipe(self, args)
                 if not self._validating_still(identity, ladder_team):
-                    raise PermissionError("The session changed while the app's pipe was loaded: validate it again")
+                    raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
                 app_key = app_key_for(ref.app_id, ref.project_id)
             # Accept the wrapped .pipe file form too — the config is
             # whatever sits under its 'pipeline' key; everything below
@@ -658,10 +659,18 @@ class MiscCommands(DAPConn):
             # environment, the keyring, the requirements) is refused here,
             # after the last await, so the reply never carries the pipe to it
             if app_key and not self._validating_still(identity, ladder_team):
-                raise PermissionError("The session changed while the app's pipe was validated: validate it again")
+                raise SessionChanged("The session changed while the app's pipe was validated: validate it again")
 
             # Return the results
             return self.build_response(request, body=data)
+
+        except SessionChanged:
+            # The session-change refusal quotes no value, so it needs no
+            # redaction, and its instruction (validate it again) is the
+            # caller's to read: it is raised as it is, never rewritten into
+            # the template failure below (R314)
+            self.debug_message('Pipeline validation refused: the session changed')
+            raise
 
         except Exception as e:
             message = _template_message(substituted, 'failed') if substituted else str(e)
