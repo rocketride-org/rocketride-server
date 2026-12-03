@@ -926,6 +926,10 @@ def test_a_body_signed_in_chunks_is_refused_before_it_is_sent(signer):
         # a fully qualified name's trailing dot names the same host
         'https://s3.us-east-1.amazonaws.com.',
         MINIO,
+        # an interface endpoint (AWS PrivateLink): its "bucket." is a literal label, not a bucket
+        'https://bucket.vpce-0123456789abcdef-abcd1234.s3.us-east-1.vpce.amazonaws.com',
+        'https://bucket.vpce-01ab-cd23.s3.eu-west-2.vpce.amazonaws.com',
+        'https://bucket.vpce-01ab-cd23.s3.cn-north-1.vpce.amazonaws.com.cn',
         # another store behind a reverse proxy at a path (O5): plain segments
         MINIO + '/s3',
         MINIO + '/s3/',
@@ -947,6 +951,12 @@ def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
         'https://b.s3.dualstack.us-east-1.amazonaws.com',
         # the same with a trailing dot, which must not pass as another store's host
         'https://bucket-b.s3.us-east-1.amazonaws.com.',
+        # an access point's or S3 Control's interface endpoint, and a real bucket on one
+        'https://accesspoint.vpce-01ab-cd23.s3.us-east-1.vpce.amazonaws.com',
+        'https://control.vpce-01ab-cd23.s3.us-east-1.vpce.amazonaws.com',
+        'https://my-bucket.bucket.vpce-01ab-cd23.s3.us-east-1.vpce.amazonaws.com',
+        # an interface endpoint with a path
+        'https://bucket.vpce-01ab-cd23.s3.us-east-1.vpce.amazonaws.com/other',
         # a path in front of every request's bucket, on AWS's own domains
         'https://s3.us-east-1.amazonaws.com/other-bucket',
         'https://s3.amazonaws.com/s3',
@@ -961,6 +971,46 @@ def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
 def test_a_bucket_host_or_an_endpoint_with_a_path_is_refused(origin):
     with pytest.raises(SigningError):
         AwsSigV4().check_origin(origin, {})
+
+
+def test_an_interface_endpoint_is_signed_for_the_region_its_host_names(signer):
+    # AWS checks the scope against the endpoint's region: a connection saying us-east-1 signs for eu-west-2 here
+    vpce = 'https://bucket.vpce-01ab-cd23.s3.eu-west-2.vpce.amazonaws.com'
+    seen = []
+
+    class Recording(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            seen.append(request.headers['authorization'])
+            return httpx.Response(200, stream=httpx.ByteStream(b'<ok/>'))
+
+    async def go():
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e9')
+
+            async def grant(self, engine, label, name):
+                fields = {'endpoint': vpce, 'region': 'us-east-1', 'accessKeyId': ACCESS}
+                return Grant(
+                    label.control_id,
+                    label.account,
+                    name,
+                    vpce,
+                    {'secretAccessKey': SECRET},
+                    fields=fields,
+                    targets=('my-bucket',),
+                )
+
+        async with httpx.AsyncClient(transport=Recording()) as client:
+            app = create_http_app(identity=Identity(), types=_s3_types(), client=client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return await engine.get('/h/s3/my-bucket/k', headers=_engine_headers())
+
+    response = asyncio.run(go())
+    assert response.status_code == 200
+    (authorization,) = seen
+    assert '/eu-west-2/s3/aws4_request' in authorization and 'us-east-1' not in authorization
 
 
 def test_a_store_behind_a_reverse_proxy_gets_its_prefix_signed_before_the_bucket(signer):

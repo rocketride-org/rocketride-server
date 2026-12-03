@@ -127,6 +127,27 @@ _AWS_DOMAINS = ('.amazonaws.com', '.amazonaws.com.cn')
 #: label of a service endpoint, and a later one only in a bucket's virtual host.
 _S3_LABEL = re.compile(r's3(-[a-z0-9-]+)?')
 
+#: An S3 interface endpoint (AWS PrivateLink): ``bucket.vpce-<id>.s3.<region>.vpce.amazonaws.com``, where
+#: ``bucket`` is a literal label of the path-style endpoint, not a bucket; its region is captured. The
+#: ``accesspoint.`` and ``control.`` forms (access points, S3 Control) are not taken: no node uses them.
+_INTERFACE_ENDPOINT = re.compile(r'bucket\.vpce-[a-z0-9-]+\.s3\.([a-z0-9-]+)\.vpce\.amazonaws\.com(\.cn)?')
+
+
+def interface_region(origin: str) -> Optional[str]:
+    """
+    The region an S3 interface endpoint's host names, or None when the origin is not one.
+
+    Args:
+        origin: The connection's endpoint.
+
+    Returns:
+        ``us-east-1`` for ``https://bucket.vpce-0123-abcd.s3.us-east-1.vpce.amazonaws.com``; else None.
+    """
+    host = (urlsplit(origin).hostname or '').lower().rstrip('.')
+    found = _INTERFACE_ENDPOINT.fullmatch(host)
+    return found.group(1) if found else None
+
+
 #: A segment of an S3 endpoint's path prefix (a store behind a reverse proxy).
 _PREFIX_SEGMENT = re.compile(r'[A-Za-z0-9._~-]+')
 
@@ -407,7 +428,11 @@ class AwsSigV4(Signer):
         the engine's path and the signature covers. The path is the
         connection's, chosen by its owner, never the request's; the rules
         judge the bucket after it. Another store's virtual hosts cannot be
-        told apart, which its connection's description warns of.
+        told apart, which its connection's description warns of. An S3 interface endpoint
+        (``bucket.vpce-<id>.s3.<region>.vpce.amazonaws.com``, AWS PrivateLink)
+        is taken: its ``bucket.`` is a literal label of a path-style endpoint,
+        not a bucket, and its requests are signed for the region its host
+        names. Its ``accesspoint.`` and ``control.`` forms are not.
 
         Args:
             origin: The grant's origin, as the request is sent to it.
@@ -428,6 +453,9 @@ class AwsSigV4(Signer):
             raise SigningError(
                 'the connection\'s endpoint path is not plain segments of letters, digits, "-", ".", "_" or "~"'
             )
+        # An interface endpoint's "bucket." is a literal label of a path-style endpoint, not a bucket
+        if _INTERFACE_ENDPOINT.fullmatch(host):
+            return
         labels = host.split('.')
         service = bool(_S3_LABEL.fullmatch(labels[0])) and not any(_S3_LABEL.fullmatch(label) for label in labels[1:])
         if host.endswith(_AWS_DOMAINS) and not service:
@@ -479,8 +507,13 @@ class AwsSigV4(Signer):
                 in chunks, a payload hash the signer does not take, a value
                 missing or one no header can carry.
         """
-        # Step 1: the key, the payload hash and the time
+        # Step 1: the key, the payload hash and the time. An interface
+        # endpoint is signed for the region its host names: AWS checks the
+        # scope against the endpoint's own region
         key = _Key(values)
+        region = interface_region(f'{url.scheme}://{url.host}')
+        if region is not None:
+            key.region = region
         payload = _payload_hash(headers)
         now = self._clock()
         now = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
