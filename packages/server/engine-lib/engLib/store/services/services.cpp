@@ -426,8 +426,8 @@ static constexpr std::array<const char *, 12> ProxyHeaders{
     "keep-alive",
     "proxy-authorization",
     "proxy-connection",
-    "x-rr-credential",
-    "x-rr-engine"};
+    egress::CredentialHeader,
+    egress::EngineHeader};
 
 //-------------------------------------------------------------------------
 /// @details

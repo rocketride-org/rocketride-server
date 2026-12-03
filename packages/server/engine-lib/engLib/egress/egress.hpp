@@ -35,6 +35,9 @@
 //  - Endpoints: the `egress` section, read once per process when the task
 //    starts (install, from executeTask).
 //  - credential(): a node's proxy URL and label, from its resolved value.
+//  - nodeCredential(): all a C++ node builds its client with, from its
+//    service config: the proxy URL, the label, the engine's token and the
+//    hop's TLS settings (ai.egress.client.credential with the token).
 //  - redacted(): the task JSON fit for a log line, every secret under
 //    `egress`, every value of an `env` (the owner's ROCKETRIDE_* values)
 //    and every leaf of each component's config replaced.
@@ -42,6 +45,10 @@
 // The token is never logged: not by this module, not in an error it returns,
 // and not in the task JSON the engine logs at the Job trace level.
 //-----------------------------------------------------------------------------
+
+namespace engine::store {
+struct IServiceConfig;
+}  // namespace engine::store
 
 namespace engine::egress {
 
@@ -70,10 +77,11 @@ struct Endpoints {
     Text scheme() const noexcept { return ca ? "https" : "http"; }
 
     /// host:port of one listener, the host bracketed when it is IPv6
-    ErrorOr<Text> address(TextView listener) const noexcept;
+    ROCKETRIDE_CORE_API ErrorOr<Text> address(TextView listener) const noexcept;
 
     /// Read the task file's egress section
-    static ErrorOr<Endpoints> fromTaskFile(const json::Value &section) noexcept;
+    static ROCKETRIDE_CORE_API ErrorOr<Endpoints> fromTaskFile(
+        const json::Value &section) noexcept;
 };
 
 //-------------------------------------------------------------------------
@@ -91,25 +99,68 @@ struct Credential {
     Text label;
 };
 
+//-------------------------------------------------------------------------
+/// @details
+///		All a C++ node builds its client with (ai.egress.client.Credential):
+///		where to send, the label, and the engine's token, which the node
+///		puts on each request to the proxy and never in a log line
+//-------------------------------------------------------------------------
+struct NodeCredential {
+    /// The proxy's URL for the connection, <proxy>/h/<type>: the client's
+    /// base URL in place of the provider's own
+    Text url;
+
+    /// <control>~<node>~<scopes>. Not a secret: it works only together
+    /// with the engine's token
+    Text label;
+
+    /// The engine's per-launch token. Never logged
+    Text token;
+
+    /// The CA bundle's path under k8s, where the hop is TLS; empty elsewhere
+    Text ca;
+
+    /// "https" when the hop is TLS (k8s), else "http"
+    Text scheme;
+};
+
 /// The reserved config key the server puts a node's resolved credential
 /// value under (rocketlib.config.CREDENTIAL_KEY)
 inline constexpr char CredentialKey[] = "credential";
 
+/// The header a request to the proxy carries the label in
+/// (ai.egress.http_relay.CREDENTIAL_HEADER)
+inline constexpr char CredentialHeader[] = "x-rr-credential";
+
+/// The header a request to the proxy, or a CONNECT to its open-egress
+/// listener, carries the engine's token in (ai.egress.http_relay.ENGINE_HEADER)
+inline constexpr char EngineHeader[] = "x-rr-engine";
+
 /// Install this process's proxy from the task file, once per process: the
 /// first task decides, so a later task (an Exec job) neither clears nor
-/// replaces it, nor installs one the first task did not have
-Error install(const json::Value &task) noexcept;
+/// replaces it, nor installs one the first task did not have. Exported, as
+/// the three below are, for the C++ nodes and nodetest, which drives them
+ROCKETRIDE_CORE_API Error install(const json::Value &task) noexcept;
 
 /// Drop this process's proxy, so the next task installs its own (tests)
-void uninstall() noexcept;
+ROCKETRIDE_CORE_API void uninstall() noexcept;
 
 /// This engine's proxy, or an error when the task file named none (a node
 /// then fails closed, never around the proxy)
-ErrorOr<Endpoints> endpoints() noexcept;
+ROCKETRIDE_CORE_API ErrorOr<Endpoints> endpoints() noexcept;
 
 /// A credential's proxy URL and label, from its resolved value
-ErrorOr<Credential> credential(const json::Value &value,
-                               const std::vector<Text> &scopes = {}) noexcept;
+ROCKETRIDE_CORE_API ErrorOr<Credential> credential(
+    const json::Value &value, const std::vector<Text> &scopes = {}) noexcept;
+
+/// A node's credential from its service config (the resolved value under
+/// `credential`) and this engine's proxy. Fails closed, with one message
+/// naming what is missing, when the config holds no credential, the task
+/// file named no usable proxy, or the proxy has no token; no error names
+/// the token
+ROCKETRIDE_CORE_API ErrorOr<NodeCredential> nodeCredential(
+    const store::IServiceConfig &config,
+    const std::vector<Text> &scopes = {}) noexcept;
 
 /// The task JSON for a log line: every secret under `egress`, every value
 /// of each `env` object at any depth, and every leaf of each component's
