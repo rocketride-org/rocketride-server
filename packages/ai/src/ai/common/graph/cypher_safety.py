@@ -139,10 +139,12 @@ _READ_CLAUSES = frozenset({'MATCH', 'OPTIONAL', 'WITH', 'UNWIND', 'RETURN', 'CAL
 # The same left-to-right alternation as _STRIP_LITERALS, keeping what a
 # procedure name needs: comments are dropped, strings stay opaque and a
 # back-quoted identifier keeps its text. An unclosed string, identifier or
-# block comment matches ``bad``, and the statement is refused.
+# block comment matches ``bad``, and the statement is refused. A non-ASCII
+# character that is not a letter or digit (U+180E, U+200B, U+FEFF, ...) is a
+# separator, as some servers read it as whitespace; that only ever splits a word.
 _TOKEN = re.compile(
     r"""
-      (?P<skip>\s+|//[^\r\n]*|/\*.*?\*/)
+      (?P<skip>(?:\s|[^\x00-\x7f\w])+|//[^\r\n]*|/\*.*?\*/)
     | (?P<string>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")
     | (?P<ident>`(?:[^`]|``)*`)
     | (?P<bad>['"`]|/\*)
@@ -160,7 +162,15 @@ _NAME_AFTER = frozenset({'.', ':', '|', '&', '!'})
 
 # ``AS call RETURN call``: a CALL followed by one of these is a variable, as no
 # procedure is named after a keyword
-_KEYWORDS = _READ_CLAUSES | {'WHERE', 'ORDER', 'SKIP', 'LIMIT', 'UNION', 'AS', 'AND', 'OR', 'XOR', 'IS', 'IN'}
+_KEYWORDS = _READ_CLAUSES | frozenset(
+    'WHERE ORDER SKIP LIMIT UNION AS AND OR XOR IS IN WHEN THEN ELSE END STARTS ENDS CONTAINS '
+    'ASC ASCENDING DESC DESCENDING'.split()
+)
+
+# ``call + 1``, ``call.x``: a CALL followed by one of these symbols is a variable.
+# Any other symbol after CALL is read as a procedure name, which fails, so an
+# unknown character never makes a CALL pass unchecked.
+_AFTER_VARIABLE = frozenset({',', ')', ']', '}', '.', '[', '=', '<', '>', '+', '-', '*', '/', '%', '^', '!', '|', ';'})
 
 # The reasons check_read_cypher gives for text it cannot tokenize. They are
 # syntax errors, not writes, so the EXPLAIN repair loop still runs on them.
@@ -287,11 +297,10 @@ def _procedure_name(tokens: List[_Token], i: int) -> Optional[str]:
 def _call_violation(tokens: List[_Token], closers: Dict[int, int], allowed: frozenset) -> Optional[str]:
     """Check every CALL: a subquery's parts open with a read clause, and a procedure is listed."""
     for i in range(len(tokens)):
-        # ``n.call``, ``:Call``, a ``{call: 1}`` key and a variable are not the clause,
-        # which is followed by a name, ( or {
+        # ``n.call``, ``:Call``, a ``{call: 1}`` key and a variable are not the clause
         if not _keyword(tokens, i, 'CALL') or i + 1 == len(tokens):
             continue
-        if tokens[i + 1][0] == 'other' and tokens[i + 1][1] not in ('(', '{'):
+        if tokens[i + 1][0] == 'other' and tokens[i + 1][1] in _AFTER_VARIABLE:
             continue
         if _word(tokens, i + 1) in _KEYWORDS and not _is(tokens, i + 2, '.'):
             continue
