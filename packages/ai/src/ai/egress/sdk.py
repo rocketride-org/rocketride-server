@@ -42,6 +42,8 @@ timeout with it, as it did before the proxy.
   (Anthropic 2.x). ``httpx2`` is imported only when called.
 - :func:`chat_openai_kwargs`: the arguments that aim a LangChain
   ``ChatOpenAI`` at an OpenAI-compatible connection.
+- :func:`sdk_requests_session`: the ``requests`` session, for SDKs built on
+  it (google-cloud-storage). ``requests`` is imported only when called.
 """
 
 from __future__ import annotations
@@ -51,7 +53,31 @@ from typing import Any, Dict, Tuple
 
 import httpx
 
-from .client import PLACEHOLDER_KEY, Credential, EgressAuth
+from .client import PLACEHOLDER_KEY, Credential, EgressAuth, EgressRequestsAuth, _origin, proxy_refusal
+
+
+class OffProxyRequest(PermissionError):
+    """
+    A request an SDK addressed to another origin than the egress proxy: never sent.
+
+    A ``PermissionError``, not a ``ConnectionError``: SDKs retry a connection
+    error (google-cloud-storage's ``_RETRYABLE_TYPES``), and this one fails
+    the same way every time.
+    """
+
+
+class ProxyRefused(PermissionError):
+    """
+    The egress proxy refused a request an SDK sent; the message is the proxy's own sentence (:func:`~ai.egress.client.proxy_refusal`).
+
+    Raised by :func:`sdk_requests_session` before the SDK reads the answer:
+    an SDK parses an error body as its provider writes one, and the proxy's
+    ``{"error": code, "message": sentence}`` is not that shape
+    (google-api-core then fails on it with an ``AttributeError`` that names
+    nothing). The sentence names the connection's type and what was refused,
+    never a key, a label or a value.
+    """
+
 
 #: No timeout given: the client keeps httpx's own default (and the SDK sends its own per request).
 UNSET: Any = object()
@@ -221,3 +247,79 @@ def chat_openai_kwargs(
         'stream_usage': True,
         'openai_proxy': None,
     }
+
+
+def sdk_requests_session(credential: Credential) -> Any:
+    """
+    Build the ``requests`` session that carries a ``requests``-based SDK's requests to the egress proxy, and nowhere else.
+
+    It is what :func:`sdk_http_clients` is for an httpx SDK, with one rule
+    more: the session sends only to the proxy's origin. A request for any
+    other origin (an absolute URL a reply handed back, such as Cloud
+    Storage's ``mediaLink``, or a redirect off the proxy) raises
+    :class:`OffProxyRequest` and is never sent, so nothing an SDK does goes
+    around the proxy. On the proxy's origin it carries
+    :class:`~ai.egress.client.EgressRequestsAuth` (the label and the
+    engine's token). An answer that is the proxy's own refusal raises
+    :class:`ProxyRefused` with the proxy's sentence, before the SDK parses
+    a body it was not written for.
+
+    ``trust_env`` is off, as for the httpx clients. TLS on the hop is the
+    connection's own context (``credential.verify``, the process's shared
+    one), given to every pool. requests' own CA bundle never reaches it:
+    urllib3 would load that bundle INTO the shared context, which every
+    client in the process uses, so the adapter sets no CA files and
+    certificates are always checked.
+
+    Args:
+        credential: The node's connection at the proxy (``self.server.credential()``).
+
+    Returns:
+        The session (a ``requests.Session``), for the SDK's ``_http`` or ``session`` argument.
+    """
+    import requests
+    from requests.adapters import HTTPAdapter
+
+    proxy = _origin(credential.url)
+    context = credential.verify
+
+    class _HopAdapter(HTTPAdapter):
+        """Every pool on the hop's TLS context, which is never changed."""
+
+        def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
+            pool_kwargs['ssl_context'] = context
+            super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
+
+        def cert_verify(self, conn: Any, url: str, verify: Any, cert: Any) -> None:
+            # The context decides what is trusted: no CA file is loaded into it, and checking stays on
+            if url.lower().startswith('https'):
+                conn.cert_reqs = 'CERT_REQUIRED'
+                conn.ca_certs = None
+                conn.ca_cert_dir = None
+
+    class _ProxyOnlySession(requests.Session):
+        """A session that sends to the proxy's origin only (redirect hops included: each is a send)."""
+
+        def send(self, request: Any, **kwargs: Any) -> Any:
+            target = _origin(request.url)
+            if target is None or target != proxy:
+                # The origin only: a path or query may name data the SDK was given
+                where = f'{target[0]}://{target[1]}:{target[2]}' if target else 'an unparsable URL'
+                raise OffProxyRequest(f'A request to {where} was not sent: an SDK reaches only the egress proxy')
+            return super().send(request, **kwargs)
+
+    def _refused(response: Any, **kwargs: Any) -> Any:
+        # The proxy's refusal raised in its own words, before the SDK misreads its body
+        reason = proxy_refusal(response)
+        if reason is not None:
+            raise ProxyRefused(reason)
+        return response
+
+    session = _ProxyOnlySession()
+    session.trust_env = False
+    session.hooks['response'].append(_refused)
+    session.auth = EgressRequestsAuth(credential)
+    adapter = _HopAdapter()
+    session.mount('https://', adapter)
+    session.mount('http://', adapter)
+    return session
