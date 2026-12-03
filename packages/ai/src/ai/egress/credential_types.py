@@ -211,6 +211,10 @@ TEST_SCOPE = '$scope'
 #: The target a type's test is judged with against its own rules at load.
 TEST_SAMPLE_SCOPE = 'rr-test-scope'
 
+#: The unlike targets a scoped test is judged for at load: a refusal one of them escapes
+#: depends on the target, and is left to the live relay (:func:`_judge_test`).
+TEST_SAMPLE_SCOPES = (TEST_SAMPLE_SCOPE, 'a', 'z9', 'Sample.Target_0')
+
 #: A gRPC test's method: ``/package.Service/Method``.
 _GRPC_METHOD = re.compile(r'^/[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+/[A-Za-z_][A-Za-z0-9_]*$')
 
@@ -1990,16 +1994,19 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str, jud
     Refuse a type whose own rules would refuse its test, judged by the very function a live request is.
 
     :func:`~ai.egress.http_relay.check_request` with the request as the Test
-    sends it: a scoped test with one sample target granted
-    (:data:`TEST_SAMPLE_SCOPE`), any other with none; its fixed headers and
+    sends it: a scoped test for each of several unlike targets granted
+    (:data:`TEST_SAMPLE_SCOPES`), any other with none; its fixed headers and
     content type; for a gRPC test ``POST`` and its method's path, as the gRPC
     relay judges one. So its deny readings (a decoded or merged path, R337;
     an object path's most lenient reading and its refusals, R261) and its
     ambiguity checks apply, and a test can never do what the type forbids.
-    The credential's own headers are not there yet (no connection is): when
-    the rules judge a header a placement writes, a refusal may rest on a
-    value only a connection gives, so the live relay decides it and the type
-    is not refused here. A gRPC test names a service the type serves.
+
+    Only a refusal that does not rest on a connection refuses the type:
+    one that some sample target escapes depends on the target, and one that
+    lifts once the conditions on what the credential writes (its headers
+    and query parameters, absent until a connection is there) are set aside
+    depends on the credential. The live relay decides both, per request. A
+    gRPC test names a service the type serves.
 
     Args:
         ctype: The type, as parsed.
@@ -2021,48 +2028,73 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str, jud
         service = test.grpc.split('/')[1]
         if service not in ctype.grpc_services:
             raise CredentialTypeError(f'{where}: names the gRPC service {service}, which the type does not serve')
-        method, path, query, headers = 'POST', test.grpc, '', []
-    else:
-        path, _, query = test.target(TEST_SAMPLE_SCOPE).partition('?')
-        method = test.method
-        headers = [*test.headers, *([('content-type', test.content_type)] if test.content_type else [])]
-    targets = (TEST_SAMPLE_SCOPE,) if test.scoped else ()
-    try:
-        check_request(ctype, targets, method, path, header_values_in(headers), query)
-    except Refused as refused:
-        # A rule on a header the credential writes judges a value only a connection has. Judged
-        # again with those conditions set aside (an allow rule's dropped, a deny rule holding one
-        # left out), a test that passes was refused over the credential alone: the live relay
-        # decides it, and the type is not refused here (CodeRabbit on #3705)
-        credential = {placement.name.lower() for placement in ctype.placements('header')}
-        if any(kind == 'header' and name in credential for kind, name in judged):
-            loosened = replace(ctype, rules=_without_headers(ctype.rules, credential))
-            try:
-                check_request(loosened, targets, method, path, header_values_in(headers), query)
-                return
-            except Refused:
-                pass
-        written = test.grpc or test.path
-        raise CredentialTypeError(
-            f"{where}: the type's own rules refuse its test, {method} {written} ({refused.code})"
-        ) from None
+    headers = [*test.headers, *([('content-type', test.content_type)] if test.content_type else [])]
+    method = 'POST' if test.grpc else test.method
+
+    def refusal(judged_type: CredentialType, scope: Optional[str]) -> Optional[Any]:
+        """The relay's refusal of the test as sent for one target (None: unscoped), or None when it passes."""
+        if test.grpc:
+            path, query = test.grpc, ''
+        else:
+            path, _, query = test.target(scope or '').partition('?')
+        targets = (scope,) if scope is not None else ()
+        try:
+            check_request(judged_type, targets, method, path, header_values_in(headers), query)
+        except Refused as refused:
+            return refused
+        return None
+
+    # A scoped test is judged for several unlike targets, any of which a connection may
+    # list: a refusal some target escapes depends on the target (a deny on a name, say),
+    # so the live relay decides it per target; one that holds for every target does not
+    # (CodeRabbit on #3705)
+    scopes: Tuple[Optional[str], ...] = TEST_SAMPLE_SCOPES if test.scoped else (None,)
+    refused = [refusal(ctype, scope) for scope in scopes]
+    if not all(refused):
+        return
+
+    # A rule on a header or query parameter the credential writes judges a value only a
+    # connection has. Judged again with those conditions set aside (an allow rule's
+    # dropped, a deny rule holding one left out), a test some target then passes was
+    # refused over the credential alone: the live relay decides it, and the type is not
+    # refused here (CodeRabbit on #3705)
+    headers_written = {placement.name.lower() for placement in ctype.placements('header')}
+    query_written = {placement.name.lower() for placement in ctype.placements('query')}
+    if any(
+        (kind == 'header' and name in headers_written) or (kind == 'query' and name in query_written)
+        for kind, name in judged
+    ):
+        loosened = replace(ctype, rules=_without_credential(ctype.rules, headers_written, query_written))
+        if not all(refusal(loosened, scope) for scope in scopes):
+            return
+
+    raise CredentialTypeError(
+        f"{where}: the type's own rules refuse its test, {method} {test.grpc or test.path} ({refused[0].code})"
+    )
 
 
-def _without_headers(rules: RuleSet, names: Set[str]) -> RuleSet:
+def _without_credential(rules: RuleSet, headers: Set[str], query: Set[str]) -> RuleSet:
     """
-    A type's rules with every condition on these headers set aside: an allow rule's dropped, a deny rule holding one left out.
+    A type's rules with every condition on what the credential writes set aside.
 
-    What a request's verdict is when nothing turns on the values the
-    credential writes into these headers (:func:`_judge_test`).
+    An allow rule's conditions on these headers and query parameters are
+    dropped; a deny rule holding one is left out. The result is a request's
+    verdict when nothing turns on the values the credential writes
+    (:func:`_judge_test`).
     """
 
     def loosen(rule: Any) -> Any:
         return replace(
-            rule, headers=tuple((name, expression) for name, expression in rule.headers if name not in names)
+            rule,
+            headers=tuple((name, expression) for name, expression in rule.headers if name not in headers),
+            query=tuple((name, expression) for name, expression in rule.query if name not in query),
         )
 
+    def holds_one(rule: Any) -> bool:
+        return any(name in headers for name, _ in rule.headers) or any(name in query for name, _ in rule.query)
+
     allow = None if rules.allow is None else tuple(loosen(rule) for rule in rules.allow)
-    deny = tuple(rule for rule in rules.deny if not any(name in names for name, _ in rule.headers))
+    deny = tuple(rule for rule in rules.deny if not holds_one(rule))
     return RuleSet(allow, deny, rules.scoped)
 
 

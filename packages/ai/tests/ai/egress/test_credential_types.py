@@ -2227,6 +2227,35 @@ def test_a_rule_on_a_header_the_credential_writes_is_left_to_the_live_relay():
     )
 
 
+def test_a_refusal_some_target_escapes_is_left_to_the_live_relay():
+    # CodeRabbit on #3705: a deny on names starting rr- refuses the sample target but not /alpha;
+    # the type loads, and the relay judges each target a connection lists
+    allow = [{'url': '^/($scopes)$', 'method': ['HEAD']}]
+    ctype = parse_type(
+        'store',
+        kind(BEARER, scoped=True, allow=allow, deny=[{'url': '^/rr-'}], test={'method': 'HEAD', 'path': '/$scope'}),
+    )
+    assert ctype.test.scoped
+    # A refusal every target meets is still refused at load
+    _refused(
+        kind(BEARER, scoped=True, allow=allow, deny=[{'url': '^/'}], test={'method': 'HEAD', 'path': '/$scope'}),
+        name='store',
+        match="the type's own rules refuse its test",
+    )
+
+
+def test_a_rule_on_a_query_parameter_the_credential_writes_is_left_to_the_live_relay():
+    # CodeRabbit on #3705: the relay adds the key's query parameter before it judges; at load it is absent
+    auth = [{'type': 'query', 'name': 'apikey', 'value': '$apikey'}]
+    allow = [{'url': '^/ping$', 'query': {'apikey': '^.+$'}}]
+    ctype = parse_type('acme', kind(auth, allow=allow, test={'method': 'GET', 'path': '/ping'}))
+    assert ctype.test.path == '/ping'
+    _refused(
+        kind(auth, allow=allow, deny=[{'url': '^/ping$'}], test={'method': 'GET', 'path': '/ping'}),
+        match="the type's own rules refuse its test",
+    )
+
+
 def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
     listing = {'method': 'GET', 'path': '/?comp=list'}
     allow = copy.deepcopy(SCOPED_ALLOW) + [{'url': '^/$', 'method': ['GET'], 'query': {'comp': '^list$'}}]
