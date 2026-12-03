@@ -53,7 +53,8 @@ dropped when it is converted.
 
 The node refuses to start while `TWELVELABS_BASE_URL` is set in the engine's
 environment, since the TwelveLabs SDK would send its requests there instead of
-through the connection. Each request, the video upload included, keeps the
+through the connection. Another TwelveLabs endpoint is now the connection's
+**Custom endpoint**: set the address there, then unset the variable. Each request, the video upload included, keeps the
 SDK's own 600-second timeout. The egress proxy, though, waits at most 300 seconds
 for TwelveLabs to start answering, so for now an analysis or an upload's answer
 that takes longer fails, until the proxy takes a longer wait for TwelveLabs.
