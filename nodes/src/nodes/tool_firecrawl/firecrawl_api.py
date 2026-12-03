@@ -295,8 +295,9 @@ def scrape(client: httpx.Client, url: str) -> Dict[str, Any]:
     resumes, waited = 0, 0.0
     while True:
         response = _post(client, '/v2/scrape', {'url': url.strip()})
-        # requests' Response.ok, as firecrawl-py tested it: any status below 400
-        if response.status_code < 400:
+        # Only a 2xx is an answer: no redirect is followed, so a 3xx fails the
+        # request whatever its body says (firecrawl-py's requests followed it)
+        if 200 <= response.status_code < 300:
             break
         delay = _resume_delay(response)
         if delay is None or resumes >= _RESUME_MAX_ATTEMPTS or waited + delay > _RESUME_MAX_TOTAL_WAIT_SEC:
@@ -336,7 +337,8 @@ def map_links(client: httpx.Client, url: str) -> List[str]:
         raise ValueError('URL cannot be empty')
 
     response = _post(client, '/v2/map', {'url': url.strip()})
-    if response.status_code >= 400:
+    # Only a 2xx is an answer: a 3xx fails the request whatever its body says
+    if not 200 <= response.status_code < 300:
         raise _error(response, 'map')
     body = response.json()
     if not body.get('success'):

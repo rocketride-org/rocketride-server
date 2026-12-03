@@ -363,6 +363,20 @@ def test_an_answer_without_success_is_an_error(monkeypatch, sleeps):
             tools.scrape_url({'url': 'https://example.com'})
 
 
+@pytest.mark.parametrize('status', [301, 302, 307, 308])
+@pytest.mark.parametrize('action', ['scrape_url', 'map_url'])
+def test_a_redirect_is_an_error_even_with_a_successful_body(monkeypatch, sleeps, status, action):
+    # No redirect is followed: a 3xx fails the request whatever its body says, and is not retried
+    answer = (status, {'success': True, **_SCRAPED, **_MAPPED}, {'location': 'https://elsewhere.example/'})
+    with _Firecrawl(answer) as upstream:
+        tools = _tools(monkeypatch, upstream)
+        with pytest.raises(_api.FirecrawlError) as raised:
+            getattr(tools, action)({'url': 'https://example.com'})
+
+    assert raised.value.status_code == status
+    assert len(upstream.requests) == 1 and sleeps == []
+
+
 def test_a_scrape_whose_document_keeps_processing_is_resent_after_firecrawls_delay(monkeypatch, sleeps):
     processing = {
         'success': False,

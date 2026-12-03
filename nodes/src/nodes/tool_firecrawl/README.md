@@ -74,7 +74,9 @@ parse unchecked; the node checks nothing, so each value is the API's own.
 A rate-limit answer (HTTP 429) is tried at most five times: before each retry the node
 waits what the answer's `Retry-After` asks, at most 60 seconds, or five seconds without
 one; the fifth 429 is raised with Firecrawl's message. Server errors (HTTP 5xx) retry at
-most five times, five seconds apart. Other errors, such as 402 Payment Required, propagate
+most five times, five seconds apart; within each of those six operations a 502 or a
+transport error is re-sent up to three times (0.5 s, then 1 s apart), so a persistent 502
+sends up to 18 requests in all. Other errors, such as 402 Payment Required, propagate
 immediately with Firecrawl's message.
 
 ## Upstream docs
