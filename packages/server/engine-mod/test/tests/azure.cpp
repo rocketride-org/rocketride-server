@@ -450,21 +450,15 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "azure: a CA bundle of more than one certificate, or an empty one, is "
-    "refused, never half trusted") {
-    // Under k8s the hop is TLS with the proxy's CA bundle; the Blob client
-    // trusts exactly one certificate
-    // (TransportOptions.ExpectedTlsRootCertificate), and an empty one would
-    // set no root at all: the system's roots in place of the proxy's CA
+    "azure: a CA bundle of several certificates is trusted whole, an empty one "
+    "refused") {
+    // Under k8s the hop is TLS with the proxy's CA bundle. Several
+    // certificates (a chain, or more than one root) are normal and each is
+    // trusted, through the platform's transport (R344 A11); a bundle with no
+    // certificate, or an empty block, would set no root at all, so the
+    // client would trust the system's roots in place of the proxy's CA
     Rig rig;
-    for (const auto &[contents, message] : std::vector<std::pair<Text, Text>>{
-             {"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
-              "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
-              "holds more than one certificate"},
-             {"-----BEGIN CERTIFICATE-----\n \n\t\n-----END CERTIFICATE-----\n",
-              "holds no certificate"},
-             {"no PEM here\n", "holds no certificate"}}) {
-        INFO("expecting " << message);
+    const auto open = [&](TextView contents) {
         const auto bundle = std::filesystem::temp_directory_path() /
                             _ts("azure-nodetest-ca-", ::rand(), ".pem").c_str();
         {
@@ -483,7 +477,20 @@ TEST_CASE(
 
         auto opened = rig.source();
         std::filesystem::remove(bundle);
-        REQUIRE_ERROR(opened, Ec::InvalidParam, message);
+        return opened;
+    };
+
+    REQUIRE_NO_ERROR(
+        open("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+             "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n"));
+
+    for (const auto *contents :
+         {"-----BEGIN CERTIFICATE-----\n \n\t\n-----END CERTIFICATE-----\n",
+          "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+          "-----BEGIN CERTIFICATE-----\n\n-----END CERTIFICATE-----\n",
+          "no PEM here\n"}) {
+        INFO("bundle " << contents);
+        REQUIRE_ERROR(open(contents), Ec::InvalidParam, "holds no certificate");
     }
     REQUIRE(rig.proxy.requests().empty());
 }

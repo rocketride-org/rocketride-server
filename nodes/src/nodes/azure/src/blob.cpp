@@ -28,6 +28,13 @@
 //-----------------------------------------------------------------------------
 #include "azure.hpp"
 
+// The transport a CA bundle is trusted through: the platform's own
+#if ROCKETRIDE_PLAT_WIN
+#include <azure/core/http/win_http_transport.hpp>
+#else
+#include <azure/core/http/curl_transport.hpp>
+#endif
+
 #include <fstream>
 #include <sstream>
 
@@ -158,15 +165,22 @@ private:
 
 //-------------------------------------------------------------------------
 /// @details
-///		The base64 body of the one certificate in a PEM file: the form
-///		TransportOptions.ExpectedTlsRootCertificate takes. That option holds
-///		exactly one certificate (azure-core hands WinHTTP and libcurl that
-///		one), so a bundle of several fails, naming why, rather than trust
-///		only its first
+///		Every certificate of a PEM bundle: the blocks as PEM text (the form
+///		libcurl's CURLOPT_CAINFO_BLOB takes) and each one's base64 body (the
+///		form WinHTTP's expected roots take). A bundle of several is normal
+///		(a chain, or more than one root), so each is trusted; one with no
+///		block, or a block with no body, is refused, since it would set no
+///		root at all and the client would trust the system's roots in place
+///		of the proxy's CA (R344 A11)
 ///	@param[in]	path
 ///		The CA bundle's path
 //-------------------------------------------------------------------------
-static ErrorOr<Text> onlyPemCertificate(TextView path) noexcept {
+struct PemBundle {
+    std::string pem;
+    std::vector<std::string> bodies;
+};
+
+static ErrorOr<PemBundle> pemCertificates(TextView path) noexcept {
     const std::string Begin = "-----BEGIN CERTIFICATE-----";
     const std::string End = "-----END CERTIFICATE-----";
 
@@ -176,29 +190,28 @@ static ErrorOr<Text> onlyPemCertificate(TextView path) noexcept {
                      "The egress proxy's CA bundle cannot be read");
     std::stringstream content;
     content << file.rdbuf();
-    auto pem = content.str();
+    const auto text = content.str();
 
-    auto begin = pem.find(Begin);
-    auto end = begin == std::string::npos ? begin : pem.find(End, begin);
-    if (end == std::string::npos)
+    PemBundle bundle;
+    for (auto begin = text.find(Begin); begin != std::string::npos;
+         begin = text.find(Begin, begin + Begin.size())) {
+        const auto end = text.find(End, begin);
+        if (end == std::string::npos) break;
+
+        std::string body;
+        for (auto at = begin + Begin.size(); at < end; ++at)
+            if (!std::isspace((unsigned char)text[at])) body += text[at];
+        if (body.empty())
+            return APERR(Ec::InvalidParam,
+                         "The egress proxy's CA bundle holds no certificate");
+
+        bundle.pem += text.substr(begin, end + End.size() - begin) + "\n";
+        bundle.bodies.push_back(_mv(body));
+    }
+    if (bundle.bodies.empty())
         return APERR(Ec::InvalidParam,
                      "The egress proxy's CA bundle holds no certificate");
-    if (pem.find(Begin, end) != std::string::npos)
-        return APERR(Ec::InvalidParam,
-                     "The egress proxy's CA bundle holds more than one "
-                     "certificate, and the Blob client can trust only one "
-                     "(TransportOptions.ExpectedTlsRootCertificate)");
-
-    Text body;
-    for (auto at = begin + Begin.size(); at < end; ++at)
-        if (!std::isspace((unsigned char)pem[at])) body += pem[at];
-
-    // An empty block would set no root at all, and the client would trust
-    // the system's roots in place of the proxy's CA: refused, as no block is
-    if (body.empty())
-        return APERR(Ec::InvalidParam,
-                     "The egress proxy's CA bundle holds no certificate");
-    return body;
+    return bundle;
 }
 
 //-------------------------------------------------------------------------
@@ -225,11 +238,31 @@ IFilterEndpoint::clientOptions(
     // included, on libcurl and WinHTTP alike
     options.Transport.HttpProxy = std::string{};
 
-    // The hop is TLS under k8s: trust the proxy's CA
+    // The hop is TLS under k8s: trust every certificate of the proxy's CA
+    // bundle. TransportOptions.ExpectedTlsRootCertificate holds one, so the
+    // platform's own transport is built with them all, its proxy off as
+    // HttpProxy = "" sets it (libcurl: an empty proxy; WinHTTP: no system
+    // proxy and none named)
     if (credential.ca) {
-        auto certificate = onlyPemCertificate(credential.ca);
-        if (!certificate) return certificate.ccode();
-        options.Transport.ExpectedTlsRootCertificate = _mv(*certificate);
+        auto bundle = pemCertificates(credential.ca);
+        if (!bundle) return bundle.ccode();
+        // A transport of its own takes no TransportOptions beside it
+        // (azure-core aborts, transport_policy.cpp): its proxy setting is
+        // the transport's, below
+        options.Transport.HttpProxy.Reset();
+#if ROCKETRIDE_PLAT_WIN
+        Azure::Core::Http::WinHttpTransportOptions transport;
+        transport.ExpectedTlsRootCertificates = _mv(bundle->bodies);
+        options.Transport.Transport =
+            std::make_shared<Azure::Core::Http::WinHttpTransport>(transport);
+#else
+        Azure::Core::Http::CurlTransportOptions transport;
+        transport.Proxy = std::string{};
+        transport.SslOptions.PemEncodedExpectedRootCertificates =
+            _mv(bundle->pem);
+        options.Transport.Transport =
+            std::make_shared<Azure::Core::Http::CurlTransport>(transport);
+#endif
     }
 
     // The SDK's own retries, named here so a refusal is never among them:
