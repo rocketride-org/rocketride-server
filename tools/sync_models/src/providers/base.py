@@ -16,7 +16,6 @@ from typing import Any, Dict, List, Optional
 
 from core.capabilities import lookup_capability
 from core.merger import (
-    CALL_VERIFIED,
     _derive_title,
     _LITELLM_AVAILABLE,
     get_openrouter_cache,
@@ -509,6 +508,11 @@ class CloudProvider(ABC):
         # If discovery is off, OR no source qualifies for discovery, drop new models
         # from api_models so the merger only enriches existing profiles.
         existing_model_ids = {p.get('model') for p in current_profiles.values() if isinstance(p, dict)}
+        # The ids a listing may use for a branch: its own, or the provider's declared
+        # normalisation of it (Gemini stores "models/x", OpenRouter lists "x"). The
+        # merger matches on both, so the discovery gate must keep both: dropping a
+        # normalised id here would leave its branch looking unlisted.
+        known = existing_model_ids | {self.normalize_profile_model_id(mid) for mid in existing_model_ids if mid}
 
         # --- Look-alikes ---
         # A listed id that matches no branch, exactly or by the provider's declared
@@ -518,7 +522,6 @@ class CloudProvider(ABC):
         # unlisted, and nothing after could tell that deprecation from a real one.
         look_alikes: Dict[str, str] = {}
         if node is not None:
-            known = existing_model_ids | {self.normalize_profile_model_id(mid) for mid in existing_model_ids if mid}
             for m in api_models:
                 existing = None if m['id'] in known else node.look_alike(m['id'])
                 if existing is not None:
@@ -527,9 +530,9 @@ class CloudProvider(ABC):
 
         discovery_skipped_due_to_strict_mode = False
         if not enable_discovery:
-            api_models = [m for m in api_models if m['id'] in existing_model_ids]
+            api_models = [m for m in api_models if m['id'] in known]
         elif discovery_source is None:
-            api_models = [m for m in api_models if m['id'] in existing_model_ids]
+            api_models = [m for m in api_models if m['id'] in known]
             discovery_skipped_due_to_strict_mode = True
 
         # --- Capability gate ---
@@ -572,7 +575,6 @@ class CloudProvider(ABC):
         # since OpenAI and Anthropic answer one for a gated model too, and a busy
         # service or a permission problem never reaches this at all.
         retired_models: Dict[str, str] = {}
-        revived_models: set = set()
         verified_count = 0
         if verify_existing and primary_source == 'provider' and client is not None:
             protected_keys = _active_protected_profiles(self._config.get('protected_profiles', []))
@@ -584,21 +586,16 @@ class CloudProvider(ABC):
                 model_id = profile.get('model')
                 if not model_id:
                     continue
-                # Profiles this pass marked before are called again: a mark made by a
-                # call can only be lifted by a call that passes, never by the model
-                # turning up in a listing (it never left one).
-                already_marked = profile.get('deprecated')
-                if already_marked and profile.get('deprecatedBy') != CALL_VERIFIED:
+                # A marked branch is never called again: only a human lifts a mark,
+                # and a branch records the mark alone, not who made it.
+                if profile.get('deprecated'):
                     continue
                 result = smoke_run(self.smoke_type, client, model_id)
                 verified_count += 1
                 if result.retired():
-                    if not already_marked:
-                        retired_models[model_id] = result.reason
-                        report.retired.append((profile_key, result.reason))
-                elif result.passed() and already_marked:
-                    revived_models.add(model_id)
-                elif result.outcome == 'missing' and not already_marked:
+                    retired_models[model_id] = result.reason
+                    report.retired.append((profile_key, result.reason))
+                elif result.outcome == 'missing':
                     # A bare 404: retired, or a model this key cannot reach. Not
                     # evidence enough to deprecate, so hand it to a human instead.
                     report.unverified.append((profile_key, result.reason))
@@ -643,7 +640,6 @@ class CloudProvider(ABC):
             deprecation_source=deprecation_source,
             deprecation_source_key=deprecation_source_key,
             retired_models=retired_models,
-            revived_models=revived_models,
             node=node,
             look_alikes=look_alikes,
         )
@@ -763,7 +759,6 @@ class CloudProvider(ABC):
         deprecation_source: str = 'provider API',
         deprecation_source_key: str = 'provider',
         retired_models: Dict[str, str] | None = None,
-        revived_models: set | None = None,
         node: Optional[ModelSelector] = None,
         look_alikes: Dict[str, str] | None = None,
     ) -> ProviderReport:
@@ -818,7 +813,6 @@ class CloudProvider(ABC):
             output_limit_below_context=bool(self._config.get('output_limit_below_context', False)),
             token_lookup_id_fn=self.token_lookup_id,
             retired_models=retired_models or {},
-            revived_models=revived_models or set(),
             # A branch is keyed by its model id, so a new profile's key is the id itself
             profile_key_fn=(lambda model_id: model_id) if node is not None else None,
         )
