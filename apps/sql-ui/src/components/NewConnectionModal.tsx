@@ -54,11 +54,11 @@ import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {
 	DATABASE_CLASS_TYPE,
-	allowsWrite, choiceAfterListing, commitThenFinish, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
+	allowsWrite, choiceAfterListing, commitThenFinish, connectionForSave, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
 	newConnectionId, readConfigField, runOneSave, sessionRecordId, upsertSavedConnection, withoutLogin,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
-import type { LoginDraft, SqlEndpoint, SavedSqlConnection } from '../connect';
+import type { CreatedForRetry, LoginDraft, SqlEndpoint, SavedSqlConnection } from '../connect';
 import { DatabaseIcon } from '../icons';
 
 // =============================================================================
@@ -350,6 +350,8 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	const saveInFlight = useRef(false);
 	// A new record's id for this editor session (sessionRecordId): a retried save updates, never duplicates
 	const newRecordId = useRef<string | null>(null);
+	// The connection the last save of this session created, for a retry after a failed write (connectionForSave)
+	const createdForRetry = useRef<CreatedForRetry | null>(null);
 
 	// ── Direct path: the keyring connection the node logs in with ────────────
 	// The node's credential type comes from its service definition; the
@@ -514,8 +516,12 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 			// does not allow it yet
 			let connectionId: string;
 			if (choice === NEW_CONNECTION) {
-				const created = await createRecordConnection(keyring, credentialType, recordName, recordId, loginFromDraft(login, credentialType, database));
-				connectionId = created.id;
+				// A retry of a save whose write failed reuses the connection that
+				// save created, when the login is unchanged (connectionForSave)
+				const recordLogin = loginFromDraft(login, credentialType, database);
+				connectionId = await connectionForSave(createdForRetry, JSON.stringify([credentialType, recordLogin]), () =>
+					createRecordConnection(keyring, credentialType, recordName, recordId, recordLogin),
+				);
 			} else {
 				const picked = writable?.find((row) => row.id === choice);
 				// A listing that failed cannot confirm the connection chosen: say so, rather than send the person to choose another

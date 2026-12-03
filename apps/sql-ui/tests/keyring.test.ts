@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionForSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -498,6 +498,32 @@ describe('moving saved passwords into connections', () => {
 		assert.equal(await first, true);
 		assert.deepEqual(busy, [true, false]);
 		assert.equal(inFlight.current, false);
+	});
+
+	it('reuses the connection a failed save created when the retry has the same login, and makes a new one when the login changed', async () => {
+		const held = { current: null as { connectionId: string; madeFrom: string } | null };
+		const created: string[] = [];
+		const create = async (): Promise<CredentialSummary> => {
+			const id = `conn-${created.length + 1}`;
+			created.push(id);
+			return { id, name: id } as unknown as CredentialSummary;
+		};
+		const loginA = JSON.stringify(['postgres', { host: 'db', user: 'u', password: 'pw-1', database: 'shop' }]);
+		const loginB = JSON.stringify(['postgres', { host: 'db', user: 'u', password: 'pw-2', database: 'shop' }]);
+
+		// The first save makes the connection; its settings write fails and the person saves again unchanged
+		assert.equal(await connectionForSave(held, loginA, create), 'conn-1');
+		assert.equal(await connectionForSave(held, loginA, create), 'conn-1');
+		assert.deepEqual(created, ['conn-1']);
+
+		// A corrected password makes a new connection: the stale one is never reused
+		assert.equal(await connectionForSave(held, loginB, create), 'conn-2');
+		assert.deepEqual(created, ['conn-1', 'conn-2']);
+
+		// A refused create leaves nothing held, so the next try creates again
+		const refusing = { current: null as { connectionId: string; madeFrom: string } | null };
+		await assert.rejects(connectionForSave(refusing, loginA, async () => { throw new Error('the keyring is unavailable'); }), /the keyring is unavailable/);
+		assert.equal(refusing.current, null);
 	});
 
 	it('saves a new record under one id for the whole editor session, so a retry after an uncertain save never adds a second', () => {
