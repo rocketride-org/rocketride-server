@@ -489,3 +489,82 @@ async def test_a_summary_that_already_failed_never_stops_the_teardown_cancelling
 
     assert engine._refusal_reports == {} and pending.cancelled()
     assert any('the ops stream is down' in line for line in engine.logged)
+
+
+@pytest.mark.asyncio
+async def test_a_summary_in_flight_stays_cancellable_and_lines_refused_meanwhile_are_reported_next(monkeypatch):
+    """A summary whose ops write is still pending is found and cancelled by a teardown; while it runs, counts go on."""
+    from ai.modules.task import task_engine as module
+
+    monkeypatch.setattr(module, 'CONST_FRAME_REFUSAL_REPORT_SECONDS', 0.05)
+    engine = _ReportingEngine()
+    release = asyncio.Event()
+    plain_emit = engine._emit_ops
+
+    async def slow_emit(kind, body):
+        if body.get('count', 1) > 1:
+            await release.wait()
+        await plain_emit(kind, body)
+
+    engine._emit_ops = slow_emit
+
+    # Step 1: the first is reported at once; two more make a summary, whose write then hangs
+    for n in range(3):
+        await engine._refuse_frame('traceId', f'line {n}')
+    await asyncio.sleep(0.15)
+    in_flight = engine._refusal_reports['traceId']['timer']
+    assert in_flight is not None and not in_flight.done()
+
+    # Step 2: lines refused while it reports are counted (the first of a quiet window at once, the rest due
+    # once it is written): every refused line is in some report
+    for n in range(4):
+        await engine._refuse_frame('traceId', f'late {n}')
+    release.set()
+    await asyncio.sleep(0.2)
+    assert sum(b['count'] for _, b in engine.ops) == 7
+    assert engine._refusal_reports['traceId']['timer'] is None
+
+    # Step 3: a summary in flight at a teardown is cancelled and awaited, and reports nothing more
+    release.clear()
+    for n in range(3):
+        await engine._refuse_frame('traceId', f'again {n}')
+    await asyncio.sleep(0.15)
+    hanging = engine._refusal_reports['traceId']['timer']
+    assert hanging is not None and not hanging.done()
+    reported = len(engine.ops)
+    await TaskEngine._cancel_refusal_reports(engine)
+    assert hanging.done() and engine._refusal_reports == {}
+    release.set()
+    await asyncio.sleep(0.1)
+    assert len(engine.ops) == reported
+
+
+@pytest.mark.asyncio
+async def test_a_stop_asked_for_while_the_teardown_waits_on_a_summary_never_turns_a_crash_into_a_stop(
+    catalog, engines, tmp_path
+):
+    """What the run was and why it ended are read before the summaries are cancelled, so a stop meanwhile changes nothing."""
+    ts, a, b, engine, _teardowns = await _shared_engine()
+    cancel = engine._cancel_refusal_reports
+    teardown = engine._teardown
+
+    async def a_crash_already_reported():
+        # The run's end is observed when its teardown starts: the engine reported its crash (a live process's
+        # reason is read again after the exit wait, by design: a stop that ends it is why it ended)
+        engine._crash = engine._crash or 'boom'
+        await teardown()
+
+    async def a_stop_arrives_meanwhile():
+        engine._stop_reason = 'user'
+        await cancel()
+
+    engine._teardown = a_crash_already_reported
+    engine._cancel_refusal_reports = a_stop_arrives_meanwhile
+    proc, _launch, _stdio, _data_client = await _engine_runs(engine, tmp_path, 'sys.exit(3)\n')
+    await asyncio.wait_for(engine._teardown_done.wait(), 30)
+    await asyncio.wait_for(proc.wait(), 30)
+
+    # Recorded as the crash it was: the holders dormant, the server told of a crash
+    assert engine.dormant_reason == 'crash' and engine._status.exitCode == 3
+    ts.engine_crashed.assert_called_once_with(engine)
+    assert a.dormant and b.dormant

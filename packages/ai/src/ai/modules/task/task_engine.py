@@ -2603,10 +2603,6 @@ class TaskEngine(DAPBase):
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
 
-        # Refused output lines still waiting for their window's summary: a run
-        # that ended reports nothing more, and leaves no task behind
-        await self._cancel_refusal_reports()
-
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
         # failure (plan 7.2)
@@ -2622,6 +2618,13 @@ class TaskEngine(DAPBase):
         # ended, so the reason is read again after that wait
         stop_reason = self._stop_reason
         end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
+
+        # Refused output lines still waiting for their window's summary: a run
+        # that ended reports nothing more, and leaves no task behind. Only
+        # after what the run was and why it ended are read above: this can
+        # wait on a summary in flight, and a stop asked for meanwhile must not
+        # be taken for the reason a run that already ended ended
+        await self._cancel_refusal_reports()
 
         # Update status to stopping
         self._status.status = 'Stopping'
@@ -3528,17 +3531,34 @@ class TaskEngine(DAPBase):
         """
         Report, once the window ends, how many lines of one kind were refused since the last report.
 
+        The summary stays registered (the state's ``timer``) until its report
+        is written, so a teardown in the meantime still finds it, cancels it
+        and waits for it. Lines refused while it reports are counted and, once
+        it is done, due in the next window's summary.
+
         Args:
             frame: The kind of line.
             delay: Seconds until the window ends.
         """
         await asyncio.sleep(delay)
         state = self._refusal_reports.get(frame)
-        if not state or not state['pending']:
-            return
-        count, detail = state['pending'], state['last']
-        state.update(pending=0, at=time.monotonic(), timer=None)
-        await self._report_refusals(frame, detail, count)
+        try:
+            if state and state['pending']:
+                count, detail = state['pending'], state['last']
+                state.update(pending=0, at=time.monotonic())
+                await self._report_refusals(frame, detail, count)
+        finally:
+            # This summary is done: unless a teardown cleared the state, it lets
+            # go of its place, and lines refused while it reported are due next
+            if (
+                state is not None
+                and self._refusal_reports.get(frame) is state
+                and state['timer'] is asyncio.current_task()
+            ):
+                state['timer'] = None
+                if state['pending']:
+                    delay = max(0.0, state['at'] + CONST_FRAME_REFUSAL_REPORT_SECONDS - time.monotonic())
+                    state['timer'] = asyncio.create_task(self._report_pending_refusals(frame, delay))
 
     async def _cancel_refusal_reports(self) -> None:
         """Cancel every summary still due for refused output lines, and wait for each task to end."""
