@@ -37,6 +37,7 @@ with a fake keyring, then once with the OSS file keyring.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
@@ -1162,6 +1163,64 @@ async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(key
     with pytest.raises(PermissionError):
         await _call(_conn(), 'allow', credentialId='other-team', scopes=['docs'])
     assert entries == []
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_stood_leaves_its_receipt_when_a_later_step_fails(keyring, monkeypatch):
+    """R76: the entry follows the keyring's write, before the proxy's forget, a read-back or a later level can fail."""
+    entries: List[str] = []
+
+    async def audit(user_id, source, reason, request_data=None, response_data=None, org_id=None):
+        entries.append((reason, request_data))
+
+    monkeypatch.setattr(account, 'audit', audit)
+
+    # Step 1: the request is cancelled while the proxy's forget runs, after an update
+    # and a delete stood (a forget that FAILS is only warned of: the command answers)
+    class _Cancelled(_EgressServer):
+        def egress_forget_row(self, row_id: str) -> None:
+            raise asyncio.CancelledError
+
+    conn = _egress_conn(_Cancelled(keyring))
+    with pytest.raises(asyncio.CancelledError):
+        await _call(conn, 'update', credentialId='own', status='disabled')
+    with pytest.raises(asyncio.CancelledError):
+        await _call(conn, 'delete', credentialId='own')
+    assert [reason for reason, _ in entries] == ['credentials_update', 'credentials_delete']
+
+    # Step 2: a new row the keyring no longer lists when read back still leaves its receipt
+    entries.clear()
+    held = keyring.get
+    monkeypatch.setattr(keyring, 'get', lambda row_id: None if row_id.startswith('new-') else held(row_id))
+    with pytest.raises(RuntimeError, match='no longer lists it'):
+        await _call(_conn(), 'create', **_create_args())
+    assert [(reason, data['credentialId']) for reason, data in entries] == [('credentials_create', 'new-1')]
+    monkeypatch.setattr(keyring, 'get', held)
+
+    # Step 3: choose: the person's level is kept, then the org's write is refused; the kept one is recorded
+    entries.clear()
+    keyring.need('qdrant_1')
+    keyring.add('mine', ORG, 'user', USER)
+    kept = keyring.set_choice
+
+    def refuse_the_org(**arguments):
+        if arguments['owner_kind'] == 'org':
+            raise KeyError(arguments['row_id'])
+        return kept(**arguments)
+
+    monkeypatch.setattr(keyring, 'set_choice', refuse_the_org)
+    with pytest.raises(PermissionError):
+        await _choose(_conn(_info(**ORG_ADMIN)), user='mine', org='org-wide')
+    assert entries == [
+        (
+            'credentials_choose',
+            {
+                'agentKey': AGENT,
+                'nodeId': 'qdrant_1',
+                'changes': [{'level': 'user', 'ownerId': USER, 'connectionId': 'mine'}],
+            },
+        )
+    ]
 
 
 # =============================================================================

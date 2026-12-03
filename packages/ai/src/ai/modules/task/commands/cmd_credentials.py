@@ -365,8 +365,11 @@ async def _audit(caller: _Caller, action: str, data: Dict[str, Any]) -> None:
     """
     Record a change to the keyring as a consent receipt (R76): who did what, and when.
 
-    One entry per change made, after the keyring has made it, as the deploy
-    commands record theirs; a refused request records nothing. The entry
+    One entry per change made, written as soon as the keyring has made it, as
+    the deploy commands record theirs: a request that fails AFTER a write stood
+    (a later level of ``choose`` refused, the proxy's forget timing out, the
+    read-back of a new row) still leaves the entry of what stood, and a
+    request refused before any write records nothing. The entry
     names ids and field NAMES only: never a secret, a field's value or a
     connection's name, which its owner may change and another may not see.
     The account keeps it where it keeps an audit log (the SaaS
@@ -1426,41 +1429,36 @@ class CredentialsCommands(DAPConn):
 
         await asyncio.to_thread(check)
 
-        # Step 4: keep them, each only while the session is still the caller's
-        for kind, owner, chosen in writes:
-            if not self._credentials_acts_for(caller):
-                raise PermissionError(NOT_YOUR_LEVEL)
-            try:
-                await asyncio.to_thread(
-                    backend.set_choice,
-                    org_id=caller.org_id,
-                    owner_kind=kind,
-                    owner_id=owner,
-                    pipeline_key=key,
-                    node_id=node_id,
-                    row_id=chosen,
-                )
-            except KeyError:
-                # Another owner's, deleted or disabled: not told apart
-                raise PermissionError(NOT_YOURS) from None
-            except ValueError as error:
-                # A key or node id the store does not keep, past the checks above
-                raise _keyring_refusal(error) from None
+        # Step 4: keep them, each only while the session is still the caller's. The
+        # receipt names each level's choice that was kept, as ids: a level refused
+        # after earlier ones were kept still leaves the receipt of those that stand
+        kept: List[Dict[str, Any]] = []
+        try:
+            for kind, owner, chosen in writes:
+                if not self._credentials_acts_for(caller):
+                    raise PermissionError(NOT_YOUR_LEVEL)
+                try:
+                    await asyncio.to_thread(
+                        backend.set_choice,
+                        org_id=caller.org_id,
+                        owner_kind=kind,
+                        owner_id=owner,
+                        pipeline_key=key,
+                        node_id=node_id,
+                        row_id=chosen,
+                    )
+                except KeyError:
+                    # Another owner's, deleted or disabled: not told apart
+                    raise PermissionError(NOT_YOURS) from None
+                except ValueError as error:
+                    # A key or node id the store does not keep, past the checks above
+                    raise _keyring_refusal(error) from None
+                kept.append({'level': kind, 'ownerId': owner, 'connectionId': chosen})
+        finally:
+            if kept:
+                await _audit(caller, 'choose', {'agentKey': key, 'nodeId': node_id, 'changes': kept})
 
-        # Step 5: the receipt: each level's choice, as ids
-        await _audit(
-            caller,
-            'choose',
-            {
-                'agentKey': key,
-                'nodeId': node_id,
-                'changes': [
-                    {'level': kind, 'ownerId': owner, 'connectionId': chosen} for kind, owner, chosen in writes
-                ],
-            },
-        )
-
-        # Step 6: the node's choices as the keyring holds them now
+        # Step 5: the node's choices as the keyring holds them now
         choices = await asyncio.to_thread(_node_choices, backend, reach, key, node_id)
         return self.build_response(request, body={'agentKey': key, 'nodeId': node_id, 'choices': choices})
 
@@ -1669,10 +1667,7 @@ class CredentialsCommands(DAPConn):
             # A name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
 
-        # Step 5: the summary, as the keyring holds the row now
-        row = await asyncio.to_thread(backend.get, created.id)
-        if row is None:
-            raise RuntimeError('The credential was added, but the keyring no longer lists it')
+        # Step 5: the receipt, as soon as the row exists (before the read-back can fail)
         await _audit(
             caller,
             'create',
@@ -1687,6 +1682,11 @@ class CredentialsCommands(DAPConn):
                 'scopes': list(scopes or ()),
             },
         )
+
+        # Step 6: the summary, as the keyring holds the row now
+        row = await asyncio.to_thread(backend.get, created.id)
+        if row is None:
+            raise RuntimeError('The credential was added, but the keyring no longer lists it')
         return self.build_response(request, body=_summary(row, caller, scope_id))
 
     async def _credentials_list(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1862,14 +1862,9 @@ class CredentialsCommands(DAPConn):
             # A new name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
 
-        # Step 6: a change to what the row opens (its secret, fields, scopes
-        # or status) reaches the egress proxy before the answer: what it kept
-        # from the row goes. A new name alone changes nothing it uses
-        if _EGRESS_CHANGES & changes.keys():
-            await self._egress_forget_row(row.id)
-
-        # The receipt: what was changed, by name, and what the connection now
-        # allows: this save's own scope changes, or the whole list it set
+        # Step 6: the receipt, as soon as the change stands (before anything
+        # after it can fail): what was changed, by name, and what the
+        # connection now allows: this save's own scope changes, or the whole list it set
         given = [name for name in _UPDATABLE if args.get(name) is not None]
         receipt: Dict[str, Any] = {
             'credentialId': row.id,
@@ -1884,6 +1879,12 @@ class CredentialsCommands(DAPConn):
         elif changes.get('scopes') is not None:
             receipt['scopes'] = list(changes['scopes'])
         await _audit(caller, 'update', receipt)
+
+        # Step 7: a change to what the row opens (its secret, fields, scopes
+        # or status) reaches the egress proxy before the answer: what it kept
+        # from the row goes. A new name alone changes nothing it uses
+        if _EGRESS_CHANGES & changes.keys():
+            await self._egress_forget_row(row.id)
         return self.build_response(request, body=_listed(updated, reach))
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1918,7 +1919,8 @@ class CredentialsCommands(DAPConn):
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
-        # Step 4: the egress proxy drops what it kept from the row before the answer
-        await self._egress_forget_row(row.id)
+        # Step 4: the receipt as soon as the row is gone, then the egress proxy
+        # drops what it kept from the row before the answer
         await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})
+        await self._egress_forget_row(row.id)
         return self.build_response(request, body={'id': row.id})
