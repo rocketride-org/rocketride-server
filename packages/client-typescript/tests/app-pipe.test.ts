@@ -110,6 +110,7 @@ describe('an app pipe by reference', () => {
 		const { client, calls } = makeClientShell();
 		await expect(client.use({ app: { pipe: APP.pipe } })).rejects.toThrow('app needs appId and version');
 		await expect(client.submit({ app: { pipe: APP.pipe, appId: APP.appId } })).rejects.toThrow('app needs appId and version');
+		await expect(client.use({ app: { ...APP, version: 3.5 } })).rejects.toThrow('app needs appId and version');
 		await expect(client.validate({ app: { pipe: '', appId: APP.appId, version: 3 } })).rejects.toThrow('app.pipe is required');
 		expect(calls).toEqual([]);
 	});

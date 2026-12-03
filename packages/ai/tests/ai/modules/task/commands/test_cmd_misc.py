@@ -2221,6 +2221,7 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_th
     """validate({app}) loads the pipe as a by-reference run does (R252) and keeps its requirements under app:<appId>/<project_id>."""
     from ai.modules.task import app_pipe
     from ai.modules.task.task_control import AppPipeRef
+    from ai.modules.task.types import TaskError
 
     recorded, checked, resolved = [], [], []
     component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
@@ -2254,8 +2255,20 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_th
     assert checked == ['app:store.viewer/docBrain']
     assert recorded == [('org-1', 'app:store.viewer/docBrain', [{'node_id': 'qdrant_1'}], 'user-1')]
     assert not task_credentials.is_dev_key(recorded[0][1])
-    # The resolver's own refusals reach the caller as a run's do
-    assert app_pipe.REFUSED_BESIDE_APP == ('pipeline', 'filepath', 'token', 'appId')
+    # The resolver's own refusals reach the caller as a run's do, and nothing is recorded for them
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', app_pipe.resolve_app_pipe)
+    recorded.clear()
+    with pytest.raises(TaskError) as refused:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app, 'pipeline': loaded}})
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+
+    async def unserved(conn, app_id, version):
+        return {}
+
+    monkeypatch.setattr(app_pipe, 'served_dirs', unserved)
+    with pytest.raises(PermissionError, match='Version 3 of store.viewer is not served to you'):
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+    assert recorded == []
 
 
 @pytest.mark.asyncio

@@ -142,7 +142,7 @@ class TaskCommands(DAPConn):
                   (R252, ``app_pipe.resolve_app_pipe``): the server loads
                   it from that version, which must be one it serves the
                   caller, and the control is marked as the app's
-                  (index key ``...@<appId>#ref``, connection choices
+                  (index key ``...@<appId>#ref.<version>``, connection choices
                   under ``app:<appId>/<project_id>``). No ``pipeline``,
                   ``token`` or ``appId`` beside it
             apply_env: Set by ``submit`` only, never by the DAP dispatch: a

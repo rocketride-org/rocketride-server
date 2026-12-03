@@ -36,6 +36,7 @@ body-sent control, and ``app:`` keys only on a by-reference control.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -184,7 +185,7 @@ async def test_a_by_reference_run_runs_the_versions_pipe_marked_as_the_apps(cata
     control = ts._task_control[body['token']]
     assert control.by_reference == AppPipeRef(app_id=APP, version=VERSION, path=PIPE, project_id='docBrain')
     assert (control.app_id, control.developer_id, body['address']) == (APP, 'store', APP_ADDRESS)
-    assert control.index_key == f'spec.user-a.{APP_ADDRESS}@{APP}{REF_SUFFIX}'
+    assert control.index_key == f'spec.user-a.{APP_ADDRESS}@{APP}{REF_SUFFIX}.{VERSION}'
     assert control.pipeline['project_id'] == 'docBrain' and control.pipeline['name'] == 'Doc brain'
     # The entitlement asked for the version the call named; the registry read in the org whose tree serves it
     assert app_version.asked == [(APP, VERSION)]
@@ -452,27 +453,120 @@ async def test_a_body_sent_run_of_the_same_app_and_address_never_attaches_to_the
     assert body['token'] != by_ref['token'] and body['reused'] is False
     assert (again['token'], again['reused']) == (by_ref['token'], True)
     assert body['address'] == by_ref['address'] == APP_ADDRESS
-    assert ref_control.index_key == body_control.index_key + REF_SUFFIX
+    assert ref_control.index_key == f'{body_control.index_key}{REF_SUFFIX}.{VERSION}'
     assert body_control.by_reference is None
 
 
 def test_the_ref_suffix_is_a_by_reference_spec_runs_alone():
-    """The key of a body-sent app run is unchanged; #ref needs an app and the spec rung."""
+    """The key of a body-sent app run is unchanged; #ref.<version> needs an app and the spec rung, one key per version."""
     plain = control_key('spec', 'user-a', APP_ADDRESS, app_id=APP)
     assert plain == f'spec.user-a.{APP_ADDRESS}@{APP}'
-    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP, by_reference=True) == f'{plain}#ref'
+    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP, ref_version=3) == f'{plain}#ref.3'
+    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP, ref_version=4) == f'{plain}#ref.4'
     with pytest.raises(ValueError):
-        control_key('spec', 'user-a', APP_ADDRESS, by_reference=True)
+        control_key('spec', 'user-a', APP_ADDRESS, ref_version=3)
     with pytest.raises(ValueError):
-        control_key('me', 'user-a', APP_ADDRESS, app_id=APP, by_reference=True)
+        control_key('me', 'user-a', APP_ADDRESS, app_id=APP, ref_version=3)
     # A restart's identity copy keeps the mark, so both keys stay
     control = TaskControl(rung='spec', userId='user-a', address=APP_ADDRESS, app_id=APP, by_reference=_ref())
     copied = control.identity_copy()
     assert (copied.by_reference, copied.index_key) == (control.by_reference, control.index_key)
 
 
-def _ref() -> AppPipeRef:
-    return AppPipeRef(app_id=APP, version=VERSION, path=PIPE, project_id='docBrain')
+def _ref(version: int = VERSION) -> AppPipeRef:
+    return AppPipeRef(app_id=APP, version=version, path=PIPE, project_id='docBrain')
+
+
+@pytest.mark.asyncio
+async def test_a_by_reference_call_for_one_version_never_attaches_to_anothers_control(
+    catalog, engines, deployments, app_version
+):
+    """v3 live, only v4 served: useExisting at v4 is a new control running v4's pipe, never v3's control."""
+    ts = _server()
+    conn = _conn(ts)
+    v3 = await _execute(conn, app=_app())
+
+    # Version 4 ships another body under the same project id; version 3 is no longer served
+    v4_bytes = json.dumps({'pipeline': _pipeline(instructions=['v4'])}).encode('utf-8')
+    app_version.served = {VERSION + 1: SERVING_DIR}
+    app_version.pipes = [{'path': PIPE, 'projectId': 'docBrain', 'sha256': hashlib.sha256(v4_bytes).hexdigest()}]
+    app_version.files = {f'{CONTENT}/source/{PIPE}': v4_bytes}
+
+    for use_existing in (True, False):
+        v4 = await _execute(conn, app=_app(version=VERSION + 1), useExisting=use_existing)
+        control = ts._task_control[v4['token']]
+        assert v4['token'] != v3['token'] and v4['ignored'] == []
+        assert control.by_reference.version == VERSION + 1
+        assert control.pipeline['components'][1]['config'] == {'instructions': ['v4']}
+    # The v3 control is untouched: its own version, its own pipe
+    assert ts._task_control[v3['token']].by_reference.version == VERSION
+    assert 'instructions' not in ts._task_control[v3['token']].pipeline['components'][1]['config']
+
+
+@pytest.mark.asyncio
+async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin(catalog, engines, monkeypatch):
+    """The gate's twin recheck (two starts that passed the lookup together) never hands a v4 start the v3 control.
+
+    The same race within one version does collapse onto the twin (useExisting), which shows the twin path is reached.
+    """
+    from ai.modules.task.types import EngineState
+
+    from .test_task_engine_sharing import _copy
+
+    release = asyncio.Event()
+
+    async def held_start(self, *, credential=None):
+        await release.wait()
+        self.state = EngineState.STARTING
+        self._confirm_running()
+
+    monkeypatch.setattr(TaskEngine, 'start_task', held_start)
+
+    async def start(ts, pipeline, ref=None):
+        request = {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline), 'useExisting': True}}
+        result = await ts.start_task(
+            request,
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='store',
+            app_id=APP,
+            by_reference=ref,
+        )
+        return ts._task_control[result['token']]
+
+    async def race(versions):
+        ts = _server()
+        arrivals: list = []
+        try_start_lock = ts._engines.try_start_lock
+
+        async def counting(key):
+            arrivals.append(key)
+            return await try_start_lock(key)
+
+        monkeypatch.setattr(ts._engines, 'try_start_lock', counting)
+        release.clear()
+        # A body run of the app on the same engine holds the start gate while both by-reference starts queue
+        holder = asyncio.ensure_future(start(ts, _copy()))
+        launches = [
+            asyncio.ensure_future(start(ts, _pipeline(instructions=[f'v{n}-{i}']), _ref(n)))
+            for i, n in enumerate(versions)
+        ]
+        while len(arrivals) < 3:
+            await asyncio.sleep(0)
+        release.set()
+        _, *controls = await asyncio.gather(holder, *launches)
+        return controls
+
+    same = await race([VERSION, VERSION])
+    assert same[0] is same[1]
+
+    first, second = await race([VERSION, VERSION + 1])
+    assert first is not second
+    assert (first.by_reference.version, second.by_reference.version) == (VERSION, VERSION + 1)
+    assert second.pipeline['components'][1]['config'] == {'instructions': [f'v{VERSION + 1}-1']}
 
 
 # =============================================================================
@@ -499,7 +593,7 @@ async def test_the_by_reference_mark_is_never_taken_from_arguments(catalog, engi
         _conn(ts), pipeline=copy.deepcopy(_pipeline()), appId=APP, byReference=forged, by_reference=forged
     )
     control = ts._task_control[body['token']]
-    assert control.by_reference is None and not control.index_key.endswith(REF_SUFFIX)
+    assert control.by_reference is None and REF_SUFFIX not in control.index_key
     assert pipeline_key(control) == 'dev:docBrain'
 
 

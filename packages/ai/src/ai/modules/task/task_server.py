@@ -4156,7 +4156,8 @@ class TaskServer(DAPBase):
                 ``app_id``'s by-reference run; None for a pipeline the call
                 sent. Passed by ``TaskCommands.on_execute`` only, never
                 taken from arguments: the control carries it, its index key
-                ends in ``#ref`` and its connection choices are the app's.
+                ends in ``#ref.<version>`` (each version of the app's pipe a
+                control of its own) and its connection choices are the app's.
                 A ``token`` override is refused with it.
 
         Returns:

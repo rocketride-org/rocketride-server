@@ -88,8 +88,9 @@ function appArgument(app: AppPipeRef): { appId: string; pipe: string; version: n
 	if (typeof pipe !== 'string' || pipe === '') {
 		throw new Error("app.pipe is required: the path of one of the app's .pipe files");
 	}
-	if (typeof appId !== 'string' || appId === '' || typeof version !== 'number') {
-		throw new Error("app needs appId and version: in an app on the shell, the app's client fills them; anywhere else, pass both");
+	// The version is a registry version, an integer (as the Python client requires)
+	if (typeof appId !== 'string' || appId === '' || typeof version !== 'number' || !Number.isInteger(version)) {
+		throw new Error("app needs appId and version (an integer): in an app on the shell, the app's client fills them; anywhere else, pass both");
 	}
 	return { appId, pipe, version };
 }

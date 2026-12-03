@@ -432,11 +432,12 @@ DEPLOY_RAIL_TRIGGERS = frozenset({'schedule', 'manual'})
 #: and no app id carries, so the last one in a key always starts the app.
 APP_SEPARATOR = '@'
 
-#: What ends the index key of a BY-REFERENCE app pipe run
-#: (``spec.<ownerId>.<address>@<appId>#ref``, R252): a character no address
-#: segment and no app id carries, so a body-sent run of the same app and
-#: address never shares a key, and so never a control, with one the server
-#: loaded from the app's version.
+#: What follows the app in the index key of a BY-REFERENCE app pipe run
+#: (``spec.<ownerId>.<address>@<appId>#ref.<version>``, R252): a character no
+#: address segment and no app id carries, so a body-sent run of the same app
+#: and address never shares a key, and so never a control, with one the
+#: server loaded from the app's version; the version after it makes each
+#: version of the app's pipe a control of its own.
 REF_SUFFIX = '#ref'
 
 
@@ -447,7 +448,7 @@ def control_key(
     caller_id: str = '',
     version: Optional[int] = None,
     app_id: str = '',
-    by_reference: bool = False,
+    ref_version: Optional[int] = None,
 ) -> str:
     """
     Build the owner-filtered index key a name resolves through (plan 7.5).
@@ -463,10 +464,13 @@ def control_key(
     nobody, is two controls, so their usage never lands in one row, and a
     bare name never attaches to a run an app started. A run of the app's
     OWN pipe, loaded by the server from a version it serves the caller
-    (``by_reference``, R252), appends :data:`REF_SUFFIX` after the app: a
-    body-sent run of the same app and address is another control, so a
-    ``useExisting`` body call never attaches to it and never runs on the
-    app's own connection choices. The
+    (R252), appends :data:`REF_SUFFIX` and the registry version it was
+    loaded from (``ref_version``) after the app: a body-sent run of the
+    same app and address is another control, so a ``useExisting`` body
+    call never attaches to it and never runs on the app's own connection
+    choices; and a run of another version of the app's pipe is another
+    control too, so a ``useExisting`` call for one version never attaches
+    to, and never runs the pipe of, another. The
     registry's primary key is the control id; this is the index a NAME
     resolves through (several controls of one owner may share it on
     ``spec``: one ``project_id``, several configs). Internal only: clients
@@ -482,8 +486,9 @@ def control_key(
             published version (and on ``spec``, which has none).
         app_id: The app a ``spec`` run was started for ('' for none, and on
             every other rung, where the publication is what earns).
-        by_reference: The run is the app's own pipe, loaded by the server
-            (R252); only with ``app_id``.
+        ref_version: The registry version a by-reference run loaded the
+            app's own pipe from (R252); None for every other run. Only
+            with ``app_id``.
 
     Returns:
         The index key.
@@ -497,13 +502,13 @@ def control_key(
         raise ValueError(f'invalid rung: {rung!r}')
     if rung == 'spec' and version is not None:
         raise ValueError('a spec run has no version')
-    if by_reference and not app_id:
+    if ref_version is not None and not app_id:
         raise ValueError("a by-reference run is an app's")
     if app_id:
         if rung != 'spec':
             raise ValueError('only a spec run is started for an app')
         key = f'{rung}.{owner_id}.{address}{APP_SEPARATOR}{app_id}'
-        return f'{key}{REF_SUFFIX}' if by_reference else key
+        return key if ref_version is None else f'{key}{REF_SUFFIX}.{ref_version}'
     key = (
         f'{rung}.{owner_id}.{caller_id or NO_CALLER}.{address}'
         if rung in CALLER_RUNGS
@@ -983,7 +988,7 @@ class TaskControl:
             server loaded it from a version it serves the caller (R252);
             None for every run whose pipeline the call sent. Set by the
             server's resolver only, never from arguments, and never
-            changed: it puts :data:`REF_SUFFIX` on the index key and keys
+            changed: it puts :data:`REF_SUFFIX` and its version on the index key and keys
             the run's connection choices by the app
             (``app:<appId>/<project_id>``).
         subscription_allowed_at: Monotonic time the caller's subscription to
@@ -1239,7 +1244,7 @@ class TaskControl:
             self.caller_id,
             self.pinned_version,
             self.app_id,
-            by_reference=self.by_reference is not None,
+            ref_version=None if self.by_reference is None else self.by_reference.version,
         )
 
     @property
