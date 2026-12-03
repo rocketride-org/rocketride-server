@@ -27,7 +27,7 @@ For every node in the approved topology, in order:
    credentials are configured out-of-band — `list_integrations` reports per-integration readiness
    and (with a `name`) returns concrete setup steps to relay to the user. LLM/embedding/store nodes use a profile block:
    ```json
-   "config": { "profile": "openai-5", "openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "parameters": {} }
+   "config": { "profile": "openai-5", "openai-5": {}, "parameters": {} }
    ```
    Source nodes need the full source config, not `{}`:
    `{ "hideForm": true, "mode": "Source", "parameters": {}, "type": "<provider>" }`.

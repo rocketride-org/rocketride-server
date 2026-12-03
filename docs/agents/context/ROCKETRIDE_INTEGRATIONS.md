@@ -456,7 +456,7 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 			"provider": "llm_openai",
 			"config": {
 				"profile": "openai-4o",
-				"openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
+				"openai-4o": {},
 				"parameters": {}
 			},
 			"input": [{ "lane": "questions", "from": "question_1" }]

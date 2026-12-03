@@ -10,9 +10,10 @@ authentication across its components.
 
 ## Credential isolation
 
-API keys are configured **per node** inside the pipeline definition. Each node
-holds only its own credentials — there are no shared global secrets, no
-credential store, and no key that grants access to more than one provider.
+API keys are not part of the pipeline definition. Each key is a connection,
+added in Settings > Agent Connections and stored encrypted, and a connection is
+chosen **per node**: a node gets only the connection chosen for it, and no
+connection grants access to more than one provider. The pipeline names no key:
 
 ```json
 {
@@ -20,15 +21,14 @@ credential store, and no key that grants access to more than one provider.
   "provider": "llm_openai",
   "config": {
     "profile": "openai-4o",
-    "openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }
+    "openai-4o": {}
   }
 }
 ```
 
-Nodes use `${ENV_VAR}` substitution so the key itself never has to appear in the
-`.pipe` file. Only `ROCKETRIDE_`-prefixed variables are substituted — a
-reference to any other variable is replaced with `<REDACTED>`. See [Best Practices: Credential management](/guides/best-practices#credential-management)
-for how to keep keys out of version control.
+`${ENV_VAR}` substitution is for non-secret configuration. Only
+`ROCKETRIDE_`-prefixed variables are substituted — a reference to any other
+variable is replaced with `<REDACTED>`. See [Best Practices: Credential management](/guides/best-practices#credential-management).
 
 ## Pipeline process isolation
 
