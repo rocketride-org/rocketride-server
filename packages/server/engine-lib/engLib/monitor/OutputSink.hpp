@@ -1,0 +1,139 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+#pragma once
+
+//-----------------------------------------------------------------------------
+// THE OUTPUT SINK (R299 part C)
+//
+// Under the App monitor the engine's stdout carries its frames: a line that
+// begins with '>' in column 0. Node code shares the process, so anything it
+// writes to file descriptor 1 or 2 (print, os.write, a library's own
+// handler, a C library, a child process it starts) reached the server's
+// reader as it was, and a line of it could read as a frame.
+//
+// The sink moves fd 1 and fd 2 onto pipes. A reader thread per stream cuts
+// what arrives into lines, puts a backslash before a '>' that starts a line,
+// and writes whole lines on to the real stream; the engine's own log, which
+// writes every frame, writes to the real stdout directly. The stdout reader
+// writes under the log's console lock, so no node line lands inside a frame,
+// and nothing that holds that lock writes to fd 1 or 2, so the two never
+// wait on each other. A line is written only once it ends; one that reaches
+// MaxLine bytes, or that stays unfinished for PartialMs, is ended there with
+// a newline of its own, so an unfinished node line never runs into the
+// frame written after it.
+//
+// NOT closed by the sink (in-process code can reach anything): a node that
+// writes to the real descriptor itself (guessing its number, ctypes), and on
+// Windows a module whose C runtime cached the original standard handles
+// before the sink was installed (msvcrt.dll, a statically linked runtime).
+//-----------------------------------------------------------------------------
+
+namespace engine::monitor {
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Cuts a stream of bytes into lines, escaping a '>' that starts a
+///		line (also after blanks, as the log bindings do) and ending a line
+///		that grows to maxLine bytes. Pure: the sink's readers feed it, and
+///		the tests do
+//-----------------------------------------------------------------------------
+class LineSplitter {
+public:
+    //-----------------------------------------------------------------
+    /// @details
+    ///		A splitter that ends a line at maxLine bytes (escapes
+    ///		included, the newline it adds not)
+    //-----------------------------------------------------------------
+    explicit LineSplitter(size_t maxLine) noexcept : m_maxLine(maxLine) {}
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Take bytes; every line they complete is appended to out,
+    ///		escaped and ending in '\n'. An unfinished line is held
+    //-----------------------------------------------------------------
+    void feed(std::string_view in, std::string &out) noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		End the held line, if any, with a newline of its own and
+    ///		append it to out
+    //-----------------------------------------------------------------
+    void flush(std::string &out) noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Whether an unfinished line is held
+    //-----------------------------------------------------------------
+    bool pending() const noexcept { return !m_line.empty(); }
+
+private:
+    size_t m_maxLine;
+    std::string m_line;
+    bool m_lineStart = true;
+};
+
+namespace sink {
+
+/// The longest line the sink writes before ending it itself (bytes); far
+/// below the server reader's limit, so no node line is ever cut by it
+inline constexpr size_t MaxLine = 64 * 1024;
+
+/// How long an unfinished line waits for its end before the sink ends it
+inline constexpr uint32_t PartialMs = 200;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Install the sink: fd 1 and fd 2 become pipes read by the sink, and
+///		the log, when it writes to stdout, writes to the real one. Called
+///		once, by the App monitor's init, before Python starts
+///	@returns
+///		Error when a descriptor or pipe could not be made; the streams are
+///		then left as they were
+//-----------------------------------------------------------------------------
+Error install() noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Wait, at most boundMs, until everything written to fd 1 and fd 2
+///		so far is written on, an unfinished line ended: the exit frame
+///		then follows the node output before it. Nothing when the sink is
+///		not installed
+//-----------------------------------------------------------------------------
+void drain(uint32_t boundMs) noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Drain, then point fd 1 and fd 2 at the null device: the readers
+///		write nothing more, and a late writer never waits on them
+//-----------------------------------------------------------------------------
+void uninstall() noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Whether the sink is installed
+//-----------------------------------------------------------------------------
+bool installed() noexcept;
+
+}  // namespace sink
+}  // namespace engine::monitor

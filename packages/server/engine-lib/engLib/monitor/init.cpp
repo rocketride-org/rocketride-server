@@ -79,6 +79,11 @@ Error init() noexcept {
 
     config::monitor() = _mv(*monitor);
 
+    // The App monitor's stdout carries its frames: node output on 1 and 2
+    // goes through the output sink from here on, before Python starts (R299)
+    if (config::monitor()->isAppMonitor())
+        if (auto ccode = sink::install()) return ccode;
+
     // Notify the monitor of any crash dump created
     dev::crashDumpCreatedCallback() = [](const file::Path &dumpPath) noexcept {
         if (config::monitor()) MONITOR(onCrashDumpCreated, _location, dumpPath);
@@ -96,6 +101,10 @@ Error init() noexcept {
 void deinit() noexcept {
     // Stop the monitor
     if (config::monitor()) MONITOR(stopMonitor);
+
+    // Python and the tasks are gone: what they wrote goes out, and the sink
+    // stops
+    sink::uninstall();
 
     // Deregister the factory so we don't start it again
     Factory::deregisterFactory(Console::Factory, App::Factory,

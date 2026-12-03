@@ -113,6 +113,9 @@ public:
         // If we are not supposed to show it, done
         if (!engine::monitor::getShowExitCode()) return ccode;
 
+        // The node output written before the exit goes out before its frame
+        sink::drain(1000);
+
         // If there is an exist code, output it else output
         // just the exit success
         if (ccode)
@@ -133,6 +136,10 @@ public:
     virtual void onCrashDumpCreated(Location location,
                                     const file::Path &path) noexcept override {
         Monitor::onCrashDumpCreated(location, path);
+
+        // What the crash wrote on its way (a traceback) goes out first;
+        // bounded, as the crashed thread may hold the console lock
+        sink::drain(500);
 
         // Only report the dump name-- the directory is configured by the app
         outputTag(DumpTag, path.fileName());
