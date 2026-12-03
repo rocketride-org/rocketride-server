@@ -247,7 +247,8 @@ def reversed_range(pattern: str) -> Optional[str]:
         while at < len(pattern) and pattern[at] != ']':
             start = at
             at, low = _class_member(pattern, at)
-            if at + 1 >= len(pattern) or pattern[at] != '-' or pattern[at + 1] == ']':
+            # A member with no value starts no range: its "-" is itself, and the next member may start one
+            if low is None or at + 1 >= len(pattern) or pattern[at] != '-' or pattern[at + 1] == ']':
                 continue
             at, high = _class_member(pattern, at + 1)
             if low is not None and high is not None and low > high:

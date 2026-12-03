@@ -293,6 +293,8 @@ REVERSED_RANGES = [
     (r'^/c/[a]/[z-a]', 'z-a'),
     # A named element's "]" does not end the class
     (r'^/c/[[:alpha:]z-a]', 'z-a'),
+    # ... and a member with no value starts no range
+    (r'^/c/[[:alpha:]-z-a]', 'z-a'),
 ]
 
 #: Patterns that still load: an escaped "-" is no range, an escaped "]" starts one, "-" first or
