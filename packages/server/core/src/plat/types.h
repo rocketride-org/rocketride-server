@@ -39,7 +39,7 @@ APUTIL_DEFINE_ENUM(Class, 0, 2, Win32 = _begin, Unix);
 
 // Mapes an operating system string definition to a
 // type enumeration value
-inline Opt<Type> mapName(iTextView str) noexcept {
+inline std::optional<Type> mapName(iTextView str) noexcept {
     size_t enumIndex = 0;
     for (const auto &name : TypeNames) {
         if (name == str) return EnumFrom<Type>(enumIndex);

@@ -238,10 +238,10 @@ private:
     IdentifyParam::Reply m_identReply;
 
     // Platform specific socket api or secure connection
-    Opt<InternetConnection> m_connection;
+    std::optional<InternetConnection> m_connection;
 
     // Unique id incremented and appended to nodeId field on identify
-    _inline Atomic<uint32_t> m_nextId = {};
+    _inline std::atomic<uint32_t> m_nextId = {};
 
     // Lock to guard against concurrent access
     async::MutexLock m_lock;

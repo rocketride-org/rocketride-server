@@ -50,7 +50,7 @@ struct ComInit {
         return {};
     }
 
-    Opt<HRESULT> hresult;
+    std::optional<HRESULT> hresult;
 };
 
 }  // namespace rocketride::plat

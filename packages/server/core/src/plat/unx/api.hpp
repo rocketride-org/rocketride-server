@@ -27,7 +27,7 @@
 namespace rocketride::plat {
 
 inline Text hostName() noexcept {
-    Array<char, 256> name = {};
+    std::array<char, 256> name = {};
     ASSERTD(!::gethostname(&name.front(), name.size()));
     return Text{&name.front()};
 }
@@ -332,7 +332,7 @@ inline ErrorOr<std::vector<Processor>> getProcessors() noexcept {
     auto toBool = [](auto &text) { return text == "yes"; };
 
     std::vector<Processor> res;
-    Opt<Processor> current;
+    std::optional<Processor> current;
     for (auto &line : cpuinfo->split('\n', true)) {
         // If we found an empty line, end the current processor
         if (!line) {
@@ -343,7 +343,7 @@ inline ErrorOr<std::vector<Processor>> getProcessors() noexcept {
             continue;
         }
 
-        Pair<TextView, TextView> comps = line.slice(':');
+        std::pair<TextView, TextView> comps = line.slice(':');
         auto name = comps.first.trim<Text>();
         if (!name)
             return APERR(Ec::InvalidSyntax,

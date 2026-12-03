@@ -157,7 +157,7 @@ public:
 
     template <typename D = PackAdapter, typename = EnableIfStringValue<D>>
     string::StrView<char_type> toView(size_t pos = 0,
-                                      Opt<size_t> length = {}) const noexcept {
+                                      std::optional<size_t> length = {}) const noexcept {
         if (empty()) return {};
 
         return {&at(pos, sizeAt(pos)), length.value_or(sizeAt(pos))};
@@ -165,19 +165,19 @@ public:
 
     template <typename D = PackAdapter, typename = EnableIfStringValue<D>>
     string::Str<char_type> toString(size_t pos = 0,
-                                    Opt<size_t> length = {}) const noexcept {
+                                    std::optional<size_t> length = {}) const noexcept {
         if (empty()) return {};
 
         return {&at(pos, sizeAt(pos)), length.value_or(sizeAt(pos))};
     }
 
-    auto sliceAt(size_t offset = 0, Opt<size_t> sliceSize = {}) const noexcept {
+    auto sliceAt(size_t offset = 0, std::optional<size_t> sliceSize = {}) const noexcept {
         auto avail = sliceSize.value_or(sizeAt(offset));
         ASSERTD(avail > 0);
         return memory::DataView<const ElemType>{&at(offset, avail), avail};
     }
 
-    auto slice(Opt<size_t> sliceSize = {}) const noexcept {
+    auto slice(std::optional<size_t> sliceSize = {}) const noexcept {
         return sliceAt(0, sliceSize);
     }
 
@@ -325,7 +325,7 @@ private:
         return pos;
     }
 
-    Ref<BackingT> m_backingRef;
+    std::reference_wrapper<BackingT> m_backingRef;
     BackingT *m_backing = nullptr;
     mutable size_t m_position = 0;
     mutable bool m_writeCapped = false;

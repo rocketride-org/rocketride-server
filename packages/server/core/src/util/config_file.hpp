@@ -241,7 +241,7 @@ public:
         }
 
         // Delete all lines up to the final option or the next section
-        Opt<LinePos> lastOption;
+        std::optional<LinePos> lastOption;
         for (auto iter = std::next(section->linePos); iter != m_lines.end();) {
             if (iter->type() == Line::TYPE::Section) {
                 if (!lastOption) lastOption = iter;
@@ -283,7 +283,7 @@ private:
 
         // Now build the section index, always a global section on first
         // use
-        Opt<Ref<const Section>> section;
+        std::optional<std::reference_wrapper<const Section>> section;
 
         for (auto iter = m_lines.begin(); iter != m_lines.end(); iter++) {
             if (iter->type() == Line::TYPE::Section) {

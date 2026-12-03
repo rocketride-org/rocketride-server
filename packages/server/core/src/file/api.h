@@ -68,7 +68,7 @@ ErrorOr<size_t> count(const Path& path) noexcept;
 
 template <typename Api>
 ErrorOr<typename Api::Type> hash(const file::Path& path,
-                                 Opt<Ref<StatInfo>> info = {}) noexcept;
+                                 std::optional<std::reference_wrapper<StatInfo>> info = {}) noexcept;
 
 #if ROCKETRIDE_PLAT_WIN
 uint32_t getDriveMap() noexcept;

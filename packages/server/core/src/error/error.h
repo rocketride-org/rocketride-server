@@ -182,12 +182,12 @@ protected:
                          uint32_t index = 0) noexcept;
 
     ErrorCode m_code;
-    mutable Opt<Text> m_message;
-    mutable Opt<dev::Backtrace> m_trace;
+    mutable std::optional<Text> m_message;
+    mutable std::optional<dev::Backtrace> m_trace;
     // For what() support, holds the last rendered string
-    mutable Opt<Text> m_cachedWhat;
+    mutable std::optional<Text> m_cachedWhat;
     // Chain of errors leading up to this one
-    SharedPtr<const Error> m_chain;
+    std::shared_ptr<const Error> m_chain;
     Location m_location;
 };
 

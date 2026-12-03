@@ -34,7 +34,7 @@ struct UsnWalkerTypes {
     using VersionType =
         decltype(std::declval<USN_RECORD_COMMON_HEADER &>().MajorVersion);
     using ReasonType = decltype(std::declval<USN_RECORD_V4 &>().Reason);
-    using RawBufferArray = Array<uint8_t, 4_kb + sizeof(UsnType)>;
+    using RawBufferArray = std::array<uint8_t, 4_kb + sizeof(UsnType)>;
     using PlatformFileIdDescriptor = FILE_ID_DESCRIPTOR;
 
     // Normalize windows reason flags into consumable reasons
@@ -47,12 +47,12 @@ struct UsnWalkerTypes {
         // complete LUT, an enum is needed as an ignored placeholder
         Ignored)
 
-    using ReasonLutPair = Pair<ReasonType, Reason>;
+    using ReasonLutPair = std::pair<ReasonType, Reason>;
 
     // Lookup table to map change attribute flags to the most significant
     // change notification type about the journal entry
     // https://docs.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v4
-    _const Pair<uint32_t, Reason> WindowsToNormalizedReasonLut[] = {
+    _const std::pair<uint32_t, Reason> WindowsToNormalizedReasonLut[] = {
         {USN_REASON_BASIC_INFO_CHANGE, Reason::AttributesChanged},
         {USN_REASON_CLOSE, Reason::ContentsChanged},
         {USN_REASON_COMPRESSION_CHANGE, Reason::Ignored},
@@ -231,7 +231,7 @@ public:
 
     // Reads the next journal entry if available,
     // or returns an error if the journal error if a failure occurs
-    ErrorOr<Opt<Entry>> next(
+    ErrorOr<std::optional<Entry>> next(
         bool includeFilesNoLongerPresent = false) noexcept {
         ASSERT(m_volume);
         ASSERT(m_buffer);
@@ -252,8 +252,8 @@ public:
         _forever() {
             if (auto ccode = primeNextResult()) return ccode;
 
-            if (!m_buffer) return NullOpt;
-            if (!m_buffer->common) return NullOpt;
+            if (!m_buffer) return std::nullopt;
+            if (!m_buffer->common) return std::nullopt;
 
             // Read the raw source buffer record into an aligned record so
             // the actual data can be directly accessed via the union/structure
@@ -404,7 +404,7 @@ public:
                          totalSkipped, descriptor};
         }
 
-        return NullOpt;
+        return std::nullopt;
     }
 
     template <typename Buffer>
@@ -591,7 +591,7 @@ private:
         JournalIdType journalId{};
         UsnType usnId{};
     };
-    Opt<JournalToken> m_token{};
+    std::optional<JournalToken> m_token{};
 
     // A buffer to consume to read the USN records (if available)
     struct ParseBuffer {
@@ -608,7 +608,7 @@ private:
             readData.ReasonMask = 0xFFFFFFFF ^ FilterReasons;
         }
     };
-    Opt<ParseBuffer> m_buffer;
+    std::optional<ParseBuffer> m_buffer;
 };
 
 }  // namespace rocketride::plat

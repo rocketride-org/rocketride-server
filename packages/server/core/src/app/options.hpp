@@ -25,9 +25,9 @@
 
 namespace rocketride::app {
 
-inline void Options::add(Ref<Opt> opt) noexcept { m_opts.push_back(opt); }
+inline void Options::add(std::reference_wrapper<Opt> opt) noexcept { m_opts.push_back(opt); }
 
-inline void Options::remove(Ref<Opt> opt) noexcept {
+inline void Options::remove(std::reference_wrapper<Opt> opt) noexcept {
     _removeIf(m_opts,
               [&](const auto &_opt) { return &_opt.get() == &opt.get(); });
 }

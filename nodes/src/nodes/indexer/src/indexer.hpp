@@ -191,7 +191,7 @@ private:
     /// @details
     ///     Declare our interface into the word db
     //-----------------------------------------------------------------
-    UniquePtr<WordDbWrite> m_db;
+    std::unique_ptr<WordDbWrite> m_db;
 
     //-----------------------------------------------------------------
     /// @details
@@ -243,7 +243,7 @@ private:
     //-----------------------------------------------------------------
     // Private API - source mode
     //-----------------------------------------------------------------
-    ErrorOr<CRef<WordDbRead>> getWordBatch(uint64_t batchId) noexcept;
+    ErrorOr<std::reference_wrapper<const WordDbRead>> getWordBatch(uint64_t batchId) noexcept;
     Error updateCurrentWordDb(uint64_t batchId) noexcept;
     void releaseWordDb() noexcept;
 
@@ -413,7 +413,7 @@ private:
     bool hardCapped() const noexcept;
     bool cancelled() const noexcept;
     bool capped() const noexcept;
-    Opt<WordId> addWord(TextView word) noexcept;
+    std::optional<WordId> addWord(TextView word) noexcept;
     Error addWords(const WordVector &words) noexcept;
     Error addReservedWordId(index::db::ReservedWordId wordId) noexcept;
     Error addWordId(WordId wordId) noexcept;
@@ -431,7 +431,7 @@ private:
     ///		Optional allocator
     //-----------------------------------------------------------------
     template <typename AllocT = std::allocator<Utf8Chr>>
-    Opt<WordId> addWordImpl(TextView word, const AllocT &alloc = {}) noexcept {
+    std::optional<WordId> addWordImpl(TextView word, const AllocT &alloc = {}) noexcept {
         // If we've reached the maximum number of words per document, fail
         // silently
         if (capped()) return {};

@@ -62,7 +62,7 @@ namespace rocketride {
 
 // Handy macros for c++ reasons
 #define _mv(x) std::move(x)
-#define _mvOpt(x) std::move(*_exch(x, NullOpt))
+#define _mvOpt(x) std::move(*_exch(x, std::nullopt))
 #define _const static constexpr const
 #define _inline static inline
 #define _thread_local_inline static inline thread_local
@@ -78,56 +78,10 @@ namespace rocketride {
 
 using AlwaysT = std::enable_if_t<true>;
 
-// Core global aliases for common types
-template <typename T>
-using SharedPtr = std::shared_ptr<T>;
-
-template <typename T>
-using WeakPtr = std::weak_ptr<T>;
-
-template <typename T>
-using UniquePtr = std::unique_ptr<T>;
-
-template <typename T>
-using UniquePtr = std::unique_ptr<T>;
-
-template <typename T>
-using Opt = std::optional<T>;
-
-_const auto NullOpt = std::nullopt;
-_const auto PieceConstruct = std::piecewise_construct;
-
-template <typename T>
-using Ref = std::reference_wrapper<T>;
-
-template <typename T>
-using CRef = std::reference_wrapper<const T>;
-
 template <typename T>
 _const auto makeRef(T &&arg) noexcept {
     return std::ref(std::forward<T>(arg));
 }
-
-template <typename T>
-using Atomic = std::atomic<T>;
-
-template <typename... T>
-using Tuple = std::tuple<T...>;
-
-template <typename T, typename Y>
-using Pair = std::pair<T, Y>;
-
-template <typename T, size_t S>
-using Array = std::array<T, S>;
-
-template <typename T>
-using Function = std::function<T>;
-
-template <typename T>
-using Future = std::future<T>;
-
-template <typename... T>
-using Variant = std::variant<T...>;
 
 template <typename T, typename V>
 inline auto holds(V &&variant) noexcept {
@@ -144,9 +98,6 @@ inline auto get(V &&variant) noexcept {
     return std::get<T>(variant);
 }
 
-template <typename... T>
-using InitList = std::initializer_list<T...>;
-
 template <typename T>
 constexpr auto MaxValue = std::numeric_limits<T>::max();
 
@@ -154,23 +105,23 @@ template <typename T>
 constexpr auto MinValue = std::numeric_limits<T>::lowest();
 
 template <typename Key, typename T, typename Compare = std::less<Key>,
-          typename Allocator = std::allocator<Pair<Key, T>>>
-using FlatMap = ::fc::flat_map<std::vector<Pair<Key, T>, Allocator>, Compare>;
+          typename Allocator = std::allocator<std::pair<Key, T>>>
+using FlatMap = ::fc::flat_map<std::vector<std::pair<Key, T>, Allocator>, Compare>;
 
 template <typename Key, typename T, typename Compare = std::less<Key>,
-          typename Allocator = std::allocator<Pair<Key, T>>>
+          typename Allocator = std::allocator<std::pair<Key, T>>>
 using FlatMultiMap =
-    ::fc::flat_multimap<std::vector<Pair<Key, T>, Allocator>, Compare>;
+    ::fc::flat_multimap<std::vector<std::pair<Key, T>, Allocator>, Compare>;
 
 template <typename T, typename Compare = std::less<T>,
           typename Allocator = std::allocator<T>>
 using FlatSet = ::fc::flat_set<std::vector<T, Allocator>, Compare>;
 
 template <typename Key, typename T, typename Compare = std::less<Key>>
-using PolyFlatMap = ::fc::flat_map<PmrVector<Pair<Key, T>>, Compare>;
+using PolyFlatMap = ::fc::flat_map<PmrVector<std::pair<Key, T>>, Compare>;
 
 template <typename Key, typename T, typename Compare = std::less<Key>>
-using PolyFlatMultiMap = ::fc::flat_multimap<PmrVector<Pair<Key, T>>, Compare>;
+using PolyFlatMultiMap = ::fc::flat_multimap<PmrVector<std::pair<Key, T>>, Compare>;
 
 template <typename T, typename Compare = std::less<T>>
 using PolyFlatSet = ::fc::flat_set<PmrVector<T>, Compare>;

@@ -31,7 +31,7 @@ struct Hash {
     _const auto DigestLen = DigestLenT;
     _const auto StrLen = DigestLenT * 2;
 
-    Array<uint8_t, DigestLenT> data;
+    std::array<uint8_t, DigestLenT> data;
 
     template <typename Buffer>
     void __toString(Buffer& buff) const noexcept;

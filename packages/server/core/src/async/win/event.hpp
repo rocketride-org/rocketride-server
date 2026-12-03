@@ -100,12 +100,12 @@ public:
     }
 
     static ErrorOr<size_t> waitAny(
-        std::initializer_list<Ref<Event>> events) noexcept {
+        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         return waitMany(events, false);
     }
 
     static ErrorOr<size_t> waitAll(
-        std::initializer_list<Ref<Event>> events) noexcept {
+        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         return waitMany(events, true);
     }
 
@@ -113,7 +113,7 @@ private:
     Event(const Event &) = delete;
     void operator=(const Event &) = delete;
 
-    static ErrorOr<size_t> waitMany(std::initializer_list<Ref<Event>> events,
+    static ErrorOr<size_t> waitMany(std::initializer_list<std::reference_wrapper<Event>> events,
                                     bool waitAll) noexcept {
         if (!events.size())
             return APERR(Ec::InvalidParam, "require at least 1 event");

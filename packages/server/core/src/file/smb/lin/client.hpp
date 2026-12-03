@@ -815,7 +815,7 @@ protected:
 
 protected:
     mutable async::MutexLock m_lock;
-    Opt<ClientApi> m_api;
+    std::optional<ClientApi> m_api;
     Context *m_ctx = {};
     TALLOC_CTX *m_frame = NULL;
     Text m_username;

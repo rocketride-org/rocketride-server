@@ -247,13 +247,13 @@ TEST_CASE("string::api") {
 
         SECTION("slice") {
             REQUIRE(string::slice("john*smith", "*") ==
-                    Pair<Text, Text>{"john", "smith"});
+                    std::pair<Text, Text>{"john", "smith"});
             REQUIRE(string::slice("johnBoBosmith", "BoBo") ==
-                    Pair<Text, Text>{"john", "smith"});
+                    std::pair<Text, Text>{"john", "smith"});
             REQUIRE(string::slice("johnBoBosmith", "bobo") ==
-                    Pair<Text, Text>{"johnBoBosmith", {}});
+                    std::pair<Text, Text>{"johnBoBosmith", {}});
             REQUIRE(string::slice("johnBoBosmith", "bobo", false) ==
-                    Pair<Text, Text>{"john", "smith"});
+                    std::pair<Text, Text>{"john", "smith"});
         }
 
         SECTION("removeLeading") {

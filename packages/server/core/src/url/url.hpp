@@ -238,7 +238,7 @@ public:
     ///		The number of components to return
     //-------------------------------------------------------------
     auto subpath(size_t startingIndex,
-                 Opt<size_t> size = {}) const noexcept {
+                 std::optional<size_t> size = {}) const noexcept {
         auto &fullPath = buildFullPath();
         return fullPath.subpth(startingIndex, size);
     }
@@ -290,7 +290,7 @@ public:
     ///	@param[in]	path
     ///		Path for the file
     //-------------------------------------------------------------
-    Url sub(size_t compIndexStart, Opt<size_t> size = {}) const noexcept {
+    Url sub(size_t compIndexStart, std::optional<size_t> size = {}) const noexcept {
         return Url{m_protocol, subpath(compIndexStart, size), m_queryString};
     }
 

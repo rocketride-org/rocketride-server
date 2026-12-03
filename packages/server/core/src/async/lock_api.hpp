@@ -65,7 +65,7 @@ protected:
     int m_count = 0;
 
     // Current thread that last acquired this lock
-    Opt<Tid> m_ownerId;
+    std::optional<Tid> m_ownerId;
 };
 
 }  // namespace rocketride::async

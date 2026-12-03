@@ -36,7 +36,7 @@ public:
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
     using ViewType = typename PathType::ViewType;
-    using PathArray = Array<WCHAR, MAX_PATH + 1>;
+    using PathArray = std::array<WCHAR, MAX_PATH + 1>;
 
     using Prefix = PathPrefixList<ViewType>;
     using Prefix16 = PathPrefixList<Utf16View>;

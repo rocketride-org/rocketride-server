@@ -304,7 +304,7 @@ private:
     /// @details
     ///		Current header we loaded from the request stream
     //-----------------------------------------------------------------
-    Opt<PipeTaskHeader> m_header;
+    std::optional<PipeTaskHeader> m_header;
 
     //-----------------------------------------------------------------
     /// @details

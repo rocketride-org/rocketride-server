@@ -66,7 +66,7 @@ public:
         ASSERT(!m_destructed);
         return _visit(
             overloaded{
-                [this](Ref<Lock> &lock) noexcept { return lock.get().lock(); },
+                [this](std::reference_wrapper<Lock> &lock) noexcept { return lock.get().lock(); },
                 [this](LockType &lock) noexcept { return Guard{lock}; },
                 [this](std::monostate) noexcept { return Guard{}; }},
             m_lock);
@@ -78,7 +78,7 @@ public:
     auto ownedByMe() noexcept {
         ASSERT(!m_destructed);
         return _visit(
-            overloaded{[this](const Ref<Lock> &lock) noexcept {
+            overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept {
                            return lock.get().ownerId() == threadId();
                        },
                        [this](const LockType &lock) noexcept {
@@ -92,7 +92,7 @@ public:
     Tid ownerId() const noexcept {
         ASSERT(!m_destructed);
         return _visit(
-            overloaded{[this](const Ref<Lock> &lock) noexcept {
+            overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept {
                            return lock.get().ownerId();
                        },
                        [this](const LockType &lock) noexcept {
@@ -106,7 +106,7 @@ public:
     size_t count() const noexcept {
         ASSERT(!m_destructed);
         return _visit(
-            overloaded{[this](const Ref<Lock> &lock) noexcept -> size_t {
+            overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept -> size_t {
                            return lock.get().count();
                        },
                        [this](const LockType &lock) noexcept -> size_t {
@@ -119,7 +119,7 @@ public:
 protected:
     // The internally held lock instance, or a reference to the peer
     // lock
-    Variant<std::monostate, Ref<Lock>, LockType> m_lock;
+    std::variant<std::monostate, std::reference_wrapper<Lock>, LockType> m_lock;
     bool m_destructed = false;
 };
 

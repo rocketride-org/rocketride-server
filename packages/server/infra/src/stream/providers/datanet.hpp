@@ -108,7 +108,7 @@ class DataNet : public iStream {
 public:
     using Parent = iStream;
     using Parent::Parent;
-    using ConnPtr = SharedPtr<net::rpc::Connection>;
+    using ConnPtr = std::shared_ptr<net::rpc::Connection>;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -280,7 +280,7 @@ private:
         return conn;
     }
 
-    SharedPtr<net::rpc::Connection> m_conn;
+    std::shared_ptr<net::rpc::Connection> m_conn;
     Text m_hStream;
     uint64_t m_offset = 0;
 };

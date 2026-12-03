@@ -115,7 +115,7 @@ private:
         // The number of check outs which have been made for this
         // slot, m_refCount must drop to zero before the held object
         // may be destroyed
-        Atomic<int> m_refCount;
+        std::atomic<int> m_refCount;
 
         // The index this slot resides in, set lazily as we ready them
         int m_index = -1;
@@ -140,7 +140,7 @@ private:
 
         // Here is where the object lives, its constructed when this slot is
         // allocated and reset when released.
-        Opt<Type> m_object;
+        std::optional<Type> m_object;
 
         // Just default constructable
         Slot() noexcept = default;
@@ -306,7 +306,7 @@ private:
 
 public:
     // We never copy slots, we only reference them, define that type
-    using SlotRef = Ref<Slot>;
+    using SlotRef = std::reference_wrapper<Slot>;
 
     // The user facing object which contains the checked out
     // reference to the handle, and provides apis to manage the handles
@@ -315,8 +315,8 @@ public:
     protected:
         // Protected constructor which constructs from a SlotRef,
         // only callable by the HandleTable's allocate method.
-        Ptr(Opt<SlotRef> &&reference) noexcept
-            : m_reference(std::forward<Opt<SlotRef>>(reference)) {}
+        Ptr(std::optional<SlotRef> &&reference) noexcept
+            : m_reference(std::forward<std::optional<SlotRef>>(reference)) {}
 
     public:
         // Allow the handle table to access our private constructor, which
@@ -429,7 +429,7 @@ public:
         // Attempts atomically increment the reference count and
         // return a clone of the slot ref. If the state of the reference is
         // not ready this will return an empty optional result.
-        Opt<SlotRef> getRef() const noexcept {
+        std::optional<SlotRef> getRef() const noexcept {
             if (!m_reference) return {};
 
             auto &slot = m_reference->get();
@@ -455,7 +455,7 @@ public:
         }
 
         // If we hold a checked out reference, this member will contain it.
-        Opt<SlotRef> m_reference = {};
+        std::optional<SlotRef> m_reference = {};
     };
 
     // WeakPtr, works just like you'd expect. Instead of keeping
@@ -706,7 +706,7 @@ public:
 
     // Returns the string renderings sorted in a vector.
     [[nodiscard]] std::vector<Text> allocatedSlots(
-        Opt<std::vector<int>> slotList = {}) noexcept {
+        std::optional<std::vector<int>> slotList = {}) noexcept {
         std::vector<Text> result;
 
         if (slotList) {
@@ -736,22 +736,22 @@ public:
 private:
     // The next sequence, initialized to a random positive value, not including
     // the value 1
-    Atomic<int> m_sequence = plat::IsDebug ? 1 : crypto::randomNumber<int>(1);
+    std::atomic<int> m_sequence = plat::IsDebug ? 1 : crypto::randomNumber<int>(1);
 
     // A hint where we may find the next free slot
-    Atomic<int> m_nextFreeIndex =
+    std::atomic<int> m_nextFreeIndex =
         plat::IsDebug ? 0 : crypto::randomNumber<int>(0, MaxSlots);
 
     // The static array containing all possible slots
-    Array<Slot, MaxSlots> m_slots = {};
+    std::array<Slot, MaxSlots> m_slots = {};
 
     // Basic init flat as we are statically allocated, the handle system shuts
     // off and turns into a null op after this flag is cleared on a call to
     // deinit
-    Atomic<bool> m_init = {true};
+    std::atomic<bool> m_init = {true};
 
     // The total number of consumed handles
-    Atomic<int> m_totalAllocated = {0};
+    std::atomic<int> m_totalAllocated = {0};
 };
 
 }  // namespace rocketride::memory

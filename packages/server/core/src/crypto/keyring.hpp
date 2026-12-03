@@ -43,7 +43,7 @@ public:
     }
 
     // The default key is the last, i.e. most preferred, key
-    Opt<Key> defaultKey() const noexcept {
+    std::optional<Key> defaultKey() const noexcept {
         if (empty()) return {};
         return m_keys.back();
     }

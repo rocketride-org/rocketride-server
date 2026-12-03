@@ -49,7 +49,7 @@ template <typename T, typename B>
 inline Error unpackOptional(T &arg, const FormatOptions &opts,
                             B &buf) noexcept {
     if (buf.empty()) {
-        arg = NullOpt;
+        arg = std::nullopt;
         return {};
     }
 

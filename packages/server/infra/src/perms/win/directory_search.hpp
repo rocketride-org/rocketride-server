@@ -61,7 +61,7 @@ public:
         }
     }
 
-    Opt<perms::Sid> next() noexcept(false) {
+    std::optional<perms::Sid> next() noexcept(false) {
         // Fetch the next row
         if (HRESULT hr = m_searcher->GetNextRow(m_hSearch)) {
             if (hr == S_ADS_NOMORE_ROWS) return {};

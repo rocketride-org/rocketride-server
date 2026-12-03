@@ -81,7 +81,7 @@ public:
     }
 
     // Resets the state of this queue
-    auto reset(Opt<size_t> maxDepth = {}) noexcept {
+    auto reset(std::optional<size_t> maxDepth = {}) noexcept {
         auto guard = lock();
         m_max = maxDepth.value_or(m_max);
         ASSERT(m_max != 0);
@@ -105,7 +105,7 @@ public:
 
     // Cancels operations on this queue, any waiting thread will be
     // woken up with a cancellation error
-    const Error &cancel(Opt<Error> reason = {}) const noexcept {
+    const Error &cancel(std::optional<Error> reason = {}) const noexcept {
         auto guard = lock();
 
         if (!m_cancelled) {
@@ -151,7 +151,7 @@ public:
     Error pushCopy(T item) noexcept { return push(_mv(item)); }
 
     // Attempts to pop an item off the queue if it is ready to go
-    Opt<T> tryPop() noexcept {
+    std::optional<T> tryPop() noexcept {
         auto guard = lock();
 
         if (m_items.empty() || m_cancelled) return {};
@@ -164,7 +164,7 @@ public:
 
     // Pop an item off the queue, will wait until an item is added
     // or if the thread was cancelled
-    ErrorOr<T> pop(Opt<time::Duration> maxWait = {}) noexcept {
+    ErrorOr<T> pop(std::optional<time::Duration> maxWait = {}) noexcept {
         auto guard = lock();
 
         util::Guard countScope{[this] { m_popWaitCount++; },
@@ -286,7 +286,7 @@ public:
     auto end() noexcept { return m_items.end(); }
 
     // Returns held ccode
-    Opt<Error> &cancelCode() noexcept { return m_cancelled; }
+    std::optional<Error> &cancelCode() noexcept { return m_cancelled; }
 
     Condition &condPush() noexcept { return m_condPush; }
 
@@ -306,13 +306,13 @@ private:
     std::deque<T> m_items;
 
     // Cancel reason code
-    mutable Opt<Error> m_cancelled;
+    mutable std::optional<Error> m_cancelled;
 
     // Number of pop waiters
-    Atomic<size_t> m_popWaitCount = {};
+    std::atomic<size_t> m_popWaitCount = {};
 
     // Number of push waiters
-    Atomic<size_t> m_pushWaitCount = {};
+    std::atomic<size_t> m_pushWaitCount = {};
 
     // Completed flag, completion is an attribute that
     bool m_completed = false;

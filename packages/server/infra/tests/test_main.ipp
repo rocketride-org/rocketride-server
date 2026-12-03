@@ -163,7 +163,7 @@ private:
     /// @details
     ///		Stored callback when outputting a test case header
     //-------------------------------------------------------------------------
-    Function<void(StackText&)> m_currentPrefix;
+    std::function<void(StackText&)> m_currentPrefix;
 
     //-------------------------------------------------------------------------
     /// @details

@@ -35,7 +35,7 @@ inline Error formatPositional(PackAdapter<BufferType> &result,
     Error ccode;
 
     // Ready a static array of results
-    std::array<Opt<Text>, sizeof...(args)> argResults;
+    std::array<std::optional<Text>, sizeof...(args)> argResults;
     auto positions = fmt.positions();
 
     size_t index = 0;

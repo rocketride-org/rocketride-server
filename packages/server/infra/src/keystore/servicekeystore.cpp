@@ -38,7 +38,7 @@ namespace rocketride::keystore {
  * @param keystore Keystore to wrap
  */
 ServiceKeyStore::ServiceKeyStore(TextView serviceKey,
-                                 SharedPtr<KeyStore> keystore) noexcept
+                                 std::shared_ptr<KeyStore> keystore) noexcept
     : m_serviceKey(serviceKey), m_keystore(keystore) {}
 
 /**
