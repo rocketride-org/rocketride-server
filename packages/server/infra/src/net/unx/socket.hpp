@@ -44,7 +44,7 @@ public:
             LOGT("Write", data);
 
             // Send it (check for EINTR)
-            _forever() {
+            while (true) {
                 auto sentSize =
                     ::send(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
                 // If it had a non-EINTR error, stop
@@ -68,7 +68,7 @@ public:
     Error read(BufferView data) const noexcept {
         while (data) {
             // Receive as much as we can (check for EINTR)
-            _forever() {
+            while (true) {
                 auto recvSize =
                     ::recv(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
                 if (recvSize < 0) {
@@ -172,7 +172,7 @@ public:
             // After sockets option are defined establish connection (check for
             // EINTR)
             int connectResult = {};
-            _forever() {
+            while (true) {
                 connectResult = ::connect(sfd, rp->ai_addr, rp->ai_addrlen);
                 if (connectResult < 0 && errno == EINTR) {
                     LOGT("Connect returned EINTR; retrying");

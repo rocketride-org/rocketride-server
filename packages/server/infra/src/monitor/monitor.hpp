@@ -56,7 +56,8 @@ public:
         // To ensure we capture all cases of exit register our own handler to
         // call exit
         m_fatalitySlot = dev::registerFatalityHandler(
-            std::bind(&Monitor::onFatality, this, _1, _2));
+            std::bind(&Monitor::onFatality, this, std::placeholders::_1,
+                      std::placeholders::_2));
     }
     virtual ~Monitor() noexcept {
         // Deregister our notification

@@ -43,7 +43,7 @@ inline CastTo *castPtr(Ptr<CastFrom> &ptr) noexcept {
     if constexpr (traits::IsSameTypeV<CastTo, CastFrom>)
         return ptr.get();
     else
-        return _polyCast<CastTo *>(ptr.get());
+        return boost::polymorphic_downcast<CastTo *>(ptr.get());
 }
 
 template <typename CastTo, typename CastFrom>
@@ -51,7 +51,7 @@ inline const CastTo *castPtr(const Ptr<CastFrom> &ptr) noexcept {
     if constexpr (traits::IsSameTypeV<CastTo, CastFrom>)
         return ptr.get();
     else
-        return _polyCast<const CastTo *>(ptr.get());
+        return boost::polymorphic_downcast<const CastTo *>(ptr.get());
 }
 
 // Calls you back to let you set it up yourself

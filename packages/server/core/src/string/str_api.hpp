@@ -349,7 +349,7 @@ struct StrApi {
 
         auto removeField = [&](const auto &field) noexcept {
             std::optional<size_t> fieldSize;
-            _forever() {
+            while (true) {
                 // Bootstrap to the comparison trait they requested
                 auto str = CompareViewType{result.data(), result.size()};
 
@@ -482,7 +482,7 @@ struct StrApi {
 
         size_t pos = 0, offset = 0;
         int total = 0;
-        _forever() {
+        while (true) {
             pos = str.find({token.data(), token.size()}, pos);
             if (pos == npos) break;
 

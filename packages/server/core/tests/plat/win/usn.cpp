@@ -66,7 +66,7 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
         recheckEntries.reserve(TOTAL_ENTRIES_TO_RECHECK);
 
         LOG(Test, "Reading entire journal...");
-        _forever() {
+        while (true) {
             auto entry = walker.next();
             if (!entry) break;
 
@@ -98,7 +98,7 @@ TEST_CASE("usn::UsnWalker::full", "[.]") {
         walker.seekLast();
 
         count = 0;
-        _forever() {
+        while (true) {
             auto entry = walker.next();
             if (!entry) break;
 

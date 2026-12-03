@@ -185,7 +185,7 @@ inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(
                                                   allocator);
 
     static constexpr size_t bounded = 1_gb;
-    _forever() {
+    while (true) {
         auto result = fetchString<ChrT, TraitsT, AllocT>(
             *stream, defaultReadSize * sizeof(ChrT), allocator);
         if (result.check()) return result.ccode();

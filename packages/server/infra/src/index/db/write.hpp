@@ -649,7 +649,7 @@ public:
             else
                 valueTypeSize =
                     sizeof(typename decltype(allocator)::value_type);
-            info.size = alignUp(info.count * valueTypeSize, plat::pageSize());
+            info.size = memory::alignUp(info.count * valueTypeSize, plat::pageSize());
 
             if (write) {
                 if (auto ccode = (*write)()) return ccode;
@@ -734,7 +734,7 @@ public:
             LOGT("Go to reserved word ids...");
 
             // One more cycle for reserved word ids
-            for (WordId wordId = FirstReservedWordId; wordId < MaxValue<WordId>;
+            for (WordId wordId = FirstReservedWordId; wordId < std::numeric_limits<WordId>::max();
                  wordId++) {
                 if (auto ccode = mergeSegments(wordId, docIdList)) return ccode;
 
@@ -877,7 +877,7 @@ public:
             else
                 valueTypeSize =
                     sizeof(typename decltype(allocator)::value_type);
-            info.size = alignUp(info.count * valueTypeSize, plat::pageSize());
+            info.size = memory::alignUp(info.count * valueTypeSize, plat::pageSize());
 
             if (write) {
                 if (auto ccode = (*write)()) return ccode;

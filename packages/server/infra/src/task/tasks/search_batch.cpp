@@ -118,7 +118,7 @@ Error Task::exec() noexcept {
     if (m_opCodes.empty()) return APERR(Ec::InvalidJson, "Empty opCodes");
 
     // Setup the work queue
-    if (auto ccode = m_executor.init(m_threadCount, MaxValue<size_t>))
+    if (auto ccode = m_executor.init(m_threadCount, std::numeric_limits<size_t>::max()))
         return MONERR(error, ccode, "Failed to initialize", m_threadCount,
                       "search thread(s)");
 

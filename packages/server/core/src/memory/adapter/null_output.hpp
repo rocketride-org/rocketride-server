@@ -59,7 +59,7 @@ protected:
 };
 
 inline Output<NullOutput> makeNullOutput(std::optional<file::Path> path = {}) noexcept {
-    if (path) return Output<NullOutput>{_mvOpt(path)};
+    if (path) return Output<NullOutput>{*std::exchange(path, std::nullopt)};
     return Output<NullOutput>{};
 }
 

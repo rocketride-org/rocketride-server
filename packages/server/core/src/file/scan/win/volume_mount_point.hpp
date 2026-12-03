@@ -57,7 +57,7 @@ public:
 
         // We may need to resize so start with a default
         m_names.resize(MAX_PATH + 1);
-        _forever() {
+        while (true) {
             // Volume path names wants a path prefix, and trailing sep
             DWORD len;
             if (!::GetVolumePathNamesForVolumeNameW(

@@ -32,11 +32,11 @@ public:
         : m_path(std::move(path)), m_size(size) {}
 
     TestInputAdapter make(std::optional<file::Path> path = {}) const noexcept {
-        return {*this, path ? this->path() : _mvOpt(path), size()};
+        return {*this, path ? this->path() : *std::exchange(path, std::nullopt), size()};
     }
 
     TestInputAdapter make(std::optional<file::Path> path = {}) noexcept {
-        return {*this, path ? this->path() : _mvOpt(path), size()};
+        return {*this, path ? this->path() : *std::exchange(path, std::nullopt), size()};
     }
 
     size_t read(OutputData, std::optional<size_t> min = {}) const noexcept(false) {

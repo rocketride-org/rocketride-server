@@ -37,8 +37,8 @@ inline auto &randomGenerator() noexcept {
 // used mainly for testing
 template <typename IntegerType = uint32_t>
 inline IntegerType randomNumber(
-    IntegerType start = MinValue<IntegerType>,
-    IntegerType end = MaxValue<IntegerType>) noexcept {
+    IntegerType start = std::numeric_limits<IntegerType>::lowest(),
+    IntegerType end = std::numeric_limits<IntegerType>::max()) noexcept {
     if constexpr (sizeof(IntegerType) == sizeof(uint8_t)) {
         std::uniform_int_distribution<int16_t> d(start, end);
         return static_cast<IntegerType>(d(randomGenerator()));
