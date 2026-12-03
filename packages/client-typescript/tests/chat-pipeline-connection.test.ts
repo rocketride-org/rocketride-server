@@ -127,6 +127,15 @@ describe('the chat pipeline LLM connection', () => {
 		expect(logged.some((line) => line.includes(DUMMY))).toBe(false);
 	});
 
+	it("keeps the choice under the run's token, which the server makes the spec's project_id, never the pipeline's own", async () => {
+		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
+		const { client, calls } = makeClient();
+		await connectChatLLM(client, 'ts-chat-1234');
+		const choose = calls.find((call) => call[0] === 'choose')!;
+		expect(choose[1]).toBe('dev:ts-chat-1234');
+		expect(choose[1]).not.toBe(`dev:${getChatPipeline().project_id}`);
+	});
+
 	it('makes no connection for Ollama', async () => {
 		process.env.ROCKETRIDE_OLLAMA_HOST = 'http://localhost:11434';
 		const { client, calls } = makeClient();

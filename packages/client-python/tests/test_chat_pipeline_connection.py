@@ -117,6 +117,20 @@ def test_the_key_becomes_a_connection_chosen_for_the_node(only, variable, creden
     assert client.credentials.calls[-1] == ('delete', 'cred-1')
 
 
+def test_the_choice_is_kept_under_the_run_token_not_the_pipelines_own_project_id(only):
+    """The live tests pass use() a token, which the server makes the spec's project_id: the key is dev:<token>.
+
+    The server's half is test_credentials.py's
+    test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_token.
+    """
+    only('ROCKETRIDE_OPENAI_KEY')
+    client = _Client()
+    asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
+    [choose] = [call for call in client.credentials.calls if call[0] == 'choose']
+    assert choose[1] == 'dev:py-chat-1234'
+    assert choose[1] != f'dev:{get_chat_pipeline()["project_id"]}'
+
+
 def test_ollama_needs_no_connection(only):
     only('ROCKETRIDE_OLLAMA_HOST', 'http://localhost:11434')
     client = _Client()

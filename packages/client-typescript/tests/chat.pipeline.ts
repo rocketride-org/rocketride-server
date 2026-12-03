@@ -138,7 +138,9 @@ export function getChatPipeline() {
  *
  * The choice is kept under the key the run reads it under: a dev run's
  * `dev:<project id>`, where the project id is the `token` override when the
- * run passes one. Ollama needs no connection. The connection's summary never
+ * run passes one: the server writes the token over the spec's `project_id`
+ * before it derives the key (`TaskServer.start_task`), so the pipeline's own
+ * `project_id` is NOT the key then. Ollama needs no connection. The connection's summary never
  * carries the key, and nothing here logs it.
  *
  * @param client - A connected client
