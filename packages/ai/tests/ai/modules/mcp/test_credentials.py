@@ -503,7 +503,16 @@ async def test_without_a_home_team_no_team_connection_is_counted():
     assert state['connections'] == [{'id': 'c2', 'name': 'Org key', 'level': 'org'}]
 
 
-@pytest.mark.parametrize('context', [RuntimeError('no session'), ['not', 'an', 'object']])
+@pytest.mark.parametrize(
+    'context',
+    [
+        RuntimeError('no session'),
+        ['not', 'an', 'object'],
+        {},  # an empty reply: says nothing about the home team
+        {'homeTeam': {'id': 7}},  # an id that is not a string
+        {'homeTeam': {'name': 'Home'}},  # no id at all
+    ],
+)
 async def test_a_failed_context_read_is_unconfirmed_never_available(context):
     keyring = _Keyring(records=[_record('c1', 'Mine', 'user')], context=context)
     connections = await creds.fetch_connections(keyring, ['openai'])

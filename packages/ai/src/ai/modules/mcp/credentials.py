@@ -288,15 +288,22 @@ def _home_team(context: Any) -> Optional[str]:
     """The caller's home team id from a ``credentials.context`` answer; None when they have none.
 
     Raises:
-        TypeError: The answer is not an object, so it says nothing about the
-            home team; reading it as "none" would drop every team connection.
+        TypeError: The answer does not say whether the caller has a home team:
+            it is not an object, it has no ``homeTeam`` key (an empty reply
+            arrives as ``{}``), or ``homeTeam`` is neither None nor an object
+            with a non-empty string ``id``. Reading any of these as "none"
+            would drop every home-team connection.
     """
     if not isinstance(context, Mapping):
         raise TypeError(f'credentials.context answered {type(context).__name__}, not an object')
-    home = context.get('homeTeam')
+    if 'homeTeam' not in context:
+        raise TypeError('credentials.context answered no homeTeam')
+    home = context['homeTeam']
+    if home is None:
+        return None
     if isinstance(home, Mapping) and isinstance(home.get('id'), str) and home['id']:
         return home['id']
-    return None
+    raise TypeError('credentials.context answered a homeTeam without an id')
 
 
 def _usable_by_type(records: Any, kinds: Iterable[str], home_team: Optional[str]) -> Dict[str, tuple]:
