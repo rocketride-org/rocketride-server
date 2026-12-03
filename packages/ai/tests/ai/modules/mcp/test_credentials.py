@@ -647,6 +647,27 @@ async def test_a_read_the_engine_never_answers_times_out_unconfirmed(silent, mon
     assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
 
 
+async def test_a_failed_list_read_leaves_no_context_read_running_past_its_deadline(monkeypatch):
+    # gather does not cancel a sibling: the unanswered context read must still end at its own deadline
+    monkeypatch.setattr('ai.modules.mcp.tools._common.DEFAULT_TIMEOUT_SECONDS', 0.05)
+    ended = asyncio.Event()
+
+    class _ListFailsContextSilent(_Keyring):
+        async def credential_list(self):
+            raise RuntimeError('keyring down')
+
+        async def credential_context(self):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                ended.set()
+
+    connections = await creds.fetch_connections(_ListFailsContextSilent(), ['openai'])
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    await asyncio.wait_for(ended.wait(), timeout=2)
+
+
 async def test_no_served_type_needed_reads_no_connections():
     keyring = _Keyring(types=('qdrant',))
 

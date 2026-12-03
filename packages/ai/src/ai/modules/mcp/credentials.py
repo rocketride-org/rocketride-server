@@ -381,9 +381,12 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
     if not wanted:
         return Connections(served=served, usable={})
     try:
-        records, context = await asyncio.wait_for(
-            asyncio.gather(client.credential_list(), client.credential_context()),
-            timeout=DEFAULT_TIMEOUT_SECONDS,
+        # Each read carries its own deadline: gather does not cancel a sibling
+        # when one read fails, so a deadline around the gather would stop
+        # bounding the read still waiting
+        records, context = await asyncio.gather(
+            asyncio.wait_for(client.credential_list(), timeout=DEFAULT_TIMEOUT_SECONDS),
+            asyncio.wait_for(client.credential_context(), timeout=DEFAULT_TIMEOUT_SECONDS),
         )
         usable: Dict[str, Optional[tuple]] = dict(_usable_by_type(records, wanted, _home_team(context)))
     except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "empty"
