@@ -2220,6 +2220,16 @@ async def test_a_keyring_that_stops_answering_leaves_the_rest_unchecked_and_a_ch
 
 
 @pytest.mark.asyncio
+async def test_a_second_component_of_the_same_id_keeps_its_own_errors_and_adds_no_entry(stores, keyring):
+    # R357: the errors are what they were before the bindings; the answer keeps one entry per id, the first's
+    alone = await _bindings([_node('store_1', collection='a/b')])
+    twice = await _bindings([_node('store_1'), _node('store_1', collection='a/b')])
+
+    assert [entry['id'] for entry in twice.bindings] == ['store_1']
+    assert alone.errors and all(error in twice.errors for error in alone.errors)
+
+
+@pytest.mark.asyncio
 async def test_a_node_refused_for_its_own_settings_or_rule_6_is_not_looked_up(stores, keyring, monkeypatch):
     check = await _bindings([_node('store_1', collection='a/b'), _node('store_2')])
     assert [(entry['id'], entry['status'], entry.get('reason')) for entry in check.bindings] == [
