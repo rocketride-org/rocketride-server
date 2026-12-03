@@ -315,6 +315,14 @@ class CachedTokenFlow(TokenFlow):
                             self._refused.popitem(last=False)
                     slot.attempts += 1
                     raise
+                except BaseException:
+                    # A cancelled mint (or one that failed otherwise) counts as no
+                    # attempt, but settles too: the flow's worker thread may still be
+                    # loading for this key (a key file parsed off the loop), and what
+                    # it stores must be filed under the grant's row, or dropped when
+                    # the row was forgotten, as after any mint
+                    self._settle(grant, key)
+                    raise
                 slot.failure = None
                 slot.attempts += 1
                 # A grant read before its row's forget (a lookup joined before

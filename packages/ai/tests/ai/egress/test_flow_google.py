@@ -465,6 +465,54 @@ def test_a_key_loaded_for_a_row_evicted_then_forgotten_during_its_mint_is_droppe
     assert len(flow._keys) == 0 and len(flow._tokens) == 0
 
 
+def _cancelled_after_loading(flow, then=None):
+    """Wrap the flow's exchange: A leaves the rows table, the real exchange loads the key, ``then`` runs, the mint is cancelled."""
+    real = flow._exchange
+
+    async def exchange(*args):
+        flow._note_row('B', ('b@example.com', 'b-digest', ''))
+        assert 'A' not in flow._rows
+        await real(*args)
+        assert len(flow._keys) == 1
+        if then is not None:
+            then()
+        raise asyncio.CancelledError
+
+    flow._exchange = exchange
+
+
+def _ask_cancelled(flow, endpoint):
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ask())
+
+
+def test_a_cancelled_mint_whose_row_was_forgotten_keeps_no_loaded_key():
+    # The review of #244: a cancelled mint skipped _settle, while the worker had
+    # stored the key; A was evicted, then forgotten, so nothing would find it
+    clock, endpoint = Clock(), Endpoint()
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=clock, wall=lambda: WALL, capacity=1)
+    _cancelled_after_loading(flow, then=lambda: flow.forget_row('A'))
+
+    _ask_cancelled(flow, endpoint)
+    assert len(flow._keys) == 0 and len(flow._tokens) == 0
+
+
+def test_a_cancelled_mints_loaded_key_is_filed_under_its_row_so_a_later_forget_drops_it():
+    clock, endpoint = Clock(), Endpoint()
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=clock, wall=lambda: WALL, capacity=1)
+    _cancelled_after_loading(flow)
+
+    _ask_cancelled(flow, endpoint)
+    # Settled as the cancellation passed: the key the worker loaded is A's again
+    assert 'A' in flow._rows and len(flow._keys) == 1 and len(flow._tokens) == 0
+    flow.forget_row('A')
+    assert len(flow._keys) == 0
+
+
 def test_a_key_file_held_as_a_plain_field_mints_nothing():
     # a type that declares the key file without secret: true would store it
     # unsealed and list it, and the save check never sees it; the flow reads
