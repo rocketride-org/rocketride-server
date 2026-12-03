@@ -1,0 +1,924 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+What every login-lane protocol shares: the login's checks, the upstream it names, TLS, and open sessions.
+
+A terminator (:mod:`.postgres`, :mod:`.mysql`) speaks its protocol on both
+sides; this module answers its questions, in order:
+
+1. Which engine is this? :meth:`LoginLane.engine_by_token` (Postgres: the
+   driver sends the per-launch token as a cleartext password over loopback)
+   or :meth:`LoginLane.engine_by_check` (MySQL: a ``caching_sha2_password``
+   scramble, checked against each engine's stored SHA-256 of its token).
+2. What may it log in to? :meth:`LoginLane.authorize` splits the login user
+   ``<type>/<label>``, asks identity for the label's grant, checks the
+   database the driver named against the connection's allowed targets, picks
+   the tier (``write``: the connection's user; only ``read``: its read-only
+   user, never the write user), resolves the host once through the
+   destination check and fixes the TLS policy.
+3. Open it: :meth:`LoginLane.open` connects to the first reachable checked
+   address. The terminator then does TLS and the upstream login itself.
+4. Track it: :meth:`LoginLane.track` registers the two sockets of a session,
+   which :meth:`LoginLane.close_engine` (an engine's token revoked),
+   :meth:`LoginLane.close_control` (a control's hold ended or its accounts
+   changed) and :meth:`LoginLane.close_row` (its keyring row deleted or
+   changed) cut.
+
+Nothing here logs or raises a password or a token: a :class:`LoginRefused`
+carries a stable code and a message safe to show the node.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import ipaddress
+import socket
+import ssl
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
+
+from ..credential_types import CredentialType, CredentialTypes, FieldMissing
+from ..destination import DestinationRefused, IPAddress, resolve_destination
+from ..identity import EngineRef, Grant, Identity, IdentityError
+from ..label import LabelError, parse_label
+
+# =============================================================================
+# CONSTANTS
+# =============================================================================
+
+#: The protocols this proxy has a terminator for; the engine's grammar names more
+SERVED_PROTOCOLS = ('postgres', 'mysql', 'mariadb')
+
+#: libpq's sslmode values, the credential's ``sslmode`` field (default ``prefer``)
+SSLMODES = ('disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full')
+
+#: The modes that refuse an upstream which cannot do TLS
+_NEEDS_TLS = ('require', 'verify-ca', 'verify-full')
+
+#: The tier names a login type's scopes take
+READ_SCOPE = 'read'
+WRITE_SCOPE = 'write'
+
+#: The tiers, which share a login connection's scopes list with the databases it allows (D1)
+LOGIN_TIERS = (READ_SCOPE, WRITE_SCOPE)
+
+#: Why no database named as a tier is granted: it would grant that tier too
+LOGIN_TIER_REFUSAL = (
+    "read and write are the tier names; a database with that name can't be granted through a login connection"
+)
+
+#: Seconds to reach one upstream address before trying the next
+CONNECT_TIMEOUT = 10.0
+
+#: Logins not yet proven to come from an engine, across every listener. Past
+#: this the OLDEST such connection is cut to admit a new one (never a refusal,
+#: and never a proven login): idle sockets cannot lock anyone out, and the file
+#: descriptors held stay bounded. RESIDUAL: a local process flooding connects
+#: faster than a real login proves its engine (milliseconds) can still evict
+#: one; at 512 a flood has to be four times faster than at 128 (Status)
+MAX_PENDING_LOGINS = 512
+
+#: Seconds a connection has to prove its engine (startup through the token or
+#: scramble check) before it is cut: a half-open login holds a slot this long at most
+PRE_PROOF_TIMEOUT = 5.0
+
+#: Logins one proven engine may have IN PROGRESS at once (from its proof to
+#: the database's login, never its open sessions): one past it waits its turn,
+#: within the login's timeout, so one tenant's logins cannot hold up another's
+MAX_ENGINE_LOGINS = 32
+
+#: Logins one proven engine may have WAITING for one of its places: past it a
+#: new login is refused ``busy`` at once, so one engine cannot pile up sockets
+#: (each held until its login timeout) on the proxy every tenant shares
+MAX_ENGINE_WAITERS = 256
+
+#: The largest root certificate a connection may carry (PEM text)
+MAX_ROOTCERT = 64 * 1024
+
+#: How many revoked engines and forgotten controls the lane remembers, to
+#: refuse a login that was in progress when one of them was cut
+_CUTS_KEPT = 10_000
+
+# =============================================================================
+# REFUSALS
+# =============================================================================
+
+
+class LoginRefused(Exception):
+    """
+    A login the lane refuses, with a stable code and a message safe to show the node.
+
+    Attributes:
+        code: The refusal's code (``bad_user``, ``not_held``, ``database_not_allowed`` ...).
+        message: What the node is told. Never a password, a token or the
+            upstream's real user.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        """
+        Build a refusal.
+
+        Args:
+            code: The refusal's code.
+            message: What the node is told.
+        """
+        super().__init__(f'{code}: {message}')
+        self.code = code
+        self.message = message
+
+
+# =============================================================================
+# TLS
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class TlsPolicy:
+    """
+    How a terminator protects the hop to the database.
+
+    Attributes:
+        mode: One of :data:`SSLMODES`.
+        context: The context to wrap the socket with; None for ``disable``.
+        server_hostname: The name to send and, for ``verify-full``, to check.
+    """
+
+    mode: str
+    context: Optional[ssl.SSLContext] = field(default=None, repr=False, compare=False)
+    server_hostname: Optional[str] = None
+
+    @property
+    def wants(self) -> bool:
+        """True when TLS is to be asked for (every mode but ``disable``)."""
+        return self.mode != 'disable'
+
+    @property
+    def needs(self) -> bool:
+        """True when an upstream that cannot do TLS is refused."""
+        return self.mode in _NEEDS_TLS
+
+    @classmethod
+    def for_upstream(
+        cls,
+        host: str,
+        addresses: Iterable[IPAddress],
+        sslmode: Optional[str],
+        hosted: bool,
+        rootcert: Optional[str] = None,
+    ) -> 'TlsPolicy':
+        """
+        The policy for one upstream (R75; D5).
+
+        On a hosted server, an upstream with any public address is
+        ``verify-full``, whatever the connection says: plaintext to a public
+        host is refused. Otherwise (a private upstream, or any upstream on
+        OSS) the connection's ``sslmode`` holds, ``prefer`` when it names none.
+        ``allow`` asks for TLS first, as ``prefer`` does (the safer order).
+
+        A connection's ``sslrootcert`` (PEM) is trusted IN ADDITION to the
+        system's roots where the certificate is checked (``verify-ca``,
+        ``verify-full``): a provider's own CA (RDS, Cloud SQL, Supabase).
+
+        Args:
+            host: The connection's host, as written (checked against the certificate under ``verify-full``).
+            addresses: The checked addresses it resolved to.
+            sslmode: The connection's ``sslmode`` field, or None.
+            hosted: True on the hosted (SaaS) server.
+            rootcert: The connection's ``sslrootcert`` field (PEM), or None.
+
+        Returns:
+            The policy.
+
+        Raises:
+            LoginRefused: ``bad_sslmode`` for a value that is no sslmode,
+                ``bad_sslrootcert`` for a root certificate that does not load.
+        """
+        mode = sslmode or 'prefer'
+        if mode not in SSLMODES:
+            raise LoginRefused('bad_sslmode', f"The connection's sslmode {mode!r} is not one of {', '.join(SSLMODES)}")
+        if hosted and any(address.is_global for address in addresses):
+            mode = 'verify-full'
+        # A root certificate given with require means the CA is checked, as libpq reads it
+        if mode == 'require' and rootcert:
+            mode = 'verify-ca'
+        return cls(mode, _context(mode, rootcert), host if mode != 'disable' else None)
+
+
+def _context(mode: str, rootcert: Optional[str] = None) -> Optional[ssl.SSLContext]:
+    """
+    The SSL context for one sslmode.
+
+    Args:
+        mode: One of :data:`SSLMODES`.
+        rootcert: PEM certificates trusted beside the system's roots, where the certificate is checked.
+
+    Returns:
+        ``verify-full``: the default context, the certificate and its name
+        checked. ``verify-ca``: the certificate checked, not its name. The
+        others that use TLS: encryption with no check. ``disable``: None.
+
+    Raises:
+        LoginRefused: ``bad_sslrootcert`` when the root certificate does not load.
+    """
+    if mode == 'disable':
+        return None
+    # Without a root certificate of its own, a login shares the mode's one
+    # context, built once (loading the system's roots costs milliseconds on
+    # the proxy's loop); one with its own gets a context of its own, never shared
+    if not rootcert or mode not in ('verify-ca', 'verify-full'):
+        shared = _SHARED_CONTEXTS.get(mode)
+        if shared is None:
+            shared = _SHARED_CONTEXTS[mode] = _build_context(mode)
+        return shared
+    if not isinstance(rootcert, str) or len(rootcert) > MAX_ROOTCERT:
+        raise LoginRefused('bad_sslrootcert', rootcert_problem(rootcert) or 'sslrootcert is not usable')
+    context = _build_context(mode)
+    # Text holding a non-ASCII character is refused by the loader with a TypeError
+    try:
+        context.load_verify_locations(cadata=rootcert)
+    except (ssl.SSLError, ValueError, TypeError):
+        raise LoginRefused('bad_sslrootcert', 'sslrootcert is not the PEM text of a certificate') from None
+    return context
+
+
+#: The one context per mode for logins with no root certificate of their own (never holds a custom root)
+_SHARED_CONTEXTS: Dict[str, ssl.SSLContext] = {}
+
+
+def _build_context(mode: str) -> ssl.SSLContext:
+    """
+    A new SSL context for one sslmode that uses TLS, with the system's roots.
+
+    Args:
+        mode: One of :data:`SSLMODES` but ``disable``.
+
+    Returns:
+        ``verify-full``: the certificate and its name checked. ``verify-ca``:
+        the certificate checked, not its name. Others: encryption, no check.
+    """
+    context = ssl.create_default_context()
+    if mode == 'verify-full':
+        return context
+    context.check_hostname = False
+    if mode != 'verify-ca':
+        context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+# =============================================================================
+# THE UPSTREAM
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class Upstream:
+    """
+    The database one login reaches, and how.
+
+    Attributes:
+        protocol: The listener's protocol (``postgres``, ``mysql``, ``mariadb``).
+        host: The connection's host, as written.
+        port: The connection's port.
+        addresses: The addresses the destination check let through, in order.
+        user: The database user the proxy logs in as: the connection's, or its read-only one.
+        password: That user's password. Never printed.
+        database: The database the driver named.
+        tls: The TLS policy for the hop.
+        engine_id: The engine the session belongs to.
+        control_id: The control the label names (``=control/<hex>``).
+        row_id: The keyring row the grant was read from (``Grant.row_id``),
+            or empty: what :meth:`LoginLane.close_row` finds the session by.
+    """
+
+    protocol: str
+    host: str
+    port: int
+    addresses: Tuple[IPAddress, ...]
+    user: str
+    password: str = field(repr=False)
+    database: str = ''
+    tls: TlsPolicy = field(default_factory=lambda: TlsPolicy('disable'))
+    engine_id: str = ''
+    control_id: str = ''
+    row_id: str = ''
+
+
+# =============================================================================
+# THE LANE
+# =============================================================================
+
+
+class LoginLane:
+    """
+    The checks and the session table every terminator shares. It runs on the proxy's loop.
+
+    Args:
+        identity: The proxy's identity (engines, grants).
+        types: The credential types the proxy serves.
+        allow_private: Whether a private upstream address is allowed (OSS: yes; hosted: no).
+        hosted: True on the hosted server: a public upstream must be ``verify-full``.
+        extra_refused: The cluster's own ranges (pods, services), refused as well (R98 item 32).
+        resolver: ``socket.getaddrinfo``'s shape, for tests.
+        connect_timeout: Seconds to reach one upstream address.
+    """
+
+    def __init__(
+        self,
+        identity: Identity,
+        types: CredentialTypes,
+        *,
+        allow_private: bool,
+        hosted: bool,
+        extra_refused: Iterable[str] = (),
+        resolver: Callable[..., Any] = socket.getaddrinfo,
+        connect_timeout: float = CONNECT_TIMEOUT,
+    ) -> None:
+        """Build the lane; it holds no socket until a terminator tracks one."""
+        self._identity = identity
+        self._types = types
+        self._allow_private = allow_private
+        self._hosted = hosted
+        self._extra_refused = tuple(extra_refused)
+        self._resolver = resolver
+        self._connect_timeout = connect_timeout
+        self._by_engine: Dict[str, Set[asyncio.StreamWriter]] = {}
+        self._by_control: Dict[str, Set[asyncio.StreamWriter]] = {}
+        # Sessions by the keyring row their grant came from (only those from one)
+        self._by_row: Dict[str, Set[asyncio.StreamWriter]] = {}
+        # Revocations, by epoch: a login records the epoch before its engine
+        # is proven, and track() refuses it if its engine, control or row was cut since
+        self._epoch = 0
+        self._cut_engine: Dict[str, int] = {}
+        self._cut_control: Dict[str, int] = {}
+        self._cut_row: Dict[str, int] = {}
+        # Logins in progress: not yet proven (all listeners), and per proven engine
+        self._pending: Dict[int, asyncio.StreamWriter] = {}
+        self._pending_seq = 0
+        self._engine_gates: Dict[str, List[Any]] = {}
+
+    # -------------------------------------------------------------------------
+    # The engine
+    # -------------------------------------------------------------------------
+
+    async def engine_by_token(self, token: Optional[str], peer: Optional[str]) -> EngineRef:
+        """
+        The engine whose per-launch token a driver sent as its password.
+
+        Args:
+            token: The password the driver sent.
+            peer: The address the driver connects from.
+
+        Returns:
+            The engine.
+
+        Raises:
+            LoginRefused: The identity's code (``unknown_engine``) when no engine of this server has that token.
+        """
+        try:
+            return await self._identity.engine_for(token or None, peer)
+        except IdentityError as error:
+            raise LoginRefused(error.code, str(error)) from None
+
+    async def engine_by_check(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
+        """
+        The one engine whose stored SHA-256 of its token passes a protocol's scramble check.
+
+        Args:
+            peer: The address the driver connects from.
+            check: Takes an engine's stored digest, True when the scramble was made from it.
+
+        Returns:
+            The engine.
+
+        Raises:
+            LoginRefused: ``unknown_engine`` when none, or more than one, passes.
+        """
+        try:
+            return await self._identity.engine_matching(peer, check)
+        except IdentityError as error:
+            raise LoginRefused(error.code, str(error)) from None
+
+    # -------------------------------------------------------------------------
+    # The login
+    # -------------------------------------------------------------------------
+
+    def login_type(self, protocol: str, name: str) -> CredentialType:
+        """
+        The login type a login user names, which must speak the listener's protocol.
+
+        Args:
+            protocol: The listener's protocol.
+            name: The type part of the login user.
+
+        Returns:
+            The type.
+
+        Raises:
+            LoginRefused: ``unknown_type`` when the proxy serves no such login type for this protocol.
+        """
+        ctype = self._types.get(name)
+        if ctype is None or getattr(ctype, 'protocol', None) != protocol:
+            raise LoginRefused('unknown_type', f'There is no {protocol} connection type named {name!r}')
+        return ctype
+
+    async def authorize(self, protocol: str, user: str, database: str, engine: EngineRef) -> Tuple[Grant, Upstream]:
+        """
+        Resolve one login: its grant, the user to log in as, and where.
+
+        Args:
+            protocol: The listener's protocol.
+            user: The login user the driver sent: ``<type>/<label>``.
+            database: The database the driver named.
+            engine: The engine the login was proven to come from.
+
+        Returns:
+            ``(grant, upstream)``.
+
+        Raises:
+            LoginRefused: ``bad_user`` (not ``<type>/<label>``), ``unknown_type``,
+                ``bad_label``, the identity's codes (``not_held``, a scope
+                outside the approval ...), ``database_not_allowed``,
+                ``no_scope``, ``no_read_user``, ``no_login``, ``no_origin``,
+                ``bad_origin``, ``bad_destination``, ``bad_sslmode``.
+        """
+        # Step 1: the login user names a type and a label: '/' is in no label part
+        name, slash, text = (user or '').partition('/')
+        if not slash or not name or not text:
+            raise LoginRefused('bad_user', 'The login user is not <type>/<label>')
+        ctype = self.login_type(protocol, name)
+        try:
+            label = parse_label(text)
+        except LabelError:
+            raise LoginRefused('bad_label', 'The login user does not carry a label') from None
+
+        # Step 2: the grant: the engine must hold the label's control, within the approval
+        try:
+            grant = await self._identity.grant(engine, label, name)
+        except IdentityError as error:
+            raise LoginRefused(error.code, str(error)) from None
+
+        # Step 3: the database must be one the connection allows (D1), always:
+        # a node declares its database as a target, and a connection that
+        # allows none reaches none. Postgres fixes it for the connection; on
+        # MySQL this holds at login only (a later USE is SQL, which the lane
+        # does not parse: the database user's own grants are the boundary)
+        if database in LOGIN_TIERS:
+            raise LoginRefused('tier_name_database', LOGIN_TIER_REFUSAL)
+        if not database or database not in grant.targets:
+            raise LoginRefused('database_not_allowed', f'The connection does not allow the database {database!r}')
+
+        # Step 4: the tier: write logs in as the connection's user, read as its
+        # read-only user, never falling back to the write user (R75)
+        if WRITE_SCOPE in grant.scopes:
+            tier, missing = ctype.login, 'no_login'
+        elif READ_SCOPE in grant.scopes:
+            tier, missing = ctype.read_tier, 'no_read_user'
+        else:
+            raise LoginRefused('no_scope', 'The approval grants neither read nor write')
+        try:
+            login_user = tier.user.render(grant.value) if tier is not None else ''
+            login_password = tier.password.render(grant.value) if tier is not None else ''
+        except FieldMissing:
+            login_user = login_password = ''
+        if not login_user or not login_password:
+            what = 'read-only user' if missing == 'no_read_user' else 'user and password'
+            raise LoginRefused(missing, f'The {name} connection has no {what}')
+        # A NUL ends a field in both wire protocols: in the user it would start
+        # a parameter of its own (replication=database), so none is sent
+        if '\x00' in login_user or '\x00' in login_password:
+            raise LoginRefused('bad_login', f"The {name} connection's user or password holds a NUL character")
+
+        # Step 5: where: the connection's host and port, resolved once through
+        # the destination check, on the worker pool (a DNS lookup blocks)
+        host, port = _host_and_port(grant.origin, protocol, name)
+        loop = asyncio.get_running_loop()
+        try:
+            addresses = await loop.run_in_executor(
+                None,
+                functools.partial(
+                    resolve_destination,
+                    host,
+                    port,
+                    resolver=self._resolver,
+                    allow_private=self._allow_private,
+                    extra_refused=self._extra_refused,
+                ),
+            )
+        except DestinationRefused as error:
+            raise LoginRefused('bad_destination', str(error)) from None
+
+        # Step 6: the TLS policy for the hop, with the connection's own root
+        # certificate (in this login's context only, never a shared one)
+        rootcert = grant.value('sslrootcert') or None
+        tls = TlsPolicy.for_upstream(host, addresses, grant.value('sslmode'), self._hosted, rootcert)
+        return grant, Upstream(
+            protocol=protocol,
+            host=host,
+            port=port,
+            addresses=tuple(addresses),
+            user=login_user,
+            password=login_password,
+            database=database,
+            tls=tls,
+            engine_id=engine.engine_id,
+            control_id=grant.control_id,
+            row_id=grant.row_id,
+        )
+
+    # -------------------------------------------------------------------------
+    # The connection
+    # -------------------------------------------------------------------------
+
+    async def open(self, upstream: Upstream) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """
+        A plain TCP connection to the first checked address that answers.
+
+        The connection goes to an address the destination check let through,
+        never to the name again, so DNS cannot change the answer in between.
+
+        Args:
+            upstream: The upstream :meth:`authorize` named.
+
+        Returns:
+            ``(reader, writer)``.
+
+        Raises:
+            LoginRefused: ``upstream_unreachable`` when no address answers in time.
+        """
+        for address in upstream.addresses:
+            try:
+                return await asyncio.wait_for(
+                    asyncio.open_connection(str(address), upstream.port), timeout=self._connect_timeout
+                )
+            except (OSError, asyncio.TimeoutError):
+                continue
+        raise LoginRefused('upstream_unreachable', f'The database at {upstream.host}:{upstream.port} does not answer')
+
+    # -------------------------------------------------------------------------
+    # Sessions
+    # -------------------------------------------------------------------------
+
+    def epoch(self) -> int:
+        """
+        The revocation epoch now: a login takes it BEFORE its engine is proven and hands it to :meth:`track`.
+
+        Returns:
+            A number that grows with every :meth:`close_engine`, :meth:`close_control` and :meth:`close_row`.
+        """
+        return self._epoch
+
+    @contextlib.contextmanager
+    def pending_login(self, writer: asyncio.StreamWriter) -> Iterator[None]:
+        """
+        Hold a place among the :data:`MAX_PENDING_LOGINS` connections proving their engine.
+
+        Never a refusal: when every place is held, the OLDEST pending
+        connection is cut to make room. Idle sockets (a stranger's, or one
+        tenant's) therefore cannot lock anyone out, since a real login proves
+        its engine in milliseconds, while the file descriptors held stay bounded.
+
+        Args:
+            writer: The connection's writer, cut if it is the oldest when room is needed.
+        """
+        while len(self._pending) >= MAX_PENDING_LOGINS:
+            oldest = next(iter(self._pending))
+            _abort((self._pending.pop(oldest),))
+        self._pending_seq += 1
+        key = self._pending_seq
+        self._pending[key] = writer
+        try:
+            yield
+        finally:
+            self._pending.pop(key, None)
+
+    @contextlib.asynccontextmanager
+    async def engine_login(self, engine_id: str) -> AsyncIterator[None]:
+        """
+        Hold one of a proven engine's :data:`MAX_ENGINE_LOGINS` places for the rest of its login, waiting for one.
+
+        Never a refusal (the drivers do not retry): a login past the cap
+        waits until one of the engine's logins ends, within the login's own
+        timeout. One engine's logins never hold up another's.
+
+        Args:
+            engine_id: The engine the login was proven to come from.
+        """
+        gate = self._engine_gates.get(engine_id)
+        if gate is None:
+            gate = self._engine_gates[engine_id] = [asyncio.Semaphore(MAX_ENGINE_LOGINS), 0]
+        # Every place taken and the queue full: refused now rather than one more socket held to the timeout
+        if gate[1] >= MAX_ENGINE_LOGINS + MAX_ENGINE_WAITERS:
+            raise LoginRefused('busy', 'This engine has too many logins waiting; try again')
+        gate[1] += 1
+        try:
+            async with gate[0]:
+                yield
+        finally:
+            gate[1] -= 1
+            if gate[1] == 0 and self._engine_gates.get(engine_id) is gate:
+                del self._engine_gates[engine_id]
+
+    def track(
+        self,
+        engine_id: str,
+        control_id: str,
+        *writers: asyncio.StreamWriter,
+        since: Optional[int] = None,
+        row_id: str = '',
+    ) -> Callable[[], None]:
+        """
+        Register a session's sockets, so a revocation, the end of a hold or a changed keyring row closes them.
+
+        A login in progress is not yet tracked, so a revocation in that window
+        would miss it: with ``since`` (the :meth:`epoch` taken before the
+        engine was proven), a login whose engine, control or keyring row was
+        cut since is refused here and its sockets are aborted.
+
+        Args:
+            engine_id: The engine the session belongs to.
+            control_id: The control its label names.
+            writers: Both sides' writers.
+            since: The epoch the login began at.
+            row_id: The keyring row its grant was read from (``Upstream.row_id``),
+                or empty for none: then :meth:`close_row` never finds it.
+
+        Returns:
+            The call that unregisters them, for the session's own close.
+
+        Raises:
+            LoginRefused: ``revoked`` when the engine, the control or the row was cut since ``since``.
+        """
+        if since is not None and (
+            self._cut_engine.get(engine_id, -1) > since
+            or self._cut_control.get(control_id, -1) > since
+            or (row_id and self._cut_row.get(row_id, -1) > since)
+        ):
+            _abort(writers)
+            raise LoginRefused('revoked', "The connection's access was withdrawn during the login")
+        tables = [(self._by_engine, engine_id), (self._by_control, control_id)]
+        if row_id:
+            tables.append((self._by_row, row_id))
+        for table, key in tables:
+            table.setdefault(key, set()).update(writers)
+
+        def untrack() -> None:
+            for table, key in tables:
+                held = table.get(key)
+                if held is None:
+                    continue
+                held.difference_update(writers)
+                if not held:
+                    del table[key]
+
+        return untrack
+
+    def close_engine(self, engine_id: str) -> None:
+        """
+        Cut every open session of an engine, at once: its token was revoked.
+
+        Args:
+            engine_id: The engine's id.
+        """
+        self._mark(self._cut_engine, engine_id)
+        writers = self._by_engine.pop(engine_id, set())
+        self._cut(writers, self._by_control)
+        self._drop(writers, self._by_row)
+
+    def close_control(self, control_id: str) -> None:
+        """
+        Cut every open session of a control: its hold ended, or its accounts changed.
+
+        Args:
+            control_id: The control's id (``=control/<hex>``).
+        """
+        self._mark(self._cut_control, control_id)
+        writers = self._by_control.pop(control_id, set())
+        self._cut(writers, self._by_engine)
+        self._drop(writers, self._by_row)
+
+    def close_row(self, row_id: str) -> None:
+        """
+        Cut every open session whose grant came from one keyring row: the row was deleted, or its secret, fields, scopes or status changed.
+
+        A login in progress on that row is refused at :meth:`track`, as for
+        :meth:`close_control`. Every change cuts, one that only widens what
+        the row allows as well: the session logs in again under the row as it is now.
+
+        Args:
+            row_id: The row's id; an empty one cuts nothing.
+        """
+        if not row_id:
+            return
+        self._mark(self._cut_row, row_id)
+        writers = self._by_row.pop(row_id, set())
+        self._cut(writers, self._by_engine)
+        self._drop(writers, self._by_control)
+
+    def _mark(self, cuts: Dict[str, int], key: str) -> None:
+        """
+        Record a cut at a new epoch, for logins in progress; the oldest records go past :data:`_CUTS_KEPT`.
+
+        Args:
+            cuts: The engines', the controls' or the rows' records.
+            key: The engine's, the control's or the row's id.
+        """
+        self._epoch += 1
+        cuts.pop(key, None)
+        cuts[key] = self._epoch
+        while len(cuts) > _CUTS_KEPT:
+            del cuts[next(iter(cuts))]
+
+    def open_sessions(self) -> int:
+        """The number of sockets tracked, for tests and the status."""
+        return sum(len(held) for held in self._by_engine.values())
+
+    @staticmethod
+    def _cut(writers: Set[asyncio.StreamWriter], other: Dict[str, Set[asyncio.StreamWriter]]) -> None:
+        """
+        Abort sockets taken from one table, and drop them from the other.
+
+        Args:
+            writers: The sockets popped from one table.
+            other: The other table, which still lists them.
+        """
+        _abort(writers)
+        LoginLane._drop(writers, other)
+
+    @staticmethod
+    def _drop(writers: Set[asyncio.StreamWriter], table: Dict[str, Set[asyncio.StreamWriter]]) -> None:
+        """
+        Drop cut sockets from a table that still lists them, and any entry left empty.
+
+        Args:
+            writers: The sockets cut.
+            table: A table that may still list them.
+        """
+        if not writers:
+            return
+        for key in list(table):
+            table[key].difference_update(writers)
+            if not table[key]:
+                del table[key]
+
+
+# =============================================================================
+# HELPERS
+# =============================================================================
+
+
+def _abort(writers: Iterable[asyncio.StreamWriter]) -> None:
+    """Close sockets at once, dropping what is unsent: a revoked session sends nothing more."""
+    for writer in list(writers):
+        transport = writer.transport
+        if transport is not None and not transport.is_closing():
+            transport.abort()
+
+
+def _host_and_port(origin: str, protocol: str, name: str) -> Tuple[str, int]:
+    """
+    The host and port of a login connection's origin (``<protocol>://<host>:<port>``).
+
+    Args:
+        origin: The grant's origin, as identity built it from the connection's fields.
+        protocol: The listener's protocol, which the origin must carry.
+        name: The type's name, for a refusal.
+
+    Returns:
+        ``(host, port)``; an IPv6 host without its brackets.
+
+    Raises:
+        LoginRefused: ``bad_origin`` when the origin is not one.
+    """
+    parts = urlsplit(origin or '')
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if parts.scheme != protocol or not parts.hostname or port is None:
+        raise LoginRefused('bad_origin', f"The {name} connection's host and port are not a {protocol} address")
+    return parts.hostname, port
+
+
+def rootcert_problem(value: Any) -> Optional[str]:
+    """
+    What is wrong with a connection's root certificate (``sslrootcert``), or None when it loads.
+
+    The one check, made when a connection is saved (so the form refuses a bad
+    one) and again when a login builds its TLS context.
+
+    Args:
+        value: The field's value.
+
+    Returns:
+        A sentence naming the field, never its value; None for PEM text of at
+        most :data:`MAX_ROOTCERT` bytes holding at least one certificate.
+    """
+    if not isinstance(value, str):
+        return 'sslrootcert is the PEM text of one or more certificates'
+    if len(value) > MAX_ROOTCERT:
+        return f'sslrootcert is over {MAX_ROOTCERT // 1024} KB'
+    # Text holding a non-ASCII character is refused by the loader with a TypeError
+    try:
+        ssl.create_default_context().load_verify_locations(cadata=value)
+    except (ssl.SSLError, ValueError, TypeError):
+        return 'sslrootcert is not the PEM text of a certificate'
+    return None
+
+
+def buffered(reader: asyncio.StreamReader) -> int:
+    """
+    The bytes a stream has read and not yet handed out.
+
+    Before a STARTTLS upgrade (``start_tls``) this must be 0: asyncio keeps
+    the reader's buffer across the upgrade, so a byte read before it would be
+    handed out afterwards as if TLS had protected it (an on-path attacker
+    appending a plaintext answer, CVE-2021-23222's class). There is no public
+    way to see the buffer, so this reads asyncio's own.
+
+    Args:
+        reader: The stream about to be upgraded.
+
+    Returns:
+        The number of buffered bytes.
+    """
+    return len(getattr(reader, '_buffer', b''))
+
+
+def is_loopback(peer: Optional[str]) -> bool:
+    """
+    Whether a connection comes from this machine (IPv4, IPv6 or IPv4-mapped loopback).
+
+    A login proves its engine through identity, which checks this itself; a
+    request that proves nothing (a Postgres cancel) is served from here only.
+
+    Args:
+        peer: The connection's address, or None when the listener could not tell.
+
+    Returns:
+        True for a loopback address.
+    """
+    if not peer:
+        return False
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    mapped = getattr(address, 'ipv4_mapped', None)
+    return (mapped or address).is_loopback
+
+
+def is_ip_literal(host: str) -> bool:
+    """True when a host is an IP address, not a name (a certificate names it in an IP SAN)."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+__all__: List[str] = [
+    'CONNECT_TIMEOUT',
+    'MAX_ENGINE_LOGINS',
+    'MAX_ENGINE_WAITERS',
+    'MAX_PENDING_LOGINS',
+    'MAX_ROOTCERT',
+    'PRE_PROOF_TIMEOUT',
+    'LOGIN_TIERS',
+    'LOGIN_TIER_REFUSAL',
+    'READ_SCOPE',
+    'SERVED_PROTOCOLS',
+    'SSLMODES',
+    'WRITE_SCOPE',
+    'LoginLane',
+    'LoginRefused',
+    'TlsPolicy',
+    'Upstream',
+    'buffered',
+    'is_ip_literal',
+    'rootcert_problem',
+    'is_loopback',
+]

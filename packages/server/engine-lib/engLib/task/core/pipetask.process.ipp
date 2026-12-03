@@ -284,8 +284,17 @@ Error IPipeTask<LvlT>::startQueue() noexcept {
          threadCount);
     m_threadCount = threadCount;
 
-    return m_queue.start(_location, Parent::type(), m_threadCount, m_queueDepth,
-                         _bind(&IPipeTask::processThread, this));
+    if (auto ccode = m_queue.start(_location, Parent::type(), m_threadCount,
+                                   m_queueDepth,
+                                   _bind(&IPipeTask::processThread, this)))
+        return ccode;
+
+    // The OS refused some threads (handles, memory or commit under pressure):
+    // the queue runs with the ones that started, and the task's status says
+    // how many and why, so a caller sees why it runs slower (R247)
+    if (const auto &shortfall = m_queue.shortfall())
+        MONERR(warning, Ec::Warning, shortfall.message());
+    return {};
 }
 
 //-------------------------------------------------------------------------

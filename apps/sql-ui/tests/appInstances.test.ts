@@ -61,6 +61,7 @@ function loopbackChannel(): ToolChannel {
 		return () => { set.delete(cb); };
 	};
 	const emit = (key: string, value: unknown): void => subs.get(key)?.forEach((cb) => cb(structuredClone(value)));
+	const served = new Map<string, (params: unknown) => unknown>();
 	return {
 		publishState: (topic: string, snapshot: unknown) => { retained.set(topic, snapshot); emit(`state:${topic}`, snapshot); },
 		onState: (topic: string, cb: (snapshot: unknown) => void) => {
@@ -70,7 +71,15 @@ function loopbackChannel(): ToolChannel {
 		},
 		sendEvent: (name: string, payload?: unknown) => emit(`event:${name}`, payload),
 		onEvent: (name: string, cb: (payload: unknown) => void) => add(`event:${name}`, cb),
-		serveOp: () => () => undefined,
+		serveOp: (op: string, handler: (params: unknown) => unknown) => {
+			served.set(op, handler);
+			return () => { served.delete(op); };
+		},
+		call: async (op: string, params?: unknown) => {
+			const handler = served.get(op);
+			if (!handler) throw new Error(`no handler for ${op}`);
+			return structuredClone(await handler(structuredClone(params)));
+		},
 	} as unknown as ToolChannel;
 }
 
@@ -130,7 +139,7 @@ describe('the app saved connections', () => {
 			await loadSavedConnections(owner.client);
 			const controller = createSidebarToolBridge({ channel });
 			const detachFrame = attachSqlDocumentHost({ channel });
-			sendConnectionSave({ channel }, DIRECT);
+			await sendConnectionSave({ channel }, DIRECT);
 			detachFrame();
 			controller.dispose();
 			assert.deepEqual(owner.writes, [[PATH, BOTH]]);

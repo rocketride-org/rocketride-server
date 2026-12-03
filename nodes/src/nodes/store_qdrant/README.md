@@ -107,7 +107,20 @@ Takes a required `object_ids` string array and removes all points whose `meta.ob
 
 Move documents to the trash and back by object ID. Both take a required `object_ids` string array; `soft_delete` marks every point whose `meta.objectId` matches as deleted, so it leaves search and the read tools until `restore` clears the mark. Both return `{"success": true, "object_ids": [...], "matched_chunks": null}`, since this store does not count the points it marks. A document removed with `delete` cannot be restored. Both need a Qdrant server of 1.8 or newer, since they update only the nested `meta.isDeleted` field.
 
-## Connection
+## Configuration
+
+Name the collection and, if needed, the retrieval score. The collection is part of the node's configuration, not a per-call parameter: it is what the node's connection (see Authentication) must allow, so it cannot change from one call to the next.
+
+A pipeline saved before connections existed (with `host`, `port` and `apikey` in the node) still loads: those three values are dropped, and the node asks for a connection instead.
+
+### Tool Server Name
+
+The name defaults to `qdrant` and labels this store in tool-response messages.
+Pipeline agents address all eight functions documented above by node ID, for
+example `<node id>.search` or `<node id>.restore`; changing this label does not
+change those addresses.
+
+## Authentication
 
 The node's configuration names no server and no key. It declares that it needs a **Qdrant connection**: a keyring entry that holds
 
@@ -120,21 +133,6 @@ The node's configuration names no server and no key. It declares that it needs a
 Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection does not list the node's collection, does not start: the refusal names the node and what is missing, and the collection can be added to the connection from there.
 
 On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network. The hosted service refuses private addresses.
-
-## Configuration
-
-Name the collection and, if needed, the retrieval score. The collection is part of the node's configuration, not a per-call parameter: it is what the node's connection must allow, so it cannot change from one call to the next.
-
-A pipeline saved before connections existed (with `host`, `port` and `apikey` in the node) still loads: those three values are dropped, and the node asks for a connection instead.
-
-### Tool Server Name
-
-The name defaults to `qdrant` and labels this store in tool-response messages.
-Pipeline agents address all eight functions documented above by node ID, for
-example `<node id>.search` or `<node id>.restore`; changing this label does not
-change those addresses.
-
-## Authentication
 
 The API key is the connection's, kept encrypted in the server's keyring. The node never sees it: the node's client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the key into the `api-key` header on the way out. The proxy forwards only requests for the collections the connection lists (`/collections/<name>/...`) and the collection listing (`GET /collections`); anything else is refused before it leaves the server.
 

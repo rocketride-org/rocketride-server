@@ -610,3 +610,91 @@ async def test_a_cleanup_close_the_wait_gave_up_on_keeps_its_binding_until_it_fi
     assert seen['during'] is not None
     assert seen['caller'] is conn._account_info
     assert seen['engine'].binding_control(seen['cid']) is None
+
+
+# =============================================================================
+# R314: A SESSION REPLACED WHILE THE SUBMIT AWAITS
+# =============================================================================
+
+
+def _replace_session(conn) -> None:
+    """What a second `auth` on the connection does: TaskConn._end_session bumps the epoch, on_auth installs the next identity."""
+    conn._session_epoch += 1
+    conn._account_info = _caller('user-b', dev_team='team-9', teams=('team-9',), org='org-2', developer_id='other')
+
+
+@pytest.mark.asyncio
+async def test_a_session_replaced_while_the_name_resolves_reaches_no_engine_under_the_next_session(
+    catalog, engines, deployments, data_path, monkeypatch
+):
+    """The control was resolved for the first session: neither the team re-check nor ensure_engine (which starts a
+    dormant engine and authorizes its databases with the connection's credential) runs under the next one, and no
+    frame is sent. The dormant start itself is pinned by test_cmd_data's open test.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    await _submit(conn, name=ADDRESS)
+    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
+    approved = dict(control.db_approved)
+
+    after = {'checked': [], 'started': []}
+    replaced = {'done': False}
+    real_resolve, real_ensure, real_verify = ts.resolve_target, ts.ensure_engine, conn.verify_team_permission
+
+    async def resolved_then_replaced(*args, **kwargs):
+        resolution = await real_resolve(*args, **kwargs)
+        _replace_session(conn)
+        replaced['done'] = True
+        return resolution
+
+    async def ensure(c, credential=None):
+        if replaced['done']:
+            after['started'].append(credential)
+        return await real_ensure(c, credential=credential)
+
+    def verify(team_id, perm):
+        if replaced['done']:
+            after['checked'].append(conn._account_info)
+        return real_verify(team_id, perm)
+
+    ts.resolve_target, ts.ensure_engine, conn.verify_team_permission = resolved_then_replaced, ensure, verify
+    with pytest.raises(SessionChanged, match='session changed.*submit it again'):
+        await _submit(conn, name=ADDRESS, data=b'hello')
+    assert after == {'checked': [], 'started': []}
+    assert control.db_approved == approved
+    assert data_path == []
+
+
+@pytest.mark.asyncio
+async def test_a_session_replaced_between_frames_keeps_one_caller_and_gets_no_answer(
+    catalog, engines, deployments, monkeypatch
+):
+    """Every frame of the round trip carries the snapshot's caller; the answer is not returned to the next session."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    first = _caller()
+    conn = _conn(ts, first)
+    callers: List[tuple] = []
+
+    async def send(self, request):
+        arguments = request['arguments']
+        sub = arguments['subcommand']
+        callers.append(
+            (sub, arguments['_caller']['userId'], self.binding_caller(arguments['_caller']['correlationId']))
+        )
+        if sub == 'open':
+            return {'body': {'pipeId': 1, 'traceId': 99}}
+        if sub == 'write':
+            _replace_session(conn)
+        return {'body': {'objects': 1}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    with pytest.raises(SessionChanged, match='session changed'):
+        await _submit(conn, name=ADDRESS, data=b'hello')
+    assert [(sub, user) for sub, user, _ in callers] == [('open', 'user-a'), ('write', 'user-a'), ('close', 'user-a')]
+    assert all(binding is first for _, _, binding in callers)

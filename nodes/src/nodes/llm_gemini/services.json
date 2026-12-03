@@ -81,16 +81,10 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
+	//		(the generation settings) sit at the root and are stored flat.
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_gemini.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Google AI API key (from https://aistudio.google.com/apikey)",
-			"env": "ROCKETRIDE_LLM_GEMINI_APIKEY",
-			"required": true
-		},
 		"llm_gemini.customModel": {
 			"param": true,
 			"tool": false,
@@ -305,17 +299,29 @@
 					"properties": ["llm_gemini.customModel", "llm_gemini.custom.modelTotalTokens", "llm_gemini.custom.modelOutputTokens"]
 				}
 			}
-		},
-		"llm_gemini.apikey"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Gemini with: a keyring connection
+	//		of the shared "gemini" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "gemini" },
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (${NAME} reads the environment).
 	//
 	"test": {
 		"profiles": ["models/gemini-2.5-flash"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "AIza-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -334,48 +340,42 @@
 			"custom": {
 				"model": "",
 				"modelTotalTokens": 1114112,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"gemini-3_1-pro-preview": {
 				"title": "Gemini 3.1 Pro",
 				"model": "models/gemini-3.1-pro-preview",
 				"modelSource": "manual",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"gemini-3_1-flash-image-preview": {
 				"title": "Gemini 3.1 Flash Image Preview",
 				"model": "models/gemini-3.1-flash-image-preview",
 				"modelSource": "manual",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 58982,
-				"apikey": ""
+				"modelOutputTokens": 58982
 			},
 			"gemini-3_1-flash-lite-preview": {
 				"title": "Gemini 3.1 Flash Lite",
 				"model": "models/gemini-3.1-flash-lite-preview",
 				"modelSource": "manual",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"gemini-3-flash-preview": {
 				"title": "Gemini 3 Flash Preview",
 				"model": "models/gemini-3-flash-preview",
 				"modelSource": "manual",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"gemini-3-pro-image-preview": {
 				"title": "Gemini 3 Pro Image Preview",
 				"model": "models/gemini-3-pro-image-preview",
 				"modelSource": "manual",
 				"modelTotalTokens": 65536,
-				"modelOutputTokens": 32768,
-				"apikey": ""
+				"modelOutputTokens": 32768
 			},
 			"gemini-2_5-pro": {
 				"title": "Gemini 2.5 Pro",
@@ -384,8 +384,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "Please use 'gemini-3.1-pro-preview' instead",
-				"apikey": ""
+				"migration": "Please use 'gemini-3.1-pro-preview' instead"
 			},
 			"gemini-2_5-flash": {
 				"title": "Gemini 2.5 Flash",
@@ -394,8 +393,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65535,
 				"deprecated": true,
-				"migration": "Please use 'gemini-3.6-flash' instead",
-				"apikey": ""
+				"migration": "Please use 'gemini-3.6-flash' instead"
 			},
 			"gemini-2_5-flash-lite": {
 				"title": "Gemini 2.5 Flash Lite",
@@ -404,16 +402,14 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65535,
 				"deprecated": true,
-				"migration": "Please use 'gemini-3.5-flash-lite' instead",
-				"apikey": ""
+				"migration": "Please use 'gemini-3.5-flash-lite' instead"
 			},
 			"gemini-2_5-flash-image": {
 				"title": "Gemini 2.5 Flash Image",
 				"model": "models/gemini-2.5-flash-image",
 				"modelSource": "manual",
 				"modelTotalTokens": 32768,
-				"modelOutputTokens": 8192,
-				"apikey": ""
+				"modelOutputTokens": 8192
 			},
 			"gemini-3-pro-preview": {
 				"title": "Gemini 3 Pro Preview",
@@ -422,8 +418,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "Please use 'gemini-3.1-pro-preview' instead",
-				"apikey": ""
+				"migration": "Please use 'gemini-3.1-pro-preview' instead"
 			},
 			"gemini-3-pro-image": {
 				"title": "Gemini 3 Pro Image",
@@ -432,8 +427,7 @@
 				"modelTotalTokens": 131072,
 				"modelOutputTokens": 32768,
 				"deprecated": true,
-				"migration": "Please use 'gemini-3-pro-image-preview' instead",
-				"apikey": ""
+				"migration": "Please use 'gemini-3-pro-image-preview' instead"
 			},
 			"gemini-2_0-flash": {
 				"title": "Gemini 2.0 Flash",
@@ -442,8 +436,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65535,
 				"deprecated": true,
-				"migration": "Please use 'gemini-3.6-flash' instead",
-				"apikey": ""
+				"migration": "Please use 'gemini-3.6-flash' instead"
 			},
 			"gemini-2_0-flash-lite": {
 				"title": "Gemini 2.0 Flash Lite",
@@ -451,8 +444,7 @@
 				"modelSource": "manual",
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "Please use 'gemini-3.5-flash-lite' instead",
-				"apikey": ""
+				"migration": "Please use 'gemini-3.5-flash-lite' instead"
 			},
 			"models-gemini-2-5-flash-lite-preview-09-2025": {
 				"title": "Google: Gemini 2.5 Flash Lite Preview 09-2025",
@@ -461,8 +453,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65535,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"models-gemini-2-5-pro-preview": {
 				"title": "Google: Gemini 2.5 Pro Preview 06-05",
@@ -471,8 +462,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "Model no longer available from the Gemini API. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer available from the Gemini API. Please select a current model."
 			},
 			"models-gemini-2-5-pro-preview-05-06": {
 				"title": "Google: Gemini 2.5 Pro Preview 05-06",
@@ -481,80 +471,70 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65535,
 				"deprecated": true,
-				"migration": "Model no longer available from the Gemini API. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer available from the Gemini API. Please select a current model."
 			},
 			"models-gemini-3-1-pro-preview-customtools": {
 				"title": "Google: Gemini 3.1 Pro Preview Custom Tools",
 				"model": "models/gemini-3.1-pro-preview-customtools",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-flash-latest": {
 				"title": "Google Gemini Flash Latest",
 				"model": "models/gemini-flash-latest",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-pro-latest": {
 				"title": "Google Gemini Pro Latest",
 				"model": "models/gemini-pro-latest",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-3-1-flash-image": {
 				"title": "Google: Nano Banana 2 (Gemini 3.1 Flash Image)",
 				"model": "models/gemini-3.1-flash-image",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 131072,
-				"modelOutputTokens": 32768,
-				"apikey": ""
+				"modelOutputTokens": 32768
 			},
 			"models-gemini-3-1-flash-lite": {
 				"title": "Google: Gemini 3.1 Flash Lite",
 				"model": "models/gemini-3.1-flash-lite",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-3-1-flash-lite-image": {
 				"title": "Google: Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image)",
 				"model": "models/gemini-3.1-flash-lite-image",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 65536,
-				"modelOutputTokens": 58982,
-				"apikey": ""
+				"modelOutputTokens": 58982
 			},
 			"models-gemini-3-5-flash": {
 				"title": "Google: Gemini 3.5 Flash",
 				"model": "models/gemini-3.5-flash",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-3-5-flash-lite": {
 				"title": "Google: Gemini 3.5 Flash Lite",
 				"model": "models/gemini-3.5-flash-lite",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-3-6-flash": {
 				"title": "Google: Gemini 3.6 Flash",
 				"model": "models/gemini-3.6-flash",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-2-5-flash-batch": {
 				"title": "Google: Gemini 2.5 Flash (batch)",
@@ -563,8 +543,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65535,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-2.5-flash' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-2.5-flash' instead."
 			},
 			"models-gemini-2-5-flash-lite-batch": {
 				"title": "Google: Gemini 2.5 Flash Lite (batch)",
@@ -573,8 +552,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65535,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-2.5-flash-lite' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-2.5-flash-lite' instead."
 			},
 			"models-gemini-2-5-pro-batch": {
 				"title": "Google: Gemini 2.5 Pro (batch)",
@@ -583,8 +561,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-2.5-pro' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-2.5-pro' instead."
 			},
 			"models-gemini-3-1-flash-lite-batch": {
 				"title": "Google: Gemini 3.1 Flash Lite (batch)",
@@ -593,8 +570,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.1-flash-lite' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.1-flash-lite' instead."
 			},
 			"models-gemini-3-1-pro-preview-batch": {
 				"title": "Google: Gemini 3.1 Pro Preview (batch)",
@@ -603,8 +579,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.1-pro-preview' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.1-pro-preview' instead."
 			},
 			"models-gemini-3-5-flash-batch": {
 				"title": "Google: Gemini 3.5 Flash (batch)",
@@ -613,8 +588,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.5-flash' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.5-flash' instead."
 			},
 			"models-gemini-3-5-flash-lite-batch": {
 				"title": "Google: Gemini 3.5 Flash Lite (batch)",
@@ -623,8 +597,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.5-flash-lite' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.5-flash-lite' instead."
 			},
 			"models-gemini-3-6-flash-batch": {
 				"title": "Google: Gemini 3.6 Flash (batch)",
@@ -633,16 +606,14 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.6-flash' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.6-flash' instead."
 			},
 			"models-gemini-3-7-flash": {
 				"title": "Google: Gemini 3.7 Flash",
 				"model": "models/gemini-3.7-flash",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-3-7-flash-batch": {
 				"title": "Google: Gemini 3.7 Flash (batch)",
@@ -651,16 +622,14 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.7-flash' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.7-flash' instead."
 			},
 			"models-gemini-3-8-flash": {
 				"title": "Google: Gemini 3.8 Flash",
 				"model": "models/gemini-3.8-flash",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
-				"modelOutputTokens": 65536,
-				"apikey": ""
+				"modelOutputTokens": 65536
 			},
 			"models-gemini-3-8-flash-batch": {
 				"title": "Google: Gemini 3.8 Flash (batch)",
@@ -669,8 +638,7 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.8-flash' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3.8-flash' instead."
 			},
 			"models-gemini-3-flash-preview-batch": {
 				"title": "Google: Gemini 3 Flash Preview (batch)",
@@ -679,11 +647,11 @@
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 65536,
 				"deprecated": true,
-				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3-flash-preview' instead.",
-				"apikey": ""
+				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3-flash-preview' instead."
 			}
 		},
 		"dropped": [
+			"apikey",
 			"deprecated",
 			"migration",
 			"modelSource",

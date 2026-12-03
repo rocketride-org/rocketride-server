@@ -157,8 +157,10 @@ def test_validate_config_skips_probe_when_key_is_absent(monkeypatch):
 def test_a_stale_model_value_is_a_hard_error(monkeypatch):
     """A model id the schema does not list fails the resolver, before any probe."""
     instance, requests, _warnings = _validator(monkeypatch, config_overrides={'model': 'glm-0'})
-    with pytest.raises(ConfigError, match="'glm-0'"):
+    # The field and its options are named, never the rejected value (rocketlib's rule)
+    with pytest.raises(ConfigError, match='"model" is set to a value that is not one of its options') as raised:
         instance.validateConfig()
+    assert 'glm-0' not in str(raised.value)
     assert requests == []
 
 

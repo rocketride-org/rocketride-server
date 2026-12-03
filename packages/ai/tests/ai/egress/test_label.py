@@ -137,3 +137,57 @@ def test_a_label_is_frozen():
     label = Label(CONTROL, 'acct')
     with pytest.raises(AttributeError):
         label.account = 'other'  # type: ignore[misc]
+
+
+# A distinctive text for each part, so a message quoting any of it is caught
+_MARK_CONTROL = 'deadbeef' * 3 + 'cafe'
+_MARK_ACCOUNT = 'acct sentinel/xyzzy'
+_MARK_SCOPE = 'Scope.Sentinel.Plugh'
+
+
+@pytest.mark.parametrize(
+    'make, marks',
+    [
+        (lambda: Label(_MARK_CONTROL, 'acct'), [_MARK_CONTROL]),
+        (lambda: Label(CONTROL, _MARK_ACCOUNT), ['sentinel', 'xyzzy']),
+        (lambda: Label(CONTROL, 'acct', (_MARK_SCOPE,)), ['Sentinel', 'Plugh']),
+        (lambda: Label.for_control(f'=team/{_MARK_CONTROL}', 'acct'), [_MARK_CONTROL, '=team/']),
+        (lambda: parse_label(f'{_MARK_CONTROL}~{_MARK_ACCOUNT}'), [_MARK_CONTROL, 'sentinel']),
+        (lambda: parse_label(f'{CONTROL}~xyzzy-acct~Plugh'), [CONTROL, 'xyzzy', 'Plugh']),
+    ],
+)
+def test_a_refusal_names_the_part_never_its_value(make, marks):
+    # R98 item 28: the message reaches logs and error bodies, which quote nothing from a request
+    with pytest.raises(LabelError) as refused:
+        make()
+    message = str(refused.value)
+    assert message
+    for mark in marks:
+        assert mark not in message
+
+
+def test_the_hook_headers_are_one_pair_wherever_they_are_imported_from():
+    from ai.egress import client, http_relay, label
+
+    assert (label.CREDENTIAL_HEADER, label.ENGINE_HEADER) == ('x-rr-credential', 'x-rr-engine')
+    assert http_relay.CREDENTIAL_HEADER is label.CREDENTIAL_HEADER
+    assert http_relay.ENGINE_HEADER is label.ENGINE_HEADER
+    assert client.CREDENTIAL_HEADER is label.CREDENTIAL_HEADER
+    assert client.ENGINE_HEADER is label.ENGINE_HEADER
+
+
+def test_the_engines_client_loads_without_the_servers_relay():
+    # R98 item 26: the engine's side imports neither the relay nor FastAPI.
+    # A fresh interpreter, since this test process has imported both already
+    import subprocess
+    import sys
+
+    code = (
+        'import sys\n'
+        'import ai.egress.client\n'
+        'loaded = [m for m in ("ai.egress.http_relay", "fastapi", "starlette") if m in sys.modules]\n'
+        'print(",".join(loaded))\n'
+    )
+    done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == ''

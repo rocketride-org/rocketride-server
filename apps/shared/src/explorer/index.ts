@@ -19,7 +19,7 @@ export type { ActiveEditorState, IActiveKeyStore } from './navigation';
 export { editorDocKey, parseEditorDocKey, routeDocKey, createEndpointUriReader } from './docKeys';
 export type { EndpointUriSchemes, ExplorerDocKeyParsers, ExplorerDocRoute } from './docKeys';
 export { needRealmClient, serveEndpointOps, createEndpointOpsClient } from './ops';
-export type { EndpointOpNames, EndpointOpHandlers, IEndpointOpsClient } from './ops';
+export type { EndpointOpNames, EndpointOpHandlers, EndpointResolveReply, IEndpointOpsClient } from './ops';
 export { historyEntryReader } from './history/types';
 export type { HistoryEntryBase, HistoryOutcome, HistoryTextField } from './history/types';
 export { DEFAULT_HISTORY_LIMITS, MAX_HISTORY_BAG_CHARS } from './history/trim';
@@ -39,6 +39,7 @@ export type {
 	ExplorerControllerBridge,
 	ExplorerEventMap,
 	ExplorerLocalActions,
+	ExplorerOpenFailure,
 	ExplorerSidebarBridge,
 	ExplorerStateMap,
 	ExplorerToolMountContext,

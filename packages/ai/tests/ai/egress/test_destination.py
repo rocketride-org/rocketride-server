@@ -254,3 +254,27 @@ def test_where_private_addresses_are_allowed_the_cluster_ranges_are_still_refuse
         resolve_destination(
             'pod.example', 80, resolver=_answers('10.1.2.3'), extra_refused=['10.0.0.0/8'], allow_private=True
         )
+
+
+@pytest.mark.parametrize(
+    ('literal', 'refused'),
+    [
+        # the IPv4-mapped and NAT64 forms of a refused loopback range: before,
+        # the private setting let them through as loopback before the carried
+        # address was compared with the range (the review of R98 commit B)
+        ('::ffff:127.0.0.1', '127.0.0.0/8'),
+        ('64:ff9b::7f00:1', '127.0.0.0/8'),
+        ('::ffff:10.9.0.5', '10.9.0.0/16'),
+        ('64:ff9b::a09:5', '10.9.0.0/16'),
+    ],
+)
+def test_an_ipv6_form_carrying_a_refused_ipv4_address_is_refused_as_a_cluster_address(literal, refused):
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination(literal, 80, resolver=_never, extra_refused=[refused], allow_private=True)
+
+
+def test_the_mapped_loopback_the_private_setting_lets_through_is_still_refused_when_its_range_is():
+    # what the private setting alone does with it: loopback, let through
+    assert resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, allow_private=True)
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, extra_refused=['127.0.0.0/8'], allow_private=True)

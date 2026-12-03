@@ -19,6 +19,8 @@ paths = ['''\.pipe(\.json)?$''']
     regexes = [
         '''\$[A-Z0-9_]+''',
         '''\$\{[A-Z0-9_]+\}''',
+        # A credential type's "token" member names a built-in token flow, never a token
+        '''^microsoft-client-credentials$''',
     ]
 
 # Custom rule: detect hardcoded keys in services.json node configs

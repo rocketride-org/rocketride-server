@@ -32,7 +32,6 @@ reads them from its settings and passes them to ``Detector.detect``.
 """
 
 from rocketlib import IGlobalBase
-from ai.common.models.base import make_device_lock
 from ai.common.models.vision.detection import Detector
 
 
@@ -51,8 +50,9 @@ class IGlobal(IGlobalBase):
         """
         self.detector = Detector(backend=self.config.engine, device=None)
 
-        # Local inference must serialize GPU access
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op
+        self.device_lock = self.detector.lock
 
     def endGlobal(self):
         """Disconnect the facade and release shared state on teardown."""

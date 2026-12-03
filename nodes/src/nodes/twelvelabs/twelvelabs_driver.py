@@ -22,13 +22,13 @@
 # =============================================================================
 
 import uuid
-from typing import List
+from typing import Any, List
 import time
 
 from rocketlib import debug
 
 
-def process_video(api_key: str, video_path: str, instructions: List[str]) -> str:
+def process_video(client: Any, video_path: str, instructions: List[str]) -> str:
     """
     Upload a video to TwelveLabs, wait for indexing, generate text, and return it.
 
@@ -36,19 +36,16 @@ def process_video(api_key: str, video_path: str, instructions: List[str]) -> str
     generates text using the provided instructions, then deletes the index.
 
     Args:
-        api_key:      TwelveLabs API key.
+        client:       The control's TwelveLabs client, on its connection at the egress proxy.
         video_path:   Path to the local video file to analyze.
         instructions: List of instruction strings joined into the generation prompt.
 
     Returns:
         Generated text from TwelveLabs.
     """
-    from twelvelabs import TwelveLabs
     from twelvelabs.indexes import IndexesCreateRequestModelsItem
 
     prompt = '\n'.join(instructions) if instructions else 'Describe this video.'
-
-    client = TwelveLabs(api_key=api_key)
 
     index_name = f'rocketride-{uuid.uuid4().hex[:8]}'
     debug(f'TwelveLabs: creating index "{index_name}"')

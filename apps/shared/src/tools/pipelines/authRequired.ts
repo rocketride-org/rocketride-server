@@ -20,7 +20,7 @@
  * Pure, so the rules are tested under node:test without a server.
  */
 
-import { agentSectionId, landingId } from '../../components/agent-connections/store';
+import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
 
 // =============================================================================
 // CONSTANTS
@@ -149,13 +149,13 @@ export function pipelineKeyOf(err: unknown): string {
 
 /**
  * The Settings section where an agent's connections are chosen: its own
- * Agent Connections page, or the group's Agents page without a key.
+ * Agent Connections page, or the group's Connections landing without a key.
  *
  * @param pipelineKey - The agent's key ('' when the refusal named none).
  * @returns The section id.
  */
 export function connectionsSectionOf(pipelineKey: string): string {
-	return pipelineKey ? agentSectionId(pipelineKey) : landingId('agents');
+	return pipelineKey ? agentConnectionsSection(pipelineKey) : CONNECTIONS_LANDING_SECTION;
 }
 
 /**

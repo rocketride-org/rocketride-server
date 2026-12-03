@@ -80,16 +80,10 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
+	//		(the generation settings) sit at the root and are stored flat.
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_xai.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "xAI API key",
-			"env": "ROCKETRIDE_LLM_XAI_APIKEY",
-			"required": true
-		},
 		"llm_xai.customModel": {
 			"param": true,
 			"tool": false,
@@ -240,17 +234,29 @@
 					"properties": ["llm_xai.customModel", "llm_xai.custom.modelTotalTokens", "llm_xai.custom.modelOutputTokens"]
 				}
 			}
-		},
-		"llm_xai.apikey"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches xAI with: a keyring connection
+	//		of the shared "xai" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "xai" },
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (${NAME} reads the environment).
 	//
 	"test": {
 		"profiles": ["grok-4-1-fast-reasoning"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "xai-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -334,8 +340,7 @@
 				"modelTotalTokens": 131072,
 				"modelOutputTokens": 131072,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"grok-3-mini-beta": {
 				"title": "xAI: Grok 3 Mini Beta",
@@ -344,8 +349,7 @@
 				"modelTotalTokens": 131072,
 				"modelOutputTokens": 131072,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"grok-4-1-fast": {
 				"title": "xAI: Grok 4.1 Fast",
@@ -354,8 +358,7 @@
 				"modelTotalTokens": 2000000,
 				"modelOutputTokens": 30000,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"grok-4-20": {
 				"title": "xAI: Grok 4.20",
@@ -363,7 +366,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 2000000,
 				"modelOutputTokens": 1800000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -374,7 +376,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 2000000,
 				"modelOutputTokens": 1800000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -386,8 +387,7 @@
 				"modelTotalTokens": 2000000,
 				"modelOutputTokens": 30000,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"grok-4-3": {
 				"title": "xAI: Grok 4.3",
@@ -397,8 +397,7 @@
 				"modelOutputTokens": 900000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"grok-4-5": {
 				"title": "xAI: Grok 4.5",
@@ -408,8 +407,7 @@
 				"modelOutputTokens": 450000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"grok-build-0-1": {
 				"title": "xAI: Grok Build 0.1",
@@ -419,8 +417,7 @@
 				"modelOutputTokens": 230400,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"grok-latest": {
 				"title": "xAI: Grok Latest",
@@ -430,8 +427,7 @@
 				"modelOutputTokens": 450000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"grok-4-3-batch": {
 				"title": "SpaceXAI: Grok 4.3 (batch)",
@@ -443,8 +439,7 @@
 				"migration": "OpenRouter batch routing alias — the xAI API serves no model with this ID. Please use 'grok-4.3' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"grok-4-6": {
 				"title": "SpaceXAI: Grok 4.6",
@@ -454,11 +449,11 @@
 				"modelOutputTokens": 450000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			}
 		},
 		"dropped": [
+			"apikey",
 			"capabilities",
 			"deprecated",
 			"migration",

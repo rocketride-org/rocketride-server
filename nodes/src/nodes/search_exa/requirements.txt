@@ -1,1 +1,3 @@
-requests
+# Exa search: HTTPS calls to the Exa API through the egress proxy.
+# Declares the dependency only; uses the httpx already present in the engine (ai.egress builds the client).
+httpx

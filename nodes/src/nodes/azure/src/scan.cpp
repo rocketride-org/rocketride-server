@@ -203,70 +203,27 @@ Error IFilterEndpoint::scanObjects(Path &path,
 
 //-----------------------------------------------------------------
 /// @details
-///        Perform a scan for container objects
+///        Perform a scan for container objects: the containers this node
+///        lists, which are what its connection allows. The account's own
+///        container list (GET /?comp=list) is never asked for: the proxy
+///        refuses it, since it names containers no grant covers
 ///    @param[in]    callback
 ///        Pass a Entry with all the information filled
 //-----------------------------------------------------------------
 Error IFilterEndpoint::processContainers(
     const ScanAddObject &callback) noexcept {
-    uint64_t count = 0;
-    auto start = time::now();
-    // storage::continuation_token token{};
-
-    LOGT("Scanning for containers");
-    Azure::Storage::Blobs::Models::ListBlobContainersIncludeFlags includes = {};
-    // List max 1000 segments in the container
-    int max_results = 1000;
-    if (auto ccode = callAndCatch(_location, "List containers", [&]() {
-            std::string token{};
-            Azure::Storage::Blobs::ListBlobContainersOptions options;
-            options.Prefix = Text();
-            options.Include = includes;
-            options.PageSizeHint = max_results;
-            options.ContinuationToken = token;
-
-            do {
-                // LOGT("Starting blob listing: container '{}',
-                // pathvova-qa-data-source-test '{}'...",
-                // m_client.container.name(), subPath); List blobs in the
-                // container
-
-                LOGT("List all containers");
-                auto response =
-                    m_client.m_blobServiceClient->ListBlobContainers();
-
-                for (const Azure::Storage::Blobs::Models::BlobContainerItem
-                         &blobItem : response.BlobContainers) {
-                    // Skip if Blob marked as deleted
-                    if (blobItem.IsDeleted) {
-                        continue;
-                    }
-                    LOGT("Found container '{}'", blobItem.Name);
-                    Entry containerObject;
-                    containerObject.name(Path(blobItem.Name).fileName());
-                    containerObject.isContainer(true);
-                    if (auto ccode = callback(containerObject)) {
-                        MONERR(error, ccode, "Adding callback on container",
-                               blobItem.Name, "failed");
-                        containerObject.completionCode(ccode);
-                    }
-                    LOGT("Container '{}' added to processing", blobItem.Name);
-                }
-                if (!response.NextPageToken.HasValue()) break;
-                token = response.NextPageToken.Value();
-                if (!token.length()) break;
-
-                options.Include = includes;
-                options.PageSizeHint = max_results;
-                options.ContinuationToken = token;
-
-            } while (token.length());
-        })) {
-        return ccode;
+    LOGT("Scanning the listed containers");
+    for (const auto &container : m_blobConfig.containers) {
+        Entry containerObject;
+        containerObject.name(container);
+        containerObject.isContainer(true);
+        if (auto ccode = callback(containerObject)) {
+            MONERR(error, ccode, "Adding callback on container", container,
+                   "failed");
+            containerObject.completionCode(ccode);
+        }
+        LOGT("Container '{}' added to processing", container);
     }
-
-    LOGT("Scanned for containers: elapsed {}, completed {} containers",
-         time::now() - start, count);
     return {};
 }
 
