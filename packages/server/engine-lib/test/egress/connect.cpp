@@ -326,5 +326,113 @@ TEST_CASE("egress: the CONNECT client fails closed") {
         REQUIRE(proxy.requests().empty());
     }
 
+    SECTION("a URL with userinfo is refused, naming the host only") {
+        // libcurl would send it on as Authorization: Basic
+        tunnelInstall(proxy.port());
+        for (auto userinfo : {"alice:SENTINEL-PASS-9a1f@", "alice@",
+                              "alice;auth=NTLM:SENTINEL-PASS-9a1f@"}) {
+            auto url = _ts("http://", userinfo, "127.0.0.1:", proxy.port(),
+                           "/download/file.bin");
+            auto response = egress::connectGet(tunnelCredential(), url, discard);
+            REQUIRE(!response);
+            auto message = _ts(response.ccode());
+            REQUIRE(message.find("127.0.0.1") != Text::npos);
+            REQUIRE(message.find("SENTINEL-PASS-9a1f") == Text::npos);
+            REQUIRE(message.find("alice") == Text::npos);
+        }
+        REQUIRE(proxy.requests().empty());
+    }
+
+    SECTION("the request's framing is libcurl's, and a header is never empty") {
+        tunnelInstall(proxy.port());
+        for (auto name :
+             {"Content-Length", "Transfer-Encoding", "Connection", "TE",
+              "Upgrade", "Keep-Alive", "Trailer", "Expect", "Proxy-Connection",
+              "Proxy-Anything", "x-rr-engine", "X-RR-Credential"}) {
+            REQUIRE(!egress::connectGet(tunnelCredential(),
+                                        tunnelUrl(proxy, "/download/file.bin"),
+                                        discard, {{name, "1"}}));
+        }
+        // "Name:" would make libcurl drop its own header of that name
+        for (auto value : {"", "  ", "\t"}) {
+            auto response = egress::connectGet(
+                tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+                discard, {{"Range", value}});
+            REQUIRE(!response);
+            REQUIRE(_ts(response.ccode()).find("empty") != Text::npos);
+        }
+        REQUIRE(proxy.requests().empty());
+    }
+
+    SECTION("a label or token that would break the CONNECT's lines is refused") {
+        tunnelInstall(proxy.port());
+        auto check = [&](egress::NodeCredential credential) {
+            auto get = egress::connectGet(
+                credential, tunnelUrl(proxy, "/download/file.bin"), discard);
+            REQUIRE(!get);
+            auto message = _ts(get.ccode());
+            REQUIRE(message.find("X-Injected") == Text::npos);
+            REQUIRE(message.find(TunnelToken) == Text::npos);
+            Text body = "x";
+            REQUIRE(!egress::connectPut(credential,
+                                        tunnelUrl(proxy, "/upload/session"),
+                                        InputData{body}));
+        };
+        auto label = tunnelCredential();
+        label.label += "\r\nX-Injected: 1";
+        check(label);
+        auto token = tunnelCredential();
+        token.token += "\nX-Injected: 1";
+        check(token);
+        auto nul = tunnelCredential();
+        nul.label.push_back('\0');
+        check(nul);
+        auto empty = tunnelCredential();
+        empty.token.clear();
+        check(empty);
+        REQUIRE(proxy.requests().empty());
+    }
+
+    egress::uninstall();
+}
+
+TEST_CASE("egress: a reply body stops at the cap") {
+    // 16 MiB sent in 64 KiB pieces, so the stand-in sees the connection
+    // close under it rather than loopback buffers absorbing the rest
+    const Text big(16 * 1024 * 1024, 'z');
+    test::StandInProxy proxy{[&](const test::StandInRequest &request) {
+        if (request.method == "CONNECT") return test::StandInReply{};
+        return test::StandInReply{
+            500, {{"Content-Type", "text/plain"}}, big, 64 * 1024};
+    }};
+    REQUIRE(proxy);
+    tunnelInstall(proxy.port());
+
+    auto response = egress::connectGet(
+        tunnelCredential(), tunnelUrl(proxy, "/download/huge.bin"),
+        [](InputData) -> Error { return {}; });
+    REQUIRE_NO_ERROR(response);
+    REQUIRE(response->status == 500);
+    REQUIRE(response->truncated);
+    REQUIRE(response->body.size() == egress::MaxConnectBody);
+    REQUIRE(response->headers["content-type"] == "text/plain");
+
+    // The client closed the connection; it did not drain the rest
+    for (int wait = 0; wait < 500 && proxy.cutReplies() == 0; ++wait)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    REQUIRE(proxy.cutReplies() == 1);
+
+    // A reply under the cap is whole, and not marked
+    proxy.reply([](const test::StandInRequest &request) {
+        if (request.method == "CONNECT") return test::StandInReply{};
+        return test::StandInReply{500, {}, "small"};
+    });
+    auto whole = egress::connectGet(
+        tunnelCredential(), tunnelUrl(proxy, "/download/small.bin"),
+        [](InputData) -> Error { return {}; });
+    REQUIRE_NO_ERROR(whole);
+    REQUIRE(!whole->truncated);
+    REQUIRE(whole->body == "small");
+
     egress::uninstall();
 }

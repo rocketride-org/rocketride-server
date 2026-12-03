@@ -41,10 +41,18 @@ constexpr long TunnelIdleSeconds = 300;
 
 /// The headers a caller may never set on a tunnelled request: credentials
 /// (a pre-authenticated URL carries its own, in the URL), the proxy's own
-/// headers, and the request's framing
-constexpr std::array<const char *, 7> TunnelReservedHeaders{
-    "authorization", "proxy-authorization", "proxy-connection", "host",
-    CredentialHeader, EngineHeader,         "expect"};
+/// headers, and the request's framing, which libcurl writes. Every proxy-*
+/// header is refused too (TunnelReservedPrefix)
+constexpr std::array<const char *, 11> TunnelReservedHeaders{
+    "authorization",  "host",       "content-length", "transfer-encoding",
+    "connection",     "te",         "upgrade",        "keep-alive",
+    "trailer",        "expect",     CredentialHeader};
+
+/// The proxy's own headers: any name starting so is refused
+constexpr char TunnelReservedPrefix[] = "proxy-";
+
+/// x-rr-engine, refused with the list above
+constexpr const char *TunnelReservedEngine = EngineHeader;
 
 /// name, lower case
 Text tunnelLower(TextView name) noexcept {
@@ -64,24 +72,49 @@ bool tunnelIsToken(TextView name) noexcept {
     return true;
 }
 
+/// Does text hold a CR, an LF or a NUL?
+bool tunnelHasBreak(TextView text) noexcept {
+    return text.find_first_of(TextView{"\r\n\0", 3}) != TextView::npos;
+}
+
 /// Every header the caller gave is one it may send: a well-formed name, a
-/// value with no line break, and none of the reserved ones
+/// value that is not empty (libcurl reads "Name:" as "drop your own Name")
+/// and holds no line break, and none of the reserved names
 Error tunnelCheckHeaders(const HttpHeaders &headers) noexcept {
     for (const auto &[name, value] : headers) {
         if (!tunnelIsToken(name))
             return APERR(Ec::InvalidParam, "A header name is not a token");
-        if (value.find_first_of("\r\n", 0) != Text::npos ||
-            value.find('\0') != Text::npos)
+        if (tunnelHasBreak(value))
             return APERR(Ec::InvalidParam, "The value of header", name,
                          "holds a line break");
+        if (value.find_first_not_of(" \t") == Text::npos)
+            return APERR(Ec::InvalidParam, "The value of header", name,
+                         "is empty");
         auto lower = tunnelLower(name);
-        for (auto reserved : TunnelReservedHeaders)
-            if (lower == reserved)
-                return APERR(Ec::InvalidParam,
-                             "A request through the CONNECT tunnel may not "
-                             "set header",
-                             name);
+        bool reserved = lower.starts_with(TunnelReservedPrefix) ||
+                        lower == TunnelReservedEngine;
+        for (auto entry : TunnelReservedHeaders)
+            if (lower == entry) reserved = true;
+        if (reserved)
+            return APERR(Ec::InvalidParam,
+                         "A request through the CONNECT tunnel may not set "
+                         "header",
+                         name);
     }
+    return {};
+}
+
+/// The label and the token go into the CONNECT's header lines: neither may
+/// be empty nor break a line. The error names neither
+Error tunnelCheckCredential(const NodeCredential &credential) noexcept {
+    if (!credential.label || !credential.token)
+        return APERR(Ec::InvalidParam,
+                     "This node has no egress credential to open a CONNECT "
+                     "tunnel with");
+    if (tunnelHasBreak(credential.label) || tunnelHasBreak(credential.token))
+        return APERR(Ec::InvalidParam,
+                     "This node's egress label or token holds a line break "
+                     "or a NUL");
     return {};
 }
 
@@ -149,6 +182,19 @@ ErrorOr<std::pair<Text, Text>> tunnelTarget(TextView url) noexcept {
                      "Only an http or https URL goes through the CONNECT "
                      "tunnel, not",
                      target.first);
+
+    // No userinfo: libcurl would send it to the destination as
+    // Authorization: Basic, and the URL's own secret is all it may carry
+    for (auto part : {CURLUPART_USER, CURLUPART_PASSWORD, CURLUPART_OPTIONS}) {
+        char *value = nullptr;
+        auto found = curl_url_get(parsed.get(), part, &value, 0);
+        curl_free(value);
+        if (found == CURLUE_OK)
+            return APERR(Ec::InvalidUrl,
+                         "A URL through the CONNECT tunnel may carry no user, "
+                         "password or login options:",
+                         target.second);
+    }
     return target;
 }
 
@@ -175,7 +221,8 @@ struct TunnelTransfer {
 };
 
 /// Each piece of the body: a 2xx one to the sink when there is one, any
-/// other kept in the response, up to MaxConnectBody
+/// other kept in the response up to MaxConnectBody, where the transfer
+/// stops (marked truncated) rather than draining the rest
 size_t tunnelOnWrite(char *data, size_t size, size_t count,
                      void *user) noexcept {
     auto &transfer = *static_cast<TunnelTransfer *>(user);
@@ -193,9 +240,13 @@ size_t tunnelOnWrite(char *data, size_t size, size_t count,
     }
 
     auto &body = transfer.response.body;
-    if (body.size() < MaxConnectBody)
-        body.append(
-            TextView{data, std::min(length, MaxConnectBody - body.size())});
+    const auto room = MaxConnectBody - body.size();
+    if (length > room) {
+        body.append(TextView{data, room});
+        transfer.response.truncated = true;
+        return 0;
+    }
+    body.append(TextView{data, length});
     return length;
 }
 
@@ -244,8 +295,9 @@ Text tunnelRefusal(long status) noexcept {
         case 407:
             return "the label or the engine's proof is not valid";
         case 403:
-            return "the connection's type does not allow that host, or the "
-                   "calling engine does not hold the label's control";
+            return "the request has no label, the calling engine does not "
+                   "hold the label's control, or the destination is not a "
+                   "public address";
         case 400:
             return "the proxy did not accept the request";
         default:
@@ -271,11 +323,8 @@ Text tunnelRefusal(long status) noexcept {
 Error tunnelPerform(const NodeCredential &credential, TextView url,
                     const HttpHeaders &headers, bool put,
                     TunnelTransfer &transfer) noexcept {
-    // Step 1: what is sent, checked before anything leaves
-    if (!credential.label || !credential.token)
-        return APERR(Ec::InvalidParam,
-                     "This node has no egress credential to open a CONNECT "
-                     "tunnel with");
+    // Step 1: what is sent, checked before anything leaves (the credential
+    // already, by connectGet and connectPut)
     if (auto ccode = tunnelCheckHeaders(headers)) return ccode;
     auto target = tunnelTarget(url);
     if (!target) return target.ccode();
@@ -373,6 +422,9 @@ Error tunnelPerform(const NodeCredential &credential, TextView url,
     // Step 5: send, and say why it failed by the host alone
     auto code = curl_easy_perform(h);
     if (transfer.sinkError) return _mv(transfer.sinkError);
+    // A body stopped at the cap is still the destination's answer: its
+    // status and headers, and the first MaxConnectBody bytes
+    if (code == CURLE_WRITE_ERROR && transfer.response.truncated) code = CURLE_OK;
     if (code != CURLE_OK) {
         long tunnel = 0;
         curl_easy_getinfo(h, CURLINFO_HTTP_CONNECTCODE, &tunnel);
@@ -408,6 +460,7 @@ Error tunnelPerform(const NodeCredential &credential, TextView url,
 ErrorOr<ConnectResponse> connectGet(const NodeCredential &credential,
                                     TextView url, const ConnectSink &sink,
                                     const HttpHeaders &headers) noexcept {
+    if (auto ccode = tunnelCheckCredential(credential)) return ccode;
     if (!sink)
         return APERR(Ec::InvalidParam, "A CONNECT GET needs a sink for its body");
     TunnelTransfer transfer;
@@ -433,6 +486,7 @@ ErrorOr<ConnectResponse> connectGet(const NodeCredential &credential,
 ErrorOr<ConnectResponse> connectPut(const NodeCredential &credential,
                                     TextView url, InputData body,
                                     const HttpHeaders &headers) noexcept {
+    if (auto ccode = tunnelCheckCredential(credential)) return ccode;
     TunnelTransfer transfer;
     transfer.upload = body;
     if (auto ccode = tunnelPerform(credential, url, headers, true, transfer))

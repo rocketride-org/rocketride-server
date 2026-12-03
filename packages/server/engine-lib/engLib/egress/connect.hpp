@@ -35,15 +35,20 @@
 //
 //  - the CONNECT carries `Proxy-Authorization: Bearer <label>` and
 //    `x-rr-engine: <token>` (ai/egress/connect.py), so the proxy knows the
-//    control asking and checks the host against the rules of its
-//    connection's type (the `microsoft` type lists the hosts it may reach);
+//    control asking. Today its listener runs DefaultPolicy
+//    (ai/egress/service.py): it refuses a request with no label (outside
+//    the platform hosts), a label the calling engine does not hold, and a
+//    destination that is not a public address. Rules per connection type
+//    (the hosts `microsoft` may reach) come with the proxy's policy
+//    wiring; this client keeps no host list of its own;
 //  - the tunnel carries the request end to end (TLS to the destination),
-//    with neither header, no Authorization and no x-rr-credential;
+//    with neither header, no Authorization and no x-rr-credential, and the
+//    URL may carry no user, password or login options;
 //  - redirects are never followed, and the engine's HTTPS_PROXY,
 //    HTTP_PROXY and NO_PROXY are ignored: the tunnel is always this one.
 //
-// No error names the token, nor the URL's query (where its secret sits):
-// only the host.
+// No error names the token or the label, nor the URL's path, query or
+// userinfo (where its secret sits): only the host.
 //-----------------------------------------------------------------------------
 
 namespace engine::egress {
@@ -69,14 +74,21 @@ struct ConnectResponse {
     /// The body when it did not go to a sink: a PUT's reply, or the reply
     /// to a GET that did not succeed (2xx). Bounded; see MaxConnectBody
     Text body;
+
+    /// The body reached MaxConnectBody: the transfer was stopped there,
+    /// and body holds its first MaxConnectBody bytes
+    bool truncated = false;
 };
 
-/// The most of a body ConnectResponse::body keeps; the rest is dropped
+/// The most of a body ConnectResponse::body keeps; at the cap the transfer
+/// stops. A 2xx GET's body goes to the sink, and is not capped
 inline constexpr size_t MaxConnectBody = 1024 * 1024;
 
 /// GET a pre-authenticated URL through the CONNECT listener. A 2xx body goes
 /// to the sink, any other into the response. Headers (a Range, say) may not
-/// name Authorization, Proxy-Authorization, Host or the proxy's own headers
+/// be empty, nor name credentials (Authorization, Proxy-*), the request's
+/// framing (Host, Content-Length, Transfer-Encoding, Connection, TE,
+/// Upgrade, Keep-Alive, Trailer, Expect) or the proxy's own x-rr-* headers
 ROCKETRIDE_CORE_API ErrorOr<ConnectResponse> connectGet(
     const NodeCredential &credential, TextView url, const ConnectSink &sink,
     const HttpHeaders &headers = {}) noexcept;

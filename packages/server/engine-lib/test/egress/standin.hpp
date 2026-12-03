@@ -131,6 +131,12 @@ struct StandInReply {
     int status = 200;
     std::vector<std::pair<Text, Text>> headers;
     Text body;
+
+    /// Send the body in pieces of this many bytes, a millisecond apart, as
+    /// a slow destination does (0: all at once). A client that stops
+    /// reading part way then shows in cutReplies(), which loopback buffers
+    /// would otherwise hide
+    size_t pace = 0;
 };
 
 //-------------------------------------------------------------------------
@@ -229,6 +235,10 @@ public:
         m_requests.clear();
     }
 
+    /// How many replies the client cut off, closing the connection before
+    /// all of the reply was sent
+    int cutReplies() const noexcept { return m_cutReplies; }
+
 private:
     /// Closes a socket
     static void closeSocket(Socket socket) noexcept {
@@ -254,6 +264,11 @@ private:
             if (!readable(m_listener)) continue;
             auto client = ::accept(m_listener, nullptr, nullptr);
             if (client == NoSocket) continue;
+#ifdef SO_NOSIGPIPE
+            // macOS has no MSG_NOSIGNAL; a cut connection must not signal
+            int on = 1;
+            ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
             std::lock_guard guard{m_lock};
             m_workers.emplace_back([this, client] {
                 serve(client);
@@ -276,10 +291,16 @@ private:
         return false;
     }
 
-    /// Sends all of text
+    /// Sends all of text; false when the client has closed the connection
+    /// (no SIGPIPE where the platform would raise one)
     static bool sendAll(Socket client, TextView text) {
+#ifdef MSG_NOSIGNAL
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;
+#endif
         while (!text.empty()) {
-            auto sent = ::send(client, text.data(), (int)text.size(), 0);
+            auto sent = ::send(client, text.data(), (int)text.size(), flags);
             if (sent <= 0) return false;
             text.remove_prefix((size_t)sent);
         }
@@ -443,9 +464,24 @@ private:
                                request.header("connection") == "close";
             if (close) head += "Connection: close\r\n";
             head += "\r\n";
-            if (!sendAll(client, head)) return;
-            if (request.method != "HEAD" && !sendAll(client, reply.body))
+            if (!sendAll(client, head)) {
+                ++m_cutReplies;
                 return;
+            }
+            if (request.method != "HEAD") {
+                TextView body = reply.body;
+                const size_t piece = reply.pace ? reply.pace : body.size();
+                while (!body.empty()) {
+                    TextView next{body.data(), std::min(piece, body.size())};
+                    if (!sendAll(client, next) || m_stop) {
+                        ++m_cutReplies;
+                        return;
+                    }
+                    body.remove_prefix(next.size());
+                    if (reply.pace && !body.empty())
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
             if (close) return;
         }
     }
@@ -465,6 +501,9 @@ private:
 
     /// Set to stop every thread
     std::atomic<bool> m_stop{false};
+
+    /// Replies the client closed the connection on before they were sent
+    std::atomic<int> m_cutReplies{0};
 
     /// The accepting thread, and one per connection
     std::thread m_acceptor;
