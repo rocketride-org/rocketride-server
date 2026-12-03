@@ -77,7 +77,12 @@ def _no_core_file() -> None:
     """
     import resource
 
-    resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+    # A hard limit of 0 inherited from the runner cannot be raised to 1 by an
+    # unprivileged process: it stays 0 (no file core; a piped pattern is then
+    # the host's, and the engine is not dumpable anyway since R348)
+    _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+    limit = 0 if hard == 0 else 1
+    resource.setrlimit(resource.RLIMIT_CORE, (limit, limit))
 
 
 @pytest.fixture(scope='module', params=[False, True], ids=['no-dumps', 'dumps'])

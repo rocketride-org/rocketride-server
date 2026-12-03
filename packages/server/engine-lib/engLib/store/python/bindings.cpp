@@ -304,6 +304,9 @@ struct BoundState {
     uint64_t generation = 0;
     std::string node;
     mutable std::atomic<bool> warned{false};
+    /// The one putPipe() of a pipe getPipe() handed out has claimed it: a
+    /// second, even one racing the first through its teardown, is refused
+    mutable std::atomic<bool> putBack{false};
 
     /// Whether the pipe still holds this binding, for the instance a call
     /// holds (none: the instance is gone)
@@ -1585,7 +1588,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                     const auto &bound =
                         pipeObject.cast<const BoundInstance &>();
                     auto instance = bound.state->instance.lock();
-                    if (!bound.state->live(instance.get()))
+                    // Claimed once: the teardown below releases the GIL and
+                    // marks the pipe closing only after its endInstance
+                    // pass, so a second put racing the first would otherwise
+                    // pass the check too and end the next binding
+                    if (!bound.state->live(instance.get()) ||
+                        bound.state->putBack.exchange(true))
                         throw APERR(Ec::InvalidCommand,
                                     "putPipe: this pipe was already put back; "
                                     "its slot may be serving another call");

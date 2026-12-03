@@ -395,8 +395,10 @@ inline bool onCrashDumped(int, siginfo_t *, ucontext_t *) noexcept {
 // Then SIGABRT goes back to its default action, so that abort() ends the
 // process at once: DumpWithoutCrash does not mark Crashpad's handler used,
 // so it would dump again, and after a signal's dump it would wait on it.
+// A fatality while the engine is already cancelling takes no dump, as before:
+// dev::fatality makes the same check after the handlers and exits quietly.
 inline void onFatality(Location, const Error &) noexcept {
-    if (!g_dumped.test_and_set()) {
+    if (!async::cancelled(true) && !g_dumped.test_and_set()) {
         CRASHPAD_SIMULATE_CRASH();
         reportOwnDump();
     }

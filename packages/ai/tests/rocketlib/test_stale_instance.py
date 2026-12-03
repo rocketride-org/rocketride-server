@@ -354,12 +354,16 @@ from rocketlib import getObject
 
 CHAIN = {CHAIN!r}
 inside = threading.Event()
+release = threading.Event()
 kept = {{}}
 
 def slow(self, text):
     if text == 'late':
         inside.set()
-        time.sleep(6.5)
+        # Held until the test has taken its second pipe: the call is still
+        # running through that getPipe however the main thread is scheduled
+        # (bounded, so a failure before the release cannot hang the child)
+        release.wait(30)
 
 def forward(self, text):
     kept['instance'] = self.instance
@@ -390,6 +394,7 @@ waited = time.monotonic() - started
 second = target.getPipe('none')
 second_id = second.pipeId
 target.putPipe(second)
+release.set()
 worker.join()
 
 # Given back: two pipes held at once are exactly the two built
@@ -407,7 +412,8 @@ loader.endLoad()
     first_id, second_id, held, waited = int(result[0]), int(result[1]), *result[2].rsplit(' ', 1)
     assert second_id != first_id
     assert eval(held) == sorted([first_id, second_id])
-    assert 4.5 <= float(waited) < 6.5
+    # putPipe returns at its 5 s budget, the late call still held
+    assert 4.5 <= float(waited) < 7.0
     assert any('the pipe is quarantined until it ends' in line for line in lines)
 
 

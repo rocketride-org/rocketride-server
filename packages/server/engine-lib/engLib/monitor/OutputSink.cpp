@@ -404,17 +404,24 @@ void readLoop(Stream &stream) noexcept {
         // unfinished line waits for its end PartialMs at most, then is ended
         // by the sink, so a frame written after it starts a line
         uint32_t waitMs = Forever;
+        bool expired = false;
         if (splitter.pending()) {
             const auto held =
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - lineStarted)
                     .count();
-            waitMs = held >= PartialMs ? 0 : PartialMs - uint32_t(held);
+            // Past its deadline the line is ended now, before any more bytes
+            // are read: a pipe that stays readable would otherwise keep it
+            // held until MaxLine
+            expired = held >= PartialMs;
+            waitMs = expired ? 0 : PartialMs - uint32_t(held);
         }
         bool timedOut = false;
-        const auto n = stream.reader.read(buf.data(), buf.size(), waitMs,
-                                          timedOut, stream.busy);
-        if (timedOut) {
+        const auto n = expired
+                           ? 0
+                           : stream.reader.read(buf.data(), buf.size(), waitMs,
+                                                timedOut, stream.busy);
+        if (expired || timedOut) {
             stream.busy = true;
             splitter.flush(out);
             stream.pending = false;
