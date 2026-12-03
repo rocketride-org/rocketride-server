@@ -36,6 +36,7 @@ their own suites. The objectPaths type sends a dot segment untouched.
 """
 
 import asyncio
+from urllib.parse import unquote_plus
 
 import httpx
 import pytest
@@ -139,8 +140,41 @@ def test_a_query_placement_sends_the_path_as_sent_and_the_query_as_judged():
     schema = kind([{'type': 'query', 'name': 'api_key', 'value': '$apikey'}], 'https://api.example.com', ('apikey',))
     response, targets, _ = asyncio.run(_send(schema, ODD_PATH + '?term=a%20b'))
     assert response.status_code == 200
-    # the query as the rules judged it (the relay writes the engine's query again around its slot)
-    assert targets == [f'{ODD_PATH}?term=a+b&api_key={APIKEY}'.encode('ascii')]
+    # the engine's own parameters as it sent them, then the slot
+    assert targets == [f'{ODD_PATH}?term=a%20b&api_key={APIKEY}'.encode('ascii')]
+
+
+@pytest.mark.parametrize(
+    'query',
+    [
+        'term=a%20b+c%2Bd',
+        'a=1&&b=2',
+        'flag&x=',
+        'q=%7Bx%7D&q=%22y%22',
+        'k=v&api_key=engine-own&z=1',
+        'api%5Fkey=engine-own&k=1',
+        'Api_Key=other-name',
+    ],
+)
+def test_the_engines_query_goes_on_byte_for_byte_around_the_slot(query):
+    # A provider that reads "+" literally, or a SigV4 canonical query, sees what the engine sent
+    schema = kind([{'type': 'query', 'name': 'api_key', 'value': '$apikey'}], 'https://api.example.com', ('apikey',))
+    response, targets, _ = asyncio.run(_send(schema, f'/v1/x?{query}'))
+    assert response.status_code == 200
+    # the engine's own api_key, in any spelling a server reads as that name, gives way to the slot
+    kept = '&'.join(part for part in query.split('&') if unquote_plus(part.partition('=')[0]) != 'api_key')
+    expected = f'{kept}&api_key={APIKEY}' if kept else f'api_key={APIKEY}'
+    assert targets == [f'/v1/x?{expected}'.encode('ascii')]
+
+
+@pytest.mark.parametrize('query', ['term=a%20b+c%2Bd', 'a=1&&b=2', 'flag&x=', 'q=%7Bx%7D', '=v&k'])
+def test_a_type_without_a_slot_sends_the_engines_query_exactly(query):
+    schema = kind(
+        [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}], 'https://api.example.com', ('apikey',)
+    )
+    response, targets, _ = asyncio.run(_send(schema, f'/v1/x?{query}'))
+    assert response.status_code == 200
+    assert targets == [f'/v1/x?{query}'.encode('ascii')]
 
 
 def test_a_url_placement_sends_the_base_path_its_prefix_and_the_path_as_sent():
@@ -162,9 +196,9 @@ def test_a_token_flow_type_sends_the_path_as_sent_with_the_minted_token(minter):
     for prop in schema['properties']:
         if prop['name'] in ('apikey', 'accessToken'):
             prop['secret'] = True
-    response, targets, received = asyncio.run(_send(schema, ODD_PATH))
+    response, targets, received = asyncio.run(_send(schema, ODD_PATH + '?q=a%20b+c'))
     assert response.status_code == 200
-    assert targets == [ODD_PATH.encode('ascii')]
+    assert targets == [(ODD_PATH + '?q=a%20b+c').encode('ascii')]
     assert received[0].headers['authorization'] == f'Bearer {MINTED}'
 
 

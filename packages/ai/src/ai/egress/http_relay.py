@@ -75,7 +75,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlsplit
+from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 
 import anyio
 import httpcore
@@ -861,7 +861,11 @@ def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered)
         rendered: Its placements, written.
 
     Returns:
-        The encoded query string, without its ``?``.
+        The query string, without its ``?``: the engine's own parameters
+        byte for byte as it sent them (a ``%20`` stays ``%20``, a ``+`` a
+        ``+``: a provider that reads ``+`` literally is asked for exactly
+        what the engine asked for), then the type's slots. The rules judge
+        this string and the request line carries it (R261).
     """
     # Step 1: the query as the engine sent it, from the scope: ``request.url``
     # is rebuilt from the decoded path, so a %3F in the path would move into
@@ -871,11 +875,13 @@ def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered)
     if not slots:
         return query
 
-    # Step 2: a query placement replaces whatever the engine put in its slot;
-    # an optional one left out (render_auth) drops it all the same
-    pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in slots]
-    pairs.extend(rendered.query)
-    return urlencode(pairs)
+    # Step 2: a query placement replaces whatever the engine put in its slot
+    # (by its name, decoded as a server reads it); an optional one left out
+    # (render_auth) drops it all the same. Every other segment is kept as it
+    # was sent, and the slots are added after, each name and value escaped
+    kept = [part for part in query.split('&') if unquote_plus(part.partition('=')[0]) not in slots] if query else []
+    added = [f'{quote(name, safe="")}={quote(value, safe="")}' for name, value in rendered.query]
+    return '&'.join([*kept, *added])
 
 
 def _response_headers(headers: Iterable[Tuple[bytes, bytes]]) -> List[Tuple[bytes, bytes]]:
@@ -1225,7 +1231,8 @@ def create_http_app(
                 (the rendered placements, the headers sent, the URL sent, and
                 the request line's target: the origin's base path, the url
                 placement's prefix and the engine's path exactly as received,
-                then the query as the rules judged it). The target goes on
+                then the query as the rules judged it: the engine's own
+                parameters as it sent them, then the type's slots). The target goes on
                 the wire as it is (httpcore's ``target`` extension): httpx
                 would resolve a dot segment and escape characters again,
                 sending a path no rule saw (R261).
@@ -1241,8 +1248,8 @@ def create_http_app(
             )
             base = httpx.URL(granted.origin).raw_path.split(b'?', 1)[0].rstrip(b'/')
             target = base + rendered.path_prefix.encode('ascii') + node_path.encode('latin-1')
-            if url.query:
-                target += b'?' + url.query
+            if query:
+                target += b'?' + query.encode('latin-1')
             judged = [('host', url.netloc.decode('ascii')), *headers]
             check_request(
                 provider,
@@ -1250,7 +1257,7 @@ def create_http_app(
                 request.method,
                 node_path,
                 header_values_in(judged),
-                url.query.decode('ascii'),
+                query,
             )
             return rendered, headers, url, target
 

@@ -643,6 +643,17 @@ def test_an_odd_key_reaches_s3_byte_for_byte_and_signed_over_that_path(signer, k
 
 
 @pytest.mark.parametrize(
+    'query', ['list-type=2&prefix=a%20b%2Bc+d', 'list-type=2&prefix=docs/&delimiter=%2F', 'list-type=2&prefix=%7E']
+)
+def test_a_listings_query_reaches_s3_byte_for_byte_and_signed_over_it(signer, query):
+    # S3's canonical query decodes each parameter and encodes it again, from the bytes sent
+    response, seen = asyncio.run(_relay('GET', f'/h/s3/my-bucket?{query}', headers=_engine_headers()))
+    assert response.status_code == 200, response.text
+    (sent,) = seen
+    assert sent['matched'] and sent['url'] == f'{AWS}/my-bucket?{query}'
+
+
+@pytest.mark.parametrize(
     'key, refusal',
     [
         ('../other/x', "climbs above its bucket with '..'"),
