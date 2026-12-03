@@ -265,10 +265,12 @@ class GoogleServiceAccount(CachedTokenFlow):
         name: ``google-service-account-<scope>`` (a key of :data:`SCOPES`).
         scope: The scope its tokens are minted with.
         required: ``serviceAccountKey``.
+        secret: ``serviceAccountKey``.
         provides: ``accessToken``.
     """
 
     required = frozenset({KEY_FIELD})
+    secret = frozenset({KEY_FIELD})
     provides = frozenset({'accessToken'})
     issuer = 'Google'
     secret_noun = 'service account key'
@@ -336,16 +338,21 @@ class GoogleServiceAccount(CachedTokenFlow):
 
         Raises:
             FlowError: 403 ``credential_incomplete`` when the connection holds
-                no key file; 403 ``unsupported_credential`` for one that cannot
-                be used. The message names the field, never a value.
+                no key file among its secret fields, saying to save it again;
+                403 ``unsupported_credential`` for one that cannot be used.
+                The message names the field, never a value.
         """
-        # The key file is read from the connection's SECRET fields only: one a
-        # type declared as a plain field would be stored unsealed and listed,
-        # and was never checked at save, so it mints nothing (fail closed)
+        # The key file is read from the connection's SECRET fields only: the
+        # loader refuses a type declaring it plain (a value there would be
+        # stored unsealed and listed, never checked at save), so one among the
+        # plain fields mints nothing (fail closed)
         text = grant.secrets.get(KEY_FIELD)
         if not isinstance(text, str) or not text:
             raise FlowError(
-                403, 'credential_incomplete', f'The {grant.provider} connection has no secret {KEY_FIELD} field'
+                403,
+                'credential_incomplete',
+                f'The {grant.provider} connection has no secret {KEY_FIELD} field: save the connection again '
+                f'with its key file',
             )
         read, problem = _read_key(text)
         if problem is not None:

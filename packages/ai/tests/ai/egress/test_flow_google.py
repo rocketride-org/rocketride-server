@@ -445,6 +445,7 @@ def test_a_key_file_held_as_a_plain_field_mints_nothing():
         asyncio.run(ask())
     assert (refused.value.status, refused.value.code) == (403, 'credential_incomplete')
     assert 'secret serviceAccountKey' in str(refused.value)
+    assert 'save the connection again' in str(refused.value)
     assert endpoint.forms == []
 
 

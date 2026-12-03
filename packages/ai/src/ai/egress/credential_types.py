@@ -65,7 +65,9 @@ A resolved type holds, as the engine hands it over:
   ``includeUsage``: whether the relay asks a stream to report them.
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
   value a node's config carries is a URL its SDK uses as it is.
-- ``authorize``, ``token``, ``refresh``: the named OAuth flows.
+- ``authorize``, ``token``, ``refresh``: the named OAuth flows. A ``token``
+  flow's fields are the type's, and those it reads as secrets (a client
+  secret, a key file) are declared ``secret: true``.
 - ``regions``: in place of ``origin``, the places a connection may pick its
   provider's API at, 1 to 16 of ``{id, label, origin}``: ``id`` a built-in's
   name (lowercase letters, digits, ``_`` or ``-``), unique among them;
@@ -1464,6 +1466,16 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         if undeclared:
             raise CredentialTypeError(
                 f'{where}: its {flow_name} token flow reads or mints {", ".join(undeclared)}, which is no field of the type'
+            )
+        # A field the flow reads as a secret (a client secret, a key file) is
+        # declared secret: a plain one would be stored unsealed and listed (R318)
+        sealed: Set[str] = set()
+        _field_names(schema.get('properties'), [], where, secret=sealed)
+        plain = sorted(token_flow.secret - sealed)
+        if plain:
+            raise CredentialTypeError(
+                f'{where}: its {flow_name} token flow reads {", ".join(plain)} as a secret, which the type '
+                'declares as a plain field ("secret": true is missing)'
             )
     for key in ('authorize', 'refresh'):
         _builtin(schema, key, where, OAUTH_FLOWS, 'OAuth flow')
