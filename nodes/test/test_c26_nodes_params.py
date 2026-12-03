@@ -666,13 +666,15 @@ def test_search_exa_sends_each_call_its_own_search_knobs(monkeypatch):
     module = importlib.import_module('nodes.search_exa.exa_search')
     sent = []
 
-    def post(url, headers, json, timeout):
+    def post(path, json, timeout):
         sent.append(json)
         return SimpleNamespace(status_code=200, json=lambda: {'results': []})
 
-    monkeypatch.setattr(module.requests, 'post', post)
-    config = control_config('search_exa', {'apikey': 'k1'})
-    glb = SimpleNamespace(config=config, search=module.ExaSearch('search_exa', config, {}))
+    config = control_config('search_exa', {})
+    search = module.ExaSearch('search_exa', config, {}, egress_credential('http://127.0.0.1:7480/h/exa'))
+    search._client.close()
+    search._client = SimpleNamespace(post=post)
+    glb = SimpleNamespace(config=config, search=search)
     for params in ({}, {'type': 'neural', 'numResults': 2, 'includeHighlights': False}):
         instance = _call('nodes.search_exa', glb, params)
         instance.instance = SimpleNamespace(hasListener=lambda lane: lane == 'answers', writeAnswers=lambda a: None)

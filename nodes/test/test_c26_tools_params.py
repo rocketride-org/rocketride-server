@@ -251,7 +251,7 @@ SCHEMAS = {
         ['systemPrompt'],
         {},
     ),
-    'search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {'apikey': 'k1'}),
+    'search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {}),
     'llamaparse': (
         ['configMode', 'advanced.advanced_config', 'simple.parse_mode', 'simple.spreadsheet_extract_sub_tables']
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')]
