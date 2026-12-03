@@ -1659,17 +1659,18 @@ class CredentialsCommands(DAPConn):
                 request,
                 body={'ok': False, 'available': False, 'message': 'A test of this connection is already running'},
             )
+        # Held until the service releases it: as the Test ends, or once a gRPC call's
+        # worker thread that outlived the Test (its time ran out, or it was cancelled)
+        # has ended, so a second Test never runs beside it (R357)
         _TESTING.add(row_id)
-        try:
-            answer = await service.test_connection(
-                row.provider,
-                row_id,
-                [] if listing else targets,
-                listing=listing,
-                audit=lambda line: self.debug_message(f'[egress] {line}'),
-            )
-        finally:
-            _TESTING.discard(row_id)
+        answer = await service.test_connection(
+            row.provider,
+            row_id,
+            [] if listing else targets,
+            listing=listing,
+            audit=lambda line: self.debug_message(f'[egress] {line}'),
+            release=lambda: _TESTING.discard(row_id),
+        )
         return self.build_response(request, body=answer)
 
     # =========================================================================

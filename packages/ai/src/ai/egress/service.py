@@ -718,6 +718,7 @@ class EgressService:
         *,
         listing: bool = False,
         audit: Callable[[str], None] = lambda _line: None,
+        release: Callable[[], None] = lambda: None,
     ) -> Dict[str, Any]:
         """
         Run a connection's Test on the proxy's loop, with the listener's upstream client and TLS clients (R344 group 4b).
@@ -730,6 +731,11 @@ class EgressService:
             targets: The targets a scoped test is run for.
             listing: Run the type's ``testList``.
             audit: Where each request's audit line goes, marked as a test.
+            release: Called exactly once on the server's loop, when the Test
+                no longer holds the connection: as it ends, or, when a gRPC
+                call's worker thread outlives it (its time ran out, or the
+                Test was cancelled), once the last such thread has ended. The
+                caller releases its one-at-a-time guard there (R357).
 
         Returns:
             The Test's answer.
@@ -740,11 +746,14 @@ class EgressService:
         """
         from .connection_test import row_grants, run_connection_test
 
+        server_loop = asyncio.get_running_loop()
         core, clients = self._core, self._clients
         if core is None or clients is None:
+            release()
             raise ProxyCoreError('The egress proxy is not running')
         ctype = self._types.get(provider)
         if ctype is None:
+            release()
             raise ValueError(f'The egress proxy knows no {provider!r} credential type')
 
         # A gRPC test's relay is made as the listener's is: the same upstream TLS, destinations and token flow
@@ -764,19 +773,41 @@ class EgressService:
                     context=served.context,
                 )
 
-        pending = asyncio.run_coroutine_threadsafe(
-            run_connection_test(
-                ctype,
-                targets,
-                grant_for=row_grants(ctype, row_id),
-                client=clients[0],
-                tls_clients=self._tls_clients,
-                grpc_relay=grpc_relay,
-                listing=listing,
-                audit=audit,
-            ),
-            core.loop,
-        )
+        async def guarded() -> Dict[str, Any]:
+            # On the proxy's loop: the Test, then the release, once every worker it left has ended
+            lingering: List['asyncio.Future[Any]'] = []
+            try:
+                return await run_connection_test(
+                    ctype,
+                    targets,
+                    grant_for=row_grants(ctype, row_id),
+                    client=clients[0],
+                    tls_clients=self._tls_clients,
+                    grpc_relay=grpc_relay,
+                    listing=listing,
+                    audit=audit,
+                    linger=lingering.append,
+                )
+            finally:
+                left = [worker for worker in lingering if not worker.done()]
+                if not left:
+                    server_loop.call_soon_threadsafe(release)
+                else:
+                    remaining = [len(left)]
+
+                    def ended(_worker: Any) -> None:
+                        remaining[0] -= 1
+                        if remaining[0] == 0:
+                            server_loop.call_soon_threadsafe(release)
+
+                    for worker in left:
+                        worker.add_done_callback(ended)
+
+        try:
+            pending = asyncio.run_coroutine_threadsafe(guarded(), core.loop)
+        except BaseException:
+            release()
+            raise
         return await asyncio.wrap_future(pending)
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
