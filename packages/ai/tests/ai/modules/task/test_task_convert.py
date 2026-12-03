@@ -858,6 +858,37 @@ def test_an_old_config_with_no_selector_reads_its_default_profiles_block():
     assert [e['message'] for e in result.errors] == [REFUSED]
 
 
+def test_a_key_inside_a_schema_group_is_refused_and_named():
+    # A C++ node reads its settings from a "parameters" group: it is no selection, so it
+    # always takes effect, and a refuse or warn rule reads the keys inside it
+    group_schema = {
+        'capabilities': 0,
+        'params': [],
+        'properties': [
+            {'name': 'parameters', 'properties': [{'name': 'account', 'path': 'parameters.account', 'type': 'string'}]}
+        ],
+    }
+    legacy = {
+        'dropped': ['serverbase', 'region'],
+        'refuse': [{'key': 'serverbase', 'in': ['http://localhost:8000/v1'], 'message': REFUSED}],
+        'warn': [{'key': 'region', 'message': 'this pipe used region {value}'}],
+    }
+
+    def lookup_group(provider):
+        return (group_schema, {'title': 'Group', 'legacy': legacy}) if provider == 'grouped' else (None, None)
+
+    refused = convert_pipeline(
+        pipe({'parameters': {'account': 'a', 'serverbase': 'http://localhost:8000/v1'}}, provider='grouped'),
+        lookup_group,
+    )
+    assert [e['message'] for e in refused.errors] == [REFUSED]
+
+    named = convert_pipeline(pipe({'parameters': {'account': 'a', 'region': 'cn'}}, provider='grouped'), lookup_group)
+    assert not named.errors
+    assert config_of(named) == {'parameters': {'account': 'a'}}
+    assert 'this pipe used region cn' in [w['message'] for w in named.warnings]
+
+
 def test_a_malformed_warn_rule_is_skipped():
     config = {'model': 'm', 'region': 'cn'}
     for warn in (7, ['x'], [{'key': 'region'}], [{'key': 'region', 'message': 'names nothing'}]):

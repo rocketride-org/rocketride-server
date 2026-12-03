@@ -459,8 +459,10 @@ class _Component:
         A block is a profile- or branch-named group. It takes effect when a
         value at the root names it (``"profile": "cloud-chat"`` in an old
         config, ``"model": "custom"`` in a current one), or when it is the
-        legacy default profile of an old config that stores no selector. Any
-        other block was left by an earlier selection and is never read.
+        legacy default profile of an old config that stores no selector. A
+        group the schema declares (the ``parameters`` a C++ node reads its
+        settings from) always takes effect. Any other block was left by an
+        earlier selection and is never read.
 
         Fail closed: when a stored selector's value cannot be resolved (not one
         of the legacy profiles or of the schema selector's branches: an
@@ -480,6 +482,9 @@ class _Component:
         default = self.legacy.get('default')
         if self.selector_key not in config and isinstance(default, str):
             names.add(default)
+        # A group of the schema (a C++ node's ``parameters``) is no selection:
+        # it always takes effect, so a key inside it is read
+        names.update(leaf.path.split('.')[0] for leaf in self.plan.root_leaves.values() if '.' in leaf.path)
         return names
 
     def _selector_unresolved(self, config: Mapping[str, Any]) -> bool:
