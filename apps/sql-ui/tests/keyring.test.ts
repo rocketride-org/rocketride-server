@@ -762,6 +762,33 @@ describe('the temp pipeline\'s connection choice', () => {
 		await releaseDirectEndpoint(second.client, endpoint.key);
 	});
 
+	it('drops the cached address before stopping the control it names, so a refused restart leaves no holder on it', async () => {
+		const conn: DirectConnection = { id: 'c17', name: 'Cached', mode: 'direct', provider: 'db_postgres', config: { database: 'old' }, connectionId: 'conn-k1' };
+		await loadSavedConnections(fakeStoreClient([conn]).client);
+		const calls: Array<[string, unknown]> = [];
+		let uses = 0;
+		// Every start attaches to the one control, ctl-1: first with the record's settings, then (the
+		// record edited meanwhile) with the previous ones, which no restart cures
+		const client = {
+			credentials: { choose: async () => ({ teams: {} }) },
+			use: async (spec: unknown) => {
+				calls.push(['use', spec]);
+				return { token: 'ctl-1', ignored: uses++ === 0 ? [] : ['pipeline'] };
+			},
+			terminate: async (address: string) => { calls.push(['terminate', address]); },
+		} as unknown as RocketRideClient;
+		const endpoint = await resolveEndpoint(client, conn);
+		assert.equal(endpointForConnection(conn).address, 'ctl-1');
+
+		await upsertSavedConnection({ ...conn, config: { database: 'new' } });
+		await assert.rejects(revivalFor(endpoint.key)!(), /still running with its previous settings/);
+
+		// ctl-1 was stopped, and the endpoint no longer names it (R352)
+		assert.ok(calls.some(([name, address]) => name === 'terminate' && address === 'ctl-1'));
+		assert.equal(endpointForConnection(conn).address, '');
+		await releaseDirectEndpoint(client, endpoint.key);
+	});
+
 	it('restarts once a control of the connection that runs the record\'s previous settings', async () => {
 		const conn: DirectConnection = { id: 'c15', name: 'Edited', mode: 'direct', provider: 'db_postgres', config: { database: 'new' }, connectionId: 'conn-k1' };
 		const { client, calls } = recordingClient([['pipeline']]);

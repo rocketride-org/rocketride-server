@@ -144,9 +144,9 @@ void settle(uint32_t boundMs) noexcept;
 //-----------------------------------------------------------------------------
 /// @details
 ///		Point fd 1 and fd 2 at the null device: the readers write nothing
-///		more, and a late writer never waits on them; then flush what the C
-///		runtime holds, into the null device. No drain: this runs after the
-///		exit frame, and nothing may delay the exit that follows it
+///		more, and a late writer never waits on them. No drain and no flush:
+///		this runs after the exit frame, and nothing may delay the exit that
+///		follows it (a flush could wait on a stalled writer's stream lock)
 //-----------------------------------------------------------------------------
 void uninstall() noexcept;
 

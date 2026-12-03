@@ -386,14 +386,24 @@ void readLoop(Stream &stream) noexcept {
     LineSplitter splitter{MaxLine};
     std::string out;
     std::vector<char> buf(64 * 1024);
+    // When the unfinished line held now started: its PartialMs run from
+    // there, not from the last bytes, so a slow drip is ended in time (R352)
+    auto lineStarted = std::chrono::steady_clock::now();
     for (;;) {
         // Step 1: wait for bytes, for ever while nothing is held; an
         // unfinished line waits for its end PartialMs at most, then is ended
         // by the sink, so a frame written after it starts a line
+        uint32_t waitMs = Forever;
+        if (splitter.pending()) {
+            const auto held =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - lineStarted)
+                    .count();
+            waitMs = held >= PartialMs ? 0 : PartialMs - uint32_t(held);
+        }
         bool timedOut = false;
-        const auto n = stream.reader.read(
-            buf.data(), buf.size(), splitter.pending() ? PartialMs : Forever,
-            timedOut);
+        const auto n =
+            stream.reader.read(buf.data(), buf.size(), waitMs, timedOut);
         if (timedOut) {
             stream.busy = true;
             splitter.flush(out);
@@ -404,9 +414,14 @@ void readLoop(Stream &stream) noexcept {
         }
         if (n <= 0) break;
 
-        // Step 2: what came, cut into lines and written on
+        // Step 2: what came, cut into lines and written on. An unfinished
+        // line that starts with these bytes (none was held, or a held one
+        // ended in them) starts its PartialMs now
         stream.busy = true;
+        const bool wasHeld = splitter.pending();
         splitter.feed({buf.data(), static_cast<size_t>(n)}, out);
+        if (splitter.pending() && (!wasHeld || !out.empty()))
+            lineStarted = std::chrono::steady_clock::now();
         stream.pending = splitter.pending();
         forward(stream, out);
         stream.busy = false;
@@ -593,15 +608,13 @@ void uninstall() noexcept {
     g_stopped = true;
 
     // Step 2: 1 and 2 go to the null device, so a late writer never waits
-    // on a pipe; then what the C runtime still holds is flushed, into the
-    // null device: a flush into a pipe whose reader is stuck writing to a
-    // stream nobody reads could block past the exit frame
+    // on a pipe. Nothing is flushed here (R352): it could only reach the
+    // null device, and a flush takes the stream's lock, which a writer
+    // blocked on a full pipe may hold for as long as it stays blocked
     const int null = openNull();
     if (null < 0) return;
     for (int target : {1, 2}) moveOnto(null, target);
     closeFd(null);
-    std::fflush(stdout);
-    std::fflush(stderr);
 }
 
 bool installed() noexcept { return g_installed.load(); }
