@@ -42,7 +42,7 @@ public:
     _const auto HasEntry = !std::is_void_v<EntryType>;
 
     Scanner(PathType path = {}, const AllocT &allocator = {}) noexcept
-        : m_path(_mv(path), allocator) {}
+        : m_path(std::move(path), allocator) {}
 
     // Initiate a find from the start of the dir
     template <typename... Args>
@@ -64,7 +64,7 @@ public:
 
             LOGT("Next {} isDir", name, entry.isDir);
 
-            return std::make_pair(_mv(name), _mv(entry));
+            return std::make_pair(std::move(name), std::move(entry));
         } else {
             StrType name{m_path.get_allocator()};
 

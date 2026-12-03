@@ -95,7 +95,7 @@ public:
         auto uniqueName = object.lookup<Text>("uniqueName");
         auto objectId = object.lookup<Text>("objectId");
         if (uniqueName && objectId)
-            m_uniqueNameIndex[_mv(uniqueName)] = _mv(objectId);
+            m_uniqueNameIndex[std::move(uniqueName)] = std::move(objectId);
         else
             LOG(Always,
                 "WARNING: Invalid object for indexing by unique name:", object);
@@ -113,7 +113,7 @@ public:
         auto objectId = object.lookup<Text>("objectId");
         if (parent && name && objectId) {
             auto url = Url(parent) / name;
-            m_urlIndex[_mv(url)] = _mv(objectId);
+            m_urlIndex[std::move(url)] = std::move(objectId);
         } else
             LOG(Always, "WARNING: Invalid object for indexing by URL:", object);
     }
@@ -299,7 +299,7 @@ public:
             return APERR(database.ccode(), "Failed to parse file", path);
 
         // Save it and done
-        m_db = _mv(*database);
+        m_db = std::move(*database);
         return {};
     }
 
@@ -887,7 +887,7 @@ public:
 
             // ?*{json}
             Text line = _ts(lineType, "*", json.stringify(false));
-            lines.push_back(_mv(line));
+            lines.push_back(std::move(line));
         }
 
         // Join the lines
@@ -984,7 +984,7 @@ public:
                     if (!entry) return entry.ccode();
 
                     // Save the entry
-                    values.push_back(_mv(entry));
+                    values.push_back(std::move(entry));
 
                     // Add this batch to the total
                     MONITOR(addCompleted, 1,
@@ -1062,7 +1062,7 @@ public:
                     }
 
                     // Call it
-                    values.push_back(_mv(*entry));
+                    values.push_back(std::move(*entry));
 
                     // Add this batch to the total
                     MONITOR(addCompleted, 1,
@@ -1177,7 +1177,7 @@ public:
             // Get the capabilities of this protocol
             uint32_t caps = 0;
             if (auto ccode = Url::getCaps(url, caps)) {
-                MONITOR(error, _mv(ccode));
+                MONITOR(error, std::move(ccode));
                 return false;
             }
 

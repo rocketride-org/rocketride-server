@@ -44,13 +44,13 @@ public:
 public:
     LazyWordDBPaginatedVectorDataSupplier(Pages &&pages, StreamPtr stream,
                                           async::MutexLockSharedPtr mutex)
-        : m_pages{_mv(pages)}, m_stream{_mv(stream)}, m_mutex{_mv(mutex)} {
+        : m_pages{std::move(pages)}, m_stream{std::move(stream)}, m_mutex{std::move(mutex)} {
         calculateInternals();
     };
 
     LazyWordDBPaginatedVectorDataSupplier(const Pages &pages, StreamPtr stream,
                                           async::MutexLockSharedPtr mutex)
-        : m_pages{pages}, m_stream{_mv(stream)}, m_mutex{_mv(mutex)} {
+        : m_pages{pages}, m_stream{std::move(stream)}, m_mutex{std::move(mutex)} {
         calculateInternals();
     };
 

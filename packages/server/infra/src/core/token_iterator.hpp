@@ -277,7 +277,7 @@ public:
                         parseWords(remaining, keepSymbolsAndWhitespace(),
                                    m_word.get_allocator());
                     if (subtokens) {
-                        m_subtokens = _mv(subtokens);
+                        m_subtokens = std::move(subtokens);
                         m_subtokenIndex = 0;
                     } else
                         LOGT(

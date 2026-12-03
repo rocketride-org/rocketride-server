@@ -132,7 +132,7 @@ inline ErrorOr<Buffer> embedAndEncrypt(InputData plaintext, const Key &key,
         result.resize(embeddedDataLength + ciphertextLength);
         return result;
     };
-    return _call(_mv(callback));
+    return _call(std::move(callback));
 }
 
 }  // namespace rocketride::crypto

@@ -50,7 +50,7 @@ template <typename ContainerT = TextVector>
 ContainerT keys(TextView path = {}) const noexcept {
     if (auto val = getKey(path)) {
         return util::transform<ContainerT>(
-            val->getMemberNames(), [](auto &key) noexcept { return _mv(key); });
+            val->getMemberNames(), [](auto &key) noexcept { return std::move(key); });
     }
 
     return {};
@@ -133,14 +133,14 @@ inline Error lookupAssign(TextView path, T &defaultTarget,
             if (res.ccode() == Ec::NotFound) return {};
             return res.ccode();
         }
-        defaultTarget.emplace(_mv(res.value()));
+        defaultTarget.emplace(std::move(res.value()));
     } else {
         auto res = lookupInternal<T>(path, std::forward<Args>(args)...);
         if (res.check()) {
             if (res.ccode() == Ec::NotFound) return {};
             return res.ccode();
         }
-        defaultTarget = _mv(res.value());
+        defaultTarget = std::move(res.value());
     }
     return {};
 }
@@ -148,8 +148,8 @@ inline Error lookupAssign(TextView path, T &defaultTarget,
 template <typename T = Value, typename... Args>
 inline T lookup(TextView path, T defaultValue, Args &&...args) const noexcept {
     auto res = lookupInternal<T>(path, std::forward<Args>(args)...);
-    if (res.check()) return _mv(defaultValue);
-    return _mv(res.value());
+    if (res.check()) return defaultValue;
+    return std::move(res.value());
 }
 
 template <typename T = Value, typename... Args>
@@ -157,18 +157,18 @@ inline ErrorOr<T> lookupCheck(TextView path, T defaultValue,
                               Args &&...args) const noexcept {
     auto res = lookupInternal<T>(path, std::forward<Args>(args)...);
     if (!res) {
-        if (res.ccode() == Ec::NotFound) return _mv(defaultValue);
+        if (res.ccode() == Ec::NotFound) return defaultValue;
         return res.ccode();
     }
-    return _mv(res.value());
+    return std::move(res.value());
 }
 
 // Versions without variable arguments
 template <typename T = Value>
 inline T lookup(TextView path, T defaultValue = {}) const noexcept {
     auto res = lookupInternal<T>(path);
-    if (res.hasValue()) return _mv(res.value());
-    return _mv(defaultValue);
+    if (res.hasValue()) return std::move(res.value());
+    return defaultValue;
 }
 
 template <typename T = Value>
@@ -176,10 +176,10 @@ inline ErrorOr<T> lookupCheck(TextView path,
                               T defaultValue = {}) const noexcept {
     auto res = lookupInternal<T>(path);
     if (res.check()) {
-        if (res.ccode() == Ec::NotFound) return _mv(defaultValue);
+        if (res.ccode() == Ec::NotFound) return defaultValue;
         return res.ccode();
     }
-    return _mv(res.value());
+    return std::move(res.value());
 }
 
 // Implicit boolean cast

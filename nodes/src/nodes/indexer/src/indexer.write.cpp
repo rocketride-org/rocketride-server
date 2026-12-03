@@ -118,7 +118,7 @@ Error IFilterGlobal::openWordDb() noexcept {
                       "Failed to open word database stream", wordDbPath());
 
     m_db = std::make_unique<WordDbWrite>();
-    if (auto ccode = m_db->open(_mv(*wordDbStream)))
+    if (auto ccode = m_db->open(std::move(*wordDbStream)))
         return MONERR(error, ccode, "Failed to open word database",
                       wordDbPath());
 
@@ -204,7 +204,7 @@ Error IFilterGlobal::closeWordDb() noexcept {
 
     // Write the word DB asynchronously
     auto task = async::work::submit(
-        _location, "Write word DB", [wordDb = _mv(m_db)]() noexcept -> Error {
+        _location, "Write word DB", [wordDb = std::move(m_db)]() noexcept -> Error {
             LOG(ServiceIndexer, "Working on closing word db");
 
             // Finalize the word db this will write out all the required
@@ -223,7 +223,7 @@ Error IFilterGlobal::closeWordDb() noexcept {
         });
 
     if (!task) return APERRT(task.ccode(), "Failed to spawn task");
-    m_wordDbWriter = _mv(*task);
+    m_wordDbWriter = std::move(*task);
 
     MONITOR(status, "Processing documents");
 

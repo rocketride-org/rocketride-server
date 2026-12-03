@@ -36,7 +36,7 @@ struct MoveCheck {
         return *this;
     }
 
-    MoveCheck(MoveCheck &&mc) { operator=(_mv(mc)); }
+    MoveCheck(MoveCheck &&mc) { operator=(std::move(mc)); }
 
     MoveCheck(const MoveCheck &) = default;
 };

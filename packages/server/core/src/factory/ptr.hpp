@@ -61,7 +61,7 @@ ErrorOr<Ptr<C>> makePtrSetup(Location location,
     auto ptr = makePtr<T>(location);
     if (ptr) {
         if (auto ccode = setup(*ptr.get())) return ccode;
-        return castMovePtr<C>(_mv(*ptr));
+        return castMovePtr<C>(std::move(*ptr));
     }
     return ptr.ccode();
 }
@@ -73,7 +73,7 @@ inline ErrorOr<Ptr<C>> makePtrCast(Location location, Args &&...args) noexcept {
     auto res = makePtr<T>(location, std::forward<Args>(args)...);
     if (res)
         return Factory::objectWrapper<C, T, false>(location, res.release());
-    return _mv(res.ccode());
+    return std::move(res.ccode());
 }
 
 // Initializes a unique ptr to a null default state

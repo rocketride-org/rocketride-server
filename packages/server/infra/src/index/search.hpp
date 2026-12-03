@@ -116,7 +116,7 @@ inline bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops,
                         Error &ccode) noexcept {
     auto res = _call([&] { return searchWords(ctx, ops); });
     if (res.check()) {
-        ccode = _mv(res.ccode());
+        ccode = std::move(res.ccode());
         return false;
     }
     return res.value();
@@ -154,12 +154,12 @@ inline DocIdSet selectDocsContainingAllWords(
                 docsContainingAllWords.begin(), docsContainingAllWords.end(),
                 docsContainingThisWord.begin(), docsContainingThisWord.end(),
                 std::inserter(merged, merged.end()));
-            docsContainingAllWords = _mv(merged);
+            docsContainingAllWords = std::move(merged);
 
             // If no docs contained all of the words, done
             if (docsContainingAllWords.empty()) return {};
         } else
-            docsContainingAllWords = _mv(docsContainingThisWord);
+            docsContainingAllWords = std::move(docsContainingThisWord);
     }
 
     return docsContainingAllWords;
@@ -289,7 +289,7 @@ inline DocIdSet selectDocs(const WordDbRead &db,
         if (docIdStack.empty())
             APERRL_THROW(Search, Ec::InvalidParam, "Malformed search", ops);
 
-        auto docIds = _mv(docIdStack.top());
+        auto docIds = std::move(docIdStack.top());
         docIdStack.pop();
         return docIds;
     };
@@ -368,7 +368,7 @@ inline DocIdSet selectDocs(const WordDbRead &db,
                 break;
         }
 
-        docIdStack.emplace(_mv(docIds));
+        docIdStack.emplace(std::move(docIds));
     };
 
     // Is this possible?

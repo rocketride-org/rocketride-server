@@ -173,17 +173,17 @@ TextVector Value::textVector(TextView path, TextVector defaultValue) const
     noexcept(false) {
     // Map the key, return the default if not found
     auto val = getKey(path);
-    if (!val) return _mv(defaultValue);
+    if (!val) return defaultValue;
 
     // If it is not an array, exit
-    if (val->type() != arrayValue) return _mv(defaultValue);
+    if (val->type() != arrayValue) return defaultValue;
 
     // Add the values as strings
     TextVector result;
     for (ArrayIndex index = 0; index < val->size(); index++) {
         // Get the string
         auto str = const_cast<Value *>(val)->operator[](index).asString();
-        result.emplace_back(_mv(str));
+        result.emplace_back(std::move(str));
     }
 
     // Return it

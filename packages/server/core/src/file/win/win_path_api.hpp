@@ -147,7 +147,7 @@ struct WinPathApi {
             length -= comps.back().size();
             comps.pop_back();
         }
-        return {length, _mv(comps)};
+        return {length, std::move(comps)};
     }
 
     // Determine the path type and its prefix

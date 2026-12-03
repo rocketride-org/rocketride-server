@@ -84,7 +84,7 @@ Error createPathMatcher(Text path, uint32_t flags, Glob &matcher,
     }
 
     // Save the path
-    matcher = {_mv(path), flags, caseAware};
+    matcher = {std::move(path), flags, caseAware};
 
     if (matcher.failed())
         return {matcher.ccode(), _location, "Invalid glob", path};

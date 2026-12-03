@@ -40,7 +40,7 @@ public:
     _const auto HasResize = Traits::HasResize;
 
     Output(BackingT &backing, std::optional<file::Path> path = {}) noexcept
-        : m_backing(backing), m_path(_mv(path)) {}
+        : m_backing(backing), m_path(std::move(path)) {}
 
     void setOffset(uint64_t offset) const noexcept(false) {
         if (size() < offset)

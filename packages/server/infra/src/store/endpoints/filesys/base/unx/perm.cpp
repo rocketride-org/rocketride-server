@@ -223,7 +223,7 @@ Error permissions::mapId(
                             mapId(formattedMemberId, mappedIds, permissionInfo))
                         return ccode;
 
-                    group.memberIds.emplace_back(_mv(formattedMemberId));
+                    group.memberIds.emplace_back(std::move(formattedMemberId));
                     return {};
                 });
 
@@ -328,7 +328,7 @@ Error permissions::getPermissions(
         permSet.ownerId = renderedUid;
         if (auto rights = makeOwnerRights(st_mode)) {
             permSet.perms.insert(
-                Permission{.principalId = _mv(renderedUid), .rights = rights});
+                Permission{.principalId = std::move(renderedUid), .rights = rights});
         }
     } else
         LOGT("File is owned by nobody");
@@ -347,7 +347,7 @@ Error permissions::getPermissions(
                       entry);
 
     // Add the permissions and get a set number
-    auto permSetId = permissions.add(_mv(permSet));
+    auto permSetId = permissions.add(std::move(permSet));
 
     // Save them into the entry
     entry.permissionId(permSetId);

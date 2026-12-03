@@ -268,7 +268,7 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
     // The head region; a cycle in it surfaces here.
     auto head = computeLifecycleOrder(connections, SOURCE, controlRoots);
     if (!head) return head.ccode();
-    regions.head = _mv(*head);
+    regions.head = std::move(*head);
 
     // ownerOf maps each region member to the root that owns its lifecycle
     // (SOURCE = the head). The head claims first; a node reached by a control
@@ -326,7 +326,7 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
         }
 
         if (!region->empty())
-            regions.control.emplace_back(rootIndex, _mv(*region));
+            regions.control.emplace_back(rootIndex, std::move(*region));
     }
 
     // A control root that owns a sub-pipeline must not itself be data-fed: its
@@ -513,8 +513,8 @@ Error IServiceEndpoint::buildConnections() noexcept {
 
     auto regions = computeLifecycleRegions(connections, invoked, nodeLabels);
     if (!regions) return regions.ccode();
-    lifecycleOrder = _mv(regions->head);
-    controlLifecycleOrders = _mv(regions->control);
+    lifecycleOrder = std::move(regions->head);
+    controlLifecycleOrders = std::move(regions->control);
 
     // And done
     return {};
@@ -773,14 +773,14 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
     // Grab the logical endpoint type
     Text logicalEndpoint;
     if (auto res = getLogicalType(config.serviceConfig))
-        logicalEndpoint = _mv(*res);
+        logicalEndpoint = std::move(*res);
     else
         return res.ccode();
 
     // Grab the physical endpoint type
     Text physicalEndpoint;
     if (auto res = getPhysicalType(config.serviceConfig))
-        physicalEndpoint = _mv(*res);
+        physicalEndpoint = std::move(*res);
     else
         return res.ccode();
 

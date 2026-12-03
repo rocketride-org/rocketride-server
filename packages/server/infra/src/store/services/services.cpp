@@ -339,11 +339,11 @@ Error IServices::declareDefaultUrlMappers() noexcept {
 
             // If this didn't define a toPath, set it
             if (!(*urlMapper)->toPath)
-                (*urlMapper)->toPath = _mv(defaultMapper.toPath);
+                (*urlMapper)->toPath = std::move(defaultMapper.toPath);
 
             // If this didn't define a toUrl, set it
             if (!(*urlMapper)->toUrl)
-                (*urlMapper)->toUrl = _mv(defaultMapper.toUrl);
+                (*urlMapper)->toUrl = std::move(defaultMapper.toUrl);
         } else {
             // We will use the entire set we just built
             url::UrlConfig::registerMapper(defaultMapper);
@@ -400,7 +400,7 @@ Text IServices::getFieldName(TextView fieldName) noexcept {
 
     // Get the portion of it
     auto name = fieldName.substr(index + 1);
-    return _mv(name);
+    return name;
 }
 
 //-------------------------------------------------------------------------
@@ -719,7 +719,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
             if (!subfield->isResolved) info.isResolved = false;
 
             // Save this childs field info
-            info.children.push_back(_mv(subfield));
+            info.children.push_back(std::move(subfield));
         }
 
         // For "object" subsections (profile fields), inject preconfig profile
@@ -813,11 +813,11 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
                         if (!subfield) return subfield.ccode();
 
                         // Save this subfield
-                        condSet.fields.push_back(_mv(subfield));
+                        condSet.fields.push_back(std::move(subfield));
                     }
 
                     // Save it as one of the conditions
-                    info.conditionals.push_back(_mv(condSet));
+                    info.conditionals.push_back(std::move(condSet));
                 }
             }
 
@@ -919,7 +919,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
                     condSet.value = emptyConditionals;
 
                     // Add it
-                    info.conditionals.push_back(_mv(condSet));
+                    info.conditionals.push_back(std::move(condSet));
                 }
             }
 
@@ -977,21 +977,21 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
                 if (!subfield) return subfield.ccode();
 
                 // Save this childs field info
-                itemSection.children.push_back(_mv(subfield));
+                itemSection.children.push_back(std::move(subfield));
             }
 
             // We don't return this directly
             itemSection.field.removeMember("properties");
 
             // Save it
-            info.children.push_back(_mv(itemSection));
+            info.children.push_back(std::move(itemSection));
         } else {
             // Get the field info (or subfields, etc)
             auto subfield = getField(context, "items", items);
             if (!subfield) return subfield.ccode();
 
             // Get the single field
-            info.arrayItem.push_back(_mv(subfield));
+            info.arrayItem.push_back(std::move(subfield));
         }
 
         // Process the flags
@@ -1383,7 +1383,7 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
         }
 
         // Return the value
-        return _mv(value);
+        return value;
     };
 
     //
@@ -1473,7 +1473,7 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
         }
 
         // And return it
-        return _mv(value);
+        return value;
     };
 
     // JSON values expanded by every definition of a call, re-passes included
@@ -1566,7 +1566,7 @@ Error IServices::updateDefinitions(ServiceDefinitions &services) {
         }
 
         // Save the schema
-        def.serviceSchema = _mv(schema);
+        def.serviceSchema = std::move(schema);
         return {};
     };
 
@@ -2042,7 +2042,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
                      protocol);
 
     // Save the bare logical type (filesys, ms-onedrive, etc)
-    def.logicalType = _mv(parsed[0]);
+    def.logicalType = std::move(parsed[0]);
 
     // The title defaults to the logical type
     def.title = serviceInfo.lookup<iText>("title", def.logicalType);
@@ -2102,7 +2102,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     logDefinition(def, serviceInfo);
 
     // Save our service definition info
-    def.serviceDefinition = _mv(serviceInfo);
+    def.serviceDefinition = std::move(serviceInfo);
 
     // A C++ node is loaded from its library: without one there is nothing to load
     if (isCppNode && !def.nodePath)
@@ -2110,7 +2110,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
                      "A cpp node requires a path to its shared library in",
                      definitionPath);
 
-    return std::optional<ServiceDefinition>{_mv(def)};
+    return std::optional<ServiceDefinition>{std::move(def)};
 }
 
 //-------------------------------------------------------------------------
@@ -2211,12 +2211,12 @@ Error IServices::init() noexcept {
             }
 
             // Parse it the way a custom service is parsed, then keep it
-            auto def = parseDefinition(_mv(*serviceJson), definitionPath);
+            auto def = parseDefinition(std::move(*serviceJson), definitionPath);
             if (!def) return def.ccode();
             if (!*def) continue;
 
             const auto logicalType = (*def)->logicalType;
-            m_services[logicalType] = _mv(**def);
+            m_services[logicalType] = std::move(**def);
             if (auto ccode = registerFactories(m_services[logicalType]))
                 return ccode;
         }
@@ -2279,7 +2279,7 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             if (services.find(logicalType) != services.end())
                 return APERR(Ec::InvalidParam, "The custom service",
                              logicalType, "is listed twice");
-            services[logicalType] = _mv(**def);
+            services[logicalType] = std::move(**def);
         }
 
         // A registered node whose combo lists a class type the call brings
@@ -2298,7 +2298,7 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             if (!lists) continue;
             auto again = item.second;
             again.isResolved = false;
-            services[item.first] = _mv(again);
+            services[item.first] = std::move(again);
         }
 
         if (auto ccode = updateDefinitions(services)) return ccode;
@@ -2314,11 +2314,11 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
                              it->second.logicalType, "could not be resolved");
             it = services.erase(it);
         }
-        return _mv(services);
+        return services;
     });
     if (!resolved) return resolved.ccode();
 
-    return CustomServicesScope{_mv(*resolved)};
+    return CustomServicesScope{std::move(*resolved)};
 }
 
 //-------------------------------------------------------------------------
@@ -2474,11 +2474,11 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
     schemas.clearComments();
 
     json::Value res;
-    res["services"] = _mv(schemas);
+    res["services"] = std::move(schemas);
     res["version"] = VERSION;
 
     // Return the schemas of the services
-    return _mv(res);
+    return res;
 }
 
 }  // namespace rocketride::store

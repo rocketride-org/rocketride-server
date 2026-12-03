@@ -82,7 +82,7 @@ Error IPipeTask<LvlT>::wrapError(const Entry &entry,
 
     // Wrap it
     auto wrappedError =
-        Error(error.code(), error.location(), _mv(wrappedErrorMessage));
+        Error(error.code(), error.location(), std::move(wrappedErrorMessage));
 
     // And return it
     return wrappedError;
@@ -191,7 +191,7 @@ Error IPipeTask<LvlT>::writeError(const Entry &entry,
 
     // Report the error to the monitor and log it
     LOGT(wrappedError);
-    if (auto &monitor = config::monitor()) monitor->warning(_mv(wrappedError));
+    if (auto &monitor = config::monitor()) monitor->warning(std::move(wrappedError));
 
     // Fill in the error
     json::Value errorInfo;
@@ -255,7 +255,7 @@ template <log::Lvl LvlT>
 Error IPipeTask<LvlT>::writeResult(const TextChr resultType,
                                    const Entry &entry) noexcept {
     // Build the result
-    json::Value result = _mv(_tj(entry));
+    json::Value result = std::move(_tj(entry));
 
     // And write it
     return writeResult(resultType, result);

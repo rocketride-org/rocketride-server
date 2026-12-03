@@ -64,7 +64,7 @@ public:
     // Fundamental api
     Guard lock() noexcept {
         ASSERT(!m_destructed);
-        return _visit(
+        return std::visit(
             overloaded{
                 [this](std::reference_wrapper<Lock> &lock) noexcept { return lock.get().lock(); },
                 [this](LockType &lock) noexcept { return Guard{lock}; },
@@ -77,7 +77,7 @@ public:
     template <typename T = LockType, typename = EnableIfTracksOwnerId<T>>
     auto ownedByMe() noexcept {
         ASSERT(!m_destructed);
-        return _visit(
+        return std::visit(
             overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept {
                            return lock.get().ownerId() == threadId();
                        },
@@ -91,7 +91,7 @@ public:
     template <typename T = LockType, typename = EnableIfTracksOwnerId<T>>
     Tid ownerId() const noexcept {
         ASSERT(!m_destructed);
-        return _visit(
+        return std::visit(
             overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept {
                            return lock.get().ownerId();
                        },
@@ -105,7 +105,7 @@ public:
     template <typename T = LockType, typename = EnableIfTracksCounts<T>>
     size_t count() const noexcept {
         ASSERT(!m_destructed);
-        return _visit(
+        return std::visit(
             overloaded{[this](const std::reference_wrapper<Lock> &lock) noexcept -> size_t {
                            return lock.get().count();
                        },

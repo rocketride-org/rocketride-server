@@ -337,7 +337,7 @@ inline ErrorOr<std::vector<Processor>> getProcessors() noexcept {
         // If we found an empty line, end the current processor
         if (!line) {
             if (current) {
-                res.emplace_back(_mv(*current));
+                res.emplace_back(std::move(*current));
                 current.reset();
             }
             continue;
@@ -360,7 +360,7 @@ inline ErrorOr<std::vector<Processor>> getProcessors() noexcept {
         if (name == "processor")
             current->id = _fs<uint32_t>(value);
         else if (name == "vendor_id")
-            current->vendor = _mv(value);
+            current->vendor = std::move(value);
         else if (name == "cpu family")
             current->family = _fs<uint32_t>(value);
         else if (name == "model")
@@ -410,11 +410,11 @@ inline ErrorOr<std::vector<Processor>> getProcessors() noexcept {
         else if (name == "power management")
             current->powerManagement = value.split(' ');
         else
-            current->additionalInfo.emplace(_mv(name), _mv(value));
+            current->additionalInfo.emplace(std::move(name), std::move(value));
     }
 
     // Add the final processor
-    if (current) res.emplace_back(_mv(*current));
+    if (current) res.emplace_back(std::move(*current));
 
     // Make sure we got at least one
     if (res.empty())

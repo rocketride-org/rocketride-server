@@ -179,7 +179,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 
         if (mounts
                 .hasValue())  // avoid sigabort in Linux because mounts is empty
-            m_mounts = _mv(*mounts);
+            m_mounts = std::move(*mounts);
 
         if (m_mounts.empty()) return APERR(Ec::InvalidParam, "Nothing mounted");
     }

@@ -32,7 +32,7 @@ inline Str<Utf8Chr, TraitsT, AllocT> toUtf8(const UnicodeString &source,
                                             const AllocT &alloc = {}) noexcept {
     TextSink sink(alloc);
     source.toUTF8(sink);
-    return _mv(sink.extract());
+    return std::move(sink.extract());
 }
 
 // Convert from icu::UnicodeString to Utf16

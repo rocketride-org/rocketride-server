@@ -162,12 +162,12 @@ Error IBaseInstance::getPermissions(Entry &entry) noexcept {
 
         _using(auto lock = m_lock.acquire()) {
             m_granteesById.emplace(
-                granteeId, ObjectGrants{.granteeName = _mv(granteeName),
-                                        .granteeType = _mv(granteeType)});
+                granteeId, ObjectGrants{.granteeName = std::move(granteeName),
+                                        .granteeType = std::move(granteeType)});
         }
 
-        permSet.perms.insert(Permission{.principalId = _mv(granteeId),
-                                        .rights = _mv(rights.value())});
+        permSet.perms.insert(Permission{.principalId = std::move(granteeId),
+                                        .rights = std::move(rights.value())});
     }
 
     // Treat a file as failed if we weren't able to determine owner or rights
@@ -178,7 +178,7 @@ Error IBaseInstance::getPermissions(Entry &entry) noexcept {
     }
 
     // Add the permissions and get a set number
-    auto permSetId = endpoint.permissionInfo.add(_mv(permSet));
+    auto permSetId = endpoint.permissionInfo.add(std::move(permSet));
 
     // Save them into the entry
     entry.permissionId(permSetId);

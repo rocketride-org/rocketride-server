@@ -346,7 +346,7 @@ public:
     template <typename TraitsType, typename AllocatorType>
     auto &operator+=(
         Str<CharacterType, TraitsType, AllocatorType> &&str) noexcept {
-        return append(_mv(str));
+        return append(std::move(str));
     }
 
     auto &operator+=(StrView<CharacterType, TraitsType> str) noexcept {
@@ -390,7 +390,7 @@ public:
                 // @@ TODO The open-ended variadic function template for assign
                 // above is eating the rvalue qualifier; call the parent class'
                 // implementation for now
-                Parent::assign(_mv(str));
+                Parent::assign(std::move(str));
             } else
                 Parent::append(str.data(), str.size());
         }
@@ -737,7 +737,7 @@ public:
 
     decltype(auto) lowerCase() && noexcept {
         for (auto &chr : *this) chr = static_cast<CharacterType>(::tolower(chr));
-        return _mv(*this);
+        return std::move(*this);
     }
 
     // Make this string uppercase
@@ -748,7 +748,7 @@ public:
 
     decltype(auto) upperCase() && noexcept {
         for (auto &chr : *this) chr = static_cast<CharacterType>(::toupper(chr));
-        return _mv(*this);
+        return std::move(*this);
     }
 
     // Remove one instance of a leading and trailing quote character. The string

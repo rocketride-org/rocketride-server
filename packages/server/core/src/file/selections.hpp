@@ -262,7 +262,7 @@ public:
         if ((m_caps & url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM) &&
             withinPath && normalizeCase) {
             if (auto normalized = normalizePathCase(withinPath))
-                withinPath = _mv(*normalized);
+                withinPath = std::move(*normalized);
         }
 #endif
 
@@ -275,7 +275,7 @@ public:
             if ((m_caps & url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM) && path &&
                 normalizeCase) {
                 if (auto normalized = normalizePathCase(path))
-                    path = _mv(*normalized);
+                    path = std::move(*normalized);
             }
 #endif
 
@@ -295,12 +295,12 @@ public:
                 else if (path.isChildOf(withinPath))
                     // Save the include path only if it is a child of the rescan
                     // path
-                    targetPaths.push_back(_mv(path));
+                    targetPaths.push_back(std::move(path));
                 else
                     LOGT("Include skipped:", path);
             } else {
                 // Save the path
-                targetPaths.push_back(_mv(path));
+                targetPaths.push_back(std::move(path));
             }
             return {};
         };
@@ -495,7 +495,7 @@ public:
                     return ccode;
 
                 glob::Globs includes;
-                includes.add(_mv(matcher));
+                includes.add(std::move(matcher));
 
                 for (auto &shareName : m_shareConfig.names) {
                     if (includes.matches(shareName)) {
@@ -547,7 +547,7 @@ public:
                     return ccode;
 
                 glob::Globs excludes;
-                excludes.add(_mv(matcher));
+                excludes.add(std::move(matcher));
 
                 for (auto &shareName : m_shareConfig.names) {
                     if (excludes.matches(shareName)) {
@@ -676,7 +676,7 @@ private:
         if (!matcher.valid()) return {};
 
         LOGT("Added:", matcher);
-        return patterns.add(_mv(matcher));
+        return patterns.add(std::move(matcher));
     }
 
     //-------------------------------------------------------------

@@ -44,7 +44,7 @@ UrlConfig::UrlConfig(const Mapper &mapper) {
 /// 	Registers (or replaces) the mapper for a protocol
 //-------------------------------------------------------------------------
 Error UrlConfig::registerMapper(UrlConfig::Mapper &mapper) {
-    mappers()[mapper.protocol] = _mv(mapper);
+    mappers()[mapper.protocol] = std::move(mapper);
     return {};
 }
 

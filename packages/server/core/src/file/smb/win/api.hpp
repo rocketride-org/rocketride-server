@@ -126,7 +126,7 @@ inline ErrorOr<std::vector<MountCtx>> mount(const Share &share) noexcept {
         mounts.push_back(MountCtx{uncPath, !connectionError});
     }
 
-    return _mv(mounts);
+    return mounts;
 }
 
 inline ErrorOr<HANDLE> impersonateNetworkService() noexcept {
@@ -154,7 +154,7 @@ inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
         return ccode;
 
     glob::Globs includes;
-    includes.add(_mv(matcher));
+    includes.add(std::move(matcher));
 
     Utf16 uncPath = string::format("\\\\{}", share.server);
     Utf16 pass = share.password;

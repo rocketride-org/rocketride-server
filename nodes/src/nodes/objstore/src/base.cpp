@@ -149,7 +149,7 @@ Error IBaseInstance::ensureClient() noexcept {
     auto clientOr = getClient(endpoint.m_storeConfig);
     if (!clientOr) return clientOr.ccode();
 
-    m_streamClient = _mv(*clientOr);
+    m_streamClient = std::move(*clientOr);
 
     return {};
 }

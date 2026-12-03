@@ -223,7 +223,7 @@ TEST_CASE("store::validatePipeline") {
 namespace {
 
 std::vector<Text> reported(json::Value root) {
-    auto result = validatePipelineOrComponent(_mv(root));
+    auto result = validatePipelineOrComponent(std::move(root));
     REQUIRE_NO_ERROR(result);
 
     std::vector<Text> errors;
@@ -245,7 +245,7 @@ json::Value fixture(const char *name, json::Value lanes) {
     def["protocol"] = _ts(name, "://");
     def["path"] = _ts("nodes.", name);
     def["prefix"] = name;
-    def["lanes"] = _mv(lanes);
+    def["lanes"] = std::move(lanes);
     return def;
 }
 

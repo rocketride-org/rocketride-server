@@ -151,9 +151,9 @@ Error IPipeTask<LvlT>::processItems() noexcept {
             }
 
             // Add item to vector
-            auto entry = _mv(*item);
+            auto entry = std::move(*item);
             entry.attempt = 0u;  // Reset attempt count for bulk processing
-            items.push_back(_mv(entry));
+            items.push_back(std::move(entry));
         }
 
         if (!popItems && items.empty()) {
@@ -285,7 +285,7 @@ Error IPipeTask<LvlT>::startQueue() noexcept {
     m_threadCount = threadCount;
 
     return m_queue.start(_location, Parent::type(), m_threadCount, m_queueDepth,
-                         _bind(&IPipeTask::processThread, this));
+                         std::bind(&IPipeTask::processThread, this));
 }
 
 //-------------------------------------------------------------------------
@@ -325,7 +325,7 @@ Error IPipeTask<LvlT>::queueItem(Entry &item) noexcept {
     if (m_terminalError) return m_terminalError;
 
     // Add the item to the queue
-    return m_queue.push(_mv(item));
+    return m_queue.push(std::move(item));
 }
 
 //-------------------------------------------------------------------------
@@ -460,7 +460,7 @@ Error IPipeTask<LvlT>::enumInput() noexcept {
             LOG(Lines, "Processing line", line);
 
             // First line should be the header
-            if (!_exch(processedHeader, true)) {
+            if (!std::exchange(processedHeader, true)) {
                 // Parse the header
                 auto hdr = json::parse<PipeTaskHeader>(line);
                 if (!hdr)
@@ -488,7 +488,7 @@ Error IPipeTask<LvlT>::enumInput() noexcept {
             trailing = data.substr(last + 1);
         }
 
-        if (auto ccode = stream->put(_mv(*buff))) return ccode;
+        if (auto ccode = stream->put(std::move(*buff))) return ccode;
     }
 
     // Should have no stragglers

@@ -51,7 +51,7 @@ inline void enterDebugger(Location location, DebugInfo &&...info) noexcept {
 template <typename... DebugInfo>
 [[noreturn]] inline void fatality(Location location,
                                   DebugInfo &&...info) noexcept {
-    if (!_exch(fatalityExecuting(), true)) {
+    if (!std::exchange(fatalityExecuting(), true)) {
         log::write(location, Color::Red,
                    "Fatal:", std::forward<DebugInfo>(info)..., '\n',
                    Backtrace());

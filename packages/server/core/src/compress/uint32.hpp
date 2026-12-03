@@ -122,7 +122,7 @@ struct CompApi<Type::UINT32> {
                 if (iter == out.end())
                     return APERR(Ec::Overflow,
                                  "Ran out of room decompressing uint32");
-                *iter++ = _exch(accum, 0);
+                *iter++ = std::exchange(accum, 0);
             }
         }
 

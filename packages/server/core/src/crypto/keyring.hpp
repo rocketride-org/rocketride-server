@@ -38,7 +38,7 @@ public:
             return APERRT(Ec::InvalidParam, "Duplicate key in keyring",
                           key.immutableId());
 
-        m_keys.emplace_back(_mv(key));
+        m_keys.emplace_back(std::move(key));
         return {};
     }
 
@@ -90,7 +90,7 @@ public:
         for (auto &keyJson : value) {
             auto key = _fjc<Key>(keyJson);
             if (!key) return key.ccode();
-            if (auto ccode = keyring.addKey(_mv(*key))) return ccode;
+            if (auto ccode = keyring.addKey(std::move(*key))) return ccode;
         }
         return {};
     }

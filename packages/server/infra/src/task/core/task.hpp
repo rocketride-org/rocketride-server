@@ -101,7 +101,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
-    ITask(FactoryArgs args) noexcept(false) : m_args(_mv(args)) {
+    ITask(FactoryArgs args) noexcept(false) : m_args(std::move(args)) {
         // Get the type
         m_type = buildType(m_args.cmd);
 

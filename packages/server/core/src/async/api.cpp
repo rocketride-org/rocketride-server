@@ -31,7 +31,7 @@ thread_local std::variant<std::monostate, ThreadCtx *, ThreadCtx> g_thisCtx = {}
 }  // namespace
 
 ThreadCtx *ThreadApi::thisCtx(TextView name, bool markReady) noexcept {
-    return _visit(
+    return std::visit(
         overloaded{// Caller of the thread supplied a context ptr on start
                    [](ThreadCtx *ctx) noexcept { return ctx; },
                    // We already implicitly instantiated a thread context
@@ -47,7 +47,7 @@ ThreadCtx *ThreadApi::thisCtx(TextView name, bool markReady) noexcept {
 }
 
 bool ThreadApi::hasCtx() noexcept {
-    return _visit(
+    return std::visit(
         overloaded{[](ThreadCtx *ctx) noexcept { return ctx->isReady(); },
                    [](ThreadCtx &ctx) noexcept { return ctx.isReady(); },
                    [&](std::monostate) noexcept { return false; }},
@@ -55,7 +55,7 @@ bool ThreadApi::hasCtx() noexcept {
 }
 
 void ThreadApi::setThisCtx(std::variant<std::monostate, ThreadCtx *> ctx) noexcept {
-    _visit([&](auto &ctx) noexcept { g_thisCtx = ctx; }, ctx);
+    std::visit([&](auto &ctx) noexcept { g_thisCtx = ctx; }, ctx);
 }
 
 std::optional<async::Thread> g_failsafe;

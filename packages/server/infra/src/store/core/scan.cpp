@@ -33,7 +33,7 @@ namespace rocketride::store::scan {
 Error Scanner::addScanContainer(Path &path) noexcept {
     // We need to queue this up into our work queue
     LOGTO(ScanContainers, "Adding container path to scan", path);
-    return m_queue.push(_mv(path));
+    return m_queue.push(std::move(path));
 }
 
 //-------------------------------------------------------------------------
@@ -73,7 +73,7 @@ Error Scanner::addEntry(ScanContext &context, Entry &object) noexcept {
             return ccode;
 
         // Compute the name
-        objectPath = _mv(context.entryStack.path());
+        objectPath = std::move(context.entryStack.path());
 
         // Check whether the object is included and update the flags
         // accordingly. Do not check whether the container is included since it
@@ -503,7 +503,7 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     // unlikely
     if (auto ccode =
             m_queue.start(_location, "scanner", m_threadCount, MaxValue<size_t>,
-                          _bind(&Scanner::scanProcess, this))) {
+                          std::bind(&Scanner::scanProcess, this))) {
         // Log a message
         MONERR(error, ccode, "Failed to start scan queue");
         return ccode;

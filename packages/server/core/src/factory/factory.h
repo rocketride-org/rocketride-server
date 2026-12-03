@@ -275,10 +275,10 @@ private:
 
         auto iter = instances.find(key);
         if (iter != instances.end())
-            iter->second.render = _mv(render);
+            iter->second.render = std::move(render);
         else
             iter =
-                instances.emplace(key, Instance{location, _mv(render)}).first;
+                instances.emplace(key, Instance{location, std::move(render)}).first;
 
         ASSERT(instances.find(key) != instances.end());
         return std::make_pair(key, std::ref(iter->second));
@@ -291,9 +291,9 @@ private:
         auto [guard, instances] = lockInstanceMap();
         auto iter = instances.find(ptr);
         ASSERT(iter != instances.end());
-        auto info = _mv(iter->second);
+        auto info = std::move(iter->second);
         instances.erase(iter);
-        return std::make_pair(ptr, _mv(info));
+        return std::make_pair(ptr, std::move(info));
     }
 
 public:

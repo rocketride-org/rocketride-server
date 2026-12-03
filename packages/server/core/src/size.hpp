@@ -270,7 +270,7 @@ public:
                 do {
                     if (postfixPortion.startsWith(iter->first, false)) {
                         auto res = _fsc<long double>(value, opts);
-                        if (!res) return _mv(res.ccode());
+                        if (!res) return std::move(res.ccode());
 
                         result = iter->second(*res);
                         return {};
@@ -282,8 +282,8 @@ public:
 
         // Bytes can't be sliced so fetch as an integer size
         auto res = _fsc<ValueType>(value, opts);
-        if (!res) return _mv(res.ccode());
-        result = {_mv(*res)};
+        if (!res) return std::move(res.ccode());
+        result = {std::move(*res)};
         return {};
     }
 

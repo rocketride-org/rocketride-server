@@ -50,7 +50,7 @@ inline auto makeSchema(Args &&...args) noexcept {
     auto names = util::tuple::justOdds(bundle);
 
     // Now return a pair
-    return std::make_pair(_mv(values), _mv(names));
+    return std::make_pair(std::move(values), std::move(names));
 }
 
 }  // namespace rocketride::json

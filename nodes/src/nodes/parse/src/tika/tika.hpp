@@ -207,7 +207,7 @@ private:
         GET_JAVA_JNI_THROW(jni);
 
         // Init tika
-        return _mv(TikaApi(jni));
+        return TikaApi(jni);
     }
 };
 

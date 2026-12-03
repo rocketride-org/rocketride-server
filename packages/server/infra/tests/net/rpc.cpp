@@ -95,10 +95,10 @@ TEST_CASE("net::rpc") {
             RquPacket<MyCommand> rqu;
             rqu->data.arg1 = "fu";
             rqu->data.arg2 = 13_mb;
-            auto [hdr, payload, data] = _mv(*rqu.marshal());
+            auto [hdr, payload, data] = std::move(*rqu.marshal());
             REQUIRE(hdr.id != 0);
 
-            auto rqu2 = _mv(*RquPacket<MyCommand>::parse(
+            auto rqu2 = std::move(*RquPacket<MyCommand>::parse(
                 {payload.size(), 0, hdr.id}, payload));
             REQUIRE(rqu2.id == hdr.id);
             REQUIRE(rqu2->data.arg1 == "fu");
@@ -109,10 +109,10 @@ TEST_CASE("net::rpc") {
             RplPacket<MyCommand> rpl;
             rpl->data.arg1 = "bobo";
             rpl->data.arg2 = 1_gb;
-            auto [hdr, payload, data] = _mv(*rpl.marshal());
+            auto [hdr, payload, data] = std::move(*rpl.marshal());
             REQUIRE(hdr.id != 0);
 
-            auto rpl2 = _mv(*RplPacket<MyCommand>::parse(
+            auto rpl2 = std::move(*RplPacket<MyCommand>::parse(
                 {payload.size(), 0, hdr.id}, payload));
             REQUIRE(rpl2.id == hdr.id);
             REQUIRE(rpl2->data.arg1 == "bobo");

@@ -95,7 +95,7 @@ Error IFilterTest::connect(
         if (auto ccode = Memory::alloc(MAX_TAGSIZE, &m_pBuffer)) return ccode;
 
         // Save the endpoint
-        m_endpoint = _mv(*endpoint);
+        m_endpoint = std::move(*endpoint);
 
         // finished TARGET mode
         return {};

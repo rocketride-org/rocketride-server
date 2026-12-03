@@ -41,7 +41,7 @@ public:
     Queue(Queue &queue, size_t maxDepth = MaxValue<size_t>) noexcept
         : m_max(std::max<size_t>(1, maxDepth)), m_lock(queue.m_lock) {}
 
-    Queue(Queue &&queue) noexcept : m_items(_mv(queue.m_items)) {}
+    Queue(Queue &&queue) noexcept : m_items(std::move(queue.m_items)) {}
 
     ~Queue() noexcept {}
 
@@ -110,7 +110,7 @@ public:
 
         if (!m_cancelled) {
             if (reason)
-                m_cancelled.emplace(_mv(*reason));
+                m_cancelled.emplace(std::move(*reason));
             else
                 m_cancelled.emplace(Ec::Cancelled, _location,
                                     "Queue cancelled");
@@ -140,7 +140,7 @@ public:
             }))
             return APERR(ec, "Failed to wait on queue condition");
 
-        m_items.emplace_back(_mv(item));
+        m_items.emplace_back(std::move(item));
         m_condPush.notifyOne(guard);
 
         if (m_cancelled) return *m_cancelled;
@@ -148,7 +148,7 @@ public:
         return {};
     }
 
-    Error pushCopy(T item) noexcept { return push(_mv(item)); }
+    Error pushCopy(T item) noexcept { return push(std::move(item)); }
 
     // Attempts to pop an item off the queue if it is ready to go
     std::optional<T> tryPop() noexcept {
@@ -156,7 +156,7 @@ public:
 
         if (m_items.empty() || m_cancelled) return {};
 
-        auto item = _mv(m_items.back());
+        auto item = std::move(m_items.back());
         m_items.pop_back();
         m_condPop.notifyAll(guard);
         return item;
@@ -185,7 +185,7 @@ public:
             return APERR(Ec::Completed, "Queue completed");
         }
 
-        auto item = _mv(m_items.front());
+        auto item = std::move(m_items.front());
         m_items.pop_front();
         m_condPop.notifyAll(guard);
         return item;

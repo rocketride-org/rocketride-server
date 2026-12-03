@@ -141,7 +141,7 @@ public:
         ErrorOr<ConnPtr> conn = makeConnection(url);
         if (!conn) return conn.ccode();
 
-        m_conn = _mv(*conn);
+        m_conn = std::move(*conn);
 
         // Open it
         LOGT("Opening path: {} mode: ", url, remoteMode);
@@ -153,7 +153,7 @@ public:
             APERRT_THROW(Ec::InvalidRpc, "Could not open", path());
 
         LOGT("Successfully opened", path());
-        m_hStream = _mv(file->data.hFile);
+        m_hStream = std::move(file->data.hFile);
         return Parent::open(url, mode);
     }
 
@@ -169,7 +169,7 @@ public:
     void write(InputData data) noexcept(false) override {
         if (!data.size()) return;
 
-        auto res = _mv(*m_conn->submitData<net::rpc::v3::file::Write>(
+        auto res = std::move(*m_conn->submitData<net::rpc::v3::file::Write>(
             data, m_hStream, data.size(), m_offset));
 
         if (res->data.length != data.size())
@@ -203,7 +203,7 @@ public:
         For more details see https://rocketride.atlassian.net/browse/APPLAT-3664
         */
         while (sizeToRead > 0) {
-            auto res = _mv(*m_conn->submit<net::rpc::v3::file::Read>(
+            auto res = std::move(*m_conn->submit<net::rpc::v3::file::Read>(
                 m_hStream, sizeToRead, m_offset));
 
             resSize = res.data().size();
@@ -245,7 +245,7 @@ public:
     }
 
     size_t size() noexcept(false) override {
-        auto res = _mv(*m_conn->submit<net::rpc::v3::file::Length>(m_hStream));
+        auto res = std::move(*m_conn->submit<net::rpc::v3::file::Length>(m_hStream));
         const auto length = res->data.size;
         LOGT("{} size {}", m_hStream, Size(length));
         return (size_t)length;

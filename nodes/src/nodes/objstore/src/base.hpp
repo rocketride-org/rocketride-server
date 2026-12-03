@@ -155,7 +155,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     }
 
     // Create the error
-    return APERRLL(ServiceObjectStore, errorCode, _location, _mv(msg));
+    return APERRLL(ServiceObjectStore, errorCode, _location, std::move(msg));
 }
 
 template <typename Type>

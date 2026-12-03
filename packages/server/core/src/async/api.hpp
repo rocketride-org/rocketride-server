@@ -57,7 +57,7 @@ inline bool sleepCheck(time::Duration wait, bool global) noexcept {
 
         if (cancelled(global)) return true;
 
-        totalWaited += time::now() - _exch(start, time::now());
+        totalWaited += time::now() - std::exchange(start, time::now());
     }
 }
 
@@ -83,7 +83,7 @@ inline Error sleepCheck(Location location, time::Duration wait,
 
         if (auto ccode = cancelled(location, global)) return ccode;
 
-        totalWaited += time::now() - _exch(start, time::now());
+        totalWaited += time::now() - std::exchange(start, time::now());
     }
 
     return {};

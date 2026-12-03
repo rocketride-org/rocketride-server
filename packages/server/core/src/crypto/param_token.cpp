@@ -67,7 +67,7 @@ ErrorOr<Buffer> encryptVersioned(const ParamTokenKey &key,
 
     auto newCtx = newParamTokenCtx();
     if (!newCtx) return newCtx.ccode();
-    auto ctx = _mv(*newCtx);
+    auto ctx = std::move(*newCtx);
 
     const auto prefixLength = key.prefix.size();
     const auto bodyOffset = prefixLength + ParamTokenNonceLength;
@@ -126,7 +126,7 @@ ErrorOr<Buffer> decryptVersioned(const ParamTokenKey &key,
 
     auto newCtx = newParamTokenCtx();
     if (!newCtx) return newCtx.ccode();
-    auto ctx = _mv(*newCtx);
+    auto ctx = std::move(*newCtx);
 
     // One spare byte so the output pointer is valid for empty parameters
     Buffer plaintext(ciphertextLength + 1);
@@ -188,7 +188,7 @@ ErrorOr<ParamTokenKey> paramTokenKey(TextView secret) noexcept {
     prefix.copyAt(0, InputData{ParamTokenHeader});
     prefix.copyAt(ParamTokenHeader.size(), InputData{*keyId});
 
-    return ParamTokenKey{Key(paramTokenCipher(), _mv(*keyData)), _mv(prefix),
+    return ParamTokenKey{Key(paramTokenCipher(), std::move(*keyData)), std::move(prefix),
                          true};
 }
 
