@@ -739,9 +739,11 @@ def test_a_deny_on_an_object_path_cannot_be_dodged_by_an_escape_a_dot_or_a_backs
 
 
 def test_an_allow_reads_the_path_as_sent_so_an_escape_never_widens_it():
-    rules = _rules(allow=[{'url': '^/c/a$'}])
-    assert _permits(rules, GET, '/c/a')
-    assert not _permits(rules, GET, '/c/%61')
+    # through check_request, which hands the matcher the normalized reading (/c/a) beside the raw path
+    ctype = parse_type('acme', bearer(allow=[{'url': '^/c/a$'}]))
+    check_request(ctype, (), GET, '/c/a', _headers())
+    with pytest.raises(Refused):
+        check_request(ctype, (), GET, '/c/%61', _headers())
 
 
 # ==== R261: object paths ================================================================
@@ -907,6 +909,9 @@ BAD = 'The object name holds a "%" that starts no escape (a "%" is written %25)'
         (REST, '/b%zz/k', BUCKET),
         (REST, '/b/a%00b', NUL),
         (REST, '/b/a%2500b', NUL),
+        # a NUL a later ".." removes from both readings is refused on the name as decoded
+        (REST, '/b/%00/../x', NUL),
+        (REST, '/b/a%2500/../x', NUL),
         (REST, '/b/a%zzb', BAD),
         (REST, '/b/a%', BAD),
         (GCS, '/storage/v1/b/b/o/..%2F..%2Fx%2Fo%2Fk', CLIMB),
@@ -982,6 +987,8 @@ def test_google_storage_lists_reads_metadata_and_downloads_any_object_name_in_a_
         # media only with alt=media, and no query name off the list
         (GET, '/download/storage/v1/b/photos/o/a', '', 'request_not_allowed'),
         (GET, '/storage/v1/b/photos/o/a', 'fields=acl', 'request_not_allowed'),
+        # the download with its media selector, and a query name its rule does not list
+        (GET, '/download/storage/v1/b/photos/o/a', 'alt=media&fields=acl', 'request_not_allowed'),
         # a name that climbs out of the bucket, or a bucket segment that is no bucket
         (GET, '/storage/v1/b/photos/o/..%2F..%2Fother%2Fo%2Fk', '', 'object_name_refused'),
         (GET, '/storage/v1/b/photos%2Fo/o/k', '', 'object_name_refused'),

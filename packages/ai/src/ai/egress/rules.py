@@ -997,7 +997,14 @@ def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict
             return ObjectVerdict(
                 True, 'The object name holds a "%" that starts no escape (a "%" is written %25)', readings
             )
-        if any('\x00' in reading for reading in readings):
+        # On the name decoded, before its dots resolve (a/%00/../x hides the NUL from both readings), and on each reading
+        decoded = name
+        while True:
+            again = unquote(decoded, encoding='latin-1')
+            if again == decoded:
+                break
+            decoded = again
+        if '\x00' in decoded or any('\x00' in reading for reading in readings):
             return ObjectVerdict(
                 True, 'The object name holds an escaped NUL (%00), which no store takes in a name', readings
             )

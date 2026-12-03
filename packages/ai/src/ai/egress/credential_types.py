@@ -1114,9 +1114,10 @@ def _tls(
         CredentialTypeError: Another form, a field it does not have or a
             secret one, ``verify`` on a type that does not sign, or a frame type.
     """
-    raw = schema.get('tls')
-    if raw is None:
+    # Absent is none; present, even null, is checked (the engine refuses "tls": null too)
+    if 'tls' not in schema:
         return None
+    raw = schema['tls']
     if not isinstance(raw, Mapping) or not raw or any(key not in ('ca', 'verify') for key in raw):
         raise CredentialTypeError(f'{where} {_TLS_FORM}')
     if any(p.kind == 'frame' for p in placements):
