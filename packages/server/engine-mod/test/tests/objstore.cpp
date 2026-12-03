@@ -52,20 +52,13 @@
 //-----------------------------------------------------------------------------
 
 #include "../test.h"
+#include "../tls_standin.hpp"
 #include "egress/standin.hpp"
 
 #include <fstream>
 
-#if !ROCKETRIDE_PLAT_WIN
-    // UntrustedTls waits on its listener with select(); the stand-in no
-    // longer brings this header in (it polls)
-    #include <sys/select.h>
-#endif
-
-#include <openssl/err.h>
-#include <openssl/evp.h>
-#include <openssl/ssl.h>
-#include <openssl/x509v3.h>
+// The control client below speaks TLS itself (the listener's header brings
+// in the OpenSSL headers it uses)
 
 namespace objstoreTest {
 
@@ -255,174 +248,10 @@ std::vector<test::StandInRequest> requestsWhere(
     return found;
 }
 
-//-------------------------------------------------------------------------
-/// @details
-///		Bounds a socket's reads and writes to five seconds, so a peer that
-///		sends nothing (no TLS bytes after connecting, no reply) fails the
-///		call that waits for it, and never hangs the worker or the test's
-///		teardown (R333)
-//-------------------------------------------------------------------------
-void boundIo(test::StandInProxy::Socket socket) noexcept {
-#if ROCKETRIDE_PLAT_WIN
-    const DWORD wait = 5000;
-    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, _reCast<const char *>(&wait),
-                 sizeof(wait));
-    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, _reCast<const char *>(&wait),
-                 sizeof(wait));
-#else
-    const timeval wait{5, 0};
-    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
-    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
-#endif
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		A TLS listener whose certificate nobody trusts: a fresh self-signed
-///		one for 127.0.0.1. It counts the handshakes clients start and the
-///		requests that reach it after one; a client that verifies the
-///		certificate starts a handshake and never sends a request
-//-------------------------------------------------------------------------
-class UntrustedTls {
-public:
-    UntrustedTls() {
-#if ROCKETRIDE_PLAT_WIN
-        WSADATA data;
-        WSAStartup(MAKEWORD(2, 2), &data);
-#endif
-        // Step 1: a key and a self-signed certificate for 127.0.0.1
-        m_key = EVP_EC_gen("P-256");
-        m_cert = X509_new();
-        if (!m_key || !m_cert) return;
-        X509_set_version(m_cert, 2);
-        ASN1_INTEGER_set(X509_get_serialNumber(m_cert), 1);
-        X509_gmtime_adj(X509_getm_notBefore(m_cert), -3600);
-        X509_gmtime_adj(X509_getm_notAfter(m_cert), 3600);
-        X509_set_pubkey(m_cert, m_key);
-        auto name = X509_get_subject_name(m_cert);
-        X509_NAME_add_entry_by_txt(
-            name, "CN", MBSTRING_ASC,
-            _reCast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
-        X509_set_issuer_name(m_cert, name);
-        X509V3_CTX ctx;
-        X509V3_set_ctx_nodb(&ctx);
-        X509V3_set_ctx(&ctx, m_cert, m_cert, nullptr, nullptr, 0);
-        if (auto ext = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name,
-                                           "IP:127.0.0.1")) {
-            X509_add_ext(m_cert, ext, -1);
-            X509_EXTENSION_free(ext);
-        }
-        X509_sign(m_cert, m_key, EVP_sha256());
-
-        // Step 2: a server context with it
-        m_ctx = SSL_CTX_new(TLS_server_method());
-        if (!m_ctx || SSL_CTX_use_certificate(m_ctx, m_cert) != 1 ||
-            SSL_CTX_use_PrivateKey(m_ctx, m_key) != 1)
-            return;
-
-        // Step 3: a listener on a free loopback port
-        m_listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (m_listener == test::StandInProxy::NoSocket) return;
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (::bind(m_listener, _reCast<sockaddr *>(&address),
-                   sizeof(address)) != 0 ||
-            ::listen(m_listener, 16) != 0)
-            return;
-#if ROCKETRIDE_PLAT_WIN
-        int length = sizeof(address);
-#else
-        socklen_t length = sizeof(address);
-#endif
-        ::getsockname(m_listener, _reCast<sockaddr *>(&address), &length);
-        m_port = ntohs(address.sin_port);
-        m_acceptor = std::thread([this] { serve(); });
-    }
-
-    ~UntrustedTls() {
-        m_stop = true;
-        if (m_acceptor.joinable()) m_acceptor.join();
-        if (m_listener != test::StandInProxy::NoSocket) closeSocket(m_listener);
-        if (m_ctx) SSL_CTX_free(m_ctx);
-        if (m_cert) X509_free(m_cert);
-        if (m_key) EVP_PKEY_free(m_key);
-#if ROCKETRIDE_PLAT_WIN
-        WSACleanup();
-#endif
-    }
-
-    UntrustedTls(const UntrustedTls &) = delete;
-    UntrustedTls &operator=(const UntrustedTls &) = delete;
-
-    explicit operator bool() const noexcept { return m_port != 0; }
-
-    /// The port it listens on
-    int port() const noexcept { return m_port; }
-
-    /// https://127.0.0.1:<port><path>
-    Text url(TextView path = {}) const {
-        return _ts("https://127.0.0.1:", m_port, path);
-    }
-
-    /// Connections accepted (each a handshake a client started)
-    int handshakes() const noexcept { return m_handshakes; }
-
-    /// Requests read after a completed handshake
-    int requests() const noexcept { return m_requests; }
-
-private:
-    static void closeSocket(test::StandInProxy::Socket socket) noexcept {
-#if ROCKETRIDE_PLAT_WIN
-        ::closesocket(socket);
-#else
-        ::close(socket);
-#endif
-    }
-
-    /// One connection at a time: the handshake, then one request
-    void serve() {
-        while (!m_stop) {
-            fd_set set;
-            FD_ZERO(&set);
-            FD_SET(m_listener, &set);
-            timeval wait{0, 50 * 1000};
-            if (::select((int)m_listener + 1, &set, nullptr, nullptr, &wait) <=
-                0)
-                continue;
-            auto client = ::accept(m_listener, nullptr, nullptr);
-            if (client == test::StandInProxy::NoSocket) continue;
-            boundIo(client);
-            ++m_handshakes;
-
-            auto ssl = SSL_new(m_ctx);
-            SSL_set_fd(ssl, (int)client);
-            if (SSL_accept(ssl) == 1) {
-                char buffer[4096];
-                if (SSL_read(ssl, buffer, sizeof(buffer)) > 0) {
-                    ++m_requests;
-                    const char reply[] =
-                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
-                    SSL_write(ssl, reply, (int)sizeof(reply) - 1);
-                }
-                SSL_shutdown(ssl);
-            }
-            SSL_free(ssl);
-            ERR_clear_error();
-            closeSocket(client);
-        }
-    }
-
-    EVP_PKEY *m_key = nullptr;
-    X509 *m_cert = nullptr;
-    SSL_CTX *m_ctx = nullptr;
-    test::StandInProxy::Socket m_listener = test::StandInProxy::NoSocket;
-    int m_port = 0;
-    std::atomic<bool> m_stop{false};
-    std::atomic<int> m_handshakes{0};
-    std::atomic<int> m_requests{0};
-    std::thread m_acceptor;
-};
+// The TLS listener and the socket bound live in ../tls_standin.hpp, shared
+// with the azure cases (R357): R333's untrusted listener is its Self form
+using test::boundIo;
+using UntrustedTls = test::TlsStandIn;
 
 //-------------------------------------------------------------------------
 /// @details

@@ -33,6 +33,7 @@
 //-----------------------------------------------------------------------------
 
 #include "../test.h"
+#include "../tls_standin.hpp"
 #include "egress/standin.hpp"
 
 #include <filesystem>
@@ -499,6 +500,60 @@ TEST_CASE(
              "-----BEGIN CERTIFICATE-----\nBBBB\n"),
         Ec::InvalidParam, "with no END CERTIFICATE line");
     REQUIRE(rig.proxy.requests().empty());
+}
+
+TEST_CASE(
+    "azure: under k8s a TLS handshake trusts the bundle's second "
+    "certificate, through the platform's transport") {
+    // R344 A11, proved with a handshake (R357): the proxy's certificate is
+    // issued by the bundle's SECOND root. WinHTTP on Windows and curl on
+    // Linux must trust every certificate of the bundle, so the request
+    // reaches the listener; a bundle without that root never gets there
+    Rig rig;
+    test::TlsStandIn tls{test::TlsStandIn::Issuer::OwnCa};
+    REQUIRE(tls);
+
+    const auto scanWith = [&](const Text &contents) {
+        const auto bundle = std::filesystem::temp_directory_path() /
+                            _ts("azure-nodetest-ca-", ::rand(), ".pem").c_str();
+        {
+            std::ofstream file{bundle};
+            file << contents;
+        }
+
+        egress::uninstall();
+        json::Value section = json::ValueType::objectValue;
+        section["egress"]["runtime"] = "k8s";
+        section["egress"]["host"] = "127.0.0.1";
+        section["egress"]["ports"]["http"] = tls.port();
+        section["egress"]["token"] = Token;
+        section["egress"]["ca"] = Text{bundle.string()};
+        REQUIRE_NO_ERROR(egress::install(section));
+
+        auto service = rig.settings("source");
+        service["credential"]["url"] = tls.url("/h/azure_blob");
+        auto endpoint = rig.source(service);
+        REQUIRE_NO_ERROR(endpoint);
+        engine::store::Path path{_ts(Account, "/alpha/docs")};
+        auto scanned =
+            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
+        egress::uninstall();
+        std::filesystem::remove(bundle);
+        return scanned;
+    };
+
+    // The issuer second: trusted, so the request reaches the listener (its
+    // empty 200 is no blob listing, so the scan's own result is not judged)
+    const auto issuer = tls.issuerPem();
+    REQUIRE(!issuer.empty());
+    scanWith(_ts(test::TlsStandIn::unrelatedRootPem(), issuer));
+    REQUIRE(tls.requests() >= 1);
+
+    // Only the unrelated root: the handshake fails, nothing is sent
+    const auto reached = tls.requests();
+    REQUIRE(scanWith(test::TlsStandIn::unrelatedRootPem()));
+    REQUIRE(tls.requests() == reached);
+    REQUIRE(rig.trap.requests().empty());
 }
 
 TEST_CASE(
