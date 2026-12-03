@@ -838,6 +838,20 @@ def _takes_include_usage(upstream_path: str) -> bool:
     return path.rsplit('/', 1)[-1] == _INCLUDE_USAGE_ENDPOINT
 
 
+def _effective_port(port: Optional[int], scheme: str) -> Optional[int]:
+    """
+    A URL's port as it is reached: the one it names, or its scheme's default when it names none.
+
+    Args:
+        port: The port parsed from the URL, None when it names none (``0`` is a port it names).
+        scheme: The URL's scheme, lower case.
+
+    Returns:
+        The port; None for a scheme with no default and no port named.
+    """
+    return _DEFAULT_PORTS.get(scheme) if port is None else port
+
+
 def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, key_prefix: str = '') -> Optional[str]:
     """
     Point a redirect on the connection's own origin back through the proxy.
@@ -887,11 +901,13 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
         own = urlsplit(origin)
         if parts.netloc:
             scheme = (parts.scheme or own.scheme).lower()
-            # A port that does not parse raises here, and the value is relayed as it came
-            same = (scheme, parts.hostname or '', parts.port or _DEFAULT_PORTS.get(scheme)) == (
+            # A port that does not parse raises here, and the value is relayed
+            # as it came. Only a port left out is the scheme's default: an
+            # explicit :0 is port 0, never the origin's
+            same = (scheme, parts.hostname or '', _effective_port(parts.port, scheme)) == (
                 own.scheme.lower(),
                 own.hostname or '',
-                own.port or _DEFAULT_PORTS.get(own.scheme.lower()),
+                _effective_port(own.port, own.scheme.lower()),
             )
     except ValueError:
         return value

@@ -41,6 +41,7 @@ from fastapi.responses import JSONResponse, Response
 
 from ai.egress.client import (
     PLACEHOLDER_KEY,
+    Credential,
     EgressAuth,
     EgressConfigError,
     EgressRequestsAuth,
@@ -164,16 +165,77 @@ def test_every_client_shares_one_tls_context():
     assert a.verify is b.verify is shared_ssl_context()
 
 
+def _context_settings(context):
+    """Every setting a context exposes as a readable, non-callable attribute, by name."""
+    import inspect
+    import ssl
+
+    # Python-level properties (verify_mode) and C-level getsets (check_hostname) alike
+    names = [
+        name
+        for name in dir(ssl.SSLContext)
+        if not name.startswith('_') and inspect.isdatadescriptor(inspect.getattr_static(ssl.SSLContext, name))
+    ]
+    settings = {}
+    for name in names:
+        try:
+            settings[name] = getattr(context, name)
+        except (AttributeError, ValueError, NotImplementedError):
+            continue
+    return settings
+
+
 def test_the_shared_context_verifies_as_the_default_context_does():
-    # pinning ALPN changes nothing else: a client context that checks
-    # certificates and host names against the system's CAs
-    shared, default = shared_ssl_context(), __import__('ssl').create_default_context()
-    assert shared.verify_mode == default.verify_mode
-    assert shared.check_hostname is default.check_hostname is True
-    assert shared.verify_flags == default.verify_flags
-    assert shared.options == default.options
-    assert shared.minimum_version == default.minimum_version
-    assert shared.cert_store_stats()['x509_ca'] == default.cert_store_stats()['x509_ca']
+    # pinning ALPN changes nothing else: every setting the factory gives a
+    # client context, on whichever Python runs this (3.13+ adds verify flags)
+    import ssl
+
+    shared, default = shared_ssl_context(), ssl.create_default_context()
+    settings = _context_settings(default)
+    assert {'verify_mode', 'check_hostname', 'verify_flags', 'options', 'minimum_version'} <= set(settings)
+    assert _context_settings(shared) == settings
+    assert shared.check_hostname is True and shared.verify_mode == ssl.CERT_REQUIRED
+    # ... and the same CA certificates, loaded as the factory loads them
+    assert shared.cert_store_stats() == default.cert_store_stats()
+    assert shared.get_ca_certs() == default.get_ca_certs()
+
+
+def test_a_factorys_stricter_verify_flags_are_kept(monkeypatch):
+    # a Python whose factory verifies more strictly (3.13: partial chains
+    # and strict X.509) gives the shared context the same flags
+    import ssl
+
+    from ai.egress import client as egress_client
+
+    real = ssl.create_default_context
+
+    def stricter(*args, **kwargs):
+        context = real(*args, **kwargs)
+        context.verify_flags |= ssl.VERIFY_X509_STRICT | getattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN', 0)
+        return context
+
+    monkeypatch.setattr(ssl, 'create_default_context', stricter)
+    context = egress_client._new_shared_context()
+    assert context.verify_flags == stricter().verify_flags
+    assert context.verify_flags & ssl.VERIFY_X509_STRICT
+
+
+@pytest.mark.parametrize('flags', [{'http2': True}, {'http1': False, 'http2': True}, {'http1': False}])
+def test_a_client_on_the_shared_context_refuses_http2_rather_than_falling_back_silently(flags):
+    from ai.egress import client as egress_client
+
+    endpoints = ProxyEndpoints.from_task_file(_section())
+    cred = Credential('http://127.0.0.1:1/h/x', 'label', shared_ssl_context(), TOKEN)
+    for build, args in (
+        (egress_client.open_egress_client, (endpoints,)),
+        (egress_client.async_open_egress_client, (endpoints,)),
+        (egress_client.http_client, (cred,)),
+        (egress_client.async_http_client, (cred,)),
+    ):
+        with pytest.raises(EgressConfigError, match='pinned to HTTP/1.1'):
+            build(*args, **flags)
+    # HTTP/1.1, said or not, is built as before
+    egress_client.open_egress_client(endpoints, http1=True, http2=False).close()
 
 
 def _tls_server_offering_h2(tmp_path):

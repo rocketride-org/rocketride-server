@@ -212,18 +212,65 @@ class _PinnedAlpnContext(ssl.SSLContext):
         return None
 
 
+#: The settings ``ssl.create_default_context()`` may give a client context, in
+#: the order they are copied (verify_mode before check_hostname, which needs it).
+#: Python 3.13 adds VERIFY_X509_PARTIAL_CHAIN and VERIFY_X509_STRICT to
+#: verify_flags; copying the factory's values keeps whatever a version sets.
+_FACTORY_SETTINGS = (
+    'verify_mode',
+    'check_hostname',
+    'verify_flags',
+    'options',
+    'minimum_version',
+    'maximum_version',
+    'post_handshake_auth',
+    'hostname_checks_common_name',
+    'keylog_filename',
+)
+
+
 def _new_shared_context() -> ssl.SSLContext:
     """
-    A context as ``ssl.create_default_context()`` builds one for a client, with its ALPN list pinned.
+    A context exactly as ``ssl.create_default_context()`` builds one for a client, with its ALPN list pinned.
+
+    The factory's own context is built and each of its settings copied, so the
+    shared context never verifies less strictly than the default does on the
+    Python running it, whatever that version's factory sets.
 
     Returns:
-        The context: TLS client, certificates and host names verified, the
-        system's default CA certificates loaded, ALPN ``http/1.1``.
+        The context: the factory's settings, the system's default CA
+        certificates loaded as the factory loads them, ALPN ``http/1.1``.
     """
+    factory = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
     context = _PinnedAlpnContext(ssl.PROTOCOL_TLS_CLIENT)
+    for name in _FACTORY_SETTINGS:
+        if hasattr(factory, name):
+            setattr(context, name, getattr(factory, name))
     context.load_default_certs(ssl.Purpose.SERVER_AUTH)
     ssl.SSLContext.set_alpn_protocols(context, list(SHARED_ALPN))
     return context
+
+
+def _refuse_http2(kwargs: Mapping[str, Any], factory: str) -> None:
+    """
+    Refuse an HTTP/2 client on the shared context, whose ALPN list is pinned to HTTP/1.1.
+
+    Such a client would negotiate HTTP/1.1 without saying so, to the proxy and,
+    through the CONNECT tunnel, to the destination. No caller asks for one; a
+    caller that needs HTTP/2 needs a context of its own.
+
+    Args:
+        kwargs: The httpx arguments the factory was given.
+        factory: The factory's name, for the error.
+
+    Raises:
+        EgressConfigError: ``http2`` is true, or ``http1`` is false.
+    """
+    if kwargs.get('http2') or kwargs.get('http1', True) is False:
+        raise EgressConfigError(
+            f'{factory} builds its client on the shared TLS context, whose ALPN list is pinned to HTTP/1.1: '
+            'it cannot speak HTTP/2 (http2=True or http1=False); a caller that needs HTTP/2 needs a context of its own'
+        )
 
 
 _ssl_lock = threading.Lock()
@@ -790,6 +837,8 @@ def http_client(credential_: Credential, **kwargs: Any) -> httpx.Client:
     Returns:
         The client.
     """
+    if isinstance(credential_.verify, _PinnedAlpnContext):
+        _refuse_http2(kwargs, 'http_client')
     auth = EgressAuth(credential_)
     hooks = dict(kwargs.pop('event_hooks', None) or {})
     hooks['request'] = [*hooks.get('request', ()), auth.on_request]
@@ -816,6 +865,8 @@ def async_http_client(credential_: Credential, **kwargs: Any) -> httpx.AsyncClie
     Returns:
         The client.
     """
+    if isinstance(credential_.verify, _PinnedAlpnContext):
+        _refuse_http2(kwargs, 'async_http_client')
     auth = EgressAuth(credential_)
     hooks = dict(kwargs.pop('event_hooks', None) or {})
     hooks['request'] = [*hooks.get('request', ()), auth.on_request_async]
@@ -843,6 +894,7 @@ def open_egress_client(endpoints: ProxyEndpoints, label: Optional[Label] = None,
     Returns:
         The client.
     """
+    _refuse_http2(kwargs, 'open_egress_client')
     # The CONNECT listener; TLS to the destination with the shared context
     kwargs.setdefault('timeout', CLIENT_TIMEOUT)
     return httpx.Client(
@@ -865,6 +917,7 @@ def async_open_egress_client(
     Returns:
         The client.
     """
+    _refuse_http2(kwargs, 'async_open_egress_client')
     kwargs.setdefault('timeout', CLIENT_TIMEOUT)
     return httpx.AsyncClient(
         proxy=_open_egress_proxy(endpoints, label), verify=shared_ssl_context(), trust_env=False, **kwargs
