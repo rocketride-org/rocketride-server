@@ -903,11 +903,13 @@ class ObjectVerdict:
             None when it may go on.
         readings: Its :func:`worst_reading` with slashes kept and merged,
             which a deny rule reads as well.
+        scope: Its scope segment decoded once (the bucket a refusal names); ``''`` when it does not fit.
     """
 
     fits: bool
     refusal: Optional[str] = None
     readings: Tuple[str, ...] = ()
+    scope: str = ''
 
 
 def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict:
@@ -976,7 +978,7 @@ def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict
             return ObjectVerdict(
                 True, "The object name climbs above its bucket with '..'; such a name cannot be sent safely", readings
             )
-        return ObjectVerdict(True, None, readings)
+        return ObjectVerdict(True, None, readings, once)
     return ObjectVerdict(False)
 
 

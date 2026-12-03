@@ -995,6 +995,17 @@ def test_a_key_that_starts_with_a_slash_or_a_dot_now_passes_allow_0(name, path):
     check_request(_shipped(name), ('photos',), GET, path, _headers())
 
 
+def test_a_bucket_the_grant_does_not_hold_is_named_never_the_list():
+    # a tool's caller (often a model) chose the bucket: the refusal says which, so it can choose another
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('s3'), ('photos', 'secret-list'), GET, '/other/k', _headers())
+    message = str(refused.value)
+    assert 'does not list "other"' in message and 'photos' not in message and 'secret-list' not in message
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers())
+    assert 'does not list "$web"' in str(refused.value)
+
+
 MICROSOFT = _shared_rules('microsoft')
 
 #: A drive's item path, as Graph takes one: the path between ":" and ":".
