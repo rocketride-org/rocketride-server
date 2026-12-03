@@ -553,6 +553,18 @@ def test_a_login_types_other_databases_and_a_tier_named_target_of_another_type_p
     assert node_scopes(other, {'collection': 'write'}, 'store_1').targets == ('write',)
 
 
+def test_a_login_types_database_is_the_one_its_login_opens_stripped_as_the_node_strips_it():
+    """Each database node strips its database field before login, so " sales " asks for sales,
+    and " write " is the tier-named database the lane refuses.
+    """
+    login = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    assert node_scopes(login, {'database': ' sales '}, 'db_1') == NodeScopes(('write',), ('sales',))
+    with pytest.raises(TaskError, match='tier names'):
+        node_scopes(login, {'database': ' write '}, 'db_1')
+    with pytest.raises(TaskError, match='not a name'):
+        node_scopes(login, {'database': '   '}, 'db_1')
+
+
 def test_a_target_a_types_scopes_field_cannot_hold_is_refused_naming_the_field_never_the_value():
     """V3: a collection a connection of the type could never allow, refused at the run and the validation alike."""
     decl = credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern='^[a-z_]+$'))

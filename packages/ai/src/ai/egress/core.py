@@ -51,7 +51,7 @@ import os
 import socket
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, List, Optional
+from typing import Any, Awaitable, Callable, List, Optional, Set
 
 import uvicorn
 
@@ -310,6 +310,11 @@ class ProxyCore:
         """
         Serve plain TCP on the proxy's loop, for what ASGI cannot carry.
 
+        The listener keeps the task serving each accepted connection: closing
+        it stops accepting, then cancels those tasks and waits for their
+        cleanup, so a connection still logging in or relaying is not left
+        pending on a loop that stops.
+
         Args:
             name: What the listener serves.
             handler: Called with each connection's reader and writer.
@@ -322,20 +327,41 @@ class ProxyCore:
         Raises:
             ProxyCoreError: The socket could not be bound.
         """
+        # Step 1: each accepted connection's task, kept while it serves, so
+        # closing the listener can cancel it
+        serving: Set[asyncio.Task] = set()
 
-        # Step 1: the server, started on the proxy's loop (asyncio's default
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            task = asyncio.current_task()
+            serving.add(task)
+            try:
+                await handler(reader, writer)
+            finally:
+                serving.discard(task)
+
+        # Step 2: the server, started on the proxy's loop (asyncio's default
         # address reuse: on off Windows, off on it, for the reason above)
         async def start() -> asyncio.base_events.Server:
-            return await asyncio.start_server(handler, host, port)
+            return await asyncio.start_server(serve, host, port)
 
         try:
             server = self.call(start(), _THREAD_WAIT)
         except OSError as error:
             raise ProxyCoreError(f'The {name} listener could not bind {host}:{port}: {error}') from None
 
-        # Step 2: recorded with its real port, closed on stop
+        # Step 3: recorded with its real port, closed on stop: no new
+        # connection first, then the open ones cancelled and their cleanup
+        # awaited, since wait_closed waits for every connection to end
         async def close() -> None:
             server.close()
+            # One turn of the loop, so a connection accepted just before the
+            # close has started its task and is in the set
+            await asyncio.sleep(0)
+            tasks = list(serving)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.wait(tasks, timeout=_THREAD_WAIT)
             await server.wait_closed()
 
         listener = Listener(name, host, server.sockets[0].getsockname()[1], close)

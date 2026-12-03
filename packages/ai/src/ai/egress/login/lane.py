@@ -256,9 +256,10 @@ def _context(mode: str, rootcert: Optional[str] = None) -> Optional[ssl.SSLConte
     if not isinstance(rootcert, str) or len(rootcert) > MAX_ROOTCERT:
         raise LoginRefused('bad_sslrootcert', rootcert_problem(rootcert) or 'sslrootcert is not usable')
     context = _build_context(mode)
+    # Text holding a non-ASCII character is refused by the loader with a TypeError
     try:
         context.load_verify_locations(cadata=rootcert)
-    except (ssl.SSLError, ValueError):
+    except (ssl.SSLError, ValueError, TypeError):
         raise LoginRefused('bad_sslrootcert', 'sslrootcert is not the PEM text of a certificate') from None
     return context
 
@@ -777,9 +778,10 @@ def rootcert_problem(value: Any) -> Optional[str]:
         return 'sslrootcert is the PEM text of one or more certificates'
     if len(value) > MAX_ROOTCERT:
         return f'sslrootcert is over {MAX_ROOTCERT // 1024} KB'
+    # Text holding a non-ASCII character is refused by the loader with a TypeError
     try:
         ssl.create_default_context().load_verify_locations(cadata=value)
-    except (ssl.SSLError, ValueError):
+    except (ssl.SSLError, ValueError, TypeError):
         return 'sslrootcert is not the PEM text of a certificate'
     return None
 

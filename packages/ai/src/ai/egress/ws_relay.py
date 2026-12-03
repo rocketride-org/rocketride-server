@@ -233,7 +233,8 @@ def install_websocket_relay(
         if provider is None:
             await websocket.close(code=POLICY_VIOLATION, reason='unknown provider')
             return
-        # A database login (E6) has no WebSocket upstream: its driver logs in at its protocol's listener
+        # A database login (E6) has no WebSocket upstream: its driver logs in at its protocol's listener.
+        # Closed before accept, like every refusal here, so the engine sees an HTTP 403 and not the reason
         if getattr(provider, 'protocol', None):
             await websocket.close(code=POLICY_VIOLATION, reason='login_type')
             return

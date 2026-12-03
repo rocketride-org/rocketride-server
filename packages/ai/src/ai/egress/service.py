@@ -192,8 +192,11 @@ class EgressService:
             allow_private: Let a connection reach loopback and the private
                 ranges (a local model server, a Qdrant on the LAN): where the
                 workspace's doors allow it. Off, every upstream is a public
-                address reached over TLS. Link-local and metadata addresses
-                are refused either way.
+                address, and an HTTP or WebSocket upstream is reached over
+                TLS. A database login follows the connection's ``sslmode``
+                instead, unless ``hosted`` requires ``verify-full`` for a
+                public address. Link-local and metadata addresses are refused
+                either way.
             hosted: True on the hosted server: the login lane reaches a public
                 database over ``verify-full`` TLS only, whatever the connection's
                 ``sslmode`` says (R75).
@@ -285,15 +288,18 @@ class EgressService:
                 connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
 
                 # Step 5: the login lane (E6): one listener per protocol a served
-                # login type speaks, each with its terminator
+                # login type speaks, each with its terminator. `localhost` is
+                # bound as 127.0.0.1, the address the login client dials for it:
+                # bound by name, IPv4 and IPv6 could each get a port of their own
                 lane = self._lane = LoginLane(
                     self._identity, self._types, allow_private=self._allow_private, hosted=self._hosted
                 )
+                login_host = '127.0.0.1' if self._host == 'localhost' else self._host
                 logins = {}
                 for protocol in self._login_protocols():
                     terminator = _terminator(protocol, lane)
                     logins[protocol] = core.add_tcp_listener(
-                        protocol, terminator.handle, self._host, self._configured[protocol]
+                        protocol, terminator.handle, login_host, self._configured[protocol]
                     )
             except BaseException:
                 self._shutdown()
@@ -388,8 +394,7 @@ class EgressService:
         # The table first, then the cache, for the reason in register_engine;
         # then the engine's open database sessions, cut on the proxy's loop
         self._tasks.revoke(engine_id)
-        self._on_proxy_loop(self._identity.forget_engine, engine_id)
-        self._on_proxy_loop(self._close_sessions, 'engine', engine_id)
+        self._on_proxy_loop(self._withdraw, 'engine', engine_id)
 
     def forget_control(self, control_id: str) -> None:
         """
@@ -404,17 +409,27 @@ class EgressService:
         Args:
             control_id: The control's id (``=control/<hex>``).
         """
-        self._on_proxy_loop(self._identity.forget_control, control_id)
-        self._on_proxy_loop(self._close_sessions, 'control', control_id)
+        self._on_proxy_loop(self._withdraw, 'control', control_id)
 
-    def _close_sessions(self, kind: str, key: str) -> None:
+    def _withdraw(self, kind: str, key: str) -> None:
         """
-        Cut the login lane's open sessions of one engine or control, on the proxy's loop.
+        Drop what the cache holds for one engine or control, then cut its login lane sessions, on the proxy's loop.
+
+        Both happen in this one call: a caller that times out waiting on the
+        loop leaves it queued, and when it runs it cuts the sessions as well,
+        so the cache is never emptied while an authenticated session relays on.
 
         Args:
             kind: ``engine`` or ``control``.
             key: The engine's or the control's id.
         """
+        # Step 1: the cache, so the next request or login asks again
+        if kind == 'engine':
+            self._identity.forget_engine(key)
+        else:
+            self._identity.forget_control(key)
+
+        # Step 2: the open database sessions
         lane = self._lane
         if lane is None:
             return
@@ -562,7 +577,7 @@ class EgressService:
         (a revoked engine is refused at once).
 
         Args:
-            fn: The cache's method.
+            fn: The change: a cache method, or :meth:`_withdraw`.
             *args: Its arguments.
         """
         # Step 1: already on the proxy's loop (a callback there): change it at

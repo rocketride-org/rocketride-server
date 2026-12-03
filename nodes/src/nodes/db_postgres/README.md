@@ -172,6 +172,11 @@ available for remote execution. The server that runs the egress proxy needs a
 network path to the PostgreSQL server the connection names; the node itself
 reaches only the proxy.
 
+The login lane serves spawn engines only for now: the node logs in with its
+engine's per-launch token, which only a spawn engine sends. A Docker or
+Kubernetes engine, a local Docker engine included, cannot log in, whatever
+connection is chosen, until its egress-proxy wiring lands.
+
 ## Notes
 
 ### SQL safety & validation

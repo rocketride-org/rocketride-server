@@ -42,8 +42,8 @@ A resolved type holds, as the engine hands it over:
 - ``type``: its name. ``label`` and ``description``: text for people.
 - ``properties``: the connection's fields, expanded as in a resolved schema
   (``name``, ``path``, ``type``, ``secret`` ...), in declaration order. A
-  field at ``scopes`` (``<type>.scopes``) makes the type one with scopes:
-  what a connection allows (empty allows nothing).
+  field at ``scopes`` (``<type>.scopes``, an array of text items) makes the
+  type one with scopes: what a connection allows (empty allows nothing).
 - ``origin``: a fixed ``https://host[:port]`` URL, or exactly ``$field``: the
   connection's field holding it. The node never chooses it.
 - ``auth``: where the credential goes, a list of placements. ``header``
@@ -76,7 +76,8 @@ bytes. It reads no request, so it takes none of the HTTP members above
 ``clientBase``, ``authorize``, ``token``, ``refresh``), and holds instead:
 
 - ``origin``: ``{"host": V, "port": V}``, each one ``$field`` or a literal
-  (a host name or address with no scheme; a port from 1 to 65535).
+  (a host name or an IPv6 address, with no scheme or port; a port from 1
+  to 65535).
 - ``auth``: one ``login`` placement, ``{"type": "login", "user": V,
   "password": "$field"}``; the user may be a literal name, the password never.
 - ``tiers`` (optional): ``{"read": {"user": "$field", "password": "$field"}}``,
@@ -88,6 +89,7 @@ bytes. It reads no request, so it takes none of the HTTP members above
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import threading
 from dataclasses import dataclass, field
@@ -641,15 +643,29 @@ def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool, FrozenSet[str]
         which no optional placement may name.
 
     Raises:
-        CredentialTypeError: Not a non-empty list of field objects.
+        CredentialTypeError: Not a non-empty list of field objects, or a
+            scopes field that is not a list of names.
     """
     if not isinstance(raw, list) or not raw:
         raise CredentialTypeError(f"{where}: properties lists the connection's fields")
     names: List[str] = []
     required: Set[str] = set()
     _field_names(raw, names, where, required)
-    scoped = any(isinstance(prop, Mapping) and prop.get('path') == 'scopes' for prop in raw)
-    return tuple(names), scoped, frozenset(required)
+    scopes = [prop for prop in raw if isinstance(prop, Mapping) and prop.get('path') == 'scopes']
+
+    # The scopes field holds what a connection allows, a list of names, as
+    # the server saves it (cmd_credentials._scope_list): a field of another
+    # shape would load, and no connection of the type could be saved
+    for prop in scopes:
+        item = prop.get('item')
+        if prop.get('type') != 'array' or (
+            'item' in prop and (not isinstance(item, Mapping) or item.get('type') != 'string')
+        ):
+            raise CredentialTypeError(
+                f'{where}: its scopes field is a list of names ("type": "array" of "string" items), '
+                'where a connection lists what it allows'
+            )
+    return tuple(names), bool(scopes), frozenset(required)
 
 
 def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[str], what: str) -> str:
@@ -984,11 +1000,47 @@ def _field_ref(raw: Any, where: str, fields: Tuple[str, ...]) -> Optional[Templa
     return value
 
 
+def _is_literal_host(text: str) -> bool:
+    """
+    Whether a login origin's literal host is one the proxy can log in to: a host name or an IPv6 address.
+
+    It holds no ``/``, ``?``, ``#``, ``@``, ``\\``, ``$``, space or control
+    character. The proxy reads a host holding a colon as an IPv6 address
+    (``task_identity``), so ``db.example.com:5432`` is no host; brackets
+    stand only around a whole IPv6 address (``[::1]``). An address with a
+    zone (``fe80::1%eth0``) is refused: a type never names one machine's
+    interface. The engine reads a literal host by the same rule
+    (``services.cpp``, ``checkLoginOrigin``).
+
+    Args:
+        text: The host as declared.
+
+    Returns:
+        Whether it is a host name or an IPv6 address, bracketed or not.
+    """
+    if not text or any(c in _BAD_HOST or ord(c) <= 0x20 or ord(c) == 0x7F for c in text):
+        return False
+    bracketed = len(text) > 1 and text[0] == '[' and text[-1] == ']'
+    bare = text[1:-1] if bracketed else text
+    if '[' in bare or ']' in bare:
+        return False
+    if not bracketed and ':' not in bare:
+        return True
+    if '%' in bare:
+        return False
+    try:
+        ipaddress.IPv6Address(bare)
+    except ValueError:
+        return False
+    return True
+
+
 def _read_login_origin(raw: Any, where: str, fields: Tuple[str, ...]) -> LoginOrigin:
     """
     A login type's origin: exactly ``{"host": V, "port": V}``, each one ``$field`` or a literal.
 
-    A literal host is a host name or address: no scheme, and no ``/``, ``?``,
+    A literal host is a host name or an IPv6 address, bracketed or not
+    (:func:`_is_literal_host`): no scheme, no port, and no ``/``, ``?``,
     ``#``, ``@``, ``\\``, ``$``, space or control character. A literal port is
     a whole number from 1 to 65535 (a JSON number, not text).
 
@@ -1013,17 +1065,14 @@ def _read_login_origin(raw: Any, where: str, fields: Tuple[str, ...]) -> LoginOr
     if missing:
         raise CredentialTypeError(f'{where}: origin names no {" and no ".join(missing)}')
 
-    # Step 2: the host, a field or a host name or address
+    # Step 2: the host, a field, a host name, or an IPv6 address
     host = _field_ref(raw['host'], f"{where}: origin's host", fields)
     if host is None:
         text = raw['host']
-        if (
-            not isinstance(text, str)
-            or not text
-            or any(c in _BAD_HOST or ord(c) <= 0x20 or ord(c) == 0x7F for c in text)
-        ):
+        if not isinstance(text, str) or not _is_literal_host(text):
             raise CredentialTypeError(
-                f"{where}: origin's host is one $field or a host name or address with no scheme, not {text!r}"
+                f"{where}: origin's host is one $field, a host name, or an IPv6 address (bracketed or not), "
+                f'with no scheme or port, not {text!r}'
             )
         host = Template.parse(text, f"{where}: origin's host")
 
@@ -1163,8 +1212,8 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
     if http:
         raise CredentialTypeError(f'{where} holds {", ".join(http)}, which a login type does not take')
 
-    # Step 3: its fields
-    fields, scoped = _fields(schema.get('properties'), where)
+    # Step 3: its fields (the required ones matter only to an optional HTTP placement, which a login type has none of)
+    fields, scoped, _required = _fields(schema.get('properties'), where)
 
     # Step 4: where it logs in, as whom, and as whom to read only
     login_origin = _read_login_origin(schema.get('origin'), where, fields)

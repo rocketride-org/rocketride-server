@@ -193,8 +193,10 @@ class NodeServer:
                 given and the node has no credential of its own.
             ValueError: The value is not a credential's resolved value.
         """
+        # The node's own credential first: one with none is refused before the gateway is asked anything
         gateway = _installed()
-        return gateway.credential(self._own() if account is None else account, scopes)
+        account = self._own() if account is None else account
+        return gateway.credential(account, scopes)
 
     def _own(self) -> Mapping[str, Any]:
         """
@@ -259,7 +261,8 @@ class NodeServer:
             ValueError: The credential is no database login.
         """
         gateway = _installed()
-        return gateway.db_engine(self._own(), database, **kwargs)
+        account = self._own()
+        return gateway.db_engine(account, database, **kwargs)
 
     def db_connect(self, connect: Callable[..., Any], database: str, **kwargs: Any) -> Any:
         """
@@ -283,7 +286,8 @@ class NodeServer:
             ValueError: The credential is no database login, or ``kwargs`` names an argument the lane sets.
         """
         gateway = _installed()
-        return gateway.db_connect(self._own(), connect, database, **kwargs)
+        account = self._own()
+        return gateway.db_connect(account, connect, database, **kwargs)
 
     def http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
         """

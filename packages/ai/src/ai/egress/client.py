@@ -65,7 +65,7 @@ from urllib.parse import quote, urljoin
 import httpx
 
 from .http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
-from .label import Label
+from .label import Label, LabelError, parse_label
 
 #: The engine runtimes (plan §1.5); the token is the password only under spawn.
 RUNTIMES = ('spawn', 'docker', 'k8s')
@@ -265,6 +265,34 @@ def credential(endpoints: ProxyEndpoints, account_value: Mapping[str, Any], scop
     )
 
 
+def _login_for_scopes(login: str, scopes: Tuple[str, ...]) -> str:
+    """
+    A login type's resolved login (``<type>/<label>``) with the scopes asked for in its label.
+
+    The login lane reads the tier from the label's scopes, so a login asked
+    for ``read`` on a value resolved with ``write`` logs in as a read login.
+
+    Args:
+        login: The resolved login user, ``<type>/<label>``.
+        scopes: The scopes asked for.
+
+    Returns:
+        The login, its label's scopes the ones asked for.
+
+    Raises:
+        EgressConfigError: The resolved login is not ``<type>/<label>``.
+        LabelError: A scope asked for is not well formed.
+    """
+    name, slash, text = login.partition('/')
+    try:
+        resolved = parse_label(text)
+    except LabelError:
+        resolved = None
+    if not slash or not name or resolved is None:
+        raise EgressConfigError("The credential's resolved value names no <type>/<label> login")
+    return f'{name}/{Label(resolved.control, resolved.account, scopes)}'
+
+
 def db_url(
     endpoints: ProxyEndpoints,
     account_value: Mapping[str, Any],
@@ -286,19 +314,26 @@ def db_url(
         account_value: The credential's resolved value; its ``host`` and
             ``port`` are the proxy's listener for the account's protocol.
         database: The database to open.
-        scopes: The scopes asked for (``read``, ``write``, ``ddl``).
+        scopes: The scopes asked for (``read``, ``write``, ``ddl``). For a
+            login type they are the scopes of the login's label, so the lane
+            grants the tier asked for; none given keeps the resolved login.
         driver: The SQLAlchemy dialect and driver.
 
     Returns:
         The URL.
 
     Raises:
-        EgressConfigError: The value lacks a field.
+        EgressConfigError: The value lacks a field, or a login type's login
+            is not ``<type>/<label>``.
     """
     # Step 1: the user name: a login type's value (one naming its protocol)
-    # carries the login lane's <type>/<label> (E6; its "/" escaped); any other
-    # value, the label, every character URL-safe
+    # carries the login lane's <type>/<label> (E6; its "/" escaped), its
+    # label's scopes the ones asked for when any are; any other value, the
+    # label, every character URL-safe
+    scopes = tuple(scopes)
     login = account_value.get('user') if account_value.get('protocol') else None
+    if isinstance(login, str) and login and scopes:
+        login = _login_for_scopes(login, scopes)
     label = quote(login, safe='') if isinstance(login, str) and login else _label(account_value, scopes)
     try:
         host, port = account_value['host'], int(account_value['port'])
@@ -490,7 +525,9 @@ def db_engine(
         The engine.
 
     Raises:
-        EgressConfigError: The value is no usable database login.
+        EgressConfigError: The value is no usable database login, or
+            ``connect_args`` names an argument the lane sets itself (the
+            listener, the login, the database or the password).
     """
     # Imported here: the server's own process imports this module, and only an engine's database nodes build engines
     from sqlalchemy import create_engine, event
@@ -499,6 +536,13 @@ def db_engine(
     # Step 1: the login lane's arguments, and the dialect the listener's greeting fits
     protocol = _login_protocol(account_value)
     params = db_params(endpoints, account_value, database, protocol=protocol)
+
+    # SQLAlchemy merges connect_args over the URL's own parameters, so none may
+    # name what the lane sets itself, as with db_connect's arguments
+    clash = sorted(set(create_engine_kwargs.get('connect_args') or ()) & (set(params) | _LOGIN_KEYS))
+    if clash:
+        raise EgressConfigError(f'The login lane sets {", ".join(clash)} itself')
+
     # Every libpq parameter db_params pins (sslmode, hostaddr, gssencmode, options, passfile) rides the URL's query
     query = {
         name: str(value) for name, value in params.items() if name not in ('host', 'port', 'user', 'dbname', 'database')

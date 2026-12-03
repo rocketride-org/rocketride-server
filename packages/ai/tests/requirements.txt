@@ -16,7 +16,10 @@ time_machine
 # (collection time), before any depends() runs, so they must be pre-installed
 # here. Unpinned to track the source packages' own (unpinned) declarations.
 #   pillow -> from PIL import Image (tests/ai/common/image, .../models/vision)
+#   cryptography -> from cryptography import x509 (the test certificates of
+#     tests/ai/egress/test_login_*.py, .../commands/test_cmd_credentials.py)
 pillow
+cryptography
 
 # uvicorn's second HTTP parser. The egress proxy serves with uvicorn's default,
 # httptools where it is installed and h11 where it is not, and the two hand the

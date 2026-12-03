@@ -189,12 +189,15 @@ class FakePostgres:
 
     ``auth`` is ``trust``, ``cleartext``, ``md5``, ``scram``, ``scram-badsig``
     (a wrong server signature), ``scram-early-ok`` (AuthenticationOk before
-    SCRAM's end), ``refuse`` (an ErrorResponse naming the user),
+    SCRAM's end), ``scram-error`` (a server-final-message of ``e=`` and
+    ``scram_error``), ``refuse`` (an ErrorResponse naming the user),
     ``refuse-after-ok`` (one after AuthenticationOk), ``gss`` (a method the
     lane does not speak) or ``close`` (gone after the startup). ``tls`` is
     None (answers ``N``), a server context, or bytes (sent right after ``S``,
     before any handshake).
     ``refusal`` replaces the two refuse modes' ErrorResponse fields.
+    ``cancel_hold``, when given, keeps a cancel request's connection open
+    until it is set, as a database still processing the cancel does.
     """
 
     def __init__(
@@ -207,9 +210,13 @@ class FakePostgres:
         refuse_text: Optional[str] = None,
         refusal: Optional[List[Tuple[str, str]]] = None,
         iterations: int = 4096,
+        scram_error: str = 'invalid-proof',
+        cancel_hold: Optional[asyncio.Event] = None,
     ) -> None:
         self.auth = auth
         self.iterations = iterations
+        self.scram_error = scram_error
+        self.cancel_hold = cancel_hold
         self.password = password
         self.key = key
         self.tls = tls
@@ -266,6 +273,8 @@ class FakePostgres:
                 continue
             if code == CANCEL_REQUEST:
                 self.cancels.append(struct.unpack_from('!II', body, 4))
+                if self.cancel_hold is not None:
+                    await self.cancel_hold.wait()
                 return
             break
         parts = body[4:-1].split(b'\x00')[:-1]
@@ -358,6 +367,9 @@ class FakePostgres:
         signature = hmac.new(stored_key, auth_message, hashlib.sha256).digest()
         client_key = bytes(a ^ b for a, b in zip(base64.b64decode(proof), signature))
         if not self._check(writer, hashlib.sha256(client_key).digest() == stored_key):
+            return False
+        if self.auth == 'scram-error':
+            writer.write(message(b'R', struct.pack('!i', 12) + b'e=' + self.scram_error.encode()))
             return False
 
         # the server's own proof
@@ -517,6 +529,23 @@ def error_of(messages) -> Dict[str, str]:
 
 def logged_in(messages) -> bool:
     return messages[0] == (b'R', struct.pack('!i', 0)) and messages[-1] == (b'Z', b'I')
+
+
+def backend_key(messages) -> Tuple[int, int]:
+    """The ``(pid, secret)`` of the one BackendKeyData a node got; it must carry protocol 3.0's 4-byte secret."""
+    [body] = [body for kind, body in messages if kind == b'K']
+    assert len(body) == 8, 'a 3.0 node takes a 4-byte secret only'
+    return struct.unpack('!II', body)
+
+
+async def send_cancel(port: int, key: Tuple[int, int]) -> bytes:
+    """Send a CancelRequest as libpq does; returns whatever came back before the proxy closed (nothing)."""
+    reader, writer = await asyncio.open_connection('127.0.0.1', port)
+    writer.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *key))
+    try:
+        return await read_to_end(reader)
+    finally:
+        writer.close()
 
 
 # =============================================================================
@@ -806,6 +835,47 @@ def test_a_refusal_without_a_usable_sqlstate_is_28p01(sqlstate):
     run(scenario())
 
 
+def test_an_invalid_sqlstate_is_checked_before_it_is_logged(caplog):
+    # a malformed C field is free text the scrub never sees: the log gets the fallback, not the text
+    caplog.set_level(logging.DEBUG)
+    refusal = [('S', 'FATAL'), ('V', 'FATAL'), ('C', f'bad password {UPSTREAM_PASSWORD}'), ('M', 'no')]
+
+    async def scenario():
+        async with stack(FakePostgres('refuse', refusal=refusal)) as s:
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
+            writer.close()
+
+    run(scenario())
+    records = [record.getMessage() for record in caplog.records]
+    assert any('refused a login lane login (28P01)' in text for text in records)
+    assert not any(UPSTREAM_PASSWORD in text for text in records)
+
+
+@pytest.mark.parametrize(
+    'sent, logged',
+    [
+        ('invalid-proof', 'invalid-proof'),
+        ('other-error', 'other-error'),
+        (f'bad password {UPSTREAM_PASSWORD}', 'an unrecognised error'),
+    ],
+)
+def test_a_scram_error_is_logged_only_when_rfc_5802_names_it(sent, logged, caplog):
+    # the node gets the fixed refusal either way; the log never gets free text from e=
+    caplog.set_level(logging.DEBUG)
+
+    async def scenario():
+        async with stack(FakePostgres('scram-error', scram_error=sent)) as s:
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28P01', 'M': LOGIN_FAILED}
+            writer.close()
+
+    run(scenario())
+    records = [record.getMessage() for record in caplog.records]
+    assert any(text.endswith(f'ended SCRAM with an error: {logged}') for text in records)
+    assert not any(UPSTREAM_PASSWORD in text for text in records)
+
+
 @pytest.mark.parametrize(
     'fields, severity',
     [
@@ -1044,37 +1114,193 @@ def test_a_cancel_request_reaches_the_session_it_names():
             _, writer_a, messages_a = await node_login(port, database='db_a')
             _, writer_b, messages_b = await node_login(port, database='db_b')
             assert logged_in(messages_a) and logged_in(messages_b)
-            assert (b'K', struct.pack('!II', 222, 0xBBBB)) in messages_b
+            key_a, key_b = backend_key(messages_a), backend_key(messages_b)
             assert terminator.open_cancels() == 2
 
-            # B's key, after an SSLRequest the terminator declines: forwarded to B alone, nothing said back
+            # B's key, after an SSLRequest the terminator declines: forwarded to B
+            # alone with B's own key, nothing said back
             reader, writer = await asyncio.open_connection('127.0.0.1', port)
             writer.write(struct.pack('!II', 8, SSL_REQUEST))
             assert await asyncio.wait_for(reader.readexactly(1), 5) == b'N'
-            writer.write(struct.pack('!IIII', 16, CANCEL_REQUEST, 222, 0xBBBB))
+            writer.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *key_b))
             assert await read_to_end(reader) == b''
             await eventually(lambda: b.cancels == [(222, 0xBBBB)])
 
-            # a key no session of this proxy holds goes nowhere
-            reader, writer = await asyncio.open_connection('127.0.0.1', port)
-            writer.write(struct.pack('!IIII', 16, CANCEL_REQUEST, 111, 0xBBBB))
-            assert await read_to_end(reader) == b''
+            # a key no session of this proxy holds goes nowhere: A's process id with B's secret
+            assert await send_cancel(port, (key_a[0], key_b[1])) == b''
             await asyncio.sleep(0.1)
             assert a.cancels == [] and b.cancels == [(222, 0xBBBB)]
 
             # a closed session's key is gone with it
             writer_b.close()
             await eventually(lambda: terminator.open_cancels() == 1)
-            reader, writer = await asyncio.open_connection('127.0.0.1', port)
-            writer.write(struct.pack('!IIII', 16, CANCEL_REQUEST, 222, 0xBBBB))
-            assert await read_to_end(reader) == b''
+            assert await send_cancel(port, key_b) == b''
             await asyncio.sleep(0.1)
-            assert b.cancels == [(222, 0xBBBB)]
+            assert a.cancels == [] and b.cancels == [(222, 0xBBBB)]
             writer_a.close()
         finally:
             listener.close()
             a.close()
             b.close()
+
+    run(scenario())
+
+
+def test_one_sessions_key_cannot_cancel_another_sessions_query():
+    # three sessions, two on the same database: each key reaches its own session's database only
+    async def scenario():
+        a = await FakePostgres(key=(111, 0xAAAA)).start()
+        b = await FakePostgres(key=(222, 0xBBBB)).start()
+        lane = FakeLane(a.port, ports={'db_b': b.port})
+        terminator = PostgresTerminator(lane, login_timeout=5)
+        listener = await asyncio.start_server(terminator.handle, '127.0.0.1', 0)
+        port = listener.sockets[0].getsockname()[1]
+        try:
+            sessions = [await node_login(port, database=name) for name in ('db_a', 'db_a', 'db_b')]
+            assert all(logged_in(messages) for _, _, messages in sessions)
+            keys = [backend_key(messages) for _, _, messages in sessions]
+            assert len(set(keys)) == 3, 'every session holds a key of its own'
+
+            # the first session's key reaches A only, and only once
+            assert await send_cancel(port, keys[0]) == b''
+            await eventually(lambda: a.cancels == [(111, 0xAAAA)])
+            await asyncio.sleep(0.1)
+            assert b.cancels == []
+
+            # the third's reaches B only
+            assert await send_cancel(port, keys[2]) == b''
+            await eventually(lambda: b.cancels == [(222, 0xBBBB)])
+            await asyncio.sleep(0.1)
+            assert a.cancels == [(111, 0xAAAA)]
+
+            # one session's process id with another's secret reaches nothing
+            for mixed in ((keys[0][0], keys[2][1]), (keys[2][0], keys[1][1])):
+                assert await send_cancel(port, mixed) == b''
+            await asyncio.sleep(0.1)
+            assert a.cancels == [(111, 0xAAAA)] and b.cancels == [(222, 0xBBBB)]
+            for _, writer, _ in sessions:
+                writer.close()
+        finally:
+            listener.close()
+            a.close()
+            b.close()
+
+    run(scenario())
+
+
+def test_the_databases_cancel_key_never_reaches_the_node():
+    # the node gets a key the proxy issued; the database's own key, sent back by a node, cancels nothing
+    async def scenario():
+        async with stack() as s:
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            key = backend_key(messages)
+            assert key != s.server.key
+            assert key[0] != s.server.key[0] and key[1] != s.server.key[1]
+            assert struct.pack('!II', *s.server.key) not in b''.join(body for _, body in messages)
+
+            assert await send_cancel(s.port, s.server.key) == b''
+            await asyncio.sleep(0.1)
+            assert s.server.cancels == []
+
+            # the issued key reaches the database with its own key
+            assert await send_cancel(s.port, key) == b''
+            await eventually(lambda: s.server.cancels == [s.server.key])
+            writer.close()
+
+    run(scenario())
+
+
+def test_two_databases_that_issue_the_same_key_keep_their_own_cancel_routes():
+    # two servers may issue the same process id and secret: neither session's
+    # cancel reaches the other's database, and one's close keeps the other's route
+    async def scenario():
+        a = await FakePostgres(key=(4242, 0x5EC0DE)).start()
+        b = await FakePostgres(key=(4242, 0x5EC0DE)).start()
+        lane = FakeLane(a.port, ports={'db_b': b.port})
+        terminator = PostgresTerminator(lane, login_timeout=5)
+        listener = await asyncio.start_server(terminator.handle, '127.0.0.1', 0)
+        port = listener.sockets[0].getsockname()[1]
+        try:
+            _, writer_a, messages_a = await node_login(port, database='db_a')
+            _, writer_b, messages_b = await node_login(port, database='db_b')
+            key_a, key_b = backend_key(messages_a), backend_key(messages_b)
+            assert key_a != key_b and terminator.open_cancels() == 2
+
+            assert await send_cancel(port, key_a) == b''
+            await eventually(lambda: a.cancels == [(4242, 0x5EC0DE)])
+            await asyncio.sleep(0.1)
+            assert b.cancels == []
+
+            # B's close drops B's entry and never A's
+            writer_b.close()
+            await eventually(lambda: terminator.open_cancels() == 1)
+            assert await send_cancel(port, key_a) == b''
+            await eventually(lambda: a.cancels == [(4242, 0x5EC0DE)] * 2)
+            assert b.cancels == []
+            writer_a.close()
+        finally:
+            listener.close()
+            a.close()
+            b.close()
+
+    run(scenario())
+
+
+def test_an_issued_cancel_key_is_never_one_a_live_session_holds(monkeypatch):
+    # the draw repeats the first session's key: the second session draws again
+    drawn = iter([(7, b'AAAA'), (7, b'AAAA'), (7, b'BBBB')])
+    monkeypatch.setattr(postgres, '_draw_cancel_key', lambda: next(drawn))
+
+    async def scenario():
+        async with stack() as s:
+            _, writer_a, messages_a = await node_login(s.port)
+            _, writer_b, messages_b = await node_login(s.port)
+            assert backend_key(messages_a) == struct.unpack('!II', struct.pack('!I', 7) + b'AAAA')
+            assert backend_key(messages_b) == struct.unpack('!II', struct.pack('!I', 7) + b'BBBB')
+            assert s.terminator.open_cancels() == 2
+            writer_a.close()
+            writer_b.close()
+            await eventually(lambda: s.terminator.open_cancels() == 0)
+
+    run(scenario())
+
+
+def test_a_cancel_closes_toward_the_node_only_once_the_database_has_closed():
+    # libpq takes the close as "the cancel was processed": the proxy holds the
+    # node's cancel connection open until the database closes its own
+    async def scenario():
+        hold = asyncio.Event()
+        async with stack(FakePostgres(cancel_hold=hold)) as s:
+            _, writer, messages = await node_login(s.port)
+            reader, cancel = await asyncio.open_connection('127.0.0.1', s.port)
+            cancel.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *backend_key(messages)))
+            await eventually(lambda: s.server.cancels == [s.server.key])
+
+            # the database has the cancel and has not closed: neither has the node's connection
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(reader.read(1), 0.3)
+
+            hold.set()
+            assert await read_to_end(reader) == b''
+            cancel.close()
+            writer.close()
+
+    run(scenario())
+
+
+def test_a_database_that_never_closes_a_cancel_is_cut_at_the_login_timeout():
+    async def scenario():
+        async with stack(FakePostgres(cancel_hold=asyncio.Event()), login_timeout=1.0) as s:
+            _, writer, messages = await node_login(s.port)
+            reader, cancel = await asyncio.open_connection('127.0.0.1', s.port)
+            started = asyncio.get_running_loop().time()
+            cancel.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *backend_key(messages)))
+            await eventually(lambda: s.server.cancels == [s.server.key])
+            assert await read_to_end(reader) == b''
+            assert 0.8 < asyncio.get_running_loop().time() - started < 3
+            cancel.close()
+            writer.close()
 
     run(scenario())
 
@@ -1152,7 +1378,7 @@ def test_a_cancel_from_another_machine_is_never_forwarded():
             assert logged_in(messages_b) and terminator.open_cancels() == 1
 
             reader = asyncio.StreamReader()
-            reader.feed_data(struct.pack('!IIII', 16, CANCEL_REQUEST, 222, 0xBBBB))
+            reader.feed_data(struct.pack('!IIII', 16, CANCEL_REQUEST, *backend_key(messages_b)))
             reader.feed_eof()
             remote = RemoteWriter()
             taken = lane.pending_taken
@@ -1497,9 +1723,9 @@ def test_no_secret_outlives_the_login():
             assert all(value not in (TOKEN, UPSTREAM_PASSWORD) for value in vars(session).values())
 
             # nor by the cancel map, whose entry still reaches the session
-            assert [target.password for target in s.terminator._cancels.values()] == ['']
+            assert [route.target.password for route in s.terminator._cancels.values()] == ['']
             reader, cancel = await asyncio.open_connection('127.0.0.1', s.port)
-            cancel.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *s.server.key))
+            cancel.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *backend_key(messages)))
             assert await read_to_end(reader) == b''
             await eventually(lambda: s.server.cancels == [s.server.key])
             writer.close()
@@ -1553,9 +1779,8 @@ def test_the_token_and_the_password_appear_in_no_log_and_no_error(caplog):
 # =============================================================================
 
 REAL_DSN = os.environ.get('RR_TEST_PG_LOGIN_DSN', '')
-REAL_DB = 'rr_login_test'
-REAL_WRITER = 'rr_login_test_writer'
-REAL_READER = 'rr_login_test_reader'
+#: Every database and role the live fixture creates: this, a random suffix of its own instance, and a role's part
+REAL_PREFIX = 'rr_login_test_'
 WRITE_USER = 'postgres/' + str(Label(CONTROL, 'db_postgres_1', ('write',)))
 READ_USER = 'postgres/' + str(Label(CONTROL, 'db_postgres_1', ('read',)))
 LONG_USER = 'postgres/' + str(Label(CONTROL, 'a' * 64, ('write', 'zzzzzzz')))
@@ -1564,9 +1789,10 @@ LONG_USER = 'postgres/' + str(Label(CONTROL, 'a' * 64, ('write', 'zzzzzzz')))
 class RealLane(LoginLane):
     """The test's engine and grant answers, toward a real database: write labels log in as the writer, read as the reader."""
 
-    def __init__(self, host: str, port: int, address, passwords: Dict[str, str]) -> None:
+    def __init__(self, host: str, port: int, address, writer: str, reader: str, passwords: Dict[str, str]) -> None:
         super().__init__(None, None, allow_private=True, hosted=False)  # type: ignore[arg-type]
         self.host, self.port, self.address, self.passwords = host, port, address, passwords
+        self.writer, self.reader = writer, reader
 
     async def engine_by_token(self, token, peer):
         if token != TOKEN:
@@ -1575,7 +1801,7 @@ class RealLane(LoginLane):
 
     async def authorize(self, protocol, user, database, engine):
         label = parse_label(user.partition('/')[2])
-        role = REAL_WRITER if 'write' in label.scopes else REAL_READER
+        role = self.writer if 'write' in label.scopes else self.reader
         grant = Grant(CONTROL_ID, label.account, 'postgres', f'postgres://{self.host}:{self.port}', secrets={})
         upstream = Upstream(
             protocol='postgres',
@@ -1594,55 +1820,75 @@ class RealLane(LoginLane):
 
 @pytest.fixture(scope='module')
 def real():
-    """A disposable database and two roles on the real server, and a terminator in front of it on a ProxyCore."""
+    """
+    A disposable database and two roles of this fixture instance's own, and a terminator in front of it on a ProxyCore.
+
+    Every name carries a random suffix, so two runs against one server never
+    meet, and each resource's undoing is registered the moment it exists: a
+    setup that fails halfway undoes what it made, and nothing it did not make
+    is ever dropped.
+    """
     if not REAL_DSN:
         pytest.skip('RR_TEST_PG_LOGIN_DSN is not set (an admin DSN of a disposable Postgres)')
     psycopg2 = pytest.importorskip('psycopg2')
     from psycopg2 import sql
     from psycopg2.extensions import parse_dsn
 
-    assert REAL_DB != 'rocketride'
     admin = parse_dsn(REAL_DSN)
-    passwords = {REAL_WRITER: secrets.token_urlsafe(24), REAL_READER: secrets.token_urlsafe(24)}
+    admin_db = admin.get('dbname', 'postgres')
+    suffix = secrets.token_hex(4)
+    db, writer, reader = f'{REAL_PREFIX}{suffix}', f'{REAL_PREFIX}{suffix}_writer', f'{REAL_PREFIX}{suffix}_reader'
+    assert db != 'rocketride'
+    passwords = {writer: secrets.token_urlsafe(24), reader: secrets.token_urlsafe(24)}
 
     def admin_connect(dbname: str):
         conn = psycopg2.connect(**{**admin, 'dbname': dbname})
         conn.autocommit = True
         return conn
 
-    def drop(cur) -> None:
-        cur.execute(sql.SQL('DROP DATABASE IF EXISTS {} WITH (FORCE)').format(sql.Identifier(REAL_DB)))
-        for role in passwords:
-            cur.execute(sql.SQL('DROP ROLE IF EXISTS {}').format(sql.Identifier(role)))
+    def admin_execute(dbname: str, *statements) -> None:
+        with contextlib.closing(admin_connect(dbname)) as conn, conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
 
-    # Step 1: the database and its roles, from scratch; SCRAM verifiers
-    with contextlib.closing(admin_connect(admin.get('dbname', 'postgres'))) as conn, conn.cursor() as cur:
-        drop(cur)
-        cur.execute("SET password_encryption = 'scram-sha-256'")
-        for role, password in passwords.items():
-            cur.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role), sql.Literal(password)))
-        cur.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(REAL_DB)))
-    with contextlib.closing(admin_connect(REAL_DB)) as conn, conn.cursor() as cur:
-        cur.execute('CREATE TABLE items (id integer, name text)')
-        cur.execute(sql.SQL('GRANT SELECT, INSERT ON items TO {}').format(sql.Identifier(REAL_WRITER)))
-        cur.execute(sql.SQL('GRANT SELECT ON items TO {}').format(sql.Identifier(REAL_READER)))
+    with contextlib.ExitStack() as cleanup:
+        # Step 1: the roles (SCRAM verifiers) and the database, each dropped
+        # on the way out once it exists; the database first (FORCE ends only
+        # sessions to this instance's own database), then the roles
+        with contextlib.closing(admin_connect(admin_db)) as conn, conn.cursor() as cur:
+            cur.execute("SET password_encryption = 'scram-sha-256'")
+            for role, password in passwords.items():
+                cur.execute(
+                    sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role), sql.Literal(password))
+                )
+                cleanup.callback(admin_execute, admin_db, sql.SQL('DROP ROLE {}').format(sql.Identifier(role)))
+            cur.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(db)))
+            cleanup.callback(
+                admin_execute, admin_db, sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(db))
+            )
+        admin_execute(
+            db,
+            'CREATE TABLE items (id integer, name text)',
+            sql.SQL('GRANT SELECT, INSERT ON items TO {}').format(sql.Identifier(writer)),
+            sql.SQL('GRANT SELECT ON items TO {}').format(sql.Identifier(reader)),
+        )
 
-    # Step 2: the terminator on a proxy core, as the egress service runs it
-    host, port = admin.get('host', '127.0.0.1'), int(admin.get('port', 5432))
-    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    infos.sort(key=lambda info: info[0] != socket.AF_INET)
-    address = ipaddress.ip_address(infos[0][4][0])
-    lane = RealLane(host, port, address, passwords)
-    core = ProxyCore(workers=4, name='pg-login-test')
-    core.start()
-    terminator = PostgresTerminator(lane)
-    listener = core.add_tcp_listener('postgres', terminator.handle, '127.0.0.1')
-    try:
-        yield SimpleNamespace(port=listener.port, psycopg2=psycopg2, terminator=terminator)
-    finally:
-        core.stop()
-        with contextlib.closing(admin_connect(admin.get('dbname', 'postgres'))) as conn, conn.cursor() as cur:
-            drop(cur)
+        # Step 2: the terminator on a proxy core, as the egress service runs it;
+        # the core's stop (safe on a core that never started) closes its
+        # listeners too, so it is registered before the core starts
+        host, port = admin.get('host', '127.0.0.1'), int(admin.get('port', 5432))
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        infos.sort(key=lambda info: info[0] != socket.AF_INET)
+        address = ipaddress.ip_address(infos[0][4][0])
+        lane = RealLane(host, port, address, writer, reader, passwords)
+        core = ProxyCore(workers=4, name='pg-login-test')
+        cleanup.callback(core.stop)
+        core.start()
+        terminator = PostgresTerminator(lane)
+        listener = core.add_tcp_listener('postgres', terminator.handle, '127.0.0.1')
+        yield SimpleNamespace(
+            port=listener.port, psycopg2=psycopg2, terminator=terminator, db=db, writer=writer, reader=reader
+        )
 
 
 def node_connect(real, user: str = WRITE_USER, token: str = TOKEN):
@@ -1652,7 +1898,7 @@ def node_connect(real, user: str = WRITE_USER, token: str = TOKEN):
         port=real.port,
         user=user,
         password=token,
-        dbname=REAL_DB,
+        dbname=real.db,
         sslmode='prefer',
         connect_timeout=10,
         application_name='rr-login-test',
@@ -1662,21 +1908,21 @@ def node_connect(real, user: str = WRITE_USER, token: str = TOKEN):
 def test_real_select(real):
     with contextlib.closing(node_connect(real)) as conn, conn.cursor() as cur:
         cur.execute('SELECT 1, current_user, current_database(), %s', ('through the lane',))
-        assert cur.fetchone() == (1, REAL_WRITER, REAL_DB, 'through the lane')
+        assert cur.fetchone() == (1, real.writer, real.db, 'through the lane')
 
 
 def test_real_scram_upstream(real):
     # system_user names the method the database authenticated the session with
     with contextlib.closing(node_connect(real)) as conn, conn.cursor() as cur:
         cur.execute('SELECT system_user')
-        assert cur.fetchone()[0] == f'scram-sha-256:{REAL_WRITER}'
+        assert cur.fetchone()[0] == f'scram-sha-256:{real.writer}'
 
 
 def test_real_120_character_login_user(real):
     assert len(LONG_USER) == 120
     with contextlib.closing(node_connect(real, LONG_USER)) as conn, conn.cursor() as cur:
         cur.execute('SELECT current_user')
-        assert cur.fetchone()[0] == REAL_WRITER
+        assert cur.fetchone()[0] == real.writer
 
 
 def test_real_copy_from_stdin_and_to_stdout(real):
@@ -1704,7 +1950,7 @@ def test_real_listen_notify_across_two_connections(real):
 def test_real_read_tier_is_refused_a_write_by_the_database(real):
     with contextlib.closing(node_connect(real, READ_USER)) as conn, conn.cursor() as cur:
         cur.execute('SELECT current_user, count(*) FROM items')
-        assert cur.fetchone()[0] == REAL_READER
+        assert cur.fetchone()[0] == real.reader
         with pytest.raises(real.psycopg2.errors.InsufficientPrivilege):
             cur.execute("INSERT INTO items VALUES (1, 'refused')")
     with contextlib.closing(node_connect(real)) as conn, conn.cursor() as cur:
@@ -1737,7 +1983,7 @@ print(json.dumps({'outcome': outcome, 'seconds': time.monotonic() - started}))
 
 def test_real_cancel_reaches_the_running_query(real):
     result = subprocess.run(
-        [sys.executable, '-c', _CANCEL_CHILD, str(real.port), WRITE_USER, TOKEN, REAL_DB],
+        [sys.executable, '-c', _CANCEL_CHILD, str(real.port), WRITE_USER, TOKEN, real.db],
         capture_output=True,
         text=True,
         timeout=60,
@@ -1752,7 +1998,7 @@ def test_real_missing_database_is_3d000_with_the_fixed_message(real):
     # Postgres checks the database after SCRAM's AuthenticationOk; psycopg2 shows no
     # SQLSTATE for a failed connect, so the node here speaks the protocol itself
     async def scenario():
-        _, writer, messages = await node_login(real.port, user=WRITE_USER, database='rr_login_test_missing')
+        _, writer, messages = await node_login(real.port, user=WRITE_USER, database=f'{real.db}_missing')
         writer.close()
         return messages
 

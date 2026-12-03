@@ -33,21 +33,25 @@ open(), track(), close_engine() and close_control() are the real ones.
 
 The opt-in tests at the end drive PyMySQL through the terminator to a real
 MySQL when RR_TEST_MYSQL_LOGIN_DSN names one (``mysql://root:root@127.0.0.1:3306``).
-They work only in a database they create, ``rr_login_test``, and drop it after.
+They work only in databases and accounts they create under names of their own
+(``rr_login_test_<hex>``, fresh per run), and drop only those after.
 """
 
 from __future__ import annotations
 
 import asyncio
 import datetime
+import gc
 import hashlib
 import ipaddress
 import logging
 import os
+import re
 import secrets
 import socket
 import ssl
 import struct
+import warnings
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
@@ -66,7 +70,7 @@ from ai.egress.login.lane import (
     TlsPolicy,
     Upstream,
 )
-from ai.egress.login.mysql import PROXY_CAPS, UPSTREAM_REFUSED, MySqlTerminator, scramble_check
+from ai.egress.login.mysql import PROXY_CAPS, UPSTREAM_REFUSED, UTF8_ONLY, MySqlTerminator, scramble_check
 
 try:
     import pymysql
@@ -484,6 +488,7 @@ class FakeMySql:
     queries: List[bytes] = field(default_factory=list)
     commands: List[int] = field(default_factory=list)
     quits: int = 0
+    closed: int = 0
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         wire = Wire(reader, writer)
@@ -492,6 +497,7 @@ class FakeMySql:
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             pass
         finally:
+            self.closed += 1
             writer.close()
 
     async def _serve(self, reader: Wire, writer: Wire) -> None:
@@ -657,7 +663,12 @@ class FakeLane(LoginLane):
 
     async def open(self, upstream: Upstream) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         streams = await super().open(upstream)
-        await self._at_gate('open', upstream.engine_id)
+        try:
+            await self._at_gate('open', upstream.engine_id)
+        except BaseException:
+            # a login cancelled at the gate never hands the socket on: it is closed here
+            streams[1].close()
+            raise
         return streams
 
     async def engine_by_check(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
@@ -1298,6 +1309,25 @@ async def test_an_upstream_err_reaches_the_node_with_its_own_number_and_state(ca
         assert upstream_error[2].encode() not in error
 
 
+async def test_the_connections_password_in_an_upstream_err_is_blanked_in_the_log(caplog):
+    caplog.set_level(logging.DEBUG)
+    words = f"Access denied for user '{DB_USER}' (password '{DB_PASSWORD}' rejected by the gateway)"
+    async with running(FakeMySql(auth='reject', error=(1045, '28000', words))) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            await node.prove()
+            seq, error = await node.read()
+        finally:
+            node.close()
+    assert seq == 2
+    assert parse_err(error) == (1045, '28000', UPSTREAM_REFUSED)
+
+    # the number, the state and the rest of the words are logged; the password is not
+    logged = caplog.text + ' '.join(repr(record.args) for record in caplog.records)
+    assert DB_PASSWORD not in logged
+    assert "(1045, SQLSTATE 28000): Access denied for user 'real_db_user' (password '[redacted]'" in caplog.text
+
+
 @needs_pymysql
 @pytest.mark.parametrize(
     'auth, upstream_error',
@@ -1360,6 +1390,66 @@ async def test_a_handshake_the_lane_does_not_speak_is_refused(case, expected):
     assert stack.lane.authorized == []
 
 
+@pytest.mark.parametrize(
+    'case',
+    [
+        'latin1',  # latin1_swedish_ci, 8
+        'binary',  # 63
+        'cp1251',  # cp1251_general_ci, 51, between utf8mb4's 46 and utf8mb3's 76
+        'user_not_utf8',  # latin1 bytes for the user, under a UTF-8 collation
+        'database_not_utf8',
+    ],
+)
+async def test_a_handshake_that_is_not_utf8_is_refused_with_1115(case):
+    fake = FakeMySql()
+    async with running(fake) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            nonce = (await node.greeting())['nonce']
+            scramble = sha2_scramble(TOKEN.encode(), nonce)
+            collation = {'latin1': 8, 'binary': 63, 'cp1251': 51}.get(case, 45)
+            payload = handshake_response(auth=scramble, collation=collation, database='café')
+            if case == 'user_not_utf8':
+                payload = handshake_response(auth=scramble, user='mysql/é')
+                payload = payload.replace('é'.encode(), 'é'.encode('latin-1'))
+            elif case == 'database_not_utf8':
+                payload = payload.replace('café'.encode(), 'café'.encode('latin-1'))
+            await node.send(1, payload)
+            seq, error = await node.read()
+        finally:
+            node.close()
+    assert seq == 2
+    assert parse_err(error) == (1115, '42000', UTF8_ONLY)
+    assert stack.lane.authorized == []
+    assert fake.seen == []
+
+
+@pytest.mark.parametrize('collation', [33, 45, 46, 76, 83, 192, 215, 223, 247, 255])
+async def test_each_utf8_collation_logs_in_and_goes_on_with_its_non_ascii_names(collation):
+    fake = FakeMySql()
+    async with running(fake) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            nonce = (await node.greeting())['nonce']
+            scramble = sha2_scramble(TOKEN.encode(), nonce)
+            await node.send(1, handshake_response(auth=scramble, collation=collation, database='café'))
+            assert await node.read() == (2, b'\x01\x03')
+            seq, ok = await node.read()
+            assert seq == 3 and ok[:1] == b'\x00'
+        finally:
+            node.close()
+    assert stack.lane.authorized[0][2] == 'café'
+    assert fake.seen[0]['collation'] == collation
+    assert fake.seen[0]['database'] == 'café'
+
+
+@needs_pymysql
+async def test_pymysql_with_a_latin1_charset_is_told_to_connect_with_utf8mb4():
+    async with running() as stack:
+        assert await refused(stack.port, charset='latin1') == (1115, UTF8_ONLY)
+        assert stack.lane.authorized == []
+
+
 async def test_a_login_packet_past_the_limit_is_refused_unread():
     async with running() as stack:
         node = await RawNode.open(stack.port)
@@ -1371,7 +1461,8 @@ async def test_a_login_packet_past_the_limit_is_refused_unread():
             seq, error = await node.read()
         finally:
             node.close()
-    assert seq == 1
+    # the refusal follows the oversized packet's own sequence id
+    assert seq == 2
     assert parse_err(error) == (1043, '08S01', 'The login packet is too large')
 
 
@@ -1385,6 +1476,28 @@ async def test_a_login_that_stalls_is_refused_in_time():
             node.close()
     assert seq == 1
     assert parse_err(error) == (1045, '28000', 'The login did not finish in time')
+
+
+async def test_a_login_timed_out_at_the_open_gate_leaves_no_database_socket_open():
+    fake = FakeMySql()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always', ResourceWarning)
+        async with running(fake, login_timeout=0.5) as stack:
+            stack.lane.park('open')
+            node = await RawNode.open(stack.port)
+            try:
+                await node.prove()
+                seq, error = await node.read()
+            finally:
+                node.close()
+            assert seq == 2
+            assert parse_err(error) == (1045, '28000', 'The login did not finish in time')
+
+            # the database's socket, opened before the gate, is closed with the
+            # login: by the stand-in lane, not by a transport's finalizer
+            assert await eventually(lambda: fake.closed == 1, 2.0)
+            gc.collect()
+    assert [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)] == []
 
 
 # =============================================================================
@@ -1730,6 +1843,8 @@ async def test_a_login_past_its_engines_places_waits_then_completes_and_another_
             assert (await late.read())[1][:1] == b'\x00'
             for node in parked:
                 assert await node.read() == (2, b'\x01\x03')
+                seq, ok = await node.read()
+                assert seq == 3 and ok[:1] == b'\x00'
         finally:
             for node in [*parked, late, other]:
                 if node is not None:
@@ -1767,6 +1882,8 @@ async def test_a_login_whose_time_runs_out_waiting_for_a_place_gets_1040():
             lane.let_on()
             for node in parked:
                 assert await node.read() == (2, b'\x01\x03')
+                seq, ok = await node.read()
+                assert seq == 3 and ok[:1] == b'\x00'
         finally:
             for node in parked:
                 node.close()
@@ -1815,10 +1932,11 @@ async def test_the_token_its_digest_and_the_password_reach_no_log_and_no_error(c
 # =============================================================================
 
 REAL_DSN = os.environ.get('RR_TEST_MYSQL_LOGIN_DSN', '')
-REAL_DATABASE = 'rr_login_test'
-REAL_WRITER = 'rr_login_rw'
-REAL_READER = 'rr_login_ro'
 REAL_HOSTS = ('localhost', '127.0.0.1')
+
+#: What a name the live tests create may hold: word characters only (no
+#: quote, backtick, dot or space), so it can be quoted as an identifier
+_SAFE_NAME = re.compile(r'\w{1,64}')
 
 needs_real = pytest.mark.skipif(
     not REAL_DSN or pymysql is None,
@@ -1826,11 +1944,34 @@ needs_real = pytest.mark.skipif(
 )
 
 
+def _identifier(name: str) -> str:
+    """A name the live tests made, quoted as a MySQL identifier (identifiers cannot be query parameters)."""
+    assert _SAFE_NAME.fullmatch(name) and 'rocketride' not in name, name
+    return '`' + name + '`'
+
+
 @dataclass
 class RealMySql:
+    """
+    One run's disposable objects on the real server, every name fresh for it.
+
+    Attributes:
+        database: The run's database, with the table ``items`` and the procedure ``two_sets``.
+        unicode_database: A second database whose name is not ASCII.
+        writer: An account with every right on both databases.
+        reader: An account that may only read the first.
+        unicode_user: An account whose name is not ASCII, with every right on the first.
+        passwords: Each account's password.
+    """
+
     host: str
     port: int
     admin: Dict[str, Any]
+    database: str
+    unicode_database: str
+    writer: str
+    reader: str
+    unicode_user: str
     passwords: Dict[str, str]
 
     def upstream(self, user: str, tls: TlsPolicy) -> Upstream:
@@ -1860,7 +2001,6 @@ class RealMySql:
 def real() -> Any:
     if not REAL_DSN or pymysql is None:
         pytest.skip('RR_TEST_MYSQL_LOGIN_DSN is not set')
-    assert 'rocketride' not in REAL_DATABASE
     parts = urlsplit(REAL_DSN)
     host, port = parts.hostname or '127.0.0.1', parts.port or 3306
     admin = {
@@ -1869,30 +2009,52 @@ def real() -> Any:
         'user': unquote(parts.username or 'root'),
         'password': unquote(parts.password or ''),
     }
-    passwords = {REAL_WRITER: secrets.token_urlsafe(18), REAL_READER: secrets.token_urlsafe(18)}
+
+    # Step 1: names of this run's own (hex from a fresh token), so another
+    # run on the same server never meets them
+    tag = secrets.token_hex(4)
+    database, unicode_database = f'rr_login_test_{tag}', f'rr_login_test_{tag}_café'
+    writer, reader, unicode_user = f'rr_login_rw_{tag}', f'rr_login_ro_{tag}', f'rr_lögin_{tag}'
+    passwords = {user: secrets.token_urlsafe(18) for user in (writer, reader, unicode_user)}
+    grants = (
+        (writer, 'GRANT ALL PRIVILEGES ON ', database),
+        (writer, 'GRANT ALL PRIVILEGES ON ', unicode_database),
+        (reader, 'GRANT SELECT ON ', database),
+        (unicode_user, 'GRANT ALL PRIVILEGES ON ', database),
+    )
+
+    # Step 2: create them, noting each one as it is made: only those are dropped
+    made_databases: List[str] = []
+    made_users: List[Tuple[str, str]] = []
     conn = pymysql.connect(**admin, autocommit=True)
     try:
         with conn.cursor() as cursor:
-            cursor.execute(f'DROP DATABASE IF EXISTS {REAL_DATABASE}')
-            cursor.execute(f'CREATE DATABASE {REAL_DATABASE}')
+            for name in (database, unicode_database):
+                cursor.execute('CREATE DATABASE ' + _identifier(name))
+                made_databases.append(name)
+            items = _identifier(database) + '.items'
             cursor.execute(
-                f'CREATE TABLE {REAL_DATABASE}.items '
+                'CREATE TABLE ' + items + ' '
                 '(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(64) NOT NULL, qty INT NOT NULL)'
             )
-            cursor.execute(f"INSERT INTO {REAL_DATABASE}.items (name, qty) VALUES ('seed', 1)")
-            cursor.execute(f'CREATE PROCEDURE {REAL_DATABASE}.two_sets() BEGIN SELECT 1 AS a; SELECT 2 AS b; END')
-            for user, grant in ((REAL_WRITER, 'ALL PRIVILEGES'), (REAL_READER, 'SELECT')):
+            cursor.execute('INSERT INTO ' + items + " (name, qty) VALUES ('seed', 1)")
+            cursor.execute(
+                'CREATE PROCEDURE ' + _identifier(database) + '.two_sets() BEGIN SELECT 1 AS a; SELECT 2 AS b; END'
+            )
+            for user, password in passwords.items():
                 for where in REAL_HOSTS:
-                    cursor.execute('DROP USER IF EXISTS %s@%s', (user, where))
-                    cursor.execute('CREATE USER %s@%s IDENTIFIED BY %s', (user, where, passwords[user]))
-                    cursor.execute(f'GRANT {grant} ON {REAL_DATABASE}.* TO %s@%s', (user, where))
-        yield RealMySql(host, port, admin, passwords)
+                    cursor.execute('CREATE USER %s@%s IDENTIFIED BY %s', (user, where, password))
+                    made_users.append((user, where))
+            for user, grant, name in grants:
+                for where in REAL_HOSTS:
+                    cursor.execute(grant + _identifier(name) + '.* TO %s@%s', (user, where))
+        yield RealMySql(host, port, admin, database, unicode_database, writer, reader, unicode_user, passwords)
     finally:
         with conn.cursor() as cursor:
-            cursor.execute(f'DROP DATABASE IF EXISTS {REAL_DATABASE}')
-            for user in (REAL_WRITER, REAL_READER):
-                for where in REAL_HOSTS:
-                    cursor.execute('DROP USER IF EXISTS %s@%s', (user, where))
+            for name in made_databases:
+                cursor.execute('DROP DATABASE ' + _identifier(name))
+            for user, where in made_users:
+                cursor.execute('DROP USER %s@%s', (user, where))
         conn.close()
 
 
@@ -1901,7 +2063,7 @@ async def test_real_select_full_auth_over_tls_then_the_fast_path(real, monkeypat
     # count the full-auth answers (the password and its NUL, over TLS only)
     full = []
     original = terminator_module._Channel.send
-    cleartext = real.passwords[REAL_WRITER].encode() + b'\0'
+    cleartext = real.passwords[real.writer].encode() + b'\0'
 
     async def spy(channel: Any, payload: bytes) -> None:
         if payload == cleartext:
@@ -1909,14 +2071,14 @@ async def test_real_select_full_auth_over_tls_then_the_fast_path(real, monkeypat
         await original(channel, payload)
 
     monkeypatch.setattr(terminator_module._Channel, 'send', spy)
-    real.forget_cached_logins(REAL_WRITER)
-    async with running(upstream=real.upstream(REAL_WRITER, _unverified('require'))) as stack:
+    real.forget_cached_logins(real.writer)
+    async with running(upstream=real.upstream(real.writer, _unverified('require'))) as stack:
         for _ in range(2):
-            conn = await login(stack.port, database=REAL_DATABASE)
+            conn = await login(stack.port, database=real.database)
             try:
                 rows = await run(conn, 'SELECT DATABASE(), CURRENT_USER(), name FROM items ORDER BY id LIMIT 1')
-                assert rows[0][0] == REAL_DATABASE
-                assert rows[0][1].startswith(REAL_WRITER + '@')
+                assert rows[0][0] == real.database
+                assert rows[0][1].startswith(real.writer + '@')
                 assert rows[0][2] == 'seed'
                 cipher = await run(conn, "SHOW SESSION STATUS LIKE 'Ssl_cipher'")
                 assert cipher[0][1]
@@ -1937,9 +2099,9 @@ async def test_real_full_auth_over_rsa_without_tls(real, monkeypatch):
         return original(password, nonce, pem)
 
     monkeypatch.setattr(terminator_module, '_rsa_encrypt', spy)
-    real.forget_cached_logins(REAL_WRITER)
-    async with running(upstream=real.upstream(REAL_WRITER, TlsPolicy('disable'))) as stack:
-        conn = await login(stack.port, database=REAL_DATABASE)
+    real.forget_cached_logins(real.writer)
+    async with running(upstream=real.upstream(real.writer, TlsPolicy('disable'))) as stack:
+        conn = await login(stack.port, database=real.database)
         try:
             assert await run(conn, "SELECT name FROM items WHERE name = 'seed'") == (('seed',),)
             assert (await run(conn, "SHOW SESSION STATUS LIKE 'Ssl_cipher'"))[0][1] == ''
@@ -1951,8 +2113,8 @@ async def test_real_full_auth_over_rsa_without_tls(real, monkeypatch):
 @needs_real
 async def test_real_executemany(real):
     rows = [(f'bulk-{index}', index) for index in range(50)]
-    async with running(upstream=real.upstream(REAL_WRITER, _unverified('require'))) as stack:
-        conn = await login(stack.port, database=REAL_DATABASE)
+    async with running(upstream=real.upstream(real.writer, _unverified('require'))) as stack:
+        conn = await login(stack.port, database=real.database)
         try:
 
             def insert() -> int:
@@ -1970,8 +2132,8 @@ async def test_real_executemany(real):
 
 @needs_real
 async def test_real_multiple_result_sets(real):
-    async with running(upstream=real.upstream(REAL_WRITER, _unverified('require'))) as stack:
-        conn = await login(stack.port, database=REAL_DATABASE, client_flag=PYMYSQL_CLIENT.MULTI_STATEMENTS)
+    async with running(upstream=real.upstream(real.writer, _unverified('require'))) as stack:
+        conn = await login(stack.port, database=real.database, client_flag=PYMYSQL_CLIENT.MULTI_STATEMENTS)
         try:
 
             def sets(sql: str) -> List[Any]:
@@ -1994,10 +2156,10 @@ async def test_real_multiple_result_sets(real):
 
 @needs_real
 async def test_real_read_only_user_is_refused_a_write_by_the_database(real):
-    async with running(upstream=real.upstream(REAL_READER, _unverified('require'))) as stack:
-        conn = await login(stack.port, database=REAL_DATABASE)
+    async with running(upstream=real.upstream(real.reader, _unverified('require'))) as stack:
+        conn = await login(stack.port, database=real.database)
         try:
-            assert (await run(conn, 'SELECT CURRENT_USER()'))[0][0].startswith(REAL_READER + '@')
+            assert (await run(conn, 'SELECT CURRENT_USER()'))[0][0].startswith(real.reader + '@')
             assert await run(conn, "SELECT name FROM items WHERE name = 'seed'") == (('seed',),)
             with pytest.raises(pymysql.err.OperationalError) as caught:
                 await run(conn, "INSERT INTO items (name, qty) VALUES ('nope', 1)")
@@ -2009,12 +2171,45 @@ async def test_real_read_only_user_is_refused_a_write_by_the_database(real):
 @needs_real
 async def test_real_refusal_keeps_the_databases_number_and_logs_its_words(real, caplog):
     caplog.set_level(logging.DEBUG)
-    missing = REAL_DATABASE + '_missing'
-    async with running(upstream=real.upstream(REAL_WRITER, _unverified('require'))) as stack:
+    missing = real.database + '_missing'
+    async with running(upstream=real.upstream(real.writer, _unverified('require'))) as stack:
         error = await refused(stack.port, database=missing)
 
     # a user without rights there is told 1044 (a privileged one, 1049); the
     # node gets that number with the fixed message, the real user only in the log
     assert error[0] in (1044, 1049)
     assert error[1] == UPSTREAM_REFUSED
-    assert missing in caplog.text and REAL_WRITER in caplog.text
+    assert missing in caplog.text and real.writer in caplog.text
+
+
+@needs_real
+async def test_real_non_ascii_database_reaches_the_database_as_named(real):
+    async with running(upstream=real.upstream(real.writer, _unverified('require'))) as stack:
+        conn = await login(stack.port, database=real.unicode_database)
+        try:
+            assert (await run(conn, 'SELECT DATABASE()'))[0][0] == real.unicode_database
+        finally:
+            await close(conn)
+    assert stack.lane.authorized[0][2] == real.unicode_database
+
+
+@needs_real
+async def test_real_non_ascii_upstream_user_logs_in(real):
+    real.forget_cached_logins(real.unicode_user)
+    async with running(upstream=real.upstream(real.unicode_user, _unverified('require'))) as stack:
+        for _ in range(2):
+            # a full login, then the fast path
+            conn = await login(stack.port, database=real.database)
+            try:
+                rows = await run(conn, 'SELECT CURRENT_USER(), DATABASE()')
+                assert rows[0][0].startswith(real.unicode_user + '@')
+                assert rows[0][1] == real.database
+            finally:
+                await close(conn)
+
+
+@needs_real
+async def test_real_latin1_handshake_is_refused_before_the_database(real):
+    async with running(upstream=real.upstream(real.writer, _unverified('require'))) as stack:
+        assert await refused(stack.port, database=real.database, charset='latin1') == (1115, UTF8_ONLY)
+    assert stack.lane.authorized == []

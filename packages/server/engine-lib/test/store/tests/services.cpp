@@ -1437,6 +1437,51 @@ TEST_CASE("store::Services::credentialTypes") {
              "nor a host name or address"},
             {R"js({ "origin": { "host": "$", "port": "$port" } })js"_json,
              "nor a host name or address"},
+            // A host holding a colon is an IPv6 address to the egress
+            // proxy, and brackets stand only around a whole one
+            {R"js({ "origin": { "host": "db.example.com:5432", "port": "$port" } })js"_json,
+             "has the host \"db.example.com:5432\", which is neither one "
+             "\"$field\" nor a host name or address"},
+            {R"js({ "origin": { "host": "10.0.0.5:5432", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[::1]:5432", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": ":1", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "1:2", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": ":::", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "1::2::3", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "1:2:3:4:5:6:7:8:9", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "1:2:3:4:5:6:7", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "12345::1", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::g", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::ffff:10.0.0.256", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::ffff:10.0.0.05", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::ffff:10.0.0", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "fe80::1%eth0", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[db.example.com]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[::1", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::1]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db[1]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
             {R"js({ "origin": { "host": "", "port": "$port" } })js"_json,
              "has a host that is neither one \"$field\" nor a host name"},
             {R"js({ "origin": { "host": 5, "port": "$port" } })js"_json,
@@ -1553,7 +1598,9 @@ TEST_CASE("store::Services::credentialTypes") {
 
         // Literals for the host, the port and the user
         for (const auto *host :
-             {"db.example.com", "10.0.0.5", "::1", "[::1]", "db_1.internal"}) {
+             {"db.example.com", "10.0.0.5", "::1", "[::1]", "db_1.internal",
+              "::", "2001:db8::5", "[2001:DB8:0:0:0:0:0:5]",
+              "1:2:3:4:5:6:7::", "::ffff:10.0.0.5"}) {
             INFO(host);
             auto literal = loginType();
             literal["origin"]["host"] = host;
@@ -1580,6 +1627,28 @@ TEST_CASE("store::Services::credentialTypes") {
         auto anyScopes = loginType();
         anyScopes["properties"][6] = "fx.scopes";
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(anyScopes)));
+
+        // ... but a list of names, as the server saves a connection's
+        // scopes: text, a number, or a list of anything but text is refused,
+        // for a login type and an HTTP type alike
+        const std::vector<json::Value> notNames{
+            R"js({ "type": "string", "title": "Allowed" })js"_json,
+            R"js({ "type": "integer", "title": "Allowed" })js"_json,
+            R"js({ "type": "array", "title": "Allowed", "item": { "name": "one", "type": "integer" } })js"_json,
+            R"js({ "type": "array", "title": "Allowed", "item": { "name": "one", "title": "One" } })js"_json,
+        };
+        for (const auto &shape : notNames) {
+            INFO(shape.toStyledString());
+            for (const bool login : {true, false}) {
+                auto type = login ? loginType() : ownType();
+                type["properties"][login ? 6 : 2] = "fxbad.scopes";
+                auto node = credentialNode(type);
+                node["propertyDefinitions"]["fxbad.scopes"] = shape;
+                REQUIRE_ERROR(resolveDefinition(node), Ec::InvalidParam,
+                              "has a \"scopes\" field that is not a list of "
+                              "names");
+            }
+        }
 
         // Every protocol the engine knows of: the egress proxy keeps one it
         // has no terminator for out of its table, saying so

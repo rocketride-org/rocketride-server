@@ -100,6 +100,8 @@ A pipeline started with no connection chosen for the node is refused with `TASK_
 
 A save checks the table's name and probes nothing: the connection is the keyring's, which a save does not open, and it is tested from the Agent Connections screens.
 
+The login lane serves spawn engines only for now: the node logs in with its engine's per-launch token, which only a spawn engine sends. A Docker or Kubernetes engine cannot log in, whatever connection is chosen, until its egress-proxy wiring lands.
+
 ## Notes
 
 ### Search and document lifecycle

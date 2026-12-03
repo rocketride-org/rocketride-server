@@ -64,7 +64,8 @@ export const PG_CONFIG = {
  * @param nodeId - The `db_postgres` component's id.
  * @param prefix - What the connection's name starts with, so a leftover is easy to find.
  * @returns The connection's id, for {@link removePostgresConnection}.
- * @throws Error when ROCKETRIDE_PG_PASSWORD is not set.
+ * @throws Error when ROCKETRIDE_PG_PASSWORD is not set, or the error of a refused
+ *   choice, after the connection it would have chosen is deleted.
  */
 export async function addPostgresConnection(client: RocketRideClient, projectId: string, nodeId: string, prefix: string): Promise<string> {
 	// Step 1: the connection; its password is a secret field, which may not be empty
@@ -79,8 +80,14 @@ export async function addPostgresConnection(client: RocketRideClient, projectId:
 		secretFields: { password: PG_CONFIG.password },
 	});
 
-	// Step 2: chosen for the node at the person's own level
-	await client.credentials.choose(`dev:${projectId}`, nodeId, [{ level: { kind: 'user' }, connectionId: created.id }]);
+	// Step 2: chosen for the node at the person's own level; a refused choice
+	// deletes the connection, since the caller never receives its id to remove it
+	try {
+		await client.credentials.choose(`dev:${projectId}`, nodeId, [{ level: { kind: 'user' }, connectionId: created.id }]);
+	} catch (error) {
+		await removePostgresConnection(client, created.id);
+		throw error;
+	}
 	return created.id;
 }
 

@@ -886,11 +886,135 @@ static bool readsField(const json::Value &value, std::vector<Text> &refs) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Splits text at every sep, keeping empty parts: "::1" at ':' is
+///		"", "" and "1"
+///	@param[in] text
+///		The text
+///	@param[in] sep
+///		The separator
+//-------------------------------------------------------------------------
+static std::vector<std::string> splitAll(const std::string &text,
+                                         const char sep) {
+    std::vector<std::string> parts;
+    for (size_t at = 0;;) {
+        const size_t end = std::min(text.find(sep, at), text.size());
+        parts.push_back(text.substr(at, end - at));
+        if (end == text.size()) break;
+        at = end + 1;
+    }
+    return parts;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether text is an IPv4 address as Python's ipaddress reads one:
+///		four decimal parts, each 0 to 255 with no leading zero. The tail
+///		an IPv6 address may end with (isIpv6Address)
+///	@param[in] text
+///		The text
+//-------------------------------------------------------------------------
+static bool isIpv4Address(const std::string &text) {
+    const auto parts = splitAll(text, '.');
+    if (parts.size() != 4u) return false;
+    for (const auto &part : parts) {
+        if (part.empty() || part.size() > 3u) return false;
+        int value = 0;
+        for (const auto c : part) {
+            if (c < '0' || c > '9') return false;
+            value = value * 10 + (c - '0');
+        }
+        if (value > 255 || (part.size() > 1u && part[0] == '0'))
+            return false;
+    }
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether text is an IPv6 address with no zone, exactly as Python's
+///		ipaddress.IPv6Address reads one - the egress proxy's reading of a
+///		login host holding a colon (task_identity.py): up to eight groups
+///		of 1 to 4 hex digits, at most one "::" standing for one or more
+///		zero groups, the last two groups optionally an IPv4 address
+///	@param[in] text
+///		The text, without brackets
+//-------------------------------------------------------------------------
+static bool isIpv6Address(const std::string &text) {
+    // Its groups; a dotted last one is an IPv4 address standing for two
+    auto parts = splitAll(text, ':');
+    if (parts.size() < 3u) return false;
+    if (parts.back().find('.') != std::string::npos) {
+        if (!isIpv4Address(parts.back())) return false;
+        parts.back() = "0";
+        parts.push_back("0");
+    }
+    if (parts.size() > 9u) return false;
+
+    // At most one "::": one empty group that is neither the first nor
+    // the last. An empty first or last group belongs to a "::" only
+    size_t skip = 0;
+    for (size_t at = 1; at + 1 < parts.size(); ++at) {
+        if (!parts[at].empty()) continue;
+        if (skip) return false;
+        skip = at;
+    }
+    if (skip) {
+        size_t high = skip, low = parts.size() - skip - 1;
+        if (parts.front().empty() && --high) return false;
+        if (parts.back().empty() && --low) return false;
+        if (high + low > 7u) return false;
+    } else if (parts.size() != 8u || parts.front().empty() ||
+               parts.back().empty())
+        return false;
+
+    // Every other group: 1 to 4 hex digits
+    for (const auto &part : parts) {
+        if (part.size() > 4u) return false;
+        for (const auto c : part)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                  (c >= 'A' && c <= 'F')))
+                return false;
+    }
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a login origin's literal host is one the egress proxy can
+///		log in to: a host name, or an IPv6 address bracketed or not. It
+///		holds no /, ?, #, @, \, $, space or control character. The proxy
+///		reads a host holding a colon as an IPv6 address, so
+///		"db.example.com:5432" is no host; brackets stand only around a
+///		whole IPv6 address ("[::1]"); an address with a zone
+///		("fe80::1%eth0") is refused. The same rule as the proxy's
+///		(credential_types.py, _is_literal_host)
+///	@param[in] text
+///		The host as authored
+//-------------------------------------------------------------------------
+static bool isLiteralHost(const std::string &text) {
+    if (text.empty()) return false;
+    for (const auto c : text)
+        if (c == '$' || c == '/' || c == '?' || c == '#' || c == '@' ||
+            c == '\\' || c == 0x7f || static_cast<unsigned char>(c) <= ' ')
+            return false;
+    const bool bracketed =
+        text.size() > 1u && text.front() == '[' && text.back() == ']';
+    const std::string bare =
+        bracketed ? text.substr(1, text.size() - 2) : text;
+    if (bare.find_first_of("[]") != std::string::npos) return false;
+    if (!bracketed && bare.find(':') == std::string::npos) return true;
+    if (bare.find('%') != std::string::npos) return false;
+    return isIpv6Address(bare);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a login type's "origin": exactly
 ///			{"host": <host>, "port": <port>}
 ///		each one "$field" or a literal. A literal host is a host name or
-///		address: no scheme, and no /, ?, #, @, \, $, space or control
-///		character. A literal port is a JSON integer from 1 to 65535
+///		an IPv6 address, bracketed or not (isLiteralHost): no scheme, no
+///		port, and no /, ?, #, @, \, $, space or control character. A
+///		literal port is a JSON integer from 1 to 65535
 ///	@param[in] origin
 ///		The origin as authored
 ///	@param[out] refs
@@ -906,19 +1030,18 @@ static Text checkLoginOrigin(const json::Value &origin,
     if (!origin.isMember("host") || !origin.isMember("port"))
         return "does not name both its \"host\" and its \"port\"";
 
-    // The host: a field, or a host name or address
+    // The host: a field, a host name, or an IPv6 address
     const auto &host = origin["host"];
     if (!readsField(host, refs)) {
         if (!host.isString() || host.asString().empty())
             return "has a host that is neither one \"$field\" nor a host "
                    "name or address";
-        for (const auto c : host.asString())
-            if (c == '$' || c == '/' || c == '?' || c == '#' || c == '@' ||
-                c == '\\' || c == 0x7f || static_cast<unsigned char>(c) <= ' ')
-                return _ts("has the host \"", host.asString(),
-                           "\", which is neither one \"$field\" nor a host "
-                           "name or address (no scheme, and no /, ?, #, @, "
-                           "\\, $, space or control character)");
+        if (!isLiteralHost(host.asString()))
+            return _ts("has the host \"", host.asString(),
+                       "\", which is neither one \"$field\" nor a host "
+                       "name or address (a host name or an IPv6 address, "
+                       "bracketed or not: no scheme, no port, and no /, ?, "
+                       "#, @, \\, $, space or control character)");
     }
 
     // The port: a field, or a number from 1 to 65535 (a JSON integer: the
@@ -1509,7 +1632,8 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			registered for its encrypt/decrypt and none may be a
 //			parameter. "<type>.scopes" (form key "scopes"), in the list
 //			itself and not in a group or branch, is what the connection
-//			allows: empty allows nothing.
+//			allows: empty allows nothing. It is a list of names, an
+//			"array" whose item (when it declares one) is a "string".
 //		"origin" (required):
 //			Where its requests go: a fixed https://host[:port] (plain http
 //			on loopback only) or "$field", a field of the connection. The
@@ -1584,9 +1708,10 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			"authorize", "token" or "refresh" (HttpOnlyKeys), and its
 //			"origin", "auth" and "tiers" are:
 //				"origin": {"host": <host>, "port": <port>}
-//					Each one "$field", or a literal: a host name or address
-//					(no scheme, and no /, ?, #, @, \, $, space or control
-//					character), a port a JSON integer from 1 to 65535.
+//					Each one "$field", or a literal: a host name or an IPv6
+//					address, bracketed or not (no scheme, no port, no zone,
+//					and no /, ?, #, @, \, $, space or control character), a
+//					port a JSON integer from 1 to 65535.
 //				"auth": [{"type": "login", "user": <user>,
 //				          "password": "$field"}]
 //					Exactly one placement; the user one "$field" or a
@@ -2575,6 +2700,22 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     bool scoped = false;
     for (const auto &field : *fields)
         if (field.lookup<Text>("path") == "scopes") scoped = true;
+
+    // That field holds what a connection allows, a list of names, as the
+    // server saves it (cmd_credentials.py, _scope_list): a field of another
+    // shape would load, and no connection of the type could be saved
+    for (const auto &field : *fields) {
+        if (field.lookup<Text>("path") != "scopes") continue;
+        const auto &item = field["item"];
+        if (field.lookup<Text>("type") != "array" ||
+            (field.isMember("item") &&
+             (!item.isObject() || !item["type"].isString() ||
+              item["type"].asString() != "string")))
+            return refuse(
+                "has a \"scopes\" field that is not a list of names "
+                "(\"type\": \"array\" of \"string\" items), where a "
+                "connection lists what it allows");
+    }
     for (const auto &ref : ruleRefs)
         if (!scoped)
             return refuse(_ts("has a rule naming $", ref, " but no \"", ref,

@@ -32,6 +32,7 @@ from __future__ import annotations
 import logging
 import socket
 import threading
+import time
 
 import httpx
 import pytest
@@ -132,6 +133,38 @@ def test_stop_closes_every_listener():
     for port in (http_port, tcp_port):
         with pytest.raises(OSError):
             socket.create_connection(('127.0.0.1', port), timeout=2).close()
+
+
+def test_stop_cancels_the_connections_still_served_and_awaits_their_cleanup():
+    # A handler waiting on a silent client: stop cancels it on the loop, its
+    # cleanup runs before the loop stops, and the client sees the close
+    proxy = ProxyCore(workers=1)
+    proxy.start()
+    started, cleaned = threading.Event(), threading.Event()
+
+    async def wait_for_the_client(reader, writer):
+        started.set()
+        try:
+            await reader.read()
+        finally:
+            writer.close()
+            cleaned.set()
+
+    port = proxy.add_tcp_listener('tcp', wait_for_the_client, '127.0.0.1').port
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as conn:
+            assert started.wait(5)
+            began = time.monotonic()
+            proxy.stop()
+            assert cleaned.is_set()
+            assert time.monotonic() - began < 2
+            conn.settimeout(5)
+            try:
+                assert conn.recv(16) == b''
+            except (ConnectionResetError, ConnectionAbortedError):
+                pass
+    finally:
+        proxy.stop()
 
 
 def test_a_port_already_taken_is_reported(core):

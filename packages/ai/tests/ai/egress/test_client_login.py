@@ -47,6 +47,7 @@ from ai.egress.client import (
     db_connect,
     db_engine,
     db_params,
+    db_url,
 )
 
 HEX = '0123456789abcdef0123456789abcdef'
@@ -192,6 +193,29 @@ def test_the_tls_hop_of_k8s_is_refused_rather_than_sent_in_plain_text():
 
 
 # =============================================================================
+# db_url
+# =============================================================================
+
+
+def test_a_login_url_asked_for_read_on_a_write_resolved_value_logs_in_for_read():
+    """The lane takes the tier from the login's label: asked scopes other than the resolved ones are the label's."""
+    url = db_url(_endpoints(), _login(), 'sales', ['read'])
+    assert url == f'postgresql+psycopg2://postgres%2F{HEX}~db_1~read@127.0.0.1:7481/sales'
+
+
+def test_a_login_url_with_no_scopes_or_the_resolved_ones_keeps_the_resolved_login():
+    resolved = f'postgresql+psycopg2://postgres%2F{HEX}~db_1~write@127.0.0.1:7481/sales'
+    assert db_url(_endpoints(), _login(), 'sales') == resolved
+    assert db_url(_endpoints(), _login(), 'sales', ['write']) == resolved
+
+
+@pytest.mark.parametrize('user', ['postgres', f'{HEX}~db_1~write', 'postgres/not-a-label'])
+def test_a_login_url_asked_for_scopes_needs_a_type_and_label_login(user):
+    with pytest.raises(EgressConfigError, match='<type>/<label>'):
+        db_url(_endpoints(), _login(user=user), 'sales', ['read'])
+
+
+# =============================================================================
 # db_engine
 # =============================================================================
 
@@ -239,8 +263,25 @@ def test_an_explicit_driver_wins():
 def test_create_engine_arguments_pass_through():
     from sqlalchemy.pool import NullPool
 
-    engine = db_engine(_endpoints(), _login(), 'sales', poolclass=NullPool)
+    engine = db_engine(_endpoints(), _login(), 'sales', poolclass=NullPool, connect_args={'connect_timeout': 3})
     assert isinstance(engine.pool, NullPool)
+    assert _handed_to_the_driver(engine)['connect_timeout'] == 3
+
+
+@pytest.mark.parametrize('protocol', ['postgres', 'mysql'])
+@pytest.mark.parametrize(
+    'key', ['host', 'port', 'user', 'password', 'passwd', 'hostaddr', 'dsn', 'service', 'unix_socket']
+)
+def test_connect_args_cannot_set_what_the_lane_sets(protocol, key):
+    """SQLAlchemy merges connect_args over the URL's parameters: none may move the login or the token elsewhere."""
+    with pytest.raises(EgressConfigError, match='sets'):
+        db_engine(_endpoints(), _login(protocol), 'sales', connect_args={key: 'db.internal'})
+
+
+def test_connect_args_cannot_set_the_parameters_the_lane_pins_for_libpq():
+    for key in ('dbname', 'sslmode', 'passfile'):
+        with pytest.raises(EgressConfigError, match='sets'):
+            db_engine(_endpoints(), _login(), 'sales', connect_args={key: 'x'})
 
 
 @pytest.mark.parametrize('protocol', ['postgres', 'mysql', 'mariadb'])

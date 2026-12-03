@@ -1471,9 +1471,10 @@ async def test_an_update_with_empty_secret_fields_clears_an_optional_key_and_is_
     [
         ('not a certificate', 'sslrootcert is not the PEM text of a certificate'),
         ('-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n', 'sslrootcert is not the PEM text'),
+        ('café', 'sslrootcert is not the PEM text of a certificate'),
         ('x' * (64 * 1024 + 1), 'sslrootcert is over 64 KB'),
     ],
-    ids=['not pem', 'broken pem', 'too large'],
+    ids=['not pem', 'broken pem', 'not ascii', 'too large'],
 )
 async def test_a_database_connections_bad_root_certificate_is_refused_in_the_form(
     keyring, monkeypatch, rootcert, refusal

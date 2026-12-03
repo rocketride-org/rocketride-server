@@ -268,31 +268,42 @@ def test_each_mode_checks_what_its_name_says():
 # ==== Opening the upstream ============================================================
 
 
-async def test_open_reaches_the_first_address_that_answers():
+async def _hello_server():
+    """A listener on 127.0.0.1 only that says ``hello`` to each connection, and its port."""
+
     async def serve(reader, writer):
         writer.write(b'hello')
         await writer.drain()
         writer.close()
 
     server = await asyncio.start_server(serve, '127.0.0.1', 0)
-    port = server.sockets[0].getsockname()[1]
-    # A closed port first, then the listener
+    return server, server.sockets[0].getsockname()[1]
+
+
+async def test_open_reaches_the_first_address_that_answers():
+    """One call, two checked addresses: the first refuses the connection, the second answers."""
+    server, port = await _hello_server()
+    try:
+        lane = _lane()
+        # The listener is bound to 127.0.0.1 alone, so 127.0.0.2 refuses on the same port
+        addresses = (ipaddress.ip_address('127.0.0.2'), ipaddress.ip_address('127.0.0.1'))
+        reader, writer = await lane.open(Upstream('postgres', 'localhost', port, addresses, 'app', 'x'))
+        assert await reader.read(5) == b'hello'
+        writer.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_open_with_no_address_that_answers_is_refused():
     closed = socket.socket()
     closed.bind(('127.0.0.1', 0))
     dead = closed.getsockname()[1]
     closed.close()
-    try:
-        lane = _lane()
-        addresses = (ipaddress.ip_address('127.0.0.1'),)
-        reader, writer = await lane.open(Upstream('postgres', 'localhost', port, addresses, 'app', 'x'))
-        assert await reader.read(5) == b'hello'
-        writer.close()
-        with pytest.raises(LoginRefused) as info:
-            await lane.open(Upstream('postgres', 'localhost', dead, addresses, 'app', 'x'))
-        assert info.value.code == 'upstream_unreachable'
-    finally:
-        server.close()
-        await server.wait_closed()
+    addresses = (ipaddress.ip_address('127.0.0.1'),)
+    with pytest.raises(LoginRefused) as info:
+        await _lane().open(Upstream('postgres', 'localhost', dead, addresses, 'app', 'x'))
+    assert info.value.code == 'upstream_unreachable'
 
 
 # ==== Sessions ========================================================================
@@ -474,8 +485,13 @@ def test_a_connections_root_certificate_is_trusted_by_its_own_context_only():
 
 @pytest.mark.parametrize(
     'rootcert, problem',
-    [('not pem', 'not the PEM text'), ('x' * (64 * 1024 + 1), 'over 64 KB'), (None, None)],
-    ids=['not pem', 'too large', 'none'],
+    [
+        ('not pem', 'not the PEM text'),
+        ('café', 'not the PEM text'),
+        ('x' * (64 * 1024 + 1), 'over 64 KB'),
+        (None, None),
+    ],
+    ids=['not pem', 'not ascii', 'too large', 'none'],
 )
 def test_a_root_certificate_that_would_not_load_is_a_refusal(rootcert, problem):
     from ai.egress.login.lane import rootcert_problem

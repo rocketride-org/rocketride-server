@@ -701,6 +701,10 @@ def node_scopes(
             else:
                 # Step 4: names its type's scopes field can hold (V3)
                 found = list(value) if isinstance(value, (list, tuple)) else [value]
+                # A login type's database is stripped as its node strips it
+                # before login, so the scope is the database the login opens
+                if decl.login:
+                    found = [name.strip() if isinstance(name, str) else name for name in found]
                 if not all(isinstance(name, str) and name for name in found):
                     raise refuse(f'{scope.field} holds a value that is not a name')
                 # A target the proxy would never match ("/", "\", "%", a dot

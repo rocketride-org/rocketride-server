@@ -32,7 +32,7 @@ from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.task_identity import TaskIdentity, granted_scopes
 
-from .types_fixture import bearer
+from .types_fixture import bearer, login, types_of
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -218,6 +218,10 @@ def test_a_login_connections_origin_is_its_protocol_host_and_port(fields, protoc
         ({'host': 'db.example.com', 'port': '5432.5'}, 'bad_origin'),
         ({'host': 'db.example.com', 'port': 'nan'}, 'bad_origin'),
         ({'host': 'fd00::zz', 'port': '5432'}, 'bad_origin'),
+        # A bracket outside an IPv6 literal's own pair would make the origin unparseable
+        ({'host': 'db.example[', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db]example', 'port': '5432'}, 'bad_origin'),
+        ({'host': '[db.example', 'port': '5432'}, 'bad_origin'),
     ],
 )
 def test_a_login_connection_without_a_usable_host_and_port_is_refused(fields, code):
@@ -326,6 +330,25 @@ def test_a_name_the_connection_does_not_allow_is_refused_and_no_target_is_ever_n
         granted_scopes(STORE, ['docs'], ('read',), ('docs', 'secret-collection'))
     assert (info.value.status, info.value.code) == (403, 'scope_not_granted')
     assert 'read' in str(info.value) and 'secret-collection' not in str(info.value)
+
+
+def test_a_login_asked_for_a_tier_or_a_database_its_connection_does_not_allow_gets_neither():
+    """A login's label asks for a tier (``db_url`` puts the scopes asked for in it); the connection still decides.
+
+    A read-only connection of one database: read on it is granted, write is
+    refused before any tier is chosen, and another database is no target, so
+    the lane refuses it (``database_not_allowed``, test_login_lane).
+    """
+    postgres = types_of(postgres={**login('postgres'), 'type': 'postgres'}).get('postgres')
+    allowed = ['read', 'sales']
+
+    assert granted_scopes(postgres, allowed, ('read', 'write'), ('sales',), ('read',)) == (('read',), ('sales',))
+
+    with pytest.raises(IdentityError) as info:
+        granted_scopes(postgres, allowed, ('read', 'write'), ('sales',), ('write',))
+    assert (info.value.status, info.value.code) == (403, 'scope_not_granted')
+
+    assert granted_scopes(postgres, allowed, ('read', 'write'), ('other',), ('read',)) == (('read',), ())
 
 
 def test_a_connection_of_a_type_without_scopes_allows_nothing():

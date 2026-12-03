@@ -45,11 +45,14 @@ Toward the node (the proxy as the server):
    (never a proven login) to admit the new one. One that has not proven its
    engine in time is cut ``08P01`` (:data:`PRE_PROOF_CUT`). An ``SSLRequest``
    or ``GSSENCRequest`` is answered ``N`` (the hop is loopback) and the
-   startup is read again. A ``CancelRequest`` is looked up in this
-   terminator's cancel map (its own sessions only) and, once its pending
-   place is released, forwarded to that session's database under the
-   session's TLS policy (within :meth:`LoginLane.open`'s own timeout, not
-   the pre-proof window); the connection then closes. Only protocol 3.0 is
+   startup is read again. A ``CancelRequest`` names a key this terminator
+   issued; it is looked up in the terminator's cancel map (its own sessions
+   only) and, once its pending place is released, forwarded with the
+   database's own key to that session's database under the session's TLS
+   policy (within :meth:`LoginLane.open`'s own timeout, not the pre-proof
+   window). The connection closes once the database has closed the cancel's
+   connection, which is how Postgres says the cancel was processed, or when
+   the login timeout runs out. Only protocol 3.0 is
    spoken: another version is refused ``08P01``, a ``replication`` parameter
    or a protocol extension (``_pq_.``) ``0A000``.
 2. ``AuthenticationCleartextPassword``; the ``PasswordMessage`` is the
@@ -89,9 +92,12 @@ Toward the database (the proxy as the client):
    fixed :data:`LOGIN_FAILED` as its message; every other field is dropped,
    and its text, which names the real user, goes only to the server log (D6).
 7. On ``AuthenticationOk`` the node gets its own ``AuthenticationOk``, then
-   the database's messages one by one up to ``ReadyForQuery``, its
-   ``BackendKeyData`` recorded in the cancel map (an ErrorResponse there is a
-   failed login as in step 6). From there both directions are relayed as raw
+   the database's messages one by one up to ``ReadyForQuery``. Its
+   ``BackendKeyData`` is replaced by a key the terminator issues (random from
+   :mod:`secrets`, unique among its live sessions, with protocol 3.0's 4-byte
+   secret), and the cancel map ties that key to the database's own key and
+   address, so two databases that issue the same key never share a cancel
+   route (an ErrorResponse there is a failed login as in step 6). From there both directions are relayed as raw
    bytes until either side closes, so COPY, LISTEN/NOTIFY, pipelining and the
    extended protocol pass untouched.
 
@@ -107,8 +113,8 @@ Neither the token nor the connection's password is ever logged or put in an
 error: what the node is told is the lane's safe message or fixed text, and
 every message and log line is scrubbed of both as a last guard. Neither
 outlives the login: when it ends (``ReadyForQuery`` or a refusal) the session
-drops both, and the cancel map keeps a session's address and TLS policy,
-never its password.
+drops both, and the cancel map keeps a session's database key, address and
+TLS policy, never its password.
 """
 
 from __future__ import annotations
@@ -210,6 +216,29 @@ AUTH_SASL_FINAL = 12
 #: The one SASL mechanism the lane speaks
 SCRAM_SHA_256 = 'SCRAM-SHA-256'
 
+#: The server-error values RFC 5802 defines for SCRAM's ``e=`` attribute, the only ones logged as sent
+_SCRAM_ERRORS = frozenset(
+    (
+        'invalid-encoding',
+        'extensions-not-supported',
+        'invalid-proof',
+        'channel-bindings-dont-match',
+        'server-does-support-channel-binding',
+        'channel-binding-not-supported',
+        'unsupported-channel-binding-type',
+        'unknown-user',
+        'invalid-username-encoding',
+        'no-resources',
+        'other-error',
+    )
+)
+
+#: The largest process id a proxy-issued cancel key carries (a positive int32, as a real one is)
+_MAX_CANCEL_PID = 0x7FFFFFFF
+
+#: The secret's length in a proxy-issued cancel key: protocol 3.0's, the only version the node speaks
+_CANCEL_SECRET_BYTES = 4
+
 #: Encryption requests a node may make before its startup (one GSS, one SSL)
 _MAX_NEGOTIATIONS = 2
 
@@ -273,8 +302,8 @@ class _Session:
         upstream_reader: The database's stream, read side, once open.
         upstream_writer: The database's stream, write side, once open.
         untrack: The lane's untrack for the session's sockets, once tracked.
-        cancel_key: The ``(pid, secret)`` this session holds in the cancel map.
-        cancel_target: The upstream that key forwards a cancel to (without its password).
+        cancel_key: The proxy-issued ``(pid, secret)`` this session holds in the cancel map.
+        cancel_route: The entry that key names: the database's own key and its pinned upstream.
         secrets: The token and the upstream password, scrubbed from every message
             and log line while the login lasts, and dropped when it ends.
         waiting: True while the login waits for one of its engine's places.
@@ -288,9 +317,23 @@ class _Session:
     upstream_writer: Optional[asyncio.StreamWriter] = None
     untrack: Optional[Callable[[], None]] = None
     cancel_key: Optional[Tuple[int, bytes]] = None
-    cancel_target: Optional[Upstream] = None
+    cancel_route: Optional[_CancelRoute] = None
     secrets: List[str] = field(default_factory=list, repr=False)
     waiting: bool = False
+
+
+class _CancelRoute(NamedTuple):
+    """
+    Where a proxy-issued cancel key leads: the database's own key, and the upstream to send it to.
+
+    Attributes:
+        backend_key: The database's BackendKeyData body (its process id and
+            secret, the secret as long as the database sent it).
+        target: The upstream pinned to the session's address, without its password.
+    """
+
+    backend_key: bytes
+    target: Upstream
 
 
 class _Proof(NamedTuple):
@@ -335,7 +378,7 @@ class PostgresTerminator:
         self._lane = lane
         self._login_timeout = login_timeout
         self._pre_proof_timeout = pre_proof_timeout
-        self._cancels: Dict[Tuple[int, bytes], Upstream] = {}
+        self._cancels: Dict[Tuple[int, bytes], _CancelRoute] = {}
         self._derivations = asyncio.Semaphore(MAX_DERIVATIONS)
 
     def open_cancels(self) -> int:
@@ -567,7 +610,7 @@ class PostgresTerminator:
 
     async def _until_ready(self, session: _Session) -> None:
         """
-        Pass the database's messages to the node one by one up to ReadyForQuery, keeping its cancel key.
+        Pass the database's messages to the node one by one up to ReadyForQuery, its cancel key replaced by the proxy's.
 
         Args:
             session: The connection, logged in on both sides.
@@ -582,7 +625,8 @@ class PostgresTerminator:
             if kind == b'E':
                 raise _upstream_refusal(session.upstream, body, session.secrets)
             if kind == b'K':
-                self._remember_cancel(session, body)
+                # The node gets the proxy's key, never the database's own
+                body = self._remember_cancel(session, body)
             session.writer.write(_message(kind, body))
             await session.writer.drain()
             if kind == b'Z':
@@ -644,17 +688,25 @@ class PostgresTerminator:
     # Cancels
     # -------------------------------------------------------------------------
 
-    def _remember_cancel(self, session: _Session, body: bytes) -> None:
+    def _remember_cancel(self, session: _Session, body: bytes) -> bytes:
         """
-        Record a session's BackendKeyData, so a CancelRequest naming it reaches its database.
+        Issue a session its own cancel key, tied to the database's BackendKeyData, so a CancelRequest naming it reaches its database.
 
-        The entry names the address the session is connected to, so the cancel
-        reaches the same server even when the host has several addresses, and
-        its TLS policy; it holds no password (a cancel sends none).
+        Two databases may issue the same key, so the node never sees the
+        database's: it gets a key drawn here, unique among this terminator's
+        live sessions and unguessable, with protocol 3.0's 4-byte secret (the
+        only version the node speaks). The entry holds the database's own key,
+        whatever its secret's length, and the address the session is connected
+        to, so the cancel reaches the same server even when the host has
+        several addresses, with its TLS policy; it holds no password (a cancel
+        sends none).
 
         Args:
             session: The connection.
-            body: The BackendKeyData's body: the process id and the secret key.
+            body: The database's BackendKeyData body: the process id and the secret key.
+
+        Returns:
+            The BackendKeyData body the node is given: the proxy's process id and secret.
 
         Raises:
             _Fail: The message is too short to be one.
@@ -663,22 +715,29 @@ class PostgresTerminator:
         if len(body) < 8:
             raise _Fail('08P01', 'the database sent an invalid BackendKeyData')
         self._forget_cancel(session)
-        key = (_int32(body, 0), bytes(body[4:]))
-        target = _pinned(session.upstream, session.upstream_writer)
-        self._cancels[key] = target
-        session.cancel_key, session.cancel_target = key, target
+
+        # Step 1: a fresh key no live session holds
+        key = _draw_cancel_key()
+        while key in self._cancels:
+            key = _draw_cancel_key()
+
+        # Step 2: the entry, the database's own key kept for the forward
+        route = _CancelRoute(bytes(body), _pinned(session.upstream, session.upstream_writer))
+        self._cancels[key] = route
+        session.cancel_key, session.cancel_route = key, route
+        return struct.pack('!I', key[0]) + key[1]
 
     def _forget_cancel(self, session: _Session) -> None:
         """
-        Drop a session's cancel entry, unless another session has since taken the key.
+        Drop a session's cancel entry, and never another session's.
 
         Args:
             session: The connection.
         """
         key = session.cancel_key
-        if key is not None and self._cancels.get(key) is session.cancel_target:
+        if key is not None and self._cancels.get(key) is session.cancel_route:
             del self._cancels[key]
-        session.cancel_key, session.cancel_target = None, None
+        session.cancel_key, session.cancel_route = None, None
 
     async def _cancel(self, body: bytes) -> None:
         """
@@ -687,27 +746,37 @@ class PostgresTerminator:
         Called once the request's pending place is released (a cancel proves
         no engine, and it comes from loopback only): the hop is bounded by
         :meth:`LoginLane.open`'s connect timeout and the login timeout, not the
-        pre-proof window.
+        pre-proof window. It returns once the database has closed the cancel's
+        connection: libpq takes the node's connection closing as "the cancel
+        was processed", so closing it sooner would let the node's next query
+        meet a cancel still on its way.
 
         Args:
-            body: The startup packet after its length: the code, the process id and the secret key.
+            body: The startup packet after its length: the code, and the proxy-issued process id and secret key.
         """
-        # Step 1: only a session of this proxy can be cancelled
+        # Step 1: only a session of this proxy can be cancelled, by the key it was issued
         if len(body) < 12:
             return
-        target = self._cancels.get((_int32(body, 4), bytes(body[8:])))
-        if target is None:
+        route = self._cancels.get((_int32(body, 4), bytes(body[8:])))
+        if route is None:
             _log.debug('A postgres cancel request named no session of this proxy')
             return
+        target = route.target
 
         # Step 2: a connection of its own to the session's database, under the
-        # session's TLS policy, carrying the same key
+        # session's TLS policy, carrying the database's own key
+        forwarded = struct.pack('!I', CANCEL_REQUEST) + route.backend_key
         up_writer: Optional[asyncio.StreamWriter] = None
         try:
             up_reader, up_writer = await self._lane.open(target)
             await _negotiate_tls(up_reader, up_writer, target)
-            up_writer.write(struct.pack('!I', len(body) + 4) + body)
+            up_writer.write(struct.pack('!I', len(forwarded) + 4) + forwarded)
             await up_writer.drain()
+
+            # Step 3: the database closes the connection once it has processed
+            # the cancel; whatever it sends before that is read and dropped
+            while await up_reader.read(_CHUNK):
+                pass
         except (LoginRefused, _Fail, asyncio.IncompleteReadError, OSError) as error:
             _log.info(
                 'A postgres cancel request could not reach %s:%s (%s)', target.host, target.port, type(error).__name__
@@ -891,19 +960,22 @@ def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) 
         letters, else ``28P01``; the non-localized severity when it is one of
         :data:`_SEVERITIES`, else the localized one if it is, else ``FATAL``.
     """
-    # Step 1: the whole refusal, to the server log only
+    # Step 1: the code, checked before anything is logged: a malformed one
+    # may carry text that is not scrubbed, so only a valid SQLSTATE is kept
     fields = _error_fields(body)
+    code = fields.get('C', '')
+    sqlstate = code if _SQLSTATE.fullmatch(code) else LOGIN_FAILED_SQLSTATE
+
+    # Step 2: the whole refusal, to the server log only
     _log.warning(
         'The database at %s:%s refused a login lane login (%s): %s',
         upstream.host,
         upstream.port,
-        fields.get('C', '?'),
-        _scrub(' '.join(fields[code] for code in 'MD' if fields.get(code)), scrubbed),
+        sqlstate,
+        _scrub(' '.join(fields[letter] for letter in 'MD' if fields.get(letter)), scrubbed),
     )
 
-    # Step 2: what the node may see: the code and the severity, checked
-    code = fields.get('C', '')
-    sqlstate = code if _SQLSTATE.fullmatch(code) else LOGIN_FAILED_SQLSTATE
+    # Step 3: what the node may see: the code and the severity, checked
     severity = next((value for value in (fields.get('V'), fields.get('S')) if value in _SEVERITIES), 'FATAL')
     return _Fail(sqlstate, LOGIN_FAILED, severity)
 
@@ -1028,9 +1100,10 @@ class _Scram:
         except (UnicodeDecodeError, ValueError):
             raise _Fail('08P01', 'the database sent a malformed SCRAM result') from None
         if 'e' in attributes:
-            _log.warning(
-                'The database at %s:%s ended SCRAM with an error: %s', upstream.host, upstream.port, attributes['e']
-            )
+            # Only an error RFC 5802 names is logged as sent: any other text
+            # could carry the password, and the log never sees it
+            error = attributes['e'] if attributes['e'] in _SCRAM_ERRORS else 'an unrecognised error'
+            _log.warning('The database at %s:%s ended SCRAM with an error: %s', upstream.host, upstream.port, error)
             raise _Fail(LOGIN_FAILED_SQLSTATE, LOGIN_FAILED)
         try:
             signature = base64.b64decode(attributes['v'], validate=True)
@@ -1332,6 +1405,17 @@ def _pinned(upstream: Upstream, writer: Optional[asyncio.StreamWriter]) -> Upstr
     except (TypeError, IndexError, ValueError):
         addresses = upstream.addresses
     return dataclasses.replace(upstream, addresses=addresses, password='')
+
+
+def _draw_cancel_key() -> Tuple[int, bytes]:
+    """
+    A random cancel key for a node, from :mod:`secrets`; by a module name so a test can script it.
+
+    Returns:
+        ``(pid, secret)``: a positive int32 process id and a secret of
+        :data:`_CANCEL_SECRET_BYTES` bytes, protocol 3.0's length.
+    """
+    return secrets.randbelow(_MAX_CANCEL_PID) + 1, secrets.token_bytes(_CANCEL_SECRET_BYTES)
 
 
 def _forget_secrets(session: _Session) -> None:

@@ -700,7 +700,21 @@ def test_a_login_type_is_read_whole():
         ctype.login_origin.host = Template.parse('elsewhere', 'host')
 
 
-@pytest.mark.parametrize('host', ['db.example.com', '10.0.0.5', '::1', '[::1]', 'db_1.internal'])
+@pytest.mark.parametrize(
+    'host',
+    [
+        'db.example.com',
+        '10.0.0.5',
+        '::1',
+        '[::1]',
+        'db_1.internal',
+        '::',
+        '2001:db8::5',
+        '[2001:DB8:0:0:0:0:0:5]',
+        '1:2:3:4:5:6:7::',
+        '::ffff:10.0.0.5',
+    ],
+)
 def test_a_login_types_host_port_and_user_may_be_literals(host):
     ctype = parse_type('acme_db', login(origin={'host': host, 'port': 5432}, auth=[{**LOGIN[0], 'user': 'app'}]))
     assert (ctype.login_origin.host.literals, ctype.login_origin.host.names) == ((host,), ())
@@ -730,6 +744,23 @@ def test_a_login_type_may_have_no_read_tier():
 def test_a_login_types_scopes_field_is_not_restricted_since_it_lists_the_databases_too(scopes):
     properties = [field(name) for name in LOGIN_FIELDS] + [scopes]
     assert parse_type('acme_db', login(properties=properties)).scoped
+
+
+@pytest.mark.parametrize(
+    'scopes',
+    [
+        field('scopes'),  # text: a connection could list nothing
+        field('scopes', 'integer'),
+        {**scopes_field(), 'item': {**scopes_field()['item'], 'type': 'integer'}},
+        {**scopes_field(), 'item': 'scope'},
+        {**scopes_field(), 'item': {key: value for key, value in scopes_field()['item'].items() if key != 'type'}},
+    ],
+)
+def test_a_scopes_field_that_is_not_a_list_of_names_is_refused(scopes):
+    # the server saves a connection's scopes only as a list of names
+    properties = [field(name) for name in LOGIN_FIELDS] + [scopes]
+    _refused(login(properties=properties), name='acme_db', match='scopes field is a list of names')
+    _refused({**bearer(), 'properties': [field('url'), field('apikey'), scopes]}, match='scopes field is a list')
 
 
 @pytest.mark.parametrize('protocol', sorted(LOGIN_PROTOCOLS))
@@ -811,6 +842,38 @@ def test_a_login_type_takes_none_of_the_http_lanes_members(key, value):
 )
 def test_a_login_origin_is_a_host_and_a_port_each_a_field_or_a_literal(origin, match):
     _refused(login(origin=origin), name='acme_db', match=match)
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        # a host with a colon is read as an IPv6 address when the proxy logs in
+        'db.example.com:5432',
+        '10.0.0.5:5432',
+        '[::1]:5432',
+        ':1',
+        '1:2',
+        ':::',
+        '1::2::3',
+        '1:2:3:4:5:6:7:8:9',
+        '1:2:3:4:5:6:7',
+        '12345::1',
+        '::g',
+        '::ffff:10.0.0.256',
+        '::ffff:10.0.0.05',
+        '::ffff:10.0.0',
+        'fe80::1%eth0',
+        # brackets stand only around a whole IPv6 address
+        '[db.example.com]',
+        '[]',
+        '[',
+        '[::1',
+        '::1]',
+        'db[1]',
+    ],
+)
+def test_a_literal_host_is_a_host_name_or_an_ipv6_address(host):
+    _refused(login(origin={'host': host, 'port': 5432}), name='acme_db', match="origin's host is one")
 
 
 def test_a_login_type_has_an_origin():

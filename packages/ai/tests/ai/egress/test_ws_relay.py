@@ -577,8 +577,9 @@ def test_a_frame_grant_whose_targets_a_deny_rule_names_closes_the_socket_unsent(
 
 
 def test_a_database_login_type_is_refused_at_the_handshake(stack):
-    # Closed before it is accepted (reason login_type), which httpx-ws sees as
-    # a refused upgrade; the HTTP relay's test pins the code and its place first
+    # Closed before it is accepted, which reaches the client as a refused
+    # upgrade (HTTP 403, no close reason); the HTTP relay's test pins the
+    # login_type code and its place first
     with httpx.Client() as client:
         with pytest.raises(WebSocketUpgradeError) as refused:
             with connect_ws(f'{stack["proxy"]}/ws/postgres/anything', client, headers=_hooks()) as ws:

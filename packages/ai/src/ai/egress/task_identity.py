@@ -384,8 +384,9 @@ class KeyringAccountStore:
         return Grant(control_id, account, provider, _origin(ctype, fields), secrets, granted, fields, granted_targets)
 
 
-#: What a login origin's host may not hold: a scheme, a path, a query, a user part, a backslash, or a space
-_BAD_HOST = re.compile(r'[/?#@\\\s\x00-\x1f\x7f]|^$')
+#: What a login origin's host may not hold: a scheme, a path, a query, a user part, a backslash, a
+#: space, or a bracket (checked on the bare host, after an IPv6 literal's own brackets are taken off)
+_BAD_HOST = re.compile(r'[/?#@\\\s\[\]\x00-\x1f\x7f]|^$')
 
 
 def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:

@@ -47,7 +47,9 @@ per-launch token as its password. Toward the node the proxy is the server:
    :data:`PROXY_CAPS`. Never ``CLIENT_SSL``: the hop is loopback.
 2. It reads the HandshakeResponse41 (flags, user, scramble, database, plugin,
    connect attributes). A driver that answered for another plugin is switched
-   to ``caching_sha2_password`` with the same nonce.
+   to ``caching_sha2_password`` with the same nonce. The lane speaks UTF-8
+   only: a handshake whose collation is not a utf8mb3 or utf8mb4 one, or
+   whose user or database is not UTF-8, gets 1115 / ``42000``.
 3. The scramble proves the engine. ``caching_sha2_password``'s fast path
    sends ``SHA256(p) XOR SHA256(SHA256(SHA256(p)) + nonce)``, and identity
    keeps ``SHA256(token)`` per engine, which is exactly the ``SHA256(p)``
@@ -78,7 +80,8 @@ Toward the database the proxy is the client:
    handshake response, or during the auth exchange) reaches the node with the
    server's own error number and SQLSTATE, so a driver's retry logic still
    sees ``1040`` (D6), but with a fixed message: the server's text, which
-   names the real user, goes only to the server log. An ERR without a
+   names the real user, goes only to the server log, the connection's
+   password blanked in it. An ERR without a
    well-formed SQLSTATE (a server sends none before it knows the client
    speaks 4.1) keeps its number with ``HY000``; one with no number reaches
    the node as 1045 / ``28000``.
@@ -205,6 +208,12 @@ SERVER_VERSIONS = {
 #: (utf8mb4_0900_ai_ci, utf8mb4_general_ci). Drivers send their own
 _GREETING_COLLATIONS = {'mysql': 255, 'mariadb': 45}
 
+#: The utf8mb3 and utf8mb4 collation ids a handshake's one byte can name (as
+#: MySQL 9.1 lists them; MariaDB's below 256 are among them). The lane reads
+#: the login names as UTF-8 and passes the driver's collation on to the
+#: database, so both hops agree only when that collation is a UTF-8 one
+_UTF8_COLLATIONS = frozenset((33, 45, 46, 76, 83, *range(192, 216), *range(223, 248), 255))
+
 #: The auth plugins
 CACHING_SHA2 = 'caching_sha2_password'
 NATIVE_PASSWORD = 'mysql_native_password'
@@ -230,6 +239,13 @@ LOGIN_TIMEOUT = 30.0
 ER_ACCESS_DENIED = (1045, '28000')
 ER_HANDSHAKE_ERROR = (1043, '08S01')
 ER_CON_COUNT = (1040, '08004')
+
+#: A handshake in a character set other than UTF-8, or with login names
+#: that are not UTF-8 (ER_UNKNOWN_CHARACTER_SET)
+ER_UNKNOWN_CHARACTER_SET = (1115, '42000')
+
+#: What such a node is told
+UTF8_ONLY = 'The login lane speaks UTF-8 only: connect with charset utf8mb4'
 
 #: What a connection from another machine is told, at accept
 NOT_LOCAL = 'The login lane takes MySQL logins from this machine only'
@@ -366,15 +382,31 @@ class MySqlTerminator:
 
 
 class _BadHandshake(Exception):
-    """A node handshake the lane does not speak: the node gets ER_HANDSHAKE_ERROR."""
+    """
+    A node handshake the lane does not speak: the node gets its error, ER_HANDSHAKE_ERROR unless named.
 
-    def __init__(self, message: str) -> None:
+    Attributes:
+        message: What the node is told.
+        error: The error number and SQLSTATE the node gets.
+    """
+
+    def __init__(self, message: str, error: Tuple[int, str] = ER_HANDSHAKE_ERROR) -> None:
         super().__init__(message)
         self.message = message
+        self.error = error
 
 
 class _PacketTooLarge(Exception):
-    """A login packet longer than :data:`MAX_LOGIN_PACKET`, from either side."""
+    """
+    A login packet longer than :data:`MAX_LOGIN_PACKET`, from either side.
+
+    Attributes:
+        seq: The sequence id in the header that announced it.
+    """
+
+    def __init__(self, seq: int) -> None:
+        super().__init__('a login packet is too large')
+        self.seq = seq
 
 
 class _UpstreamError(Exception):
@@ -486,10 +518,16 @@ class _Channel:
         The next packet's payload; the next one written follows its sequence id.
 
         Raises:
-            _PacketTooLarge: A packet longer than :data:`MAX_LOGIN_PACKET`.
+            _PacketTooLarge: A packet longer than :data:`MAX_LOGIN_PACKET`;
+                the next one written follows the sequence id of its header.
             asyncio.IncompleteReadError: The stream ended.
         """
-        self._seq, payload = await _read_packet(self.reader)
+        try:
+            self._seq, payload = await _read_packet(self.reader)
+        except _PacketTooLarge as error:
+            # the refusal answers the oversized packet, whose body stays unread
+            self._seq = error.seq
+            raise
         return payload
 
     def write(self, payload: bytes) -> None:
@@ -544,7 +582,7 @@ class _Session:
                 return
             except _BadHandshake as bad:
                 _log.info('A %s login was refused (bad_handshake): %s', protocol, bad.message)
-                await self._refuse(ER_HANDSHAKE_ERROR, bad.message)
+                await self._refuse(bad.error, bad.message)
                 return
             except asyncio.TimeoutError:
                 if self._waiting_for_place:
@@ -716,7 +754,8 @@ class _Session:
 
         self._untrack = untrack
 
-        # Step 2: the login; the database's own words go to the log only
+        # Step 2: the login; the database's own words go to the log only, with
+        # the connection's password blanked should a server or gateway echo it
         where = f'{upstream.host}:{upstream.port}'
         try:
             return await self._upstream_auth(channel, upstream, login)
@@ -727,7 +766,7 @@ class _Session:
                 where,
                 error.errno,
                 error.sqlstate,
-                error.text,
+                _scrub(error.text, upstream.password),
             )
             raise _UpstreamRefused(error.for_node()) from None
         except _PacketTooLarge:
@@ -1072,7 +1111,9 @@ def _parse_handshake_response(payload: bytes) -> _NodeLogin:
     Raises:
         _BadHandshake: An SSLRequest (TLS is not offered on loopback), a
             handshake without the 4.1 protocol, its scramble format or plugin
-            names, or a malformed one.
+            names, or a malformed one; ER_UNKNOWN_CHARACTER_SET for a
+            collation that is not UTF-8, or a user or database name that is
+            not UTF-8.
     """
     # Step 1: the fixed part, and what the lane needs of it
     if len(payload) < 32:
@@ -1084,7 +1125,12 @@ def _parse_handshake_response(payload: bytes) -> _NodeLogin:
         if not flags & flag:
             raise _BadHandshake(f'The driver does not speak {name}')
 
-    # Step 2: the variable part: user, auth response, database, plugin, attributes
+    # Step 2: UTF-8 only: the names are read as UTF-8 and the collation goes
+    # on to the database, which reads the names it is sent by that collation
+    if collation not in _UTF8_COLLATIONS:
+        raise _BadHandshake(UTF8_ONLY, ER_UNKNOWN_CHARACTER_SET)
+
+    # Step 3: the variable part: user, auth response, database, plugin, attributes
     try:
         raw_user, pos = _nul_string(payload, 32)
         if flags & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA:
@@ -1103,18 +1149,23 @@ def _parse_handshake_response(payload: bytes) -> _NodeLogin:
         if flags & CLIENT_CONNECT_ATTRS and pos < len(payload):
             length, pos = _read_lenenc(payload, pos)
             attrs = _take(payload, pos, length)
-        return _NodeLogin(
-            flags=flags,
-            max_packet=max_packet,
-            collation=collation,
-            user=raw_user.decode('utf-8'),
-            auth=auth,
-            database=raw_database.decode('utf-8'),
-            plugin=raw_plugin.decode('ascii'),
-            attrs=attrs,
-        )
+        plugin = raw_plugin.decode('ascii')
     except (ValueError, IndexError):
         raise _BadHandshake('The handshake response is malformed') from None
+    try:
+        user, database = raw_user.decode('utf-8'), raw_database.decode('utf-8')
+    except UnicodeDecodeError:
+        raise _BadHandshake(UTF8_ONLY, ER_UNKNOWN_CHARACTER_SET) from None
+    return _NodeLogin(
+        flags=flags,
+        max_packet=max_packet,
+        collation=collation,
+        user=user,
+        auth=auth,
+        database=database,
+        plugin=plugin,
+        attrs=attrs,
+    )
 
 
 def _parse_greeting(payload: bytes) -> _ServerGreeting:
@@ -1279,7 +1330,8 @@ async def _read_packet(reader: asyncio.StreamReader) -> Tuple[int, bytes]:
         ``(sequence id of its last part, payload)``.
 
     Raises:
-        _PacketTooLarge: The payload passes :data:`MAX_LOGIN_PACKET`.
+        _PacketTooLarge: The payload passes :data:`MAX_LOGIN_PACKET`; it
+            carries the sequence id of the header that announced it.
         asyncio.IncompleteReadError: The stream ended.
     """
     payload = b''
@@ -1287,7 +1339,7 @@ async def _read_packet(reader: asyncio.StreamReader) -> Tuple[int, bytes]:
         header = await reader.readexactly(4)
         length = int.from_bytes(header[:3], 'little')
         if len(payload) + length > MAX_LOGIN_PACKET:
-            raise _PacketTooLarge('a login packet is too large')
+            raise _PacketTooLarge(header[3])
         payload += await reader.readexactly(length)
         if length < _MAX_PAYLOAD:
             return header[3], payload
@@ -1408,6 +1460,20 @@ def _refuse_injected(reader: asyncio.StreamReader, upstream: Upstream) -> None:
             count,
         )
         raise LoginRefused('tls_injected', 'The database sent data before TLS began; the login is refused')
+
+
+def _scrub(text: str, secret: str) -> str:
+    """
+    A message with a secret blanked wherever it appears: the last guard before a log line.
+
+    Args:
+        text: The message.
+        secret: The secret (the connection's password); an empty one blanks nothing.
+
+    Returns:
+        The message.
+    """
+    return text.replace(secret, '[redacted]') if secret else text
 
 
 def _xor(left: bytes, right: bytes) -> bytes:

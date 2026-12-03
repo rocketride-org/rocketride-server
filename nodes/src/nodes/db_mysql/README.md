@@ -236,6 +236,17 @@ execution environment. The server that runs the egress proxy needs network
 reachability to the MySQL server the connection names; the node itself reaches
 only the proxy.
 
+The login lane serves spawn engines only for now: the node logs in with its
+engine's per-launch token, which only a spawn engine sends. A Docker or
+Kubernetes engine cannot log in, whatever connection is chosen, until its
+egress-proxy wiring lands.
+
+The login lane speaks UTF-8 only, on both hops: a handshake whose character set
+and collation are not a utf8mb3 or utf8mb4 one is refused with error 1115
+(`The login lane speaks UTF-8 only: connect with charset utf8mb4`). The node's
+driver connects with utf8mb4, PyMySQL's default; a driver connecting through the
+lane any other way must use charset utf8mb4.
+
 ## Notes
 
 ### Generated-query safety

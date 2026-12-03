@@ -33,8 +33,10 @@ connection opens). Only the account store is a stand-in: it answers the
 keyring row a run would have chosen.
 
 Runs only when ``RR_TEST_PG_LOGIN_DSN`` names an admin connection to a
-DISPOSABLE Postgres (the rr-age container on 5455): it creates the database
-``rr_login_e2e`` and the role ``rr_login_e2e_rw``, and drops both afterwards.
+DISPOSABLE Postgres (the rr-age container on 5455): each run creates its own
+database ``rr_login_e2e_<random>`` and role ``rr_login_e2e_<random>_rw``, and
+drops only what it created, so runs sharing the server never touch each
+other's objects.
 """
 
 from __future__ import annotations
@@ -53,8 +55,6 @@ from ai.egress.service import EgressService
 from .types_fixture import login, types_of
 
 DSN = os.environ.get('RR_TEST_PG_LOGIN_DSN', '')
-DATABASE = 'rr_login_e2e'
-ROLE = 'rr_login_e2e_rw'
 CONTROL = 'fedcba9876543210fedcba9876543210'
 CONTROL_ID = f'=control/{CONTROL}'
 
@@ -62,9 +62,13 @@ CONTROL_ID = f'=control/{CONTROL}'
 class _Store:
     """The keyring row a run chose for the node: the real database's write user, allowing its one database."""
 
-    def __init__(self, host: str, port: int, password: str) -> None:
-        self._origin = f'postgres://{host}:{port}'
+    def __init__(self, host: str, port: int, password: str, database: str, role: str) -> None:
+        # An IPv6 host is bracketed, as the origin's port is read from the URL
+        authority = f'[{host}]' if ':' in host else host
+        self._origin = f'postgres://{authority}:{port}'
         self._password = password
+        self._database = database
+        self._role = role
         self.asked = []
 
     async def lookup(self, control_id, account, provider, scopes=()):
@@ -78,14 +82,30 @@ class _Store:
             self._origin,
             {'password': self._password},
             ('write',),
-            {'user': ROLE, 'sslmode': 'disable'},
-            (DATABASE,),
+            {'user': self._role, 'sslmode': 'disable'},
+            (self._database,),
         )
+
+
+@pytest.mark.parametrize(
+    'host, origin',
+    [
+        ('127.0.0.1', 'postgres://127.0.0.1:5432'),
+        ('db.example.com', 'postgres://db.example.com:5432'),
+        ('::1', 'postgres://[::1]:5432'),
+    ],
+)
+def test_the_stand_in_grant_s_origin_keeps_its_port_readable_for_every_host_form(host, origin):
+    from urllib.parse import urlsplit
+
+    store = _Store(host, 5432, 'pw', 'db', 'role')
+    assert store._origin == origin
+    assert urlsplit(store._origin).port == 5432
 
 
 @pytest.fixture
 def database():
-    """A disposable database and its write role on the real server, dropped afterwards."""
+    """A disposable database and its write role on the real server, unique to this run and dropped afterwards."""
     if not DSN:
         pytest.skip('RR_TEST_PG_LOGIN_DSN is not set (an admin DSN of a disposable Postgres)')
     psycopg2 = pytest.importorskip('psycopg2')
@@ -94,32 +114,38 @@ def database():
 
     admin = parse_dsn(DSN)
     password = secrets.token_urlsafe(24)
+    database = f'rr_login_e2e_{secrets.token_hex(6)}'
+    role = f'{database}_rw'
+    created = []
 
     def admin_connect(dbname):
         conn = psycopg2.connect(**{**admin, 'dbname': dbname})
         conn.autocommit = True
         return conn
 
-    def drop(cur):
-        cur.execute(sql.SQL('DROP DATABASE IF EXISTS {} WITH (FORCE)').format(sql.Identifier(DATABASE)))
-        cur.execute(sql.SQL('DROP ROLE IF EXISTS {}').format(sql.Identifier(ROLE)))
-
-    with contextlib.closing(admin_connect(admin.get('dbname', 'postgres'))) as conn, conn.cursor() as cur:
-        drop(cur)
-        cur.execute("SET password_encryption = 'scram-sha-256'")
-        cur.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(ROLE), sql.Literal(password)))
-        cur.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(sql.Identifier(DATABASE), sql.Identifier(ROLE)))
     try:
-        yield admin.get('host', '127.0.0.1'), int(admin.get('port', 5432)), password
-    finally:
+        # Step 1: the role, then its database; each is recorded once it exists,
+        # so a setup that fails part way still drops what it made
         with contextlib.closing(admin_connect(admin.get('dbname', 'postgres'))) as conn, conn.cursor() as cur:
-            drop(cur)
+            cur.execute("SET password_encryption = 'scram-sha-256'")
+            cur.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role), sql.Literal(password)))
+            created.append('role')
+            cur.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(sql.Identifier(database), sql.Identifier(role)))
+            created.append('database')
+        yield admin.get('host', '127.0.0.1'), int(admin.get('port', 5432)), password, database, role
+    finally:
+        # Step 2: only this run's objects, the database before the role that owns it
+        if created:
+            with contextlib.closing(admin_connect(admin.get('dbname', 'postgres'))) as conn, conn.cursor() as cur:
+                if 'database' in created:
+                    cur.execute(sql.SQL('DROP DATABASE IF EXISTS {} WITH (FORCE)').format(sql.Identifier(database)))
+                cur.execute(sql.SQL('DROP ROLE IF EXISTS {}').format(sql.Identifier(role)))
 
 
 def test_a_nodes_engine_logs_in_through_the_real_service_and_a_revocation_cuts_it(database):
     sqlalchemy = pytest.importorskip('sqlalchemy')
-    host, port, password = database
-    store = _Store(host, port, password)
+    host, port, password, name, role = database
+    store = _Store(host, port, password, name, role)
     service = EgressService(
         holds=lambda engine, control: (engine, control) == ('e1', CONTROL_ID),
         accounts=store,
@@ -136,16 +162,19 @@ def test_a_nodes_engine_logs_in_through_the_real_service_and_a_revocation_cuts_i
         assert value['user'] == f'postgres/{Label.for_control(CONTROL_ID, "db_node", ("write",))}'
 
         # Step 2: the node's engine: no password in its URL, the token added as each connection opens
-        engine = db_engine(endpoints, value, DATABASE, poolclass=sqlalchemy.pool.NullPool)
-        assert password not in str(engine.url) and token not in str(engine.url)
+        engine = db_engine(endpoints, value, name, poolclass=sqlalchemy.pool.NullPool)
+        # str() masks a URL's password field, so the field is checked itself
+        assert engine.url.password is None
+        rendered = engine.url.render_as_string(hide_password=False)
+        assert password not in rendered and token not in rendered
         with engine.connect() as conn:
             # The database saw the connection's own user, not the label
-            assert conn.execute(sqlalchemy.text('SELECT current_user')).scalar() == ROLE
+            assert conn.execute(sqlalchemy.text('SELECT current_user')).scalar() == role
             conn.execute(sqlalchemy.text('CREATE TABLE items (id integer)'))
             conn.execute(sqlalchemy.text('INSERT INTO items VALUES (1), (2)'))
             conn.commit()
             assert conn.execute(sqlalchemy.text('SELECT count(*) FROM items')).scalar() == 2
-        assert store.asked and store.asked[0][:3] == (CONTROL_ID, 'db_node', 'postgres')
+        assert store.asked and store.asked[0] == (CONTROL_ID, 'db_node', 'postgres', ('write',))
 
         # Step 3: a session open when the engine's token is revoked is cut, and no new one logs in
         conn = engine.connect()

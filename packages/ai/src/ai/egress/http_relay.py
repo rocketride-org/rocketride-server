@@ -311,7 +311,10 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 def login_type_refusal(ctype: CredentialType) -> str:
     """
-    Why a database login type is refused on an HTTP or WebSocket path (E6).
+    Why a database login type is refused on an HTTP path (E6): the body of the 400 ``login_type``.
+
+    The WebSocket lane refuses one before it accepts, so the engine sees an
+    HTTP 403 with no body and never this sentence.
 
     Args:
         ctype: A login type (one with a ``protocol``).
