@@ -469,7 +469,7 @@ TEST_CASE(
     section["egress"]["host"] = "127.0.0.1";
     section["egress"]["ports"]["http"] = rig.proxy.port();
     section["egress"]["token"] = Token;
-    section["egress"]["ca"] = bundle.string();
+    section["egress"]["ca"] = Text{bundle.string()};
     REQUIRE_NO_ERROR(egress::install(section));
 
     REQUIRE_ERROR(rig.source(), Ec::InvalidParam,
