@@ -54,6 +54,7 @@ from ai.egress.http_relay import render_auth
 from ai.egress.keyring import AccountRef, KeyringAdmin, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
 from ai.egress.rules import target_refusal
 from ai.egress.task_identity import KeyringAccountStore
+from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
     NOT_YOUR_LEVEL,
@@ -2187,6 +2188,11 @@ class _Tester:
 def testable(monkeypatch):
     """The qdrant type declares a test and a listing test, as a type that has them is served."""
     probe = SimpleNamespace(method='HEAD')
+
+    async def no_services():
+        return {'services': {}}
+
+    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', no_services)
     monkeypatch.setattr(
         cmd_credentials,
         'credential_types',
@@ -2215,6 +2221,52 @@ async def test_a_test_runs_for_the_targets_named_else_the_connections_own_and_it
     assert named == own == {'ok': True, 'available': True, 'message': 'passed', 'results': []}
     assert server.calls == [('qdrant', 'own', ['gamma'], False), ('qdrant', 'own', ['alpha', 'beta'], False)]
     assert said == ['[egress] connection test: HEAD /alpha 200'] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_connections_own_scopes_are_tested_less_the_names_its_nodes_declare(keyring, testable, monkeypatch):
+    # Status's review, item 4: "read" and "points_read" are scope names, no target a request may name
+    async def definitions():
+        return {'services': {'qdrant_node': {}, 'other_node': {}}}
+
+    asked = []
+
+    def names(type_name, providers):
+        asked.append((type_name, sorted(providers)))
+        return frozenset({'read', 'points_read'})
+
+    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', definitions)
+    monkeypatch.setattr(cmd_credentials, 'declared_names', names)
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('read', 'points_read', 'docs'))
+    server = _Tester()
+    conn, _ = _tester_conn(server)
+
+    await _call(conn, 'test', credentialId='own')
+    # Targets named by the caller are a node's own, tested as given
+    await _call(conn, 'test', credentialId='own', scopes=['read'])
+
+    assert server.calls == [('qdrant', 'own', ['docs'], False), ('qdrant', 'own', ['read'], False)]
+    assert asked == [('qdrant', ['other_node', 'qdrant_node'])]
+
+
+def test_declared_names_are_every_fixed_and_mapped_name_of_the_types_nodes(monkeypatch):
+    decls = {
+        'reader': task_credentials.CredentialDecl('qdrant', ('read', task_credentials.ScopeField('collection'))),
+        'mapped': task_credentials.CredentialDecl(
+            'qdrant', (task_credentials.ScopeMap('access', (('ro', ('points_read',)), ('rw', ('points_write',)))),)
+        ),
+        'other': task_credentials.CredentialDecl('s3', ('admin',)),
+        'none': None,
+    }
+
+    def decl(provider):
+        if provider == 'broken':
+            raise ValueError('a loader rule')
+        return decls[provider]
+
+    monkeypatch.setattr(task_credentials, 'service_credential', decl)
+    names = task_credentials.declared_names('qdrant', [*decls, 'broken'])
+    assert names == {'read', 'points_read', 'points_write'}
 
 
 @pytest.mark.asyncio

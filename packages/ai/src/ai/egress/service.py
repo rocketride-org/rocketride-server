@@ -720,7 +720,7 @@ class EgressService:
         audit: Callable[[str], None] = lambda _line: None,
     ) -> Dict[str, Any]:
         """
-        Run a connection's Test on the proxy's loop, with its own upstream client (R344 group 4b).
+        Run a connection's Test on the proxy's loop, with the listener's upstream client and TLS clients (R344 group 4b).
 
         Awaited from the server's loop. See :func:`~ai.egress.connection_test.run_connection_test`.
 

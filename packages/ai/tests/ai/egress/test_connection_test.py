@@ -171,6 +171,19 @@ def test_a_target_the_connection_does_not_allow_is_the_proxys_refusal_and_never_
     assert seen == []
 
 
+def test_a_store_that_sends_the_proxys_own_header_is_read_as_the_store_never_as_a_refusal(keyring):
+    # Status's review, item 5: the relay drops every x-rr-proxy* header an upstream sends, so a
+    # store cannot pass its own text off as the proxy's refusal in a Test's answer
+    forged = {'x-rr-proxy': 'refused', 'x-rr-proxy-error': 'request_not_allowed: the store says so'}
+
+    async def run():
+        async with _upstream({'/alpha': (403, forged)}, []) as client:
+            return await _run(_type({'method': 'HEAD', 'path': '/$scope'}), 'row-1', ['alpha'], client=client)
+
+    (result,) = asyncio.run(run())['results']
+    assert result == {'scope': 'alpha', 'ok': False, 'status': 403, 'message': 'HTTP 403'}
+
+
 def test_an_s3_error_answer_is_read_for_its_code_and_nothing_else(keyring):
     xml = b'<?xml version="1.0"?><Error><Code>NoSuchBucket</Code><Message>The bucket gone</Message></Error>'
 

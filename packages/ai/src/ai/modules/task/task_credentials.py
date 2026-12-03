@@ -684,6 +684,39 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
     return credential_decl(service, node_config.node_schema(provider))
 
 
+def declared_names(type_name: str, providers: Iterable[str]) -> FrozenSet[str]:
+    """
+    Every scope name a node of these services declares for one credential type: its fixed names and its maps' names.
+
+    A connection's scopes hold names (``read``, ``points_read``) beside
+    targets (collections, buckets); only a node's declaration tells them
+    apart. A connection's Test (R344 group 4b) runs its type's request for
+    targets only, so it leaves these out, as a per-call node's grant does
+    (``task_identity.granted_scopes``).
+
+    Args:
+        type_name: The credential type.
+        providers: The services to read (the catalog's).
+
+    Returns:
+        The names; a service whose block breaks a loader rule is skipped (it is refused where it is used).
+    """
+    names: Set[str] = set()
+    for provider in providers:
+        try:
+            decl = service_credential(provider)
+        except ValueError:
+            continue
+        if decl is None or decl.type != type_name:
+            continue
+        for scope in decl.scopes:
+            if isinstance(scope, str):
+                names.add(scope)
+            elif isinstance(scope, ScopeMap):
+                names.update(name for _value, listed in scope.map for name in listed)
+    return frozenset(names)
+
+
 # ==== The scopes ================================================================
 
 

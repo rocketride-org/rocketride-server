@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import base64
 import copy
+import json
+from pathlib import Path
 
 import pytest
 
@@ -2139,35 +2141,58 @@ def test_a_test_the_types_own_deny_covers_is_refused_at_load():
         ),
         match="the type's own rules refuse its test, POST /milvus",
     )
+    # The allow list too: a method it never lets through
+    _refused(_scoped(test={'method': 'PUT', 'path': '/$scope'}), name='store', match="the type's own rules refuse")
 
 
-@pytest.mark.parametrize(
-    'test, match',
-    [
-        ('HEAD /', 'is an object'),
-        ({'method': 'DELETE', 'path': '/$scope'}, 'method is one of GET, HEAD, POST, PUT'),
-        ({'method': 'HEAD', 'path': 'alpha'}, 'path is a path starting with "/"'),
-        ({'method': 'HEAD', 'path': '/$scope#x'}, 'path is a path starting with "/"'),
-        ({'method': 'HEAD', 'path': '/'}, r"a scoped type's test names \$scope"),
-        ({'method': 'HEAD', 'path': '/x?k=$scope'}, 'at most once, as a whole segment'),
-        ({'method': 'HEAD', 'path': '/$scope/$scope'}, 'at most once, as a whole segment'),
-        ({'method': 'HEAD', 'path': '/a$scope'}, 'at most once, as a whole segment'),
-        ({'method': 'HEAD', 'path': '/$scope?k=$apikey'}, 'at most once, as a whole segment'),
-        ({'method': 'HEAD', 'path': '/$scope?k=$scope'}, 'at most once, as a whole segment'),
-        ({'method': 'HEAD', 'path': '/$scope', 'headers': {'x-k': '$apikey'}}, 'headers is an object of fixed text'),
-        ({'method': 'HEAD', 'path': '/$scope', 'body': {'text': 'x'}}, 'body names its contentType'),
-        (
-            {'method': 'HEAD', 'path': '/$scope', 'body': {'contentType': 'a/b', 'text': 'x', 'base64': 'eA=='}},
-            'body holds text or base64, one of them',
+def test_a_test_is_judged_by_the_live_requests_own_function_its_deny_readings_included():
+    # Proxy's review: check_request, so a deny a decoded reading (R337) catches refuses the test at load
+    allow = [{'url': '^/'}]
+    deny = [{'url': '^/[^/]+/admin(/|$)'}]
+    _refused(
+        kind(BEARER, scoped=True, allow=allow, deny=deny, test={'method': 'GET', 'path': '/$scope/%61dmin'}),
+        name='store',
+        match=r"the type's own rules refuse its test, GET /\$scope/%61dmin \(request_not_allowed\)",
+    )
+    # ... and on an object path, its most lenient reading (R261): the dot segment resolved
+    objects = {'objectPaths': ['/{scope}/{object*}']}
+    _refused(
+        kind(
+            BEARER, scoped=True, allow=allow, deny=deny, test={'method': 'GET', 'path': '/$scope/x/../admin'}, **objects
         ),
-        ({'method': 'HEAD', 'path': '/$scope', 'expect': [700]}, 'expect is a list of HTTP statuses'),
-        ({'method': 'HEAD', 'path': '/$scope', 'expect': [True]}, 'expect is a list of HTTP statuses'),
-        ({'method': 'HEAD', 'path': '/$scope', 'grpc': '/p.S/M'}, 'which an HTTP test does not take'),
-        ({'method': 'PUT', 'path': '/$scope'}, "the type's own rules refuse its test"),
-    ],
+        name='store',
+        match="the type's own rules refuse its test",
+    )
+    # The same type takes a test the deny does not reach
+    parse_type('store', kind(BEARER, scoped=True, allow=allow, deny=deny, test={'method': 'GET', 'path': '/$scope/a'}))
+
+
+#: The shared case table both parsers read (R344 group 4b, Proxy's review).
+TYPE_TEST_CASES = json.loads(
+    (Path(__file__).resolve().parents[5] / 'testdata' / 'contracts' / 'type_test_cases.json').read_text(
+        encoding='utf-8'
+    )
 )
-def test_a_test_the_proxy_could_not_send_as_written_is_refused(test, match):
-    _refused(_scoped(test=test), name='store', match=match)
+
+
+def test_the_reasons_are_the_shared_tables_word_for_word():
+    assert module.TEST_REASONS == TYPE_TEST_CASES['reasons']
+
+
+@pytest.mark.parametrize('case', TYPE_TEST_CASES['cases'], ids=lambda case: case['name'])
+def test_a_test_is_taken_or_refused_as_the_shared_case_table_says(case):
+    # The engine's parser reads the same table (store::Services::credentialTypes): same verdict, same words
+    if case['transport'] == 'grpc':
+        schema = _grpc(test=case['test'])
+        schema['grpcServices'] = ['p.S', 'milvus.proto.milvus.MilvusService']
+    else:
+        schema = kind(BEARER, scoped=True, allow=[{'url': '^/'}], test=case['test'])
+    if case['refused'] is None:
+        parse_type('store', schema)
+        return
+    reason = TYPE_TEST_CASES['reasons'][case['refused']].replace('{member}', case.get('member', ''))
+    refused = _refused(schema, name='store')
+    assert str(refused).endswith(f'test: {reason}'), str(refused)
 
 
 def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
@@ -2184,16 +2209,5 @@ def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
     # ... an unscoped type's test names none either, and an unscoped type has no listing
     _refused(bearer(test={'method': 'GET', 'path': '/$scope'}), match='not a listing, may name')
     _refused(bearer(testList=listing), match='testList lists what a scope names')
-
-
-@pytest.mark.parametrize(
-    'test, match',
-    [
-        ({'method': 'POST', 'path': '/x'}, 'which a gRPC test does not take'),
-        ({'grpc': 'Connect'}, 'names no gRPC method'),
-        ({'grpc': '/milvus.proto.milvus.MilvusService/Connect', 'statusField': 'yes'}, 'statusField is true or false'),
-        ({'grpc': '/milvus.proto.milvus.MilvusService/Connect', 'request': 'not base64!'}, 'request'),
-    ],
-)
-def test_a_grpc_test_that_is_not_one_unary_call_is_refused(test, match):
-    _refused(_grpc(test=test), match=match)
+    # ... and a scoped type's own test names its target
+    _refused(_scoped(test={'method': 'HEAD', 'path': '/'}), name='store', match=r"a scoped type's test names \$scope")

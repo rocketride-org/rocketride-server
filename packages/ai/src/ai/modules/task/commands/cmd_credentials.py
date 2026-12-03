@@ -157,8 +157,9 @@ from ai.egress.rules import target_refusal, usable_target
 from ai.egress.signers import SigningError
 from rocketlib import warning
 
+from .. import services_catalog
 from ..address import validate_segment
-from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, is_dev_key
+from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
 from ..types import TaskError
 
 if TYPE_CHECKING:
@@ -1632,9 +1633,16 @@ class CredentialsCommands(DAPConn):
                 },
             )
 
-        # The targets: the ones named (a node's own), else the connection's own. A pattern
-        # or every target is no name a request can carry: the type's listing test then
-        targets = list(named) if named is not None else [scope for scope in row.scopes if isinstance(scope, str)]
+        # The targets: the ones named (a node's own), else the connection's own less the
+        # scope names its nodes declare (read, points_read: no target a request may name),
+        # as a per-call node's grant leaves them out. A pattern or every target is no name
+        # a request can carry: the type's listing test then
+        if named is not None:
+            targets = list(named)
+        else:
+            catalog = (await services_catalog.get_definitions()).get('services') or {}
+            names = declared_names(row.provider, catalog)
+            targets = [scope for scope in row.scopes if isinstance(scope, str) and scope not in names]
         listing = any(_PATTERN.search(target) for target in targets)
 
         # A Test spends a real request with the real key: one at a time per connection

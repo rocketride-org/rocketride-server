@@ -1223,47 +1223,52 @@ TEST_CASE("store::Services::credentialTypes") {
     }
 
     SECTION(
-        "a type's test is one fixed request of a shape the proxy can send") {
-        // R344 group 4b: the engine checks the shape; the proxy judges that
-        // the type's own rules permit it (credential_types.py)
-        auto withTest = [](const char *test) {
-            auto type = ownType();
-            type["test"] = json::parse(test).value();
-            return resolveDefinition(credentialNode(type));
-        };
-        REQUIRE_NO_ERROR(withTest(
-            R"js({ "method": "GET", "path": "/c/$scope?x=1", "expect": [200] })js"));
-        REQUIRE_NO_ERROR(withTest(
-            R"js({ "method": "POST", "path": "/c/$scope", "headers": { "x-a": "1" },
-                   "body": { "contentType": "text/plain", "text": "ping" } })js"));
+        "a type's test is one fixed request of a form the proxy can send, "
+        "as the shared case table says") {
+        // R344 group 4b: this parser and the proxy's (credential_types.py
+        // _read_test) take and refuse the same tests with the same words,
+        // from testdata/contracts/type_test_cases.json (synced into the
+        // datasets folder); whether the type's own rules permit a test is
+        // the proxy's alone
+        auto contents =
+            file::fetchString(datasetsPath() / "type_test_cases.json");
+        REQUIRE(contents);
+        auto table = json::parse(*contents);
+        REQUIRE_NO_ERROR(table);
+        const auto &reasons = (*table)["reasons"];
+        const auto &cases = (*table)["cases"];
+        REQUIRE(cases.size() > 50);
 
-        for (
-            const auto &[test, said] : std::vector<std::pair<Text, Text>>{
-                {R"js("GET /c")js", "is not an object"},
-                {R"js({ "method": "DELETE", "path": "/c" })js",
-                 "\"method\" that is not GET, HEAD, POST or PUT"},
-                {R"js({ "method": "GET", "path": "c/x" })js",
-                 "\"path\" that is not a path"},
-                {R"js({ "method": "GET", "path": "/c/x$scope" })js",
-                 "as part of a segment"},
-                {R"js({ "method": "GET", "path": "/$scope/$scope" })js",
-                 "more than once, in its query, or another $"},
-                {R"js({ "method": "GET", "path": "/c/$apikey" })js",
-                 "more than once, in its query, or another $"},
-                {R"js({ "method": "GET", "path": "/c?x=$scope" })js",
-                 "more than once, in its query, or another $"},
-                {R"js({ "method": "GET", "path": "/c", "headers": { "x": "$apikey" } })js",
-                 "not fixed text"},
-                {R"js({ "method": "POST", "path": "/c", "body": { "text": "a" } })js",
-                 "names no contentType"},
-                {R"js({ "method": "POST", "path": "/c", "body": { "contentType": "a/b", "base64": "%%" } })js",
-                 "base64 is not base64 text"},
-                {R"js({ "method": "GET", "path": "/c", "expect": [700] })js",
-                 "no HTTP status"},
-                {R"js({ "method": "GET", "path": "/c", "retry": 1 })js",
-                 "the unknown member \"retry\""}}) {
-            INFO(test);
-            REQUIRE_ERROR(withTest(test.c_str()), Ec::InvalidParam, said);
+        for (const auto &one : cases) {
+            const auto name = one["name"].asString();
+            INFO(name);
+            auto type = ownType();
+            // The proxy's half judges a test against rules: here they
+            // allow everything, as the table's types do
+            type["allow"] = json::parse(R"js([{ "url": "^/" }])js").value();
+            type.removeMember("deny");
+            if (one["transport"].asString() == "grpc") {
+                type["transport"] = "grpc";
+                type["grpcServices"] =
+                    json::parse(
+                        R"js(["p.S", "milvus.proto.milvus.MilvusService"])js")
+                        .value();
+                type.removeMember("allow");
+                type.removeMember("scopes");
+                type["properties"] =
+                    json::parse(R"js(["fx.url", "fx.apikey"])js").value();
+            }
+            type["test"] = one["test"];
+            auto resolved = resolveDefinition(credentialNode(type));
+            if (one["refused"].isNull()) {
+                REQUIRE_NO_ERROR(resolved);
+                continue;
+            }
+            auto reason = reasons[one["refused"].asString()].asString();
+            if (const auto at = reason.find("{member}");
+                at != std::string::npos)
+                reason.replace(at, 8, one["member"].asString());
+            REQUIRE_ERROR(resolved, Ec::InvalidParam, _ts("test: ", reason));
         }
     }
 
@@ -1279,6 +1284,7 @@ TEST_CASE("store::Services::credentialTypes") {
                  R"js({ "type": "qdrant", "matches": "url" })js",
                  R"js({ "type": "qdrant", "matches": {} })js",
                  R"js({ "type": "qdrant", "matches": { "url": "" } })js",
+                 R"js({ "type": "qdrant", "matches": { "url": "   " } })js",
                  R"js({ "type": "qdrant", "matches": { "url": 7 } })js",
              }) {
             INFO(block);
