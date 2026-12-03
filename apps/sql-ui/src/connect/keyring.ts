@@ -123,6 +123,12 @@ export interface SqlKeyring {
 	 */
 	allow(connectionId: string, scopes: string[]): Promise<CredentialRecord>;
 	/**
+	 * Removes a connection: only one a discarded move just made, which no record ever named.
+	 *
+	 * @param connectionId - The connection.
+	 */
+	delete(connectionId: string): Promise<void>;
+	/**
 	 * The credential type a database node declares in the services catalog.
 	 *
 	 * @param provider - The node's provider (`db_postgres`).
@@ -576,6 +582,20 @@ function messageOf(err: unknown): string {
  *         message never carries the password.
  */
 export async function moveRecordToConnection(keyring: SqlKeyring, conn: DirectConnection): Promise<DirectConnection> {
+	return (await moveRecord(keyring, conn)).moved;
+}
+
+/**
+ * Moves one record into a keyring connection, as moveRecordToConnection
+ * does, keeping the connection it made too: a move discarded afterwards
+ * removes that connection by its id, and names it should that fail.
+ *
+ * @param keyring - The keyring calls.
+ * @param conn - A direct record that holds a password.
+ * @returns The rewritten record and the connection it names.
+ * @throws As moveRecordToConnection.
+ */
+async function moveRecord(keyring: SqlKeyring, conn: DirectConnection): Promise<{ moved: DirectConnection; connection: CredentialSummary }> {
 	const secret = passwordOf(conn);
 	try {
 		// Step 1: the credential type the record's node logs in with
@@ -584,10 +604,11 @@ export async function moveRecordToConnection(keyring: SqlKeyring, conn: DirectCo
 
 		// Step 2: the connection, made from the record's own login
 		const login = recordLoginOf(conn, type);
-		const created = await createRecordConnection(keyring, type, conn.name, conn.id, login);
+		const connection = await createRecordConnection(keyring, type, conn.name, conn.id, login);
 
 		// Step 3: the record names it and keeps no login field
-		return { id: conn.id, mode: 'direct', name: conn.name, provider: conn.provider, config: withoutLogin(conn.config), connectionId: created.id };
+		const moved: DirectConnection = { id: conn.id, mode: 'direct', name: conn.name, provider: conn.provider, config: withoutLogin(conn.config), connectionId: connection.id };
+		return { moved, connection };
 	} catch (err) {
 		// Whatever failed, its words leave here with the password masked
 		throw new Error(masked(messageOf(err), secret));
@@ -613,8 +634,11 @@ export type MoveCommit = (original: DirectConnection, moved: DirectConnection) =
  * @param name - The record's name.
  * @returns The message.
  */
-export function discardedMoveMessage(name: string): string {
-	return `the migration was discarded for ${name}, because it was changed or deleted while it moved; its stored settings are kept`;
+export function discardedMoveMessage(name: string, leftover?: string): string {
+	const message = `the migration was discarded for ${name}, because it was changed or deleted while it moved; its stored settings are kept`;
+	return leftover === undefined
+		? message
+		: `${message}. The connection it made, ${leftover}, could not be removed and holds that password: delete it in Settings › Agent Connections`;
 }
 
 /**
@@ -652,7 +676,7 @@ export async function moveAllToConnections(keyring: SqlKeyring, list: readonly S
 		if (conn.mode !== 'direct' || !holdsPassword(conn)) continue;
 		try {
 			// Step 1: its create and its rewrite
-			const moved = await moveRecordToConnection(keyring, conn);
+			const { moved, connection } = await moveRecord(keyring, conn);
 
 			// Step 2: the rewrite written over the record the move began
 			// from; it counts only once the write landed
@@ -662,7 +686,21 @@ export async function moveAllToConnections(keyring: SqlKeyring, list: readonly S
 			} catch (err) {
 				throw new Error(masked(`its connection was made, but your workspace settings could not be saved without its password, so they still hold it: ${messageOf(err)}`, passwordOf(conn)));
 			}
-			if (!written) throw new Error(discardedMoveMessage(conn.name));
+			// Step 3: a discarded move (the record changed or went away while
+			// it moved) leaves a connection nothing names, holding the
+			// password: it is removed, best effort, and named if that fails.
+			// A failed write (above) never removes it: the file may already
+			// carry the rewrite, and the connection is then the login's one copy
+			if (!written) {
+				let leftover: string | undefined;
+				try {
+					await keyring.delete(connection.id);
+				} catch (err) {
+					leftover = connection.name;
+					console.log('[sql-ui] could not remove the connection a discarded move made', connection.id, messageOf(err));
+				}
+				throw new Error(discardedMoveMessage(conn.name, leftover));
+			}
 			console.log('[sql-ui] moved a saved connection into a keyring connection', conn.id, conn.name);
 		} catch (err) {
 			// One failure is named and leaves every other record alone
@@ -702,6 +740,7 @@ export function keyringFromClient(client: RocketRideClient): SqlKeyring {
 		list: (type) => client.credentials.list({ scope: 'user', ...(type ? { type } : {}) }),
 		create: (params) => client.credentials.create(params),
 		allow: (connectionId, scopes) => client.credentials.allow(connectionId, scopes),
+		delete: (connectionId) => client.credentials.delete(connectionId),
 		credentialType: async (provider) => credentialTypeOfService(await client.getService(provider)),
 	};
 }

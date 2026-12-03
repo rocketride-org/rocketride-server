@@ -160,14 +160,16 @@ function uniqueNameKeyring(): { keyring: SqlKeyring; created: CreateCredentialPa
 			return { id: `conn-${created.length}`, scope: 'user', scopeId: 'u1', scopeName: 'Pat', type: params.type, name: params.name, origin: '', status: 'active' } as CredentialSummary;
 		},
 		allow: async () => { throw new Error('not used'); },
+		delete: async () => { throw new Error('not used'); },
 		credentialType: async () => 'postgres',
 	};
 	return { keyring, created, take: (name) => { names.add(name); } };
 }
 
-/** A keyring that records every create and refuses RECORD_D's. */
-function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[] } {
+/** A keyring that records every create and every delete, and refuses RECORD_D's create. */
+function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[]; deleted: string[] } {
 	const created: CreateCredentialParams[] = [];
+	const deleted: string[] = [];
 	const keyring: SqlKeyring = {
 		list: async () => [] as CredentialRecord[],
 		create: async (params) => {
@@ -176,9 +178,10 @@ function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[]
 			return { id: `conn-${created.length}`, scope: 'user', scopeId: 'u1', scopeName: 'Pat', type: params.type, name: params.name, origin: '', status: 'active' } as CredentialSummary;
 		},
 		allow: async () => { throw new Error('not used'); },
+		delete: async (connectionId) => { deleted.push(connectionId); },
 		credentialType: async (provider) => (provider === 'db_mysql' ? 'mysql' : 'postgres'),
 	};
-	return { keyring, created };
+	return { keyring, created, deleted };
 }
 
 /**
@@ -360,10 +363,13 @@ describe('moving saved passwords into connections', () => {
 	it('counts a record as moved only once its rewrite is written: a failed write is a failure, and the list keeps the stored record', async () => {
 		const { client, writes, store } = fakeStoreClient([RECORD_A]);
 		await loadSavedConnections(client);
-		const { keyring } = fakeKeyring();
+		const { keyring, deleted } = fakeKeyring();
 		store.failing = true;
 
 		const failures = await moveAllToConnections(keyring, getSavedConnections(), replaceSavedConnectionIfUnchanged);
+
+		// A failed write never removes the connection: the file may already carry the rewrite
+		assert.deepEqual(deleted, []);
 
 		// The record is named, why is said, and the password is not in it
 		assert.deepEqual(failures.map((f) => f.id), [RECORD_A.id]);
@@ -394,10 +400,13 @@ describe('moving saved passwords into connections', () => {
 		const edited: DirectConnection = { ...RECORD_A, name: 'Shop DB (renamed)' };
 		const first = fakeStoreClient([RECORD_A]);
 		await loadSavedConnections(first.client);
-		const base = fakeKeyring().keyring;
+		const fake = fakeKeyring();
+		const base = fake.keyring;
 		const editing: SqlKeyring = { ...base, create: async (params) => { await upsertSavedConnection(edited); return base.create(params); } };
 		const failures = await moveAllToConnections(editing, getSavedConnections(), replaceSavedConnectionIfUnchanged);
 		assert.deepEqual(failures, [{ id: RECORD_A.id, name: 'Shop DB', message: discardedMoveMessage('Shop DB') }]);
+		// The connection the discarded move made, which no record names, is removed
+		assert.deepEqual(fake.deleted, ['conn-1']);
 		assert.match(failures[0]!.message, /^the migration was discarded for Shop DB/);
 		assert.deepEqual(getSavedConnection(RECORD_A.id), edited);
 		assert.ok(first.writes.every((bytes) => !bytes.includes('connectionId')), 'a discarded move was written');
@@ -411,6 +420,23 @@ describe('moving saved passwords into connections', () => {
 		assert.deepEqual(gone.map((f) => f.message), [discardedMoveMessage('Shop DB')]);
 		assert.equal(getSavedConnection(RECORD_A.id), undefined);
 		assert.ok(!second.writes.at(-1)!.includes(RECORD_A.id), 'a deleted record came back');
+		assert.deepEqual(fake.deleted, ['conn-1', 'conn-2']);
+	});
+
+	it('names the connection a discarded move made when it cannot be removed, so the person can delete it', async () => {
+		const edited: DirectConnection = { ...RECORD_A, name: 'Shop DB (renamed)' };
+		await loadSavedConnections(fakeStoreClient([RECORD_A]).client);
+		const base = fakeKeyring().keyring;
+		const refusing: SqlKeyring = {
+			...base,
+			create: async (params) => { await upsertSavedConnection(edited); return base.create(params); },
+			delete: async () => { throw clientRefusal('The keyring could not be read; try again'); },
+		};
+		const failures = await moveAllToConnections(refusing, getSavedConnections(), replaceSavedConnectionIfUnchanged);
+		const name = connectionNameFor(RECORD_A.name, RECORD_A.id);
+		assert.deepEqual(failures.map((f) => f.message), [discardedMoveMessage('Shop DB', name)]);
+		assert.match(failures[0]!.message, new RegExp(`The connection it made, ${name}, could not be removed.*Settings › Agent Connections`));
+		assert.ok(!failures[0]!.message.includes(PASSWORD_A));
 	});
 
 	it('never puts a record in two moves at once, and "Move all" waits while any row move is in flight', () => {
