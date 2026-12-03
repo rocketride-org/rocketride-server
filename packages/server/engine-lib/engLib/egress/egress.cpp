@@ -378,6 +378,49 @@ ErrorOr<Credential> credential(const json::Value &value,
 
 //-------------------------------------------------------------------------
 /// @details
+///		A node's credential, as rocketlib's self.server.credential gives a
+///		Python node its own: the proxy URL and label from the resolved value
+///		the server put under `credential` in the node's config, the token
+///		and the hop's TLS settings from this engine's proxy. It fails
+///		closed: with no credential, no proxy or no token there is nothing
+///		to build a client with, and a node never goes around the proxy
+///	@param[in]	config
+///		The node's service config; its serviceConfig holds `credential`
+///	@param[in]	scopes
+///		The scope names asked for; none given, the value's own scopes
+//-------------------------------------------------------------------------
+ErrorOr<NodeCredential> nodeCredential(const store::IServiceConfig &config,
+                                       const std::vector<Text> &scopes) noexcept {
+    // Step 1: the resolved value the server put in the node's config
+    const auto &service = config.serviceConfig;
+    if (!service.isObject() || !service.isMember(CredentialKey) ||
+        service[CredentialKey].isNull())
+        return APERR(Ec::InvalidParam,
+                     "This node has no egress credential: its config holds "
+                     "no connection under 'credential' (choose one for it in "
+                     "Settings > Agent Connections)");
+
+    // Step 2: its proxy URL and label, checked as Python checks them
+    auto credential = egress::credential(service[CredentialKey], scopes);
+    if (!credential) return credential.ccode();
+
+    // Step 3: this engine's proxy, and its token
+    auto proxy = endpoints();
+    if (!proxy)
+        return APERR(Ec::InvalidParam,
+                     "This node has no egress proxy: the task file named "
+                     "none, or one this engine cannot use");
+    if (!proxy->token)
+        return APERR(Ec::InvalidParam,
+                     "This node has no egress token: the task file's egress "
+                     "section carries none");
+
+    return NodeCredential{_mv(credential->url), _mv(credential->label),
+                          proxy->token, proxy->ca, proxy->scheme()};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		The task JSON for a log line, with three things replaced by ***:
 ///		under `egress`, every value whose key names a secret (token,
 ///		secret or key, in any case); every value of each `env` object at
