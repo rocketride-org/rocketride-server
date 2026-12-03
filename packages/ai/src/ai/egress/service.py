@@ -72,7 +72,7 @@ from .label import Label
 from .login.lane import SERVED_PROTOCOLS, LoginLane
 from .target import TargetGuard
 from .task_identity import AccountStore, Holds, TaskIdentity
-from .ws_relay import install_websocket_relay
+from .ws_relay import SocketCuts, install_websocket_relay
 
 #: The listeners this service opens; a configured port is used as is, else the system picks one.
 #: The gRPC listener (E4) opens only when a served type's transport is grpc, and
@@ -327,6 +327,8 @@ class EgressService:
         self._sweeper: Optional[asyncio.Task] = None
         self._lane: Optional[LoginLane] = None
         self._grpc: Optional[GrpcRelay] = None
+        # The WebSocket relay's sockets whose key went in the handshake, so a cut closes them (R328)
+        self._sockets: Optional[SocketCuts] = None
 
     # ==== Lifecycle ===================================================================
 
@@ -376,7 +378,8 @@ class EgressService:
                 # given once the listener is bound, since only then is its port
                 # known; until then every absolute-form target and Host is refused
                 app = create_http_app(identity=self._identity, types=self._types, client=http_client, meter=self._meter)
-                install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client)
+                sockets = self._sockets = SocketCuts()
+                install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client, cuts=sockets)
                 guard = TargetGuard(app)
                 http = core.add_http_app('http', guard, self._host, self._configured['http'])
                 guard.allow(own_authorities(self._engine_host, http.port))
@@ -452,7 +455,7 @@ class EgressService:
         # Step 1: nothing running
         core, clients, sweeper = self._core, self._clients, self._sweeper
         self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
-        self._lane, self._grpc = None, None
+        self._lane, self._grpc, self._sockets = None, None, None
         if core is None:
             return
 
@@ -567,7 +570,7 @@ class EgressService:
 
     def _withdraw(self, kind: str, key: str) -> None:
         """
-        Drop what the cache holds for one engine or control, then cut its login lane sessions and gRPC streams, on the proxy's loop.
+        Drop what the cache holds for one engine or control, then cut its login lane sessions, gRPC streams and handshake-key WebSockets, on the proxy's loop.
 
         All of it happens in this one call: a caller that times out waiting on
         the loop leaves it queued, and when it runs it cuts the sessions and
@@ -599,6 +602,14 @@ class EgressService:
                 relay.close_engine(key)
             else:
                 relay.close_control(key)
+
+        # Step 4: the WebSocket relay's sockets whose key went in the handshake (R328)
+        sockets = self._sockets
+        if sockets is not None:
+            if kind == 'engine':
+                sockets.close_engine(key)
+            else:
+                sockets.close_control(key)
 
     def forget_row(self, row_id: str) -> None:
         """
@@ -671,6 +682,11 @@ class EgressService:
         relay = self._grpc
         if relay is not None:
             step(relay.close_row, row_id)
+
+        # Step 5: the WebSocket relay's sockets on the row's key (R328)
+        sockets = self._sockets
+        if sockets is not None:
+            step(sockets.close_row, row_id)
 
         if failures:
             raise failures[0]

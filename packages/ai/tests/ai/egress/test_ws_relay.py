@@ -47,7 +47,7 @@ from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
-from ai.egress.ws_relay import install_websocket_relay, sendable_close_code
+from ai.egress.ws_relay import CUTS_KEPT, SocketCuts, install_websocket_relay, sendable_close_code
 
 from .types_fixture import bearer, kind, login, types_of
 
@@ -238,6 +238,7 @@ def stack():
             'state': state,
             'core': core,
             'identity': cached,
+            'origin': origin,
         }
     finally:
         core.call(http_client.aclose(), 5)
@@ -790,3 +791,198 @@ def test_an_optional_placement_with_a_key_writes_it_into_the_handshake(stack):
             query = json.loads(ws.receive_text())
     assert header['headers']['authorization'] == f'Bearer {APIKEY}'
     assert query['query'] == f'model=local&key={APIKEY}'
+
+
+# ==== A cut closes a handshake key's socket (R328) ====================================================
+
+TOKEN_B = 'engine-token-2'
+
+#: Each control's keyring row
+ROWS = {HEX: 'row-A', OTHER: 'row-B'}
+
+
+@pytest.fixture
+def cut(stack):
+    """A relay registering its sockets in a SocketCuts: ``{'proxy', 'cuts', 'gate', 'on_loop'}``; ``gate`` holds grants while clear."""
+    import asyncio
+
+    core = stack['core']
+    origin = stack['origin']
+    gate = threading.Event()
+    gate.set()
+    # set once a grant lookup has begun, so a test cuts only after the handshake took its epoch
+    asking = threading.Event()
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            engines = {TOKEN: 'e1', TOKEN_B: 'e2'}
+            if token not in engines:
+                raise IdentityError(401, 'unknown_engine', 'no')
+            return EngineRef(engines[token])
+
+        async def grant(self, engine, label, provider):
+            asking.set()
+            while not gate.is_set():
+                await asyncio.sleep(0.01)
+            if label.control not in ROWS:
+                raise IdentityError(403, 'not_granted', 'no')
+            return Grant(
+                label.control_id,
+                label.account,
+                provider,
+                origin,
+                {'apikey': APIKEY},
+                targets=(),
+                row_id=ROWS[label.control],
+            )
+
+    async def make_client():
+        return create_upstream_client(http2=False)
+
+    client = core.call(make_client(), 5)
+    cuts = SocketCuts()
+    app = FastAPI()
+    install_websocket_relay(app, identity=Identity(), types=types_of(realtime=bearer()), client=client, cuts=cuts)
+    proxy = _serve(core, f'cut-{id(cuts)}', app, 'h11')
+
+    def on_loop(fn, *args):
+        done = threading.Event()
+        core.call_soon(lambda: (fn(*args), done.set()))
+        assert done.wait(10)
+
+    try:
+        yield {
+            'proxy': f'http://127.0.0.1:{proxy.port}',
+            'cuts': cuts,
+            'gate': gate,
+            'asking': asking,
+            'on_loop': on_loop,
+        }
+    finally:
+        gate.set()
+        core.call(client.aclose(), 5)
+
+
+@pytest.mark.parametrize(
+    ('kind', 'key'), [('row', 'row-A'), ('control', Label(HEX, 'work').control_id), ('engine', 'e1')]
+)
+def test_a_cut_closes_its_handshake_key_sockets_on_both_sides_and_leaves_another(stack, cut, kind, key):
+    closes = stack['state']['closes']
+    mine = closes[f'cut-{kind}-mine'] = {'event': threading.Event(), 'code': None}
+    url = f'{cut["proxy"]}/ws/realtime/v1/realtime?tag='
+    with httpx.Client() as client:
+        with (
+            connect_ws(url + f'cut-{kind}-mine', client, headers=_hooks()) as ws,
+            connect_ws(
+                url + f'cut-{kind}-theirs', client, headers=_hooks(label=str(Label(OTHER, 'work')), token=TOKEN_B)
+            ) as theirs,
+        ):
+            ws.receive_text()
+            theirs.receive_text()
+            assert cut['cuts'].open_sockets() == 2
+
+            cut['on_loop'](getattr(cut['cuts'], f'close_{kind}'), key)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+            assert (closed.value.code, closed.value.reason) == (1008, 'revoked')
+            assert mine['event'].wait(10) and mine['code'] == 1008
+
+            # another engine's socket, on another control and row, relays on
+            theirs.send_text('still')
+            assert theirs.receive_text() == 'echo:still'
+            assert cut['cuts'].open_sockets() == 1
+
+
+def test_a_cut_while_the_handshake_is_checked_refuses_it_before_the_provider(stack, cut):
+    import concurrent.futures
+
+    reached = len(stack['state']['reached'])
+    cut['gate'].clear()
+
+    def open_socket():
+        with httpx.Client() as client:
+            with connect_ws(f'{cut["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()):
+                pass
+
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        opening = pool.submit(open_socket)
+        assert cut['asking'].wait(10) and not opening.done()
+        cut['on_loop'](cut['cuts'].close_row, 'row-A')
+        cut['gate'].set()
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            opening.result(timeout=20)
+    assert refused.value.response.status_code == 403
+    assert len(stack['state']['reached']) == reached
+    assert cut['cuts'].open_sockets() == 0
+
+    # a handshake begun after the cut opens
+    with httpx.Client() as client:
+        with connect_ws(f'{cut["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()) as ws:
+            ws.receive_text()
+
+
+def test_a_cut_while_the_providers_socket_opens_refuses_the_handshake(stack, cut, monkeypatch):
+    # the cut lands after the grant checked out, while the provider's socket opens
+    from contextlib import asynccontextmanager
+
+    from ai.egress import ws_relay
+
+    real = ws_relay.aconnect_ws
+
+    @asynccontextmanager
+    async def opening(*args, **kwargs):
+        async with real(*args, **kwargs) as upstream:
+            cut['cuts'].close_row('row-A')  # on the proxy's loop, where the relay runs
+            yield upstream
+
+    monkeypatch.setattr(ws_relay, 'aconnect_ws', opening)
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{cut["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()):
+                pass
+    assert refused.value.response.status_code == 403
+    assert cut['cuts'].open_sockets() == 0
+
+
+def test_a_cut_while_the_engine_streams_frames_closes_it_as_revoked(stack, cut):
+    with httpx.Client() as client:
+        with connect_ws(f'{cut["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()) as ws:
+            ws.receive_text()
+            stop = threading.Event()
+
+            def stream():
+                try:
+                    while not stop.is_set():
+                        ws.send_text('frame')
+                except Exception:  # noqa: BLE001 - the socket closed under it
+                    pass
+
+            sender = threading.Thread(target=stream, daemon=True)
+            sender.start()
+            cut['on_loop'](cut['cuts'].close_engine, 'e1')
+            with pytest.raises(WebSocketDisconnect) as closed:
+                while True:
+                    ws.receive_text()
+            stop.set()
+            sender.join(5)
+    assert (closed.value.code, closed.value.reason) == (1008, 'revoked')
+    assert cut['cuts'].open_sockets() == 0
+
+
+def test_the_cuts_remembered_are_bounded_and_an_empty_key_cuts_nothing():
+    cuts = SocketCuts()
+    closed = []
+    cuts.track('e1', '=control/c', 'row-A', cuts.epoch, lambda: closed.append('A'))
+    cuts.close_row('')
+    cuts.close_engine('')
+    assert closed == [] and cuts.open_sockets() == 1
+    for n in range(CUTS_KEPT + 5):
+        cuts.close_row(f'row-{n}')
+    assert len(cuts._cuts['row']) == CUTS_KEPT
+    assert 'row-0' not in cuts._cuts['row']
+    # a socket closed by itself leaves; untracking it twice, or None, does nothing
+    registration = cuts.track('e2', '=control/d', '', cuts.epoch, lambda: closed.append('B'))
+    cuts.untrack(registration)
+    cuts.untrack(registration)
+    cuts.untrack(None)
+    assert cuts.open_sockets() == 1
