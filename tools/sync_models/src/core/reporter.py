@@ -29,8 +29,8 @@ class ProviderReport:
         added: list of (model_id, profile) tuples for new branches
         updated: list of (model_id, field_name, old_val, new_val) for changed branch constants
         deprecated: list of model ids whose branch title is now marked `` (deprecated)``
-        held: list of (model_id, reason) for new models the sync found but cannot add
-              (the node's branches need a leaf it does not write); a human adds them
+        held: list of (model_id, reason) for new models the sync found but holds for a human
+              (a leaf the branches need that it does not write, or a possible alias of a branch)
         limits_held: list of (model_id, field, old_val, new_val, reason) for limit changes the
               sync holds for a human instead of writing (see patcher.held_limits); old_val
               is None for a new branch, which is not added
@@ -312,7 +312,7 @@ def format_pr_body(report: SyncReport) -> str:
             lines.append('')
 
         if pr.held:
-            lines.append('**Not added** (found, but the sync cannot write a branch that would start):')
+            lines.append('**Not added** (new models held for a human, each with its reason):')
             lines.append('')
             for key, reason in pr.held:
                 lines.append(f'- `{key}` — {reason}')

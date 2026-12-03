@@ -997,3 +997,43 @@ class TestHeldWording:
             '- `m-a` — `modelOutputTokens`: 8192 → 16385 (the output limit would grow more than 2x (8,192 → 16,385))'
             in body
         )
+
+
+# =============================================================================
+# A look-alike id is held, never merged or added
+# =============================================================================
+
+#: m-a renamed to xAI's hyphen spelling
+_GROK = _TWO_BRANCHES.replace('"m-a"', '"grok-4-1-fast-reasoning"')
+
+
+class TestLookAlike:
+    def test_the_grok_look_alike_is_held_and_the_branch_left_as_it_was(self, tmp_path):
+        path = _write(tmp_path, _GROK)
+        report = _sync(path, [{'id': 'm-b'}, {'id': 'grok-4.1-fast-reasoning', 'context_window': 2_000_000}])
+
+        assert report.added == [] and report.error is None
+        assert [key for key, _reason in report.held] == ['grok-4.1-fast-reasoning']
+        assert report.held[0][1].startswith('possible alias of `grok-4-1-fast-reasoning`')
+        # Not merged, not deprecated for being listed under the other spelling
+        assert report.deprecated == []
+        assert not [entry for entry in report.updated if entry[0] == 'grok-4-1-fast-reasoning']
+        assert path.read_text(encoding='utf-8') == _GROK
+        body = format_pr_body(SyncReport(providers=[report]))
+        assert '- `grok-4.1-fast-reasoning` — possible alias of `grok-4-1-fast-reasoning`' in body
+
+    def test_a_genuinely_new_id_is_added(self, tmp_path):
+        path = _write(tmp_path, _GROK)
+        report = _sync(
+            path, [{'id': 'm-b'}, {'id': 'grok-4-1-fast-reasoning'}, {'id': 'grok-5', 'context_window': 128000}]
+        )
+        assert [key for key, _profile in report.added] == ['grok-5'] and report.held == []
+        assert 'grok-5' in get_profiles(str(path))
+
+    def test_patch_refuses_to_add_a_look_alike(self, tmp_path):
+        path = _write(tmp_path, _GROK)
+        profiles = get_profiles(str(path))
+        profiles['grok-4.1-fast-reasoning'] = _new('grok-4.1-fast-reasoning')
+        with pytest.raises(FormatError, match="possible alias of 'grok-4-1-fast-reasoning'"):
+            patch(str(path), profiles)
+        assert path.read_text(encoding='utf-8') == _GROK

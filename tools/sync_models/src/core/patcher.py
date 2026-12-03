@@ -58,6 +58,7 @@ import json
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 from core import jsonc
+from core.merger import _make_profile_key
 
 try:
     import json5
@@ -393,6 +394,29 @@ class ModelSelector:
             out[key] = profile
         return out
 
+    def look_alike(self, model_id: str) -> Optional[str]:
+        """
+        Name the branch a model id differs from only in case or punctuation, or None.
+
+        ``grok-4.1-fast-reasoning`` and ``grok-4-1-fast-reasoning`` derive to one key
+        (``merger._make_profile_key``). They may be one model under two spellings or
+        two models, and nothing in the file says which, so the sync neither merges
+        such an id into the branch nor adds it beside it: it holds it for a human.
+        A provider's declared alias (``normalize_profile_model_id``) is matched
+        before this and never reaches it.
+
+        Args:
+            model_id: An id the selector has no branch for
+
+        Returns:
+            The existing branch's id, or None
+        """
+        derived = _make_profile_key(model_id)
+        for key in self.branches:
+            if key not in (model_id, CUSTOM_BRANCH) and _make_profile_key(key) == derived:
+                return key
+        return None
+
     def records(self, field: str) -> bool:
         """
         Tell whether a change to a profile field is written into the branch.
@@ -652,6 +676,11 @@ class ModelSelector:
             self._refuse_held_limits(key, self.current_constants(key), wanted)
             edits.extend(self._constant_edits(branch, wanted))
         for key in new_keys:
+            existing = self.look_alike(key)
+            if existing is not None:
+                raise FormatError(
+                    f'sync_models holds {key!r} for a human: it is a possible alias of {existing!r} in {self.path}'
+                )
             self._refuse_held_limits(key, {}, _profile_constants(updated_profiles[key], self.constants), new=True)
         if new_keys:
             edits.extend(self._insertion(sorted(new_keys), updated_profiles))

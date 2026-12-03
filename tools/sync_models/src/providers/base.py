@@ -824,6 +824,7 @@ class CloudProvider(ABC):
         ]
         # A protected branch is never marked (patch() leaves it), so it is not reported as deprecated
         report.deprecated = [key for key in merge_result.deprecated if key not in protected]
+        self._hold_look_alikes(report, node, updated_profiles)
         changed = {key for key, *_rest in report.updated} | set(report.deprecated)
         unrecorded = {key for key, *_rest in merge_result.updated} | (set(merge_result.deprecated) - changed)
         report.unchanged_count = len((set(merge_result.unchanged) | unrecorded) - changed)
@@ -836,7 +837,7 @@ class CloudProvider(ABC):
                 f'every model branch of this node supplies {", ".join(node.held_leaves)}, which the sync '
                 'does not write: add the branch by hand'
             )
-            report.held = [(key, reason) for key, _profile in report.added]
+            report.held.extend((key, reason) for key, _profile in report.added)
             for key, _profile in report.added:
                 updated_profiles.pop(key, None)
             held = {key for key, _reason in report.held}
@@ -856,6 +857,47 @@ class CloudProvider(ABC):
                 report.error = str(error)
 
         return report
+
+    @staticmethod
+    def _hold_look_alikes(report: ProviderReport, node: ModelSelector, updated_profiles: Dict[str, Any]) -> None:
+        """
+        Hold every new model whose id differs from a branch's only in case or punctuation.
+
+        Such an id (``grok-4.1-fast-reasoning`` beside ``grok-4-1-fast-reasoning``) may be
+        the branch's model under another spelling or a different model. Merging it would
+        put one model's limits on the other; adding it would quietly offer a duplicate.
+        So it is neither: it is reported under "Not added" as a possible alias, and the
+        branch it resembles is left as it was (not deprecated for being listed under
+        the other spelling). A provider's declared alias is matched by the merger and
+        never reaches this.
+
+        Args:
+            report: The provider's report (mutated)
+            node: The node's model selector
+            updated_profiles: model id -> profile, as the merge left them (mutated)
+        """
+        original = node.profiles()
+        kept = []
+        for key, profile in report.added:
+            existing = node.look_alike(key)
+            if existing is None:
+                kept.append((key, profile))
+                continue
+            report.held.append(
+                (
+                    key,
+                    f'possible alias of `{existing}`: the ids differ only in case or punctuation; add it, or declare the alias, by hand',
+                )
+            )
+            updated_profiles.pop(key, None)
+            if existing in report.deprecated and not original[existing].get('deprecated'):
+                report.deprecated.remove(existing)
+                for field in ('deprecated', 'deprecatedBy', 'migration'):
+                    updated_profiles[existing].pop(field, None)
+        if len(kept) != len(report.added):
+            held = {key for key, _reason in report.held}
+            report.estimated_tokens = [key for key in report.estimated_tokens if key not in held]
+            report.added = kept
 
     @staticmethod
     def _hold_limits(report: ProviderReport, node: ModelSelector, updated_profiles: Dict[str, Any]) -> None:

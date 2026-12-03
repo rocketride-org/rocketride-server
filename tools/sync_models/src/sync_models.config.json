@@ -316,8 +316,8 @@
 			},
 			// grok-4-1-fast-reasoning / grok-4-1-fast-non-reasoning use all-hyphen model IDs
 			// while OpenRouter lists them as grok-4.1-fast-reasoning (dot form). The merger matches
-			// a branch by its exact model id only, so the dot form is a different id to it: protect
-			// these so the OpenRouter fallback never deprecates them without an API key.
+			// a branch by its exact model id only: the dot form is held as a possible alias, and
+			// these are protected so the OpenRouter fallback never deprecates them without a key.
 			"protected_profiles": [
 				["custom", "2126-04-09"],
 				["grok-4-1-fast-reasoning", "2026-10-09"],
@@ -789,11 +789,12 @@
 	// Derived keys, for the merger's derived-key callers only. A B6 branch is
 	// keyed by its model id, and a listed model matches a branch only by that
 	// exact id or by the provider's declared normalisation (Anthropic's dots,
-	// Gemini's "models/" prefix). A listed id in another spelling is a new
-	// branch ("grok-4.1-fast-reasoning" next to "grok-4-1-fast-reasoning"):
-	// "vendor/model_v1" and "vendor/model-v1" derive to one key but may be two
-	// models. Applied by merger._make_profile_key() — documented here for
-	// reference only, not read at runtime.
+	// Gemini's "models/" prefix). A listed id whose derived form matches a
+	// branch's ("grok-4.1-fast-reasoning" against "grok-4-1-fast-reasoning")
+	// is neither merged nor added: "vendor/model_v1" and "vendor/model-v1"
+	// derive to one key but may be two models, so it is held for a human as a
+	// possible alias. Applied by merger._make_profile_key() — documented here
+	// for reference only, not read at runtime.
 	// --------------------------------------------------------------------------
 	"profile_key_conventions": {
 		"replacements": [
