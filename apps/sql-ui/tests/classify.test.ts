@@ -178,6 +178,8 @@ describe('classifyStatement — SELECT INTO and other transaction spellings', ()
 			['ABORT', 'unknown'],
 			['END', 'postgres'],
 			['END TRANSACTION', 'postgres'],
+			['END AND CHAIN', 'postgres'],
+			['END WORK AND NO CHAIN', 'postgres'],
 			["PREPARE TRANSACTION 'x'", 'postgres'],
 			["XA START 'x'", 'mysql'],
 			["XA COMMIT 'x'", 'unknown'],

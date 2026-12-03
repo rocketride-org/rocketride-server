@@ -101,8 +101,8 @@ const TX_SET = /^set\s+(?:session\s+|global\s+|local\s+)?(?:autocommit|transacti
 /** PostgreSQL's `ABORT` and `PREPARE TRANSACTION`. */
 const TX_POSTGRES = /^(?:abort|prepare\s+transaction)\b/i;
 
-/** PostgreSQL's `END [WORK | TRANSACTION]`; elsewhere a lone END closes a compound statement. */
-const TX_POSTGRES_END = /^end(?:\s+(?:work|transaction))?$/i;
+/** PostgreSQL's `END [WORK | TRANSACTION] [AND [NO] CHAIN]`; elsewhere a lone END closes a compound statement. */
+const TX_POSTGRES_END = /^end(?:\s+(?:work|transaction))?(?:\s+and\s+(?:no\s+)?chain)?$/i;
 
 /** MySQL's XA statements and `SET @@[scope.]autocommit`. */
 const TX_MYSQL = /^(?:xa\s+(?:start|begin|end|prepare|commit|rollback|recover)\b|set\s+@@(?:(?:session|global|local)\.)?autocommit\b)/i;
