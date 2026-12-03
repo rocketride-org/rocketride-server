@@ -31,6 +31,7 @@ import pytest
 import sync_models
 from core import merger, patcher
 from core.patcher import FormatError, get_profiles, patch, read_selector
+from core.reporter import SyncReport, format_pr_body
 from core.smoke import SmokeResult
 from providers import base
 from providers.base import CloudProvider
@@ -516,3 +517,199 @@ class TestConfig:
                     missing.append(f'{name}: {key}')
         assert not missing, 'protected entries that name no branch:\n' + '\n'.join(missing)
         assert [entry[0] for entry in config['default_protected_profiles']] == ['custom']
+
+
+# =============================================================================
+# A refusal is the provider's error, in a dry run as in an applied one
+# =============================================================================
+
+#: A hand-added title-only branch on a node whose branches pin limits: the writer cannot add one to it
+_TITLE_ONLY = """{
+\t"properties": [
+\t\t{
+\t\t\t"name": "model",
+\t\t\t"enum": {
+\t\t\t\t"m-a": {
+\t\t\t\t\t"title": "M A",
+\t\t\t\t\t"properties": [
+\t\t\t\t\t\t{ "name": "modelTotalTokens", "type": "constant", "default": 2000 },
+\t\t\t\t\t\t{ "name": "modelOutputTokens", "type": "constant", "default": 200 }
+\t\t\t\t\t]
+\t\t\t\t},
+\t\t\t\t"m-x": { "title": "M X" },
+\t\t\t\t"custom": { "title": "Custom", "properties": ["x.customModel"] }
+\t\t\t}
+\t\t}
+\t]
+}
+"""
+
+
+class TestRefusalIsAnError:
+    @pytest.mark.parametrize('apply', [False, True])
+    def test_a_refused_write_fails_the_run_and_writes_nothing(self, tmp_path, monkeypatch, capsys, apply):
+        path = _write(tmp_path, _TITLE_ONLY)
+        listing = [{'id': 'm-a', 'context_window': 2000}, {'id': 'm-x', 'context_window': 5000}]
+
+        class Provider(_Listing):
+            """The registry's class for the run: lists m-a and m-x."""
+
+            provider_name = 'llm_openai'
+
+            def __init__(self, _config):
+                super().__init__(listing)
+
+        monkeypatch.setattr(sync_models, '_load_config', lambda: {'providers': {'llm_openai': {'env_var': _KEY_ENV}}})
+        monkeypatch.setattr(sync_models, '_import_provider_class', lambda _spec: Provider)
+        monkeypatch.setattr(sync_models, '_find_repo_root', lambda: tmp_path)
+        monkeypatch.setitem(sync_models._SERVICES_JSON_PATHS, 'llm_openai', str(path))
+        argv = ['sync_models.py', '--provider', 'llm_openai', '--model-source', 'provider', '--enable-discovery']
+        monkeypatch.setattr('sys.argv', argv + (['--apply'] if apply else []))
+
+        assert sync_models.main() == 1
+        out = capsys.readouterr().out
+        assert '[llm_openai] ERROR' in out and 'lists no properties' in out
+        assert path.read_text(encoding='utf-8') == _TITLE_ONLY
+
+
+class TestNoMarkIsLifted:
+    def test_a_profile_without_deprecated_leaves_the_mark(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES.replace('"title": "M B"', '"title": "M B (deprecated)"'))
+        profiles = get_profiles(str(path))
+        del profiles['m-b']['deprecated']
+        profiles['m-b']['modelTotalTokens'] = 1500  # a write happens
+        patch(str(path), profiles)
+        assert _enum(path)['m-b']['title'] == 'M B (deprecated)'
+        assert get_profiles(str(path))['m-b']['modelTotalTokens'] == 1500
+
+
+class TestReportNamesOnlyWhatIsWritten:
+    @pytest.mark.parametrize(
+        'provider, new_id, named',
+        [('llm_gemini', 'models/gemini-test-9-thinking', False), ('llm_openai', 'gpt-test-9-thinking', True)],
+    )
+    def test_reasoning_is_described_only_where_a_branch_carries_it(self, tmp_path, provider, new_id, named):
+        path = _copy(tmp_path, provider)
+        report = _sync(path, [{'id': new_id, 'context_window': 1_000_000, 'name': 'Test 9'}], apply=False)
+        [(key, profile)] = report.added
+        assert key == new_id and profile['capabilities']['reasoning']  # the merger says it reasons
+        line = next(line for line in format_pr_body(SyncReport(providers=[report])).splitlines() if new_id in line)
+        assert ('reasoning' in line) is named
+
+
+# =============================================================================
+# The limit sanity hold
+# =============================================================================
+
+
+class TestLimitHold:
+    @pytest.mark.parametrize(
+        'current, wanted, held',
+        [
+            # (a) output above the context window: the current one, or the new one when it changes
+            ({'modelTotalTokens': 1000, 'modelOutputTokens': 100}, {'modelOutputTokens': 2000}, ['modelOutputTokens']),
+            (
+                {'modelTotalTokens': 4000, 'modelOutputTokens': 100},
+                {'modelTotalTokens': 1000, 'modelOutputTokens': 2000},
+                ['modelOutputTokens'],
+            ),
+            # (b) more than 10x up, or below a tenth
+            (
+                {'modelTotalTokens': 100000, 'modelOutputTokens': 100},
+                {'modelOutputTokens': 1001},
+                ['modelOutputTokens'],
+            ),
+            ({'modelTotalTokens': 100000, 'modelOutputTokens': 100}, {'modelTotalTokens': 9999}, ['modelTotalTokens']),
+            ({'modelTotalTokens': 1000}, {'modelTotalTokens': 10001}, ['modelTotalTokens']),
+            # a new branch whose output exceeds its own window
+            ({}, {'modelTotalTokens': 1000, 'modelOutputTokens': 2000}, ['modelOutputTokens']),
+            # ordinary changes, exactly 10x included
+            (
+                {'modelTotalTokens': 1000, 'modelOutputTokens': 100},
+                {'modelTotalTokens': 2000, 'modelOutputTokens': 1000},
+                [],
+            ),
+            ({'modelTotalTokens': 1000}, {'modelTotalTokens': 10000}, []),
+            ({}, {'modelTotalTokens': 1000, 'modelOutputTokens': 1000}, []),
+        ],
+    )
+    def test_which_changes_are_held(self, current, wanted, held):
+        assert sorted(patcher.held_limits(current, wanted)) == held
+
+    def test_a_sync_holds_them_and_writes_the_rest(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES)
+        listing = [
+            {'id': 'm-a', 'context_window': 3000, 'max_output_tokens': 300},  # ordinary: written
+            {'id': 'm-b', 'context_window': 1000, 'max_output_tokens': 5000},  # output above context
+            {'id': 'm-c', 'context_window': 25000, 'max_output_tokens': 400},  # a new branch, fine
+            {'id': 'm-n', 'context_window': 1000, 'max_output_tokens': 2000},  # a new branch, output above context
+        ]
+        report = _sync(path, listing)
+
+        assert report.error is None
+        assert ('m-a', 'modelTotalTokens', 2000, 3000) in report.updated
+        assert ('m-a', 'modelOutputTokens', 200, 300) in report.updated
+        assert [entry[:4] for entry in report.limits_held] == [
+            ('m-b', 'modelOutputTokens', 100, 5000),
+            ('m-n', 'modelOutputTokens', None, 2000),
+        ]
+        assert [key for key, _profile in report.added] == ['m-c']
+        written = get_profiles(str(path))
+        assert (written['m-a']['modelTotalTokens'], written['m-a']['modelOutputTokens']) == (3000, 300)
+        assert written['m-b']['modelOutputTokens'] == 100
+        assert 'm-n' not in written and 'm-c' in written
+        assert 'Held for a human' in format_pr_body(SyncReport(providers=[report]))
+
+    def test_a_tenfold_move_on_a_sync_is_held(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES)
+        report = _sync(path, [{'id': 'm-a', 'context_window': 25000}, {'id': 'm-b'}])
+        assert [entry[:4] for entry in report.limits_held] == [('m-a', 'modelTotalTokens', 2000, 25000)]
+        assert get_profiles(str(path))['m-a']['modelTotalTokens'] == 2000
+
+    def test_patch_refuses_a_held_change(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES)
+        profiles = get_profiles(str(path))
+        profiles['m-a']['modelOutputTokens'] = 50000
+        with pytest.raises(FormatError, match='holds a limit change'):
+            patch(str(path), profiles)
+        profiles = get_profiles(str(path))
+        profiles['m-z'] = _new('m-z', total=1000, modelOutputTokens=2000)
+        with pytest.raises(FormatError, match='exceeds the context window'):
+            patch(str(path), profiles)
+        assert path.read_text(encoding='utf-8') == _TWO_BRANCHES
+
+    @pytest.mark.parametrize(
+        'provider, model_id, cached, old',
+        [
+            (
+                'llm_openai',
+                'gpt-4.1-nano',
+                {'gpt-4.1-nano': (1047576, 942818, 'OpenAI: GPT-4.1 Nano', None, False)},
+                32768,
+            ),
+            (
+                'llm_gemini',
+                'models/gemini-flash-latest',
+                {'gemini-flash-latest': (1048576, 943718, 'Google Gemini Flash Latest', None, False)},
+                65536,
+            ),
+        ],
+    )
+    def test_the_reviewers_examples_are_held_in_a_dry_run(self, monkeypatch, provider, model_id, cached, old):
+        # The real node, the real provider class, OpenRouter's numbers: a dry run only
+        config = sync_models._load_config()
+        monkeypatch.delenv(config['providers'][provider]['env_var'], raising=False)
+        monkeypatch.setattr(merger, '_OPENROUTER_CACHE', cached)
+        monkeypatch.setattr(merger, '_OPENROUTER_AVAILABLE', True)
+
+        report = sync_models.sync_provider(provider, config, _REPO_ROOT, apply=False, model_sources=['openrouter'])
+
+        assert report.error is None
+        assert [entry[:4] for entry in report.limits_held] == [(model_id, 'modelOutputTokens', old, cached_out(cached))]
+        assert not [entry for entry in report.updated if entry[0] == model_id and entry[1] == 'modelOutputTokens']
+
+
+def cached_out(cached):
+    """The output limit of the one OpenRouter entry ``cached`` holds."""
+    [(_ctx, out, _name, _exp, _reasoning)] = cached.values()
+    return out

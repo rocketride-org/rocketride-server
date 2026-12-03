@@ -10,6 +10,7 @@ Run: pytest tools/sync_models/test/test_sync_logic.py
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -1202,6 +1203,38 @@ class TestReasoningLookup:
 # =============================================================================
 
 
+#: A call's argument list, one level of nested parentheses allowed
+_ARGS = r'\(((?:[^()]|\([^()]*\))*)\)'
+
+#: open() in any spelling (open, io.open, a Path's .open)
+_OPEN = re.compile(r'\bopen' + _ARGS)
+
+#: A string literal argument made only of mode letters, positional or mode=
+_MODE = re.compile(r"""(?:^|,)\s*(?:mode\s*=\s*)?(['"])([rwbtaxU+]+)\1\s*(?=,|$)""")
+
+#: Calls that write whatever their arguments: a rename or copy over a file, Path.write_*
+_ALWAYS = re.compile(r'(?:\bos\.(?:replace|rename)|\bshutil\.(?:copy\w*|move)|\.write_(?:text|bytes))' + _ARGS)
+
+
+def _writes(text: str) -> list:
+    """
+    Every call in ``text`` that writes a file.
+
+    Args:
+        text: Python source
+
+    Returns:
+        The calls' text, in order: open() with a mode holding w, a, x or +, and every
+        os.replace / os.rename / shutil.copy* / shutil.move / .write_text / .write_bytes
+    """
+    found = []
+    for match in _OPEN.finditer(text):
+        if any(set(mode.group(2)) & set('wax+') for mode in _MODE.finditer(match.group(1))):
+            found.append((match.start(), match.group(0)))
+    found.extend((match.start(), match.group(0)) for match in _ALWAYS.finditer(text))
+    return [call for _start, call in sorted(found)]
+
+
 def _services(tmp_path: Path, text: str) -> Path:
     """A services file with ``text`` (JSONC, as the real ones are)."""
     path = tmp_path / 'services.json'
@@ -1290,16 +1323,54 @@ class TestFormatGuard:
         with pytest.raises(ValueError, match='selector'):
             _Provider({'env_var': 'UNSET_KEY'}).sync({}, {}, {}, 4096, None, apply=True, services_json_path='x')
 
+    #: The writes the tool makes: patch() itself, and the CI env file (no services file)
+    _ALLOWED_WRITERS = [
+        "core/patcher.py: open(file_path, 'w', encoding='utf-8', newline='')",
+        "sync_models.py: open(github_env, 'a', encoding='utf-8')",
+    ]
+
     def test_patch_is_the_only_writer(self):
-        # No module but the patcher opens a file for writing (the CI env file aside)
+        # No module but the patcher writes a file (the CI env file aside)
         src = Path(__file__).resolve().parents[1] / 'src'
         writers = []
         for path in sorted(src.rglob('*.py')):
-            text = path.read_text(encoding='utf-8')
-            for needle in ("'w'", '"w"', 'write_text(', 'write_bytes('):
-                if needle in text:
-                    writers.append(f'{path.relative_to(src).as_posix()}: {needle}')
-        assert writers == ["core/patcher.py: 'w'"], writers
+            for call in _writes(path.read_text(encoding='utf-8')):
+                writers.append(f'{path.relative_to(src).as_posix()}: {call}')
+        assert writers == self._ALLOWED_WRITERS, writers
+
+    @pytest.mark.parametrize(
+        'code',
+        [
+            "open(path, 'a')",
+            "open(path, 'w', encoding='utf-8')",
+            "open(path, mode='x')",
+            "open(path, 'r+')",
+            "io.open(path, mode='wb')",
+            "Path(path).open('a', encoding='utf-8')",
+            'os.replace(new, path)',
+            'os.rename(new, path)',
+            'shutil.copyfile(new, path)',
+            'shutil.copy2(new, path)',
+            'shutil.move(new, path)',
+            'Path(path).write_text(text)',
+            'target.write_bytes(data)',
+        ],
+    )
+    def test_the_writer_scan_finds_every_write(self, code):
+        found = _writes(f'def f():\n    {code}\n')
+        assert len(found) == 1 and found[0] in code, found
+
+    @pytest.mark.parametrize(
+        'code',
+        [
+            "open(path, encoding='utf-8')",
+            "open(path, 'r', encoding='utf-8', newline='')",
+            "open(path, 'rb')",
+            'json5.load(fh)',
+        ],
+    )
+    def test_the_writer_scan_passes_a_read(self, code):
+        assert _writes(f'def f():\n    {code}\n') == []
 
 
 class TestNewProfileFields:

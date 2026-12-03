@@ -16,6 +16,8 @@ import os
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from core.patcher import LIMIT_FACTOR
+
 
 @dataclass
 class ProviderReport:
@@ -31,6 +33,11 @@ class ProviderReport:
         deprecated: list of model ids whose branch title is now marked `` (deprecated)``
         held: list of (model_id, reason) for new models the sync found but cannot add
               (the node's branches need a leaf it does not write); a human adds them
+        limits_held: list of (model_id, field, old_val, new_val, reason) for limit changes the
+              sync holds for a human instead of writing (see patcher.held_limits); old_val
+              is None for a new branch, which is not added
+        constants: the constants a branch of the node records (patcher.ModelSelector.constants);
+              None when unknown, and then every limit and reasoning are described
         skipped: list of (model_id, reason) tuples (smoke test failures)
         unchanged_count: number of profiles with no changes
         retired: list of (profile_key, provider_message) for profiles a direct call
@@ -51,6 +58,8 @@ class ProviderReport:
     updated: List[tuple] = field(default_factory=list)
     deprecated: List[str] = field(default_factory=list)
     held: List[tuple] = field(default_factory=list)
+    limits_held: List[tuple] = field(default_factory=list)
+    constants: Optional[tuple] = None
     skipped: List[tuple] = field(default_factory=list)
     estimated_tokens: List[str] = field(default_factory=list)
     reappeared_deprecated: List[str] = field(default_factory=list)
@@ -68,12 +77,18 @@ class ProviderReport:
         """
         Return True if there is anything to show for this provider.
 
-        Includes reappeared_deprecated and held: those need a human decision, and
+        Includes reappeared_deprecated, held and limits_held: those need a human decision, and
         a provider whose only finding is one of them must not be rendered as a
         pure skip — the early return above would drop the finding entirely.
         """
         return bool(
-            self.added or self.updated or self.deprecated or self.held or self.reappeared_deprecated or self.unverified
+            self.added
+            or self.updated
+            or self.deprecated
+            or self.held
+            or self.limits_held
+            or self.reappeared_deprecated
+            or self.unverified
         )
 
 
@@ -95,21 +110,27 @@ class SyncReport:
         return any(p.has_changes() for p in self.providers)
 
 
-def _describe(profile) -> str:
+def _describe(profile, constants: Optional[tuple] = None) -> str:
     """
     Describe a new branch: its title and the limits it pins.
 
+    Only what the branch is written with is named: a limit or reasoning the
+    node's branches do not carry is never written, so it is not described.
+
     Args:
         profile: The new profile, in the merger's shape
+        constants: The constants the node's branches record, or None to describe all
 
     Returns:
         e.g. ``GPT-9 (400,000 / 128,000 tokens, reasoning)``
     """
     if not isinstance(profile, dict):
         return str(profile)
-    limits = [f'{profile[name]:,}' for name in ('modelTotalTokens', 'modelOutputTokens') if profile.get(name)]
+    written = constants if constants is not None else ('modelTotalTokens', 'modelOutputTokens', 'reasoning')
+    names = [name for name in ('modelTotalTokens', 'modelOutputTokens') if name in written]
+    limits = [f'{profile[name]:,}' for name in names if profile.get(name)]
     notes = [' / '.join(limits) + ' tokens'] if limits else []
-    if (profile.get('capabilities') or {}).get('reasoning'):
+    if 'reasoning' in written and (profile.get('capabilities') or {}).get('reasoning'):
         notes.append('reasoning')
     title = str(profile.get('title') or profile.get('model') or '')
     return f'{title} ({", ".join(notes)})' if notes else title
@@ -173,7 +194,7 @@ def format_console(report: SyncReport) -> str:
             )
 
         for key, profile in pr.added:
-            lines.append(_c(f'  + {key:<30} {_describe(profile)}', '32'))
+            lines.append(_c(f'  + {key:<30} {_describe(profile, pr.constants)}', '32'))
 
         for key, field_name, old_val, new_val in pr.updated:
             lines.append(_c(f'  ~ {key:<30} {field_name}: {old_val} → {new_val}', '33'))
@@ -183,6 +204,9 @@ def format_console(report: SyncReport) -> str:
 
         for key, reason in pr.held:
             lines.append(_c(f'  ! {key:<30} not added: {reason}', '33'))
+
+        for key, field_name, old_val, new_val, reason in pr.limits_held:
+            lines.append(_c(f'  ! {key:<30} {field_name}: {old_val} → {new_val} held: {reason}', '33'))
 
         for model_id, reason in pr.skipped:
             lines.append(_c(f'  ! {model_id:<30} {reason}', '31'))
@@ -272,7 +296,7 @@ def format_pr_body(report: SyncReport) -> str:
             lines.append('**Added** (smoke test passed) — a new branch with its token limits:')
             lines.append('')
             for key, profile in pr.added:
-                lines.append(f'- `{key}` — {_describe(profile)}')
+                lines.append(f'- `{key}` — {_describe(profile, pr.constants)}')
             lines.append('')
 
         if pr.updated:
@@ -294,6 +318,17 @@ def format_pr_body(report: SyncReport) -> str:
             lines.append('')
             for key, reason in pr.held:
                 lines.append(f'- `{key}` — {reason}')
+            lines.append('')
+
+        if pr.limits_held:
+            lines.append(
+                '**Held for a human** (a limit change the sync will not write: an output limit above the '
+                f'context window, or a move of more than {LIMIT_FACTOR}x either way; set it by hand if it is right):'
+            )
+            lines.append('')
+            for key, field_name, old_val, new_val, reason in pr.limits_held:
+                was = 'new branch' if old_val is None else f'{old_val}'
+                lines.append(f'- `{key}` — `{field_name}`: {was} → {new_val} ({reason})')
             lines.append('')
 
         if pr.skipped:

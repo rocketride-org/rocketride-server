@@ -80,6 +80,9 @@ MODEL_CONSTANTS = ('modelTotalTokens', 'modelOutputTokens', 'reasoning')
 #: Constants that are token limits, read and written as the profile field of the same name
 _TOKEN_CONSTANTS = ('modelTotalTokens', 'modelOutputTokens')
 
+#: A limit that would move by more than this factor, either way, is held for a human
+LIMIT_FACTOR = 10
+
 
 class FormatError(ValueError):
     """A services file this tool does not read or write: refused, and left untouched."""
@@ -182,6 +185,42 @@ def _profile_constants(profile: Dict[str, Any], names: Iterable[str]) -> Dict[st
         elif isinstance(profile.get(name), int) and not isinstance(profile.get(name), bool):
             out[name] = profile[name]
     return out
+
+
+def held_limits(current: Dict[str, Any], wanted: Dict[str, Any]) -> Dict[str, str]:
+    """
+    Name the token-limit changes a sync holds for a human instead of writing.
+
+    A limit change is held when (a) the output limit would exceed the context
+    window (the new window when that changes too and is not held, else the
+    current one), or (b) a limit would grow more than ``LIMIT_FACTOR`` times or
+    shrink below ``1 / LIMIT_FACTOR`` of its current value. Sources get these
+    wrong (an output limit reported as the window, a window in the wrong unit),
+    and a wrong limit breaks every call to the model. A new branch has no
+    current values, so only (a) applies to it.
+
+    Args:
+        current: The branch's limits as the file holds them (empty for a new branch)
+        wanted: The limits the sync would write
+
+    Returns:
+        field -> why it is held, for each held change
+    """
+    held: Dict[str, str] = {}
+    for name in _TOKEN_CONSTANTS:
+        old, new = current.get(name), wanted.get(name)
+        if new is None or old == new or not isinstance(old, int) or old <= 0:
+            continue
+        if new > old * LIMIT_FACTOR or new * LIMIT_FACTOR < old:
+            held[name] = f'{old:,} → {new:,} moves more than {LIMIT_FACTOR}x'
+    output = wanted.get('modelOutputTokens')
+    if output is not None and output != current.get('modelOutputTokens') and 'modelOutputTokens' not in held:
+        total = current.get('modelTotalTokens')
+        if 'modelTotalTokens' not in held and wanted.get('modelTotalTokens') is not None:
+            total = wanted['modelTotalTokens']
+        if isinstance(total, int) and output > total:
+            held['modelOutputTokens'] = f'output {output:,} exceeds the context window {total:,}'
+    return held
 
 
 class ModelSelector:
@@ -349,11 +388,12 @@ class ModelSelector:
     def _title_edit(
         self, key: str, branch: jsonc.Node, profile: Dict[str, Any], protected: bool
     ) -> Optional[Tuple[int, int, str]]:
-        """The edit that sets a branch's deprecated mark to the profile's, or None."""
+        """The edit that marks a branch deprecated as its profile says, or None; a mark is never lifted."""
         title_node = branch.get('title')
         title = str(title_node.value) if title_node is not None else None
         marked = title is not None and title.endswith(DEPRECATED_SUFFIX)
-        wanted = marked if protected else bool(profile.get('deprecated'))
+        # Only a human lifts a mark: a profile without "deprecated" leaves one standing
+        wanted = marked if protected else marked or bool(profile.get('deprecated'))
         if wanted == marked:
             return None
         if title_node is None:
@@ -448,6 +488,28 @@ class ModelSelector:
             return anchor.end, anchor.end, ''.join(f',{newline}{indent}{text}' for text in rendered)
         return key_start, key_start, ''.join(f'{text},{newline}{indent}' for text in rendered)
 
+    def current_constants(self, key: str) -> Dict[str, Any]:
+        """
+        Return the model constants a branch pins in the file, by name.
+
+        Args:
+            key: The branch's model id
+
+        Returns:
+            name -> value; empty for a branch the selector does not have
+        """
+        branch = self.branches.get(key)
+        if branch is None:
+            return {}
+        return {name: entry.get('default').value for name, entry in _constant_entries(branch).items()}
+
+    def _refuse_held_limits(self, key: str, current: Dict[str, Any], wanted: Dict[str, Any]) -> None:
+        """Refuse a write carrying a limit change ``held_limits`` holds: the backstop for the sync's own hold."""
+        held = held_limits(current, wanted)
+        if held:
+            reasons = '; '.join(f'{name} {reason}' for name, reason in held.items())
+            raise FormatError(f'sync_models holds a limit change of {key!r} in {self.path} for a human: {reasons}')
+
     def render(self, updated_profiles: Dict[str, Any], protected_profile_keys: Optional[Iterable[str]] = None) -> str:
         """
         Return the file's text with its branches set to ``updated_profiles``.
@@ -456,8 +518,9 @@ class ModelSelector:
         mark; one with no branch becomes a new branch, appended after the last
         model branch in sorted model-id order, so a repeated run writes the same
         bytes. A branch absent from ``updated_profiles`` is left as it is: a
-        write never deletes one. ``custom`` is never touched, and a protected
-        branch is never marked or unmarked deprecated.
+        write never deletes one. ``custom`` is never touched, a protected branch
+        is never marked deprecated, and no mark is ever lifted (only a human
+        lifts one).
 
         Args:
             updated_profiles: model id -> profile, in the merger's shape
@@ -468,8 +531,9 @@ class ModelSelector:
 
         Raises:
             FormatError: A profile is keyed by something other than its model id, a new
-                model would need a leaf the sync does not write, or the result would
-                change anything outside the selector
+                model would need a leaf the sync does not write, a limit change is one
+                ``held_limits`` holds, or the result would change anything outside the
+                selector
         """
         protected: FrozenSet[str] = frozenset(protected_profile_keys or ())
         edits: List[Tuple[int, int, str]] = []
@@ -489,7 +553,11 @@ class ModelSelector:
             title_edit = self._title_edit(key, branch, profile, key in protected)
             if title_edit is not None:
                 edits.append(title_edit)
-            edits.extend(self._constant_edits(branch, _profile_constants(profile, self.constants)))
+            wanted = _profile_constants(profile, self.constants)
+            self._refuse_held_limits(key, self.current_constants(key), wanted)
+            edits.extend(self._constant_edits(branch, wanted))
+        for key in new_keys:
+            self._refuse_held_limits(key, {}, _profile_constants(updated_profiles[key], self.constants))
         if new_keys:
             edits.append(self._insertion(sorted(new_keys), updated_profiles))
         if not edits:

@@ -23,7 +23,7 @@ from core.merger import (
     is_openrouter_available,
     merge,
 )
-from core.patcher import ModelSelector, patch
+from core.patcher import FormatError, ModelSelector, held_limits, patch
 from core.reporter import ProviderReport
 from core.smoke import run as smoke_run, SmokeResult
 
@@ -811,6 +811,7 @@ class CloudProvider(ABC):
         report.reappeared_deprecated = merge_result.reappeared_deprecated
         if node is None:
             return report
+        report.constants = node.constants
 
         # Report only what the file records. A branch holds its token limits and
         # reasoning where the node carries them, and the deprecated mark; a change to
@@ -840,7 +841,62 @@ class CloudProvider(ABC):
             report.estimated_tokens = [key for key in report.estimated_tokens if key not in held]
             report.added = []
 
-        if apply and (report.added or report.updated or report.deprecated):
-            patch(services_json_path, updated_profiles, protected_profile_keys=protected)
+        self._hold_limits(report, node, updated_profiles)
+
+        # The write, or in a dry run the same render without the write, so a refusal
+        # (a branch the writer cannot edit, a change outside the selector) shows in a
+        # dry run as it would in an applied one. It is the provider's error, which
+        # fails the run, never a crash that stops the providers after it.
+        if report.added or report.updated or report.deprecated:
+            try:
+                patch(services_json_path, updated_profiles, protected_profile_keys=protected, dry_run=not apply)
+            except FormatError as error:
+                report.error = str(error)
 
         return report
+
+    @staticmethod
+    def _hold_limits(report: ProviderReport, node: ModelSelector, updated_profiles: Dict[str, Any]) -> None:
+        """
+        Hold the limit changes ``patcher.held_limits`` names: report them, never write them.
+
+        A held change on an existing branch is reverted in ``updated_profiles`` and
+        moved from ``report.updated`` to ``report.limits_held``; the branch's other
+        changes still apply. A new branch with a held limit is not added at all.
+
+        Args:
+            report: The provider's report, its updates already limited to what a branch records
+            node: The node's model selector
+            updated_profiles: model id -> profile, as the merge left them (mutated)
+        """
+        names = [name for name in ('modelTotalTokens', 'modelOutputTokens') if name in node.constants]
+        updated = {(key, field): (old, new) for key, field, old, new in report.updated}
+        for key in sorted({key for key, field in updated if field in names}):
+            current = node.current_constants(key)
+            wanted = {
+                name: updated_profiles[key][name] for name in names if updated_profiles[key].get(name) is not None
+            }
+            for field, reason in held_limits(current, wanted).items():
+                old, new = updated.get((key, field), (current.get(field), wanted.get(field)))
+                report.limits_held.append((key, field, old, new, reason))
+                if field in current:
+                    updated_profiles[key][field] = current[field]
+                else:
+                    updated_profiles[key].pop(field, None)
+        held = {(key, field) for key, field, *_rest in report.limits_held}
+        report.updated = [entry for entry in report.updated if (entry[0], entry[1]) not in held]
+
+        kept = []
+        for key, profile in report.added:
+            wanted = {name: profile[name] for name in names if profile.get(name) is not None}
+            reasons = held_limits({}, wanted)
+            if not reasons:
+                kept.append((key, profile))
+                continue
+            for field, reason in reasons.items():
+                report.limits_held.append((key, field, None, wanted.get(field), f'new branch: {reason}'))
+            updated_profiles.pop(key, None)
+        if len(kept) != len(report.added):
+            dropped = {key for key, _profile in report.added} - {key for key, _profile in kept}
+            report.estimated_tokens = [key for key in report.estimated_tokens if key not in dropped]
+            report.added = kept
