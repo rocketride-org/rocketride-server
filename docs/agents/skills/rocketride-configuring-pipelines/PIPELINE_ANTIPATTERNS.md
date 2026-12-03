@@ -21,9 +21,10 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 7. **Lane types match across every edge** — output lane type of `from` = input lane type here, or
    a converter sits between them.
 8. **Acyclic, no orphans** — no loops; every node reachable from the source.
-9. **Secrets via `${ROCKETRIDE_*}` substitution** — never literal API keys. The task server only
-   resolves env vars whose names start with `ROCKETRIDE_` (e.g. `${ROCKETRIDE_OPENAI_KEY}`); any
-   non-prefixed `${VAR}` is replaced with `<REDACTED>`.
+9. **No keys in the pipeline** — never literal API keys. A provider node's key is a connection,
+   chosen in Settings > Agent Connections; only a node whose schema still declares its own key
+   field takes it as `${ROCKETRIDE_*}`. The task server only resolves env vars whose names start
+   with `ROCKETRIDE_`; any non-prefixed `${VAR}` is replaced with `<REDACTED>`.
 
 ## Configuration anti-patterns
 - **Empty source config.** Source nodes need the full block, not `{}`:

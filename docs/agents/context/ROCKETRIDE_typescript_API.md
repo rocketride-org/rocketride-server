@@ -79,21 +79,23 @@ const client2 = new RocketRideClient({ auth: 'your-api-key', uri: 'https://api.r
 
 // Fully self-contained environment (no process.env involvement)
 const client3 = new RocketRideClient({
-	env: { ROCKETRIDE_APIKEY: 'your-api-key', ROCKETRIDE_URI: 'https://api.rocketride.ai', ROCKETRIDE_OPENAI_KEY: 'sk-...' },
+	env: { ROCKETRIDE_APIKEY: 'your-api-key', ROCKETRIDE_URI: 'https://api.rocketride.ai', ROCKETRIDE_SUPPORT_PROMPT: 'You answer questions about our product.' },
 });
 ```
 
 ### Environment Variable Substitution in Pipelines
 
-Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you call `use()`, the client sends the pipeline **unresolved** together with its `ROCKETRIDE_*`-filtered environment map (plus any per-call `env` overrides); the **server** performs the substitution. Secrets never need to be baked into the pipeline JSON, and `getTaskPipeline()` returns the stored pipeline with placeholders intact.
+Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you call `use()`, the client sends the pipeline **unresolved** together with its `ROCKETRIDE_*`-filtered environment map (plus any per-call `env` overrides); the **server** performs the substitution, and `getTaskPipeline()` returns the stored pipeline with placeholders intact.
 
 **Example environment:**
 
 ```env
-ROCKETRIDE_OPENAI_KEY=sk-...
+ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 ```
 
-**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (an LLM node's `apikey`) may still be `${ROCKETRIDE_*}`.
+**A provider key is a connection, not a placeholder.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and an `apikey` written there is dropped on conversion with a warning. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
+
+**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate.
 
 **Example pipeline configuration (real providers):**
 
