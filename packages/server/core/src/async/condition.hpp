@@ -46,7 +46,7 @@ public:
     // mutexes to a count of 1, allowing integration with the system condition
     // which _only_ ever unwinds one time.
     template <typename LockType, typename Predicate>
-    ErrorCode wait(std::unique_lock<LockType> &guard, Predicate &&pred,
+    std::error_code wait(std::unique_lock<LockType> &guard, Predicate &&pred,
                    std::optional<time::Duration> maxWait = {},
                    bool global = true) noexcept {
         bool timedOut = false;

@@ -126,8 +126,6 @@ using PolyFlatMultiMap = ::fc::flat_multimap<PmrVector<std::pair<Key, T>>, Compa
 template <typename T, typename Compare = std::less<T>>
 using PolyFlatSet = ::fc::flat_set<PmrVector<T>, Compare>;
 
-using ErrorCode = std::error_code;
-
 // Bridge placeholders into our root namespace so we can just use _1 _2 etc.
 using namespace std::placeholders;
 

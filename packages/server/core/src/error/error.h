@@ -78,8 +78,8 @@ public:
 
     Location location() const noexcept { return m_location; }
 
-    operator ErrorCode() const noexcept { return m_code; }
-    ErrorCode code() const noexcept { return m_code; }
+    operator std::error_code() const noexcept { return m_code; }
+    std::error_code code() const noexcept { return m_code; }
     int plat() const noexcept { return m_code.value(); }
     template <typename T>
     T codeAs() const noexcept {
@@ -103,10 +103,10 @@ public:
         return m_code != ccode.m_code;
     }
 
-    bool operator==(const ErrorCode& code) const noexcept {
+    bool operator==(const std::error_code& code) const noexcept {
         return m_code == code;
     }
-    bool operator!=(const ErrorCode& code) const noexcept {
+    bool operator!=(const std::error_code& code) const noexcept {
         return m_code != code;
     }
 
@@ -181,7 +181,7 @@ protected:
     static void toString(const Error& ccode, Buffer& buff, FormatOptions opts,
                          uint32_t index = 0) noexcept;
 
-    ErrorCode m_code;
+    std::error_code m_code;
     mutable std::optional<Text> m_message;
     mutable std::optional<dev::Backtrace> m_trace;
     // For what() support, holds the last rendered string

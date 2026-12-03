@@ -39,9 +39,9 @@ int detectExecPath() noexcept;
 #if ROCKETRIDE_PLAT_WIN
 void installCrashHandlers() noexcept;
 
-int bootstrap(int argc, const Utf16Chr **argv, ErrorCode (*entry)()) noexcept;
+int bootstrap(int argc, const Utf16Chr **argv, std::error_code (*entry)()) noexcept;
 #else
-int bootstrap(int argc, const char **argv, ErrorCode (*entry)()) noexcept;
+int bootstrap(int argc, const char **argv, std::error_code (*entry)()) noexcept;
 #endif
 
 ROCKETRIDE_CORE_API file::Path execPath(bool stripExec = false) noexcept;
