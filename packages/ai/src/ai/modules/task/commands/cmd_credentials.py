@@ -614,6 +614,7 @@ def _check_declared(
     secrets: Optional[Mapping[str, Any]],
     *,
     field: str = 'type',
+    kept: Optional[Mapping[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Refuse fields a connection of a type does not declare, by the paths the type's fields have.
@@ -638,6 +639,13 @@ def _check_declared(
         secrets: The secret fields given, by path, or None when not given.
         field: The argument a type the proxy does not serve is refused as
             (``type`` for a create, ``credentialId`` for an update).
+        kept: For an update, the fields the connection holds now. A field
+            given with exactly the value it holds is kept as it is, never
+            normalized again: the form sends back what it loaded, and a host
+            template's stored labels can end with the suffix themselves
+            (gmi's ``a.gmi-serving.com``), which a second pass would strip,
+            retargeting the connection. Only a value the update changes is
+            normalized.
 
     Returns:
         The fields to keep, normalized; None when ``fields`` was not given.
@@ -689,14 +697,20 @@ def _check_declared(
         if problem is not None:
             raise _refuse('fields', problem)
 
-    # A region the type offers; a host template's field as its labels, from what a person pasted
+    # A region the type offers; a host template's field as its labels, from what a person pasted.
+    # On an update, a field resent with the value the connection holds is kept as it is
     ctype = credential_types().get(kind)
     if fields is None or ctype is None:
         return None if fields is None else dict(fields)
+    held = kept or {}
+    unchanged = {name for name, value in fields.items() if name in held and held[name] == value}
     try:
-        return normalize_connection_fields(ctype, fields)
+        normalized = normalize_connection_fields(
+            ctype, {name: value for name, value in fields.items() if name not in unchanged}
+        )
     except ConnectionFieldError as error:
         raise _refuse(f'fields.{error.field}', str(error)) from None
+    return {name: fields[name] if name in unchanged else normalized[name] for name in fields}
 
 
 async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
@@ -1697,7 +1711,9 @@ class CredentialsCommands(DAPConn):
         # Only fields its type declares, under their paths: new fields or
         # secret fields replace those held, so each holds the required ones;
         # one not given is kept. A scoped type's scopes are the row's, not a field
-        normalized = _check_declared(row.provider, changes.get('fields'), secrets, field='credentialId')
+        normalized = _check_declared(
+            row.provider, changes.get('fields'), secrets, field='credentialId', kept=row.fields or {}
+        )
         await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, normalized)

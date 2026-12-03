@@ -1594,6 +1594,82 @@ async def test_a_gmi_endpoint_url_is_kept_as_its_host_labels(keyring):
     assert keyring.created[-1]['fields'] == {'deployment': ''}
 
 
+def _held(keyring, row_id, provider, fields):
+    """Give the fake keyring a row of the caller's holding those fields, as it was saved."""
+    keyring.add(row_id, ORG, 'user', USER, provider=provider)
+    keyring.rows[row_id] = dataclasses.replace(keyring.rows[row_id], origin='', fields=dict(fields))
+
+
+async def _reaches(keyring, row_id, provider):
+    """The origin the proxy's own lookup grants the row now."""
+    ref = keyring.get(row_id)
+    store = KeyringAccountStore(lambda control_id, node_id: (ref, (), ()) if node_id == 'n_1' else None)
+    return (await store.lookup('=control/' + 'a' * 32, 'n_1', provider)).origin
+
+
+@pytest.mark.asyncio
+async def test_a_create_keeps_its_one_pass_of_paste_rules_on_a_suffix_ending_value(keyring):
+    # R269 round 2: no change on create. A bare value ending with the suffix loses it once: these are its labels
+    await _call(
+        _conn(), 'create', **_create_args(type='gmi', fields={'deployment': 'a.gmi-serving.com.gmi-serving.com'})
+    )
+    assert keyring.created[-1]['fields'] == {'deployment': 'a.gmi-serving.com'}
+
+
+@pytest.mark.asyncio
+async def test_an_update_resending_a_stored_host_keeps_it_and_a_new_paste_is_still_reduced(keyring):
+    # R269 round 2: gmi's stored labels may end with its suffix (pasted as
+    # https://a.gmi-serving.com.gmi-serving.com/v1). The form sends back what it loaded:
+    # that value is kept, never stripped again, so the connection is not retargeted
+    _held(keyring, 'own-gmi', 'gmi', {'deployment': 'a.gmi-serving.com'})
+    conn = _conn()
+    body = await _call(conn, 'update', credentialId='own-gmi', fields={'deployment': 'a.gmi-serving.com'})
+    assert keyring.rows['own-gmi'].fields == {'deployment': 'a.gmi-serving.com'} == body['fields']
+    assert await _reaches(keyring, 'own-gmi', 'gmi') == 'https://a.gmi-serving.com.gmi-serving.com'
+
+    # ... also when the update changes something else beside it (its name, its key)
+    await _call(
+        conn,
+        'update',
+        credentialId='own-gmi',
+        name='renamed-gmi',
+        fields={'deployment': 'a.gmi-serving.com'},
+        secretFields={'apikey': ROTATED},
+    )
+    assert keyring.rows['own-gmi'].fields == {'deployment': 'a.gmi-serving.com'}
+    assert keyring.rows['own-gmi'].name == 'renamed-gmi'
+    assert await _reaches(keyring, 'own-gmi', 'gmi') == 'https://a.gmi-serving.com.gmi-serving.com'
+
+    # A value the update changes goes through the paste rules as on a create
+    await _call(conn, 'update', credentialId='own-gmi', fields={'deployment': 'https://x.gmi-serving.com/v1'})
+    assert keyring.rows['own-gmi'].fields == {'deployment': 'x'}
+    assert await _reaches(keyring, 'own-gmi', 'gmi') == 'https://x.gmi-serving.com'
+    # and one it changes to something no host is, is refused, keeping what was there
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'update', credentialId='own-gmi', fields={'deployment': 'https://outside.example/v1'})
+    assert refused.value.field == 'fields.deployment' and keyring.rows['own-gmi'].fields == {'deployment': 'x'}
+
+
+@pytest.mark.asyncio
+async def test_an_update_resending_a_stored_pipedrive_company_keeps_it_and_a_new_paste_is_still_reduced(keyring):
+    _held(keyring, 'own-pipedrive', 'pipedrive', {'company': 'acme'})
+    conn = _conn()
+    await _call(conn, 'update', credentialId='own-pipedrive', fields={'company': 'acme'})
+    assert keyring.rows['own-pipedrive'].fields == {'company': 'acme'}
+    assert await _reaches(keyring, 'own-pipedrive', 'pipedrive') == 'https://acme.pipedrive.com'
+    await _call(conn, 'update', credentialId='own-pipedrive', fields={'company': 'https://Beta.pipedrive.com/api/'})
+    assert keyring.rows['own-pipedrive'].fields == {'company': 'beta'}
+    assert await _reaches(keyring, 'own-pipedrive', 'pipedrive') == 'https://beta.pipedrive.com'
+
+
+@pytest.mark.asyncio
+async def test_an_update_resending_a_stored_region_keeps_it(keyring):
+    _held(keyring, 'own-qianfan', 'qianfan', {'region': 'global'})
+    await _call(_conn(), 'update', credentialId='own-qianfan', fields={'region': 'global'})
+    assert keyring.rows['own-qianfan'].fields == {'region': 'global'}
+    assert await _reaches(keyring, 'own-qianfan', 'qianfan') == 'https://api.baiduqianfan.ai/v1'
+
+
 @pytest.mark.asyncio
 async def test_a_region_the_type_does_not_offer_is_refused_at_create_and_at_update(keyring):
     with pytest.raises(TaskError) as refused:
