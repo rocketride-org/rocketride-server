@@ -24,26 +24,50 @@
 """
 v0 by Vercel tool node - global (shared) state.
 
-Reads the v0 API key from the resolved node config and stores it for IInstance
+Holds the control's HTTP client on the node's v0 connection for the IInstance
 tool methods.
 """
 
 from __future__ import annotations
 
+from typing import Optional
+
+import httpx
+
 from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_v0."""
+    """
+    Global state for tool_v0.
 
-    apikey: str = ''
+    The node holds no key: its service declares a ``v0`` credential, so the
+    server resolves the connection its caller's levels chose, and the client
+    reaches the v0 Platform API through the egress proxy, which writes the
+    connection's key into each request.
+    """
+
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        # The key reaches the node through its config (a ${ROCKETRIDE_V0_APIKEY}
-        # reference resolved per call); the schema marks it required
-        self.apikey = str(self.config.apikey or '').strip()
-        if not self.apikey:
-            raise Exception('tool_v0: apikey is required')
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # The client's base URL is v0's API at the proxy (the type's clientBase
+        # makes it end in /v1), and its hook adds the label and the engine's
+        # token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

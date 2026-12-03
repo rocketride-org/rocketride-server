@@ -32,8 +32,8 @@
  */
 
 import type { ServiceParamDescriptor } from 'rocketride';
+import { getAtPath } from 'shell';
 
-import { getAtPath } from '../../../../components/node-config/model';
 import { callBodyOf } from './callBody';
 import type { ICallBody } from './callBody';
 

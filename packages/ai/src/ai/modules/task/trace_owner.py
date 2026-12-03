@@ -55,9 +55,11 @@ class TraceOwner:
         control_key: The owning control's registry key.
         conn_id: The connection that opened the binding (delivered first).
         late: True when the tree was released and the grace has not lapsed.
-        billing: Who pays for the tree's work (plan 8.3): the CALLER of the
-            request and their home team, which on a team-owned control differ
-            from one request to the next. None for a tree nobody metered.
+        billing: Who pays for the tree's work (plan 8.3): the control's
+            caller and their home team (``TaskControl.billing``). A control
+            serves exactly one caller, so every tree of a control has the
+            same; two callers of one team publication hold two controls.
+            None for a tree nobody metered.
         address: The control's address, for the usage row's pipe segment.
         rung: The rung the control resolved on, for the row's key and context.
         team: The audience of the publication that answered (``=user/<uid>``,

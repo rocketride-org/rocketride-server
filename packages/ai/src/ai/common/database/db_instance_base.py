@@ -62,7 +62,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import json
 import threading
 
-from rocketlib import IInstanceBase, debug, error, monitorOther, warning, tool_function
+from rocketlib import IInstanceBase, debug, error, monitorUser, warning, tool_function
 from sqlalchemy import MetaData, Table as SQLTable, insert, text
 from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
 
@@ -332,7 +332,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 'nodeId': node_id,
                 'address': '{address}',
             }
-            monitorOther('usr', json.dumps([note]))
+            monitorUser([note])
         except Exception as e:
             debug(f'Could not publish the open-tool note: {e}')
             return

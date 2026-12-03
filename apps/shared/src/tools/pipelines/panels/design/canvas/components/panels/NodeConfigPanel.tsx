@@ -59,7 +59,7 @@
 
 import { ReactElement, useRef, useState, useEffect, useMemo, useCallback, CSSProperties } from 'react';
 
-import { IService, IServiceCatalog, IValidatePipelinePayload, PIPELINE_SCHEMA_VERSION } from '../../types';
+import { IService, IServiceCatalog, IValidatePipelinePayload } from '../../types';
 import { Icon } from '../../util/Icon';
 
 import { useFlowGraph } from '../../context/FlowGraphContext';
@@ -69,9 +69,8 @@ import { useFlowPreferences } from '../../context/FlowPreferencesContext';
 import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
-import NodeConfigForm, { OAuthEnvProvider, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shared/components/node-config';
-import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shared/components/node-config';
-import { Banner, Button, ConfirmDialog, DetailPanel, commonStyles } from 'shell';
+import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
+import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
 // =============================================================================
 // Constants

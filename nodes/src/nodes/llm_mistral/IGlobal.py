@@ -28,12 +28,25 @@ from typing import Optional
 
 
 class IGlobal(IGlobalBase):
-    """Global handler for the Mistral AI node."""
+    """
+    Global handler for the Mistral AI node.
+
+    The node holds no key: its service declares a ``mistral`` credential, so
+    the server resolves the connection its caller's levels chose, and the chat
+    reaches Mistral AI through the egress proxy, which writes the connection's
+    key into each request.
+    """
 
     chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """Initialize the global instance for the Mistral AI node."""
+        """Initialize the global instance for the Mistral AI node.
+
+        The chat is built on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -45,12 +58,17 @@ class IGlobal(IGlobalBase):
         # Get our bag for sharing data across pipeline components
         bag = self.IEndpoint.endpoint.bag
 
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
         # Get this node's configuration from the service definition
         config = self.config
 
         # Initialize the Mistral chat interface with configuration
-        self._chat = Chat(self.config.node.provider, config, bag)
+        self._chat = Chat(self.config.node.provider, config, bag, credential)
 
     def endGlobal(self):
-        """Clean up the global instance when the node shuts down."""
-        self._chat = None
+        """Clean up the global instance when the node shuts down: close the chat's clients and clear it."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

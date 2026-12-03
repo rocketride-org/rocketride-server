@@ -14,18 +14,9 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API token is a required secret the
-	//		account variable supplies; the caps bound every agent-driven run.
+	//		Local property definitions. The caps bound every agent-driven run.
 	//
 	"propertyDefinitions": {
-		"tool_apify.apikey": {
-			"type": "string",
-			"title": "API Token",
-			"description": "Apify API token",
-			"secret": true,
-			"env": "ROCKETRIDE_APIFY_APIKEY",
-			"required": true
-		},
 		"tool_apify.max_items": {
 			"type": "integer",
 			"title": "Max Items",
@@ -54,13 +45,30 @@
 			"tool": false
 		}
 	},
-	"properties": ["type", "tool_apify.apikey", "tool_apify.max_items", "tool_apify.run_timeout_secs", "tool_apify.max_cost_usd"],
+	"properties": ["type", "tool_apify.max_items", "tool_apify.run_timeout_secs", "tool_apify.max_cost_usd"],
+	//
+	// Optional:
+	//		The connection this node reaches Apify with: a keyring connection
+	//		of the shared "apify" type (core/services.credentials.json), which
+	//		holds the API token. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its token into each request.
+	//
+	"credentials": { "type": "apify" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them.
+	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy token: the smoke test runs no Actor
+		"connection": { "secretFields": { "apikey": "mock-apify-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
-				"name": "Apify smoke test (placeholder key)",
+				"name": "Apify smoke test (placeholder connection)",
 				"text": "test query"
 			}
 		]
@@ -70,10 +78,9 @@
 		"default": "default",
 		"profiles": {
 			"default": {
-				"title": "Apify",
-				"apikey": ""
+				"title": "Apify"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

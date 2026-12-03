@@ -467,7 +467,11 @@ Only variables prefixed with `ROCKETRIDE_` are substituted. Unknown variables ar
 credential readiness (`configured`/`unconfirmed`/`available`) plus which
 `ROCKETRIDE_*` variables a node still needs. `list_components`' `wiring`
 field gives the exact `${...}` placeholders to copy into `config` for
-components that are already configured.
+components that are already configured. A node that runs on a connection
+(a `credentials` block) reports `connected`/`available`/`unconfirmed`/
+`unavailable here` instead, with its `connection` type: the user adds one in
+Settings > Agent Connections and chooses it for the node; the `config` takes
+no key and no `${...}` for it.
 
 ---
 

@@ -67,3 +67,93 @@ TEST_CASE("async::ThreadedQueue") {
         // REQUIRE(queue.flush() == Error{});
     }
 }
+
+namespace {
+
+// Starts each thread, but refuses the one at failAt the way the OS does when it
+// is out of handles, memory or commit (R247)
+ThreadedQueue<int>::StarterType refuseAt(uint32_t failAt) {
+    return [failAt](Thread &thread, uint32_t index) -> Error {
+        if (index == failAt)
+            return APERR(Ec::OutOfMemory, "resource unavailable, try again");
+        return thread.start();
+    };
+}
+
+bool says(const Error &ccode, TextView text) {
+    return Text{ccode.message()}.find(text) != Text::npos;
+}
+
+}  // namespace
+
+TEST_CASE("async::ThreadedQueue under resource pressure") {
+    SECTION("a thread refused past the first: the queue runs with the ones that started") {
+        ThreadedQueue<int> queue;
+        std::atomic<int> processed{0};
+        const auto process = [&]() {
+            while (!queue.pop().hasCcode()) processed++;
+        };
+
+        queue.setStarter(refuseAt(3));
+        REQUIRE(queue.start(_location, "pipeline", 6, 32, process) == Error{});
+
+        // The shortfall names how many of how many, and the OS's reason
+        REQUIRE(bool(queue.shortfall()));
+        REQUIRE(says(queue.shortfall(),
+                     "Started 3 of 6 pipeline threads: resource unavailable, try again"));
+
+        // The three that started serve the queue
+        for (int x = 0; x < 20; x++) queue.push((int)x);
+        REQUIRE(queue.waitForEmpty() == Error{});
+        queue.stop();
+        REQUIRE(processed == 20);
+    }
+
+    SECTION("the first thread refused: the start fails with the OS's reason") {
+        ThreadedQueue<int> queue;
+        queue.setStarter(refuseAt(0));
+
+        auto ccode = queue.start(_location, "pipeline", 4, 32, [] {});
+        REQUIRE(bool(ccode));
+        REQUIRE(says(ccode, "Failed to start thread 1 of 4 for pipeline: resource unavailable, try again"));
+        REQUIRE(!queue.shortfall());
+    }
+
+    SECTION("a restart runs only the new callback, even when a thread is refused") {
+        ThreadedQueue<int> queue;
+        std::atomic<int> first{0}, second{0};
+        const auto processFirst = [&]() {
+            while (!queue.pop().hasCcode()) first++;
+        };
+        const auto processSecond = [&]() {
+            while (!queue.pop().hasCcode()) second++;
+        };
+
+        REQUIRE(queue.start(_location, "pipeline", 2, 32, processFirst) == Error{});
+        queue.stop();
+
+        // The two stopped threads are gone: the count is of the new ones,
+        // and no item reaches the first callback
+        queue.setStarter(refuseAt(2));
+        REQUIRE(queue.start(_location, "pipeline", 4, 32, processSecond) == Error{});
+        REQUIRE(says(queue.shortfall(),
+                     "Started 2 of 4 pipeline threads: resource unavailable, try again"));
+
+        for (int x = 0; x < 20; x++) queue.push((int)x);
+        REQUIRE(queue.waitForEmpty() == Error{});
+        queue.stop();
+        REQUIRE(second == 20);
+        REQUIRE(first == 0);
+    }
+
+    SECTION("every thread started: no shortfall") {
+        ThreadedQueue<int> queue;
+        const auto process = [&]() {
+            while (!queue.pop().hasCcode()) {
+            }
+        };
+        REQUIRE(queue.start(_location, "pipeline", 4, 32, process) == Error{});
+        REQUIRE(!queue.shortfall());
+        queue.stop();
+    }
+}

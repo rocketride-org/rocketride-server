@@ -21,7 +21,6 @@
 # SOFTWARE.
 # =============================================================================
 
-import json
 import asyncio
 import secrets
 import threading
@@ -33,7 +32,7 @@ from fastapi.responses import JSONResponse
 
 from rocketlib import (
     IEndpointBase,
-    monitorOther,
+    monitorUser,
     monitorStatus,
     monitorCompleted,
     monitorFailed,
@@ -87,7 +86,7 @@ class IEndpoint(IEndpointBase):
         Called by the WebServer on startup. Reads the already-loaded config from
         instance attributes, opens an aiohttp session, and either registers a
         webhook with Telegram or starts the long-polling background task.
-        Publishes connection info and a ready status via monitorOther/monitorStatus.
+        Publishes connection info and a ready status via monitorUser/monitorStatus.
 
         Returns:
             None
@@ -118,7 +117,7 @@ class IEndpoint(IEndpointBase):
             'auth-text': 'Bot Token (last 6 chars)',
             'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
         }
-        monitorOther('usr', json.dumps([info]))
+        monitorUser([info])
         monitorStatus('Telegram Bot ready - waiting for messages')
 
     async def _shutdown(self):
@@ -127,7 +126,7 @@ class IEndpoint(IEndpointBase):
         Called by the WebServer on shutdown. Cancels the polling task (if any),
         awaits all in-flight message handlers, removes the registered webhook
         from Telegram (webhook mode only), and closes the aiohttp session.
-        Clears the monitor user-info panel via monitorOther.
+        Clears the monitor user-info panel via monitorUser.
 
         Returns:
             None
@@ -150,7 +149,7 @@ class IEndpoint(IEndpointBase):
             await self._http_session.close()
             self._http_session = None
 
-        monitorOther('usr')
+        monitorUser()
 
     # -------------------------------------------------------------------------
     # Webhook management

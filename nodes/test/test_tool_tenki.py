@@ -1722,6 +1722,39 @@ def test_a_resume_saves_the_id_again_for_the_new_running_stretch(monkeypatch, lo
     assert not any('could not keep' in line for line in logs)
 
 
+def test_a_resume_given_up_on_that_lands_after_all_saves_the_id_again(monkeypatch, logs):
+    """R97: the next call finds the session running and only warms it up; the landed resume still renews the id."""
+    # A pause the node's resume gives up on (the SDK's wait times out and the session still reads RESUMING)
+    session = _Session('sb-1', files={'/home/tenki/a': '1'})
+    inst, _ = _used(monkeypatch, session, cfg={'max_duration_minutes': 1, 'pause_retention_hours': 1})
+    session.state = 'PAUSED'
+    monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0)
+
+    def slow_resume():
+        session.calls.append('resume')
+        session.state = 'RESUMING'
+        raise mod.ResumeWaitTimeoutError('timeout waiting for sandbox sb-1 to resume')
+
+    session.resume = slow_resume
+    put = inst.state.put
+
+    def noting(key, value, ttl=None):
+        session.calls.append(('saved', value, ttl))
+        put(key, value, ttl)
+
+    inst.state.put = noting
+    assert 'error' in inst.read_file({'path': 'a'})
+
+    # Luxor finishes the resume; the next call warms the session up and reads the file
+    session.state = 'RUNNING'
+    session.calls.append('landed')
+    assert inst.read_file({'path': 'a'})['content'] == '1'
+
+    # The id is saved for a lifetime from the landed resume (max duration plus pause retention)
+    landed = session.calls.index('landed')
+    assert ('saved', 'sb-1', 60 + 3600) in session.calls[landed:]
+
+
 def test_two_first_requests_of_one_caller_keep_one_session(monkeypatch, logs):
     # Step 1: while this request creates its session, a concurrent request of the same caller saves one first
     state = _FakeState()

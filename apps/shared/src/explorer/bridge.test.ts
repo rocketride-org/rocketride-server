@@ -14,21 +14,24 @@ import type { ToolChannel } from 'shell';
 import type { RocketRideClient } from 'rocketride';
 import { createExplorerBridge } from './bridge';
 import { createActiveKeyStore } from './navigation';
-import { serveEndpointOps } from './ops';
+import { createEndpointOpsClient, serveEndpointOps } from './ops';
 import { createSavedConnectionsStore } from './savedConnections';
 
 type Conn = { id: string; name: string };
 
 const store = createSavedConnectionsStore<Conn>({ storePath: '.workspace/test.json', logPrefix: '[test]', log: () => undefined });
 const active = createActiveKeyStore();
+const OPS = { resolve: 'x.resolve', release: 'x.release', save: 'x.save' };
 const bridge = createExplorerBridge<Conn>({
 	store,
 	active,
-	serveOps: (channel) => serveEndpointOps(channel, { resolve: 'x.resolve', release: 'x.release' }, {
+	serveOps: (channel) => serveEndpointOps(channel, OPS, {
 		get: store.get,
 		resolve: async () => { throw new Error('unused'); },
 		release: async () => undefined,
+		save: store.upsert,
 	}),
+	sendSave: (channel, conn) => createEndpointOpsClient<never, Conn>(channel, OPS).saveConnection(conn),
 });
 
 const A: Conn = { id: 'a', name: 'A' };
@@ -43,6 +46,7 @@ function fakeChannel() {
 	const published: Array<[string, unknown]> = [];
 	const sent: Array<[string, unknown]> = [];
 	const listeners = new Map<string, Set<(value: unknown) => void>>();
+	const served = new Map<string, (params: unknown) => unknown>();
 	const add = (key: string, cb: (value: unknown) => void): (() => void) => {
 		const set = listeners.get(key) ?? new Set();
 		listeners.set(key, set);
@@ -54,7 +58,16 @@ function fakeChannel() {
 		onState: (topic: string, cb: (snapshot: unknown) => void) => add(`state:${topic}`, cb),
 		sendEvent: (name: string, payload?: unknown) => { sent.push([name, payload]); },
 		onEvent: (name: string, cb: (payload: unknown) => void) => add(`event:${name}`, cb),
-		serveOp: (op: string, cb: (params: unknown) => unknown) => add(`op:${op}`, cb),
+		serveOp: (op: string, cb: (params: unknown) => unknown) => {
+			served.set(op, cb);
+			const off = add(`op:${op}`, cb);
+			return () => { served.delete(op); off(); };
+		},
+		call: async (op: string, params?: unknown) => {
+			const handler = served.get(op);
+			if (!handler) throw new Error(`no handler for ${op}`);
+			return handler(params);
+		},
 	} as unknown as ToolChannel;
 	return {
 		channel,
@@ -76,10 +89,10 @@ afterEach(() => {
 });
 
 describe('controller side', () => {
-	it('publishes the list once ready, and commits a saveConnection at the owner load', async () => {
+	it('publishes the list once ready, and commits a save op at the owner load, answering once written', async () => {
 		const fake = fakeChannel();
 		const controller = bridge.createSidebarBridge({ channel: fake.channel });
-		fake.deliver('event:saveConnection', B);
+		const saved = bridge.sendConnectionSave({ channel: fake.channel }, B);
 		assert.deepEqual(fake.published, []);
 		const writes: unknown[] = [];
 		const client = {
@@ -88,6 +101,7 @@ describe('controller side', () => {
 			fsWriteJson: async (_path: string, value: unknown) => { writes.push(value); },
 		} as unknown as RocketRideClient;
 		await store.load(client);
+		await saved;
 		assert.deepEqual(writes, [[A, B]]);
 		assert.deepEqual(fake.published.at(-1), ['connections', [A, B]]);
 		controller.dispose();

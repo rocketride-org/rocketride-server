@@ -76,8 +76,8 @@ Grant PING for startup; SELECT (`+select`) when Database is not 0, since redis-p
 
 Open `example.pipe` for direct SDK calls or `agent-example.pipe` for a read-only
 chat example from the node directory in VS Code. The chat
-example uses the `${ROCKETRIDE_GEMINI_KEY}` secret reference. Configure that
-secret in the engine environment before running it.
+example's Gemini node holds no key: choose a Gemini connection for it in
+Settings > Agent Connections before running it.
 
 Keep writes disabled for unverified agents. An agent can choose to call a tool
 more than once even with client retries disabled, and each successful

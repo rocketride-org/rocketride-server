@@ -40,19 +40,24 @@ share.
 from __future__ import annotations
 
 import copy
+import json
 import re
 import threading
 from typing import Any, Dict, List
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
+from rocketride.types.task import TASK_STATE
 
 from ai.common import node_config
 from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.egress.label import Label
 from ai.egress.rules import target_refusal
+from ai.modules.task import task_engine
+from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     REASON_NEEDS_ACCESS,
@@ -62,6 +67,7 @@ from ai.modules.task.task_credentials import (
     REASON_NOT_CHOSEN,
     KEYRING_SILENT,
     LITERAL_RULE,
+    MAX_PIPELINE_KEY,
     CredentialDecl,
     CredentialMissing,
     NodeCredential,
@@ -71,10 +77,12 @@ from ai.modules.task.task_credentials import (
     ScopeMap,
     check_credentials,
     credential_decl,
-    dev_pipeline_key,
     env_scope_refusals,
+    is_dev_key,
+    ladder_account,
     node_scopes,
     pipeline_key,
+    pipeline_key_for,
     pipeline_requirements,
     read_scopes,
     record_requirements,
@@ -86,6 +94,9 @@ from . import test_global_key as global_key_tests
 from . import test_task_engine_sharing as sharing
 from .test_restart_in_place import _restart
 from .test_task_engine_sharing import _pipeline, _publish, _server, _start
+
+# The real start, captured before the engines fixture replaces it
+_REAL_START = TaskEngine.start_task
 
 # The runtime-model fixtures, under their own names
 catalog = sharing.catalog
@@ -216,13 +227,28 @@ class _Keyring:
 class _Egress:
     """The running egress service, as far as a control reads it: each node's value, and every forget."""
 
+    #: The types it serves: the tests' store's, and the LLM nodes'
+    SERVED = (
+        'qdrant',
+        'openai',
+        'anthropic',
+        'gemini',
+        'mistral',
+        'xai',
+        'perplexity',
+        'deepseek',
+        'dashscope',
+        'openai_compatible',
+        'nebius',
+    )
+
     def __init__(self) -> None:
         self.forgotten: List[str] = []
 
     def credential_value(self, control_id, node_id, provider, scopes=(), runtime='spawn'):
         # A node whose id or scopes no label carries, refused as the service refuses it
         Label.for_control(control_id, node_id, tuple(scopes))
-        if provider != 'qdrant':
+        if provider not in self.SERVED:
             raise ValueError(f'The egress proxy knows no {provider!r} credential type')
         return {
             'node': node_id,
@@ -507,6 +533,38 @@ def test_names_a_types_scopes_field_takes_are_read():
     assert credential_decl(SERVICE, SCHEMA).rule.takes('My Collection')
 
 
+@pytest.mark.parametrize('database', ['read', 'write', ['sales', 'write']])
+def test_a_login_types_database_named_as_a_tier_is_refused(database):
+    """E6 D1: a login connection's tiers and databases share one scopes list, so a database named
+    read or write would grant that tier too: refused at the run and the validation alike.
+    """
+    decl = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    with pytest.raises(TaskError) as refused:
+        node_scopes(decl, {'database': database}, 'db_1')
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'db_1'
+    assert "read and write are the tier names; a database with that name can't be granted" in str(refused.value)
+
+
+def test_a_login_types_other_databases_and_a_tier_named_target_of_another_type_pass():
+    login = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    assert node_scopes(login, {'database': 'sales'}, 'db_1') == NodeScopes(('write',), ('sales',))
+    # Only a login type shares its list with tiers: a collection named write is a collection
+    other = CredentialDecl('qdrant', (ScopeField('collection'),), None, False)
+    assert node_scopes(other, {'collection': 'write'}, 'store_1').targets == ('write',)
+
+
+def test_a_login_types_database_is_the_one_its_login_opens_stripped_as_the_node_strips_it():
+    """Each database node strips its database field before login, so " sales " asks for sales,
+    and " write " is the tier-named database the lane refuses.
+    """
+    login = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    assert node_scopes(login, {'database': ' sales '}, 'db_1') == NodeScopes(('write',), ('sales',))
+    with pytest.raises(TaskError, match='tier names'):
+        node_scopes(login, {'database': ' write '}, 'db_1')
+    with pytest.raises(TaskError, match='not a name'):
+        node_scopes(login, {'database': '   '}, 'db_1')
+
+
 def test_a_target_a_types_scopes_field_cannot_hold_is_refused_naming_the_field_never_the_value():
     """V3: a collection a connection of the type could never allow, refused at the run and the validation alike."""
     decl = credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern='^[a-z_]+$'))
@@ -539,10 +597,191 @@ def test_a_scopes_pattern_re2_does_not_run_refuses_the_block():
         credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern=r'(a)\1'))
 
 
+def test_an_app_id_is_never_part_of_a_key():
+    """A spec run naming an app keys as any unpublished run: the app id is the caller's word, and the body the caller's."""
+    control = _control()
+    control.app_id = 'acme.helpdesk'
+    assert pipeline_key(control) == DEV_KEY == pipeline_key_for('docBrain')
+    assert is_dev_key(pipeline_key(control))
+
+    # A publication keys on its registry name, an app id or not
+    control.run_kind = 'deploy'
+    assert pipeline_key(control) == 'acme.docBrain' == pipeline_key_for('docBrain', 'acme')
+
+
+@pytest.mark.asyncio
+async def test_an_apps_run_reads_its_choices_and_records_its_requirements_under_the_callers_dev_key(
+    catalog, engines, stores, keyring
+):
+    """Naming an app reaches no choice made for anyone else: the person's own, as for any unpublished run."""
+    ts = _proxied()
+    request = {'command': 'execute', 'arguments': {'pipeline': _stored()}}
+    result = await ts.start_task(
+        request,
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+        app_id='acme.helpdesk',
+    )
+
+    control = ts._task_control[result['token']]
+    assert control.app_id == 'acme.helpdesk' and control.credentials['store_1'].account == ROW
+    assert {call['pipeline_key'] for call in keyring.named('choice')} == {DEV_KEY}
+    # Recorded for the caller, as a dev pipeline's are: no row the whole org sees
+    assert set(keyring.needs) == {('org-1', DEV_KEY, 'user-a')}
+
+
+@pytest.mark.asyncio
+async def test_a_key_longer_than_a_keyring_keeps_is_refused_before_any_keyring_read(catalog, engines, stores, keyring):
+    """No choice could ever be kept under it: a configuration error naming the lengths, never a run asking forever."""
+    ts = _proxied()
+    project_id = 'p' * 260
+    request = {'command': 'execute', 'arguments': {'pipeline': _stored(project_id=project_id)}}
+
+    with pytest.raises(TaskError) as refused:
+        await ts.start_task(
+            request,
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+        )
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'project_id'
+    assert f'{len(pipeline_key_for(project_id))} characters' in str(refused.value)
+    assert f'longer than the {MAX_PIPELINE_KEY}' in str(refused.value)
+    assert keyring.calls == [] and len(ts._task_control) == 0
+    # A validation of the same pipeline says the same on its credentialed node, and reads no keyring either
+    check = await check_credentials(
+        [_node()], org_id='org-1', user_id='user-a', team_id='team-1', key=pipeline_key_for(project_id)
+    )
+    assert check.errors == [{'id': 'store_1', 'message': str(refused.value)}]
+    assert keyring.calls == []
+    # A pipeline with no credentialed node needs no key, so runs with the same project id as it always did
+    await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': _pipeline(project_id=project_id)}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_token(catalog, engines, stores):
+    """The token overrides the spec's project_id (start_task), so the key is dev:<token>, never dev:<the pipe's project_id>.
+
+    What the live SDK chat tests rely on (R272): their helper chooses the LLM
+    node's connection under dev:<token>, the token their use() passes.
+    """
+    ring = _Keyring(ROW)
+    set_keyring_backend(ring)
+    try:
+        # Chosen under the pipeline's own project id only: the run with a token finds nothing there
+        ring.choose('user', 'user-a', 'store_1', ROW.row_id, key=DEV_KEY)
+        request = {'command': 'execute', 'arguments': {'pipeline': _stored(), 'token': 'chat-1234'}}
+        start = dict(client_id='user-a', user_id='user-a', team_id='team-1', org_id='org-1', developer_id='acme')
+        with pytest.raises(TaskError) as refused:
+            await _proxied().start_task(copy.deepcopy(request), MagicMock(), **start)
+        assert refused.value.code == TaskError.AUTH_REQUIRED and refused.value.pipelineKey == 'dev:chat-1234'
+
+        # Chosen under dev:<token>, as the chat helpers choose it: the run resolves
+        ring.choose('user', 'user-a', 'store_1', ROW.row_id, key='dev:chat-1234')
+        ts = _proxied()
+        result = await ts.start_task(copy.deepcopy(request), MagicMock(), **start)
+        assert ts._task_control[result['token']].credentials['store_1'].account == ROW
+        assert {call['pipeline_key'] for call in ring.named('choice')} == {'dev:chat-1234'}
+    finally:
+        set_keyring_backend(None)
+
+
+async def _start_by_reference(ts, app_id: str) -> Dict[str, Any]:
+    """Start the store pipeline as ``app_id``'s own pipe, marked by-reference as the resolver marks it (R252)."""
+    from ai.modules.task.task_control import AppPipeRef
+
+    return await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': _stored()}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id=app_id.split('.')[0],
+        app_id=app_id,
+        by_reference=AppPipeRef(app_id=app_id, version=3, path='pipelines/doc.pipe', project_id='docBrain'),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_by_reference_run_reads_the_apps_choices_and_records_its_requirements_for_the_org(
+    catalog, engines, stores, keyring
+):
+    """R252: the server's own load of an app's pipe keys as app:<appId>/<project_id>, recorded for nobody."""
+    ts = _proxied()
+    result = await _start_by_reference(ts, 'store.viewer')
+
+    control = ts._task_control[result['token']]
+    assert control.credentials['store_1'].account == ROW
+    assert {call['pipeline_key'] for call in keyring.named('choice')} == {'app:store.viewer/docBrain'}
+    # (org, key) with no person: recorded for nobody, the org's
+    assert set(keyring.needs) == {('org-1', 'app:store.viewer/docBrain')}
+
+
+@pytest.mark.asyncio
+async def test_a_by_reference_run_whose_app_key_is_too_long_is_refused_before_any_keyring_read(
+    catalog, engines, stores, keyring
+):
+    """app: + appId + / + project id over the keyring's 255: the run's own refusal, no keyring read, no control."""
+    ts = _proxied()
+    long_app = 'store.' + 'v' * 250
+    with pytest.raises(TaskError) as refused:
+        await _start_by_reference(ts, long_app)
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'project_id'
+    assert f'longer than the {MAX_PIPELINE_KEY}' in str(refused.value)
+    assert keyring.calls == [] and len(ts._task_control) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'origin, usable',
+    [('https://elsewhere.example.com', False), ('https://api.openai.com', True), ('', True)],
+    ids=['an address of its own', 'the type origin', 'none'],
+)
+async def test_a_chosen_connection_saved_with_an_address_its_fixed_origin_type_does_not_take_is_unusable(
+    keyring, origin, usable
+):
+    """A row saved before its type with another address: its key was given for that address, never sent elsewhere."""
+    decl = CredentialDecl('openai')
+    keyring.rows['row-9'] = AccountRef('row-9', 'user', 'openai', 'llm', origin, {}, ())
+    keyring.choose('user', 'user-a', 'llm_1', 'row-9')
+
+    if usable:
+        assert (await select_account(_control(), 'llm_1', decl)).row_id == 'row-9'
+        return
+    with pytest.raises(CredentialMissing) as missing:
+        await select_account(_control(), 'llm_1', decl)
+    assert missing.value.entry == {'node': 'llm_1', 'type': 'openai', 'reason': REASON_CHOICE_UNUSABLE}
+
+    # A validation walks the same ladder (check_credentials' V4) and says the same
+    with pytest.raises(CredentialMissing) as missing:
+        await ladder_account(
+            org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, node_id='llm_1', decl=decl
+        )
+    assert missing.value.entry['reason'] == REASON_CHOICE_UNUSABLE
+
+
 def test_choices_are_kept_under_the_registry_name_of_a_publication_and_the_dev_form_of_any_other_run():
     # A dev run: no source path reaches a control, so the dev form is its project id alone,
     # the key a validation records a dev pipeline's requirements under
-    assert pipeline_key(_control()) == DEV_KEY == dev_pipeline_key('docBrain')
+    assert pipeline_key(_control()) == DEV_KEY == pipeline_key_for('docBrain')
 
     # A run of a publication: its registry name, whatever its rung or version
     published = _control()
@@ -1005,6 +1244,110 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     assert all('credential' not in entry for i, entry in enumerate(control.caller_config()) if i != index)
     assert control.config[index] == {'collection': 'stinky'}
     assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
+
+
+#: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
+PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
+
+
+@pytest.mark.asyncio
+async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_descriptor_only(
+    catalog, engines, stores, keyring, monkeypatch, tmp_path
+):
+    """R57: a self-driven engine's file carries the node's resolved value, the proxy descriptor, and nothing of its row.
+
+    The value is what the proxy URL and label are built from (node, control,
+    url, host, port, user, verify, scope names); the keyring row it runs on
+    (its id, name and fields) and the targets kept for the proxy's rules stay
+    on the control. The launch's own token rides the ``egress`` block only.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+    ts = _proxied()
+    control = await _start(ts, _stored(_node(collection='stinky')), source='prompt_1')
+    engine = control.task
+    assert engine.self_driven and engine.holds == {control.key}
+    assert control.credentials['store_1'].account is ROW
+
+    # The bytes the subprocess runtime writes to its 0600 task file
+    egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress)
+    task = json.loads(data)
+    written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
+
+    # Exactly the descriptor, key for key, under the reserved key of the credentialed node alone
+    value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
+    assert written['store_1'] == {'collection': 'stinky', 'credential': value}
+    assert sorted(written['store_1']['credential']) == [
+        'control',
+        'host',
+        'node',
+        'port',
+        'scopes',
+        'url',
+        'user',
+        'verify',
+    ]
+    assert all('credential' not in config for node, config in written.items() if node != 'store_1')
+    assert task['egress'] == egress and data.count(b'launch-tok') == 1
+
+    # Nothing of the keyring row: not its id, its name nor any of its fields
+    for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
+        assert str(kept).encode('utf-8') not in data, kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('decrypting', [True, False])
+async def test_a_restart_adding_secure_parameters_while_a_self_driven_engine_starts_writes_no_task_file(
+    catalog, engines, monkeypatch, tmp_path, decrypting
+):
+    """The race (R286 not built yet): a spec with secure parameters put on the control while its engine starts.
+
+    The request that builds an engine raises no restart barrier, so a
+    restart can put another spec on the control during the start's await of
+    its default values. The engine's own spec has no secure parameters, and
+    with the deployment secret set the control's config is decrypted and
+    keeps no secureParameters key; its stored spec always does. The writer
+    reads that spec and refuses: no file is written, decrypted or not.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+
+    # A listener's control on its engine, which is about to start for real
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['dry']), source='prompt_1')
+    engine = control.task
+    assert engine.self_driven and not task_engine.secure_parameter_nodes(engine._pipeline)
+    engine._status.state = TASK_STATE.NONE.value
+    engine._launcher = SimpleNamespace(name='spawn', task_data_path=str(tmp_path), start=AsyncMock())
+    engine._terminated = AsyncMock()
+    engine._send_status_update = AsyncMock()
+
+    # The restart lands during the await of the default values: a new spec object with a secure block, and the
+    # control's config as put_spec leaves it (decrypted with the secret set, the block kept without it)
+    secured = copy.deepcopy(control.pipeline)
+    prompt = next(component for component in secured['components'] if component['id'] == 'prompt_1')
+    prompt['config'] = {'secureParameters': {'secure': ['instructions'], 'token': 'encrypted-blob'}}
+    index = control.index_map.to_index('prompt_1')
+
+    async def racing(_spec):
+        control.pipeline = secured
+        config = copy.deepcopy(control.config)
+        config[index] = {'instructions': [PLAIN_SECRET]} if decrypting else copy.deepcopy(prompt['config'])
+        control.config = config
+        control.param_views.clear()
+        return {}
+
+    engine._default_env = racing
+
+    with pytest.raises(RuntimeError) as refused:
+        await _REAL_START(engine)
+
+    # Refused with the fixed message; the runtime never got a task file, and nothing was kept as written
+    assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
+    engine._launcher.start.assert_not_awaited()
+    engine._terminated.assert_awaited_once()
+    assert engine.started_config is None
+    # The control's config is what would have been written: decrypted with the secret set
+    assert (PLAIN_SECRET in json.dumps(control.caller_config())) is decrypting
 
 
 @pytest.mark.asyncio
@@ -1492,3 +1835,63 @@ async def test_a_literal_scope_field_runs_end_to_end_beside_a_field_no_scope_rea
         await _start(_proxied(), pipeline, user='user-b')
     assert refused.value.code == TaskError.AUTH_REQUIRED
     assert refused.value.wire_fields()['missing'][0]['scopes'] == ['stinky']
+
+
+# =============================================================================
+# THE LLM NODES: A KEY OF THEIR CONNECTION'S, NEVER THEIR OWN
+# =============================================================================
+
+#: The LLM nodes that reach their providers through a connection, and the type each declares
+#: (``"credentials": {"type": ...}`` in nodes/src/nodes/<node>/services.json): no scopes.
+LLMS = {
+    'llm_openai': 'openai',
+    'llm_anthropic': 'anthropic',
+    'llm_gemini': 'gemini',
+    'llm_mistral': 'mistral',
+    'llm_xai': 'xai',
+    'llm_perplexity': 'perplexity',
+    'llm_deepseek': 'deepseek',
+    'llm_qwen': 'dashscope',
+    'llm_openai_api': 'openai_compatible',
+    'llm_nebius': 'nebius',
+}
+
+
+@pytest.fixture
+def llms(catalog, monkeypatch):
+    """The LLM nodes beside the catalog's: a model leaf and the credentials block of their service."""
+    for provider in LLMS:
+        monkeypatch.setitem(sharing.DEFAULTS, provider, {'model': 'gpt-4o'})
+        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider}')
+        monkeypatch.setitem(sharing.CLASSES, provider, ['llm'])
+    base = rocketlib.getServiceDefinition
+
+    def definition(provider):
+        declared = base(provider)
+        if provider in LLMS:
+            declared['credentials'] = {'type': LLMS[provider]}
+        return declared
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', definition)
+    monkeypatch.setattr(node_config, 'node_schema', lambda provider: None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('provider, kind', sorted(LLMS.items()))
+async def test_an_llm_node_with_no_connection_chosen_cannot_start(catalog, engines, llms, provider, kind):
+    """A connection of the node's type exists and nobody chose it: the run is refused naming the node."""
+    ring = _Keyring(AccountRef('row-9', 'user', kind, 'llm', '', {}, ()))
+    set_keyring_backend(ring)
+    llm = {'id': 'llm_1', 'provider': provider, 'config': {}, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+    ts = _proxied()
+    try:
+        with pytest.raises(TaskError) as refused:
+            await _start(ts, _pipeline(extra=llm))
+    finally:
+        set_keyring_backend(None)
+
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    missing = [{'node': 'llm_1', 'type': kind, 'reason': REASON_NOT_CHOSEN, 'scopes': []}]
+    assert refused.value.wire_fields() == {'missing': missing, 'pipelineKey': DEV_KEY}
+    assert '"llm_1"' in str(refused.value) and REASON_NOT_CHOSEN in str(refused.value)
+    assert len(ts._task_control) == 0 and len(ts._engines) == 0

@@ -310,6 +310,19 @@ def test_the_credential_refusal_fields_default_to_empty():
     assert DAPException({'message': 'boom', 'missing': 'qdrant_1', 'authUrl': 7, 'pipelineKey': ''}).missing == ()
 
 
+def test_the_settings_sections_an_auth_url_opens_are_the_servers():
+    """The landing and an agent's section, exactly as the server writes them (``CONNECTIONS_LANDING_SECTION``, ``connections_url``)."""
+    from rocketride.core import CONNECTIONS_LANDING_SECTION, agent_connections_section
+
+    assert CONNECTIONS_LANDING_SECTION == 'agent-connections:agents'
+    assert agent_connections_section('dev:docBrain') == 'agent-connections:agent:dev%3AdocBrain'
+    assert agent_connections_section('acme.docBrain') == 'agent-connections:agent:acme.docBrain'
+    assert (
+        agent_connections_section("app:acme.docs/p_1-x.y!~*'() z")
+        == "agent-connections:agent:app%3Aacme.docs%2Fp_1-x.y!~*'()%20z"
+    )
+
+
 def test_only_well_formed_missing_entries_are_kept_with_their_declared_fields():
     e = DAPException(
         {

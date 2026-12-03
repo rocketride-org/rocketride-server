@@ -23,59 +23,55 @@
 
 """
 Qwen (DashScope) binding for the ChatLLM.
+
+The node reaches DashScope's OpenAI-compatible API through the egress proxy,
+on the connection its caller's levels chose (its service declares a
+``dashscope`` credential). The connection holds the key and the URL of the
+region that issued it; the chat's clients are aimed at the connection's proxy
+URL (which ends in the type's ``/compatible-mode/v1``) with a placeholder key,
+and the proxy writes the connection's own key into each request.
 """
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
 from openai import APIError, AuthenticationError, RateLimitError, APIConnectionError
 
-DASHSCOPE_REGIONS = {
-    'us': 'https://dashscope-us.aliyuncs.com/compatible-mode/v1',
-    'intl': 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-    'cn': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-}
 
-
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Create a Qwen chat bot via DashScope's OpenAI-compatible API.
+
+    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection;
+    the model and its output window are the call's (``call_kwargs``). The chat
+    holds no key: the proxy writes the connection's own in.
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the Qwen chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url``
+                already ends in the type's ``/compatible-mode/v1``.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the nodes configuration
-        config = self._config
-
-        # Get the api key, don't save it
-        apikey = config.get('apikey')
-
-        if not apikey or not apikey.startswith('sk-'):
-            raise ValueError('Invalid DashScope API key. Key must start with "sk-".')
-
-        # Resolve the endpoint, an explicit base_url wins over the regional map
-        # so a profile can reach a host outside the compatible-mode endpoints
-        base_url = (config.get('base_url') or '').strip()
-
-        if not base_url:
-            region = config.get('region', 'us')
-            base_url = DASHSCOPE_REGIONS.get(region, DASHSCOPE_REGIONS['us'])
+        # The connection and the two clients every SDK client sends through
+        self._egress_begin(credential)
 
         # Get the llm using OpenAI-compatible endpoint: one for every call,
         # each request binds its model and max_tokens
-        self._llm = ChatOpenAI(
-            model=UNBOUND_MODEL,
-            api_key=apikey,
-            base_url=base_url,
-            temperature=0,
-        )
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())
 
     def is_retryable_error(self, error):
         """
