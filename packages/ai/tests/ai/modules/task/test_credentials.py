@@ -40,19 +40,24 @@ share.
 from __future__ import annotations
 
 import copy
+import json
 import re
 import threading
 from typing import Any, Dict, List
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
+from rocketride.types.task import TASK_STATE
 
 from ai.common import node_config
 from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.egress.label import Label
 from ai.egress.rules import target_refusal
+from ai.modules.task import task_engine
+from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     REASON_NEEDS_ACCESS,
@@ -89,6 +94,9 @@ from . import test_global_key as global_key_tests
 from . import test_task_engine_sharing as sharing
 from .test_restart_in_place import _restart
 from .test_task_engine_sharing import _pipeline, _publish, _server, _start
+
+# The real start, captured before the engines fixture replaces it
+_REAL_START = TaskEngine.start_task
 
 # The runtime-model fixtures, under their own names
 catalog = sharing.catalog
@@ -1129,6 +1137,110 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     assert all('credential' not in entry for i, entry in enumerate(control.caller_config()) if i != index)
     assert control.config[index] == {'collection': 'stinky'}
     assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
+
+
+#: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
+PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
+
+
+@pytest.mark.asyncio
+async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_descriptor_only(
+    catalog, engines, stores, keyring, monkeypatch, tmp_path
+):
+    """R57: a self-driven engine's file carries the node's resolved value, the proxy descriptor, and nothing of its row.
+
+    The value is what the proxy URL and label are built from (node, control,
+    url, host, port, user, verify, scope names); the keyring row it runs on
+    (its id, name and fields) and the targets kept for the proxy's rules stay
+    on the control. The launch's own token rides the ``egress`` block only.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+    ts = _proxied()
+    control = await _start(ts, _stored(_node(collection='stinky')), source='prompt_1')
+    engine = control.task
+    assert engine.self_driven and engine.holds == {control.key}
+    assert control.credentials['store_1'].account is ROW
+
+    # The bytes the subprocess runtime writes to its 0600 task file
+    egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress)
+    task = json.loads(data)
+    written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
+
+    # Exactly the descriptor, key for key, under the reserved key of the credentialed node alone
+    value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
+    assert written['store_1'] == {'collection': 'stinky', 'credential': value}
+    assert sorted(written['store_1']['credential']) == [
+        'control',
+        'host',
+        'node',
+        'port',
+        'scopes',
+        'url',
+        'user',
+        'verify',
+    ]
+    assert all('credential' not in config for node, config in written.items() if node != 'store_1')
+    assert task['egress'] == egress and data.count(b'launch-tok') == 1
+
+    # Nothing of the keyring row: not its id, its name nor any of its fields
+    for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
+        assert str(kept).encode('utf-8') not in data, kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('decrypting', [True, False])
+async def test_a_restart_adding_secure_parameters_while_a_self_driven_engine_starts_writes_no_task_file(
+    catalog, engines, monkeypatch, tmp_path, decrypting
+):
+    """The race (R286 not built yet): a spec with secure parameters put on the control while its engine starts.
+
+    The request that builds an engine raises no restart barrier, so a
+    restart can put another spec on the control during the start's await of
+    its default values. The engine's own spec has no secure parameters, and
+    with the deployment secret set the control's config is decrypted and
+    keeps no secureParameters key; its stored spec always does. The writer
+    reads that spec and refuses: no file is written, decrypted or not.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+
+    # A listener's control on its engine, which is about to start for real
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['dry']), source='prompt_1')
+    engine = control.task
+    assert engine.self_driven and not task_engine.secure_parameter_nodes(engine._pipeline)
+    engine._status.state = TASK_STATE.NONE.value
+    engine._launcher = SimpleNamespace(name='spawn', task_data_path=str(tmp_path), start=AsyncMock())
+    engine._terminated = AsyncMock()
+    engine._send_status_update = AsyncMock()
+
+    # The restart lands during the await of the default values: a new spec object with a secure block, and the
+    # control's config as put_spec leaves it (decrypted with the secret set, the block kept without it)
+    secured = copy.deepcopy(control.pipeline)
+    prompt = next(component for component in secured['components'] if component['id'] == 'prompt_1')
+    prompt['config'] = {'secureParameters': {'secure': ['instructions'], 'token': 'encrypted-blob'}}
+    index = control.index_map.to_index('prompt_1')
+
+    async def racing(_spec):
+        control.pipeline = secured
+        config = copy.deepcopy(control.config)
+        config[index] = {'instructions': [PLAIN_SECRET]} if decrypting else copy.deepcopy(prompt['config'])
+        control.config = config
+        control.param_views.clear()
+        return {}
+
+    engine._default_env = racing
+
+    with pytest.raises(RuntimeError) as refused:
+        await _REAL_START(engine)
+
+    # Refused with the fixed message; the runtime never got a task file, and nothing was kept as written
+    assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
+    engine._launcher.start.assert_not_awaited()
+    engine._terminated.assert_awaited_once()
+    assert engine.started_config is None
+    # The control's config is what would have been written: decrypted with the secret set
+    assert (PLAIN_SECRET in json.dumps(control.caller_config())) is decrypting
 
 
 @pytest.mark.asyncio

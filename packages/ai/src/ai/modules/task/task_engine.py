@@ -108,7 +108,15 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
-from .engine_key import IndexMap, index_map_of, pipeline_stack, shape_spec, stack_order
+from .engine_key import (
+    IndexMap,
+    index_map_of,
+    key_control,
+    pipeline_stack,
+    shape_spec,
+    stack_order,
+    written_config_digest,
+)
 from .interfaces import source_kind
 from .pipeline import references_env, resolve_pipeline_env, substituted_env
 from .types import LAUNCH_TYPE, EngineState, TaskError
@@ -436,6 +444,45 @@ CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 # What the credit gate answers a binding that names no caller on a shared
 # engine: the engine has no owner, so nobody would pay for the work
 CONST_NO_PAYING_UNIT = 'This pipe was opened for no caller; a shared engine opens pipes for its callers only'
+
+# What a self-driven start answers when a component's config carries secure
+# parameters: its task file would carry their values (decrypted, with the
+# deployment secret set), so it is refused before any file is written (R286
+# is the proper fix)
+CONST_SELF_DRIVEN_SECURE_PARAMETERS = (
+    'Refusing to run: secure parameters (secureParameters) on scan and listener sources are not supported yet'
+)
+
+# The config key a component's secure parameters sit under (rocketlib.config.ENGINE_OWNED_KEYS)
+CONST_SECURE_PARAMETERS_KEY = 'secureParameters'
+
+
+def secure_parameter_nodes(pipeline: Any) -> List[str]:
+    """
+    The ids of the components whose config carries secure parameters, in spec order.
+
+    Read from a spec as stored (a control's ``pipeline``, which is never
+    decrypted, so the block is there whether or not the deployment secret is
+    set) or from any copy of it. A self-driven source's spec with one is
+    refused, at admission (``TaskServer._build_spec``) and by the task-file
+    writer (``TaskEngine._self_driven_configs``), until R286.
+
+    Args:
+        pipeline: A spec, or anything else (which carries none).
+
+    Returns:
+        The component ids, empty when none carries the block.
+    """
+    if not isinstance(pipeline, dict):
+        return []
+    return [
+        str(component.get('id') or '')
+        for component in pipeline.get('components', []) or []
+        if isinstance(component, dict)
+        and isinstance(component.get('config'), dict)
+        and CONST_SECURE_PARAMETERS_KEY in component['config']
+    ]
+
 
 # The label a shared engine carries where a private one carries its starting
 # control's address (the DAP name, the task file's name, its metrics): a
@@ -1208,6 +1255,13 @@ class TaskEngine(DAPBase):
         # control restarted with others never joins it. None otherwise
         self.started_env: Optional[Dict[str, str]] = None
 
+        # The digest of the configs a self-driven engine's task file carries
+        # (``engine_key.written_config_digest``, set when the start writes
+        # them): its own work runs on exactly those, so a control restarted
+        # with another configuration never stays on it nor joins it (R284).
+        # None until a start writes them, and on every other engine
+        self.started_config: Optional[str] = None
+
         # Holds: the key of every control that holds this engine, with
         # whether that hold lets the engine age. A hold ENTITLES its control
         # to the engine but does not keep it running (plan 7.2): the engine
@@ -1703,12 +1757,19 @@ class TaskEngine(DAPBase):
         stripped (``engine_key.shape_spec``), so no project, name, parameters
         map, environment or author text of whoever started it is written.
 
+        The one exception is a self-driven source's engine (a ``scan`` or a
+        ``listener``, ``self_driven``): no open ever reaches its own work, so
+        its file carries its ONE holding control's config, credential
+        included (``_self_driven_configs``, which refuses an engine it
+        cannot name exactly one such control for).
+
         Args:
             pipeline: The pipeline dict as the engine runs it: ``${ROCKETRIDE_*}``
                       placeholders KEPT (plan 6.2). Must not be stored.
             env: The engine's default environment, the referenced
                  ``ROCKETRIDE_*`` values of a private engine's owner (empty on
-                 a shared engine): what a binding without a caller reads.
+                 a shared engine), written beside the spec; a self-driven
+                 engine's configs are filled with these values.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
             egress: This launch's egress block (``TaskServer.egress_admit``):
@@ -1718,6 +1779,12 @@ class TaskEngine(DAPBase):
 
         Returns:
             Complete subprocess task configuration
+
+        Raises:
+            RuntimeError: A self-driven source's engine that cannot name
+                exactly one holding control whose spec it runs.
+            CallerConfigError: A value of its control's config does not fit
+                its typed leaf.
         """
         data_path = data_path or CONST_TASK_DATA_PATH
 
@@ -1731,6 +1798,19 @@ class TaskEngine(DAPBase):
         if stack is not None:
             debug(f'Engine "{self.engine_key}" shape {stack.get("hash")}')
 
+        # The configs written: none where every binding's open carries its
+        # control's (C.22); a self-driven source's own work gets no open, so
+        # its one control's, by component id
+        configs = self._self_driven_configs(pipeline, env) if self.self_driven else None
+
+        def _written(component: Any) -> Any:
+            """One component as the file carries it: its shape, and its config only on a self-driven engine."""
+            if not isinstance(component, dict):
+                return component
+            if configs is None:
+                return {**component, 'config': {}}
+            return {**component, 'config': configs[str(component.get('id') or '')]}
+
         config = {
             'keystore': 'kvsfile://data/keystore.json',
             'pipeline': {
@@ -1742,12 +1822,9 @@ class TaskEngine(DAPBase):
                 # The shape: provider and wiring per component, in STACK
                 # ORDER (engine_key.stack_order, the one rule every control's
                 # config follows, so the engine's index i is the same component
-                # for every holder); the configs themselves never enter the
-                # task file
-                'components': [
-                    {**component, 'config': {}} if isinstance(component, dict) else component
-                    for component in stack_order(pipeline.get('components', []), stack)
-                ],
+                # for every holder); the configs themselves enter the task
+                # file only for a self-driven source's engine (above)
+                'components': [_written(component) for component in stack_order(pipeline.get('components', []), stack)],
                 # The public-name map of the pipeline's per-call params
                 # (plan 5.2). Not part of the engine key: specs differing only
                 # here run on one engine.
@@ -1756,8 +1833,10 @@ class TaskEngine(DAPBase):
             'threadCount': self._threads,
             # The engine's DEFAULT environment (plan 6.2): a private engine's
             # owner values for the names the spec references; empty on a
-            # shared engine, whose every value rides its control's open. Read
-            # by bindings without a caller; never part of the engine key.
+            # shared engine, whose every value rides its control's open. The
+            # engine fills no placeholder from it: the server fills every
+            # config it sends (an open's, a self-driven engine's here). Never
+            # part of the engine key.
             'env': {} if self.shared else dict(env or {}),
             # The engine DEFAULT level, for work outside any binding; the
             # per-binding level rides getPipe() (plan 7.4)
@@ -1783,6 +1862,120 @@ class TaskEngine(DAPBase):
         if egress is not None:
             task['egress'] = egress
         return task
+
+    def _self_driven_configs(self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]]) -> Dict[str, Any]:
+        """
+        The config of every component of a self-driven source's engine, by id: its ONE holding control's.
+
+        A ``scan`` or ``listener`` source drives itself: its endpoint is built
+        from the task file (``Pipeline.cpp``), and the IGlobals its own work
+        runs on from each component's config there (the default slot,
+        ``IPythonGlobalBase::acquireSlot``); no open ever brings them one. So
+        the file carries what an open would have: the control's
+        ``caller_config``, its credential value included, its placeholders
+        filled with the values this start loaded, the file's own ``env``
+        (``started_env``: the values a self-driven engine runs its own work on).
+
+        That the engine is ONE control's is checked here, never assumed: its
+        key names one control (``hash~control:owner``, ``EngineContent.key``);
+        exactly one control holds it, that control (the start gate takes the
+        starter's hold before it starts the engine, ``_acquire_engine``); the
+        control is registered; and its spec has every component the engine
+        runs, each of the same provider. Anything else refuses the start,
+        logged: written with no config a scan finds nothing and a listener
+        runs unconfigured, and written with the config of a control the
+        engine is not alone to would run one control's values and credential
+        for another.
+
+        A config that carries secure parameters is refused first, before any
+        control is read: with the deployment secret set the server decrypts
+        them into the config (``resolve_parameter_tokens``), so the file would
+        carry their plain values (R286 is the proper fix).
+
+        The digest of what is returned, the configs as written, is kept on
+        the engine (``started_config``): a restart or a join with another
+        configuration moves off it (``TaskServer._self_driven_config_differs``).
+
+        Args:
+            pipeline: The spec the task file is written from.
+            env: The values this start loaded (the file's ``env``).
+
+        Returns:
+            ``{component id: config}``, an entry for every component of ``pipeline``.
+
+        Raises:
+            RuntimeError: Secure parameters in a component's config, or the
+                engine names no one holding control whose spec it runs.
+            CallerConfigError: A value does not fit its typed leaf.
+        """
+
+        def refuse(reason: str) -> RuntimeError:
+            """The refusal of this start, logged with the engine it names."""
+            self.debug_message(f'Self-driven engine "{self.engine_key}": {reason}; refusing to write its task file')
+            return RuntimeError(f"Refusing to run: the source's engine {reason}, so it has no configuration to run on")
+
+        # Step 0: no secure parameters, in the spec as stored (still
+        # encrypted) or as it is written from (decrypted, or kept encrypted
+        # without the deployment secret)
+        def refuse_secure(spec: Any) -> None:
+            """Refuse the start, logged, when ``spec`` carries secure parameters."""
+            if secure_parameter_nodes(spec):
+                self.debug_message(f'Self-driven engine "{self.engine_key}": secure parameters; refusing to run')
+                raise RuntimeError(CONST_SELF_DRIVEN_SECURE_PARAMETERS)
+
+        refuse_secure(self._pipeline)
+        refuse_secure(pipeline)
+
+        # Step 1: the one control its key names (a self-driven key always names one)
+        named = key_control(self.engine_key)
+        if not named:
+            raise refuse('names no control in its key')
+
+        # Step 2: exactly one hold, and it is that control's
+        holds = list(self._holds)
+        if len(holds) != 1:
+            raise refuse(f'is held by {len(holds)} controls, not one')
+        if holds[0].rpartition('/')[2] != named:
+            raise refuse('is held by a control its key does not name')
+
+        # Step 3: that control, registered
+        try:
+            control = self._server.control_by_key(holds[0])
+        except TaskError:
+            raise refuse('is held by a control that is not registered') from None
+
+        # Step 3a: the spec the control holds NOW, as stored. Its config is
+        # what is written, and a restart may have put another spec on it
+        # while this start awaited (the request that builds an engine raises
+        # no restart barrier): with the deployment secret set that config
+        # is decrypted and keeps no secureParameters key, but the stored
+        # spec always does
+        refuse_secure(control.pipeline)
+
+        # Step 4: its config, for every component this engine runs, of the
+        # same provider in the control's spec
+        configs = control.caller_config_by_id(dict(env or {}))
+        refuse_secure({'components': [{'id': key, 'config': value} for key, value in configs.items()]})
+        providers = {
+            str(component.get('id') or ''): component.get('provider')
+            for component in (control.pipeline or {}).get('components', []) or []
+            if isinstance(component, dict)
+        }
+        missing = sorted(
+            str(component.get('id') or '')
+            for component in pipeline.get('components', [])
+            if isinstance(component, dict)
+            and (
+                str(component.get('id') or '') not in configs
+                or providers.get(str(component.get('id') or '')) != component.get('provider')
+            )
+        )
+        if missing:
+            raise refuse(f"runs components its control's spec does not have as they are ({', '.join(missing)})")
+
+        # Step 5: what its own work runs on, kept for a restart or a join to compare with (R284)
+        self.started_config = written_config_digest(configs)
+        return configs
 
     def _task_file_bytes(
         self,
@@ -4304,10 +4497,15 @@ class TaskEngine(DAPBase):
             # rewrite any string, a node's provider included.
             access = db_access(resolved)
 
-            # What the engine RUNS keeps its placeholders (plan 6.2): each
-            # caller's values are applied at read from _caller.env, the
-            # default env beside the spec serves bindings without a caller.
-            # Parameter tokens the subprocess has no key for are decoded.
+            # What the engine RUNS keeps its placeholders (plan 6.2): the
+            # engine never fills one itself. The server fills each control's
+            # config with that control's values before it reaches the engine:
+            # on a binding's open (_caller.config, from caller_config), and,
+            # for a self-driven source, which gets no open for its own work,
+            # in the task file the writer fills with the values this start
+            # loaded (_self_driven_configs). The default env written beside
+            # the spec is not read to fill a config. Parameter tokens the
+            # subprocess has no key for are decoded.
             spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
 
             # The egress proxy's addresses and this launch's token (egress proxy

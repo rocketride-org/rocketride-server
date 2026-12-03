@@ -36,8 +36,8 @@
 //    starts (install, from executeTask).
 //  - credential(): a node's proxy URL and label, from its resolved value.
 //  - redacted(): the task JSON fit for a log line, every secret under
-//    `egress` and every value of an `env` (the owner's ROCKETRIDE_* values)
-//    replaced.
+//    `egress`, every value of an `env` (the owner's ROCKETRIDE_* values)
+//    and every leaf of each component's config replaced.
 //
 // The token is never logged: not by this module, not in an error it returns,
 // and not in the task JSON the engine logs at the Job trace level.
@@ -111,8 +111,9 @@ ErrorOr<Endpoints> endpoints() noexcept;
 ErrorOr<Credential> credential(const json::Value &value,
                                const std::vector<Text> &scopes = {}) noexcept;
 
-/// The task JSON for a log line: every secret under `egress`, and every
-/// value of each `env` object at any depth, replaced (env names stay)
+/// The task JSON for a log line: every secret under `egress`, every value
+/// of each `env` object at any depth, and every leaf of each component's
+/// config, replaced (env names and config keys stay)
 json::Value redacted(const json::Value &task) noexcept;
 
 }  // namespace engine::egress
