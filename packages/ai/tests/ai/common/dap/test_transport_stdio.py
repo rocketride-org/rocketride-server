@@ -13,6 +13,7 @@ Each test asserts the **dispatched event payload**, not the internal regex.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
 import pytest
@@ -755,6 +756,34 @@ async def test_the_end_of_stdout_waits_for_its_exit_line_to_be_judged():
     ]
     first_disconnect = next(i for i, (kind, _) in enumerate(stub.order) if kind == 'disconnect')
     assert stub.order.index(('event', 'apaevt_exit')) < first_disconnect
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_reader_does_not_wait_for_an_exit_line_to_be_judged():
+    """
+    disconnect() cancels the reader before it terminates the process: the reader ends at once, the judge left running.
+
+    A process that printed an exit line and kept running would otherwise hold
+    an explicit stop for the judge's whole bound (R348, CodeRabbit on #3703).
+    """
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'>EXIT*0*a claim*place\n')
+    stub = _Ordered()
+    stub._process = _Exiting(0, 60)  # still running
+    reader = asyncio.ensure_future(TransportStdio._read_stream(stub, stream, 'stdout'))
+    try:
+        while stub._exit_judging is None:
+            await asyncio.sleep(0.01)
+        started = asyncio.get_running_loop().time()
+        reader.cancel()
+        await asyncio.wait_for(reader, 2)
+        assert asyncio.get_running_loop().time() - started < 1.0
+        assert not stub._exit_judging.done()
+        assert [kind for kind, _ in stub.order].count('disconnect') == 1
+    finally:
+        stub._exit_judging.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stub._exit_judging
 
 
 # ---------------------------------------------------------------------------
