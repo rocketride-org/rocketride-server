@@ -124,8 +124,9 @@ void drain(uint32_t boundMs) noexcept;
 
 //-----------------------------------------------------------------------------
 /// @details
-///		Drain, then point fd 1 and fd 2 at the null device: the readers
-///		write nothing more, and a late writer never waits on them
+///		Point fd 1 and fd 2 at the null device: the readers write nothing
+///		more, and a late writer never waits on them. No drain: this runs
+///		after the exit frame, and nothing may delay the exit that follows it
 //-----------------------------------------------------------------------------
 void uninstall() noexcept;
 
