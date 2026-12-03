@@ -1712,7 +1712,8 @@ class TestIGlobalGroups:
         with _iglobal_harness(self._config(toolGroups=['contacts', 'nope'])) as (glob, _warning_mock):
             with pytest.raises(ConfigError, match='"toolGroups\\[1\\]" must be one of') as raised:
                 glob.beginGlobal()
-        assert "'nope'" in str(raised.value)
+        # The entry is named by path, never by its value (rocketlib's rule)
+        assert 'nope' not in str(raised.value)
 
     @staticmethod
     def _call_groups(glob) -> frozenset:
