@@ -471,9 +471,20 @@ def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List
 SCOPE_RULE_MEMBERS = frozenset({'field', 'from', 'message'})
 
 
+def _readable_name(name: Any) -> bool:
+    """Whether a scope field's entry is a name a path can be checked against: non-blank text, no ``${...}``."""
+    return isinstance(name, str) and bool(name.strip()) and '${' not in name
+
+
 def _root_array_leaf(plan: _Plan, name: Any) -> Optional[_Leaf]:
-    """The root leaf stored at exactly ``name`` (no group around it) whose type is ``array``, or None."""
-    if not isinstance(name, str) or not name:
+    """
+    The root leaf stored at exactly ``name`` (no group around it) whose type is ``array``, or None.
+
+    ``root_leaves`` holds a group's members too (``parameters.containers``): a
+    dotted name is one of them, never a root array, and writing it as a key
+    would make a literal root key of that name.
+    """
+    if not isinstance(name, str) or not name or '.' in name:
         return None
     return next(
         (leaf for leaf in plan.root_leaves.values() if leaf.path == name and leaf.descriptor.get('type') == 'array'),
@@ -700,9 +711,12 @@ class _Component:
         A field that is set (anything but absent, None, ``''`` or ``[]``) is
         the person's and is never overwritten: every path must start with one
         of its names, and one that does not is refused. A string is one name
-        (``"alpha"`` lists ``alpha``). A ``${...}`` placeholder, or any other
-        value that is no list of names, cannot be checked here, so every path
-        is refused (fail closed) with one fixed message.
+        (``"alpha"`` lists ``alpha``). A ``${...}`` placeholder, any other
+        value that is no list of names, or a list with any entry that is no
+        readable name (``["alpha", 7]``), cannot be checked here, so every path
+        is refused (fail closed) with one fixed message. ``convert`` keeps a
+        stored scope even when it equals the schema's default, so this check
+        reads the scope the pipe was saved with.
 
         A first segment that is no single name (a wildcard, a ``${...}``, a
         scheme or a drive with its ``:``, ``.`` or ``..``, or whitespace at
@@ -767,9 +781,11 @@ class _Component:
         if listed is not None and listed != '' and listed != []:
             if isinstance(listed, str) and '${' not in listed:
                 listed = [listed]
-            if not isinstance(listed, list):
+            # Every entry must be a readable name: one that is not (a number, an empty
+            # string, a ${...}) could be anything, so no path can be checked against the list
+            if not isinstance(listed, list) or not all(_readable_name(name) for name in listed):
                 return None, [], [_UNCHECKABLE_SCOPE.format(field=field_name, source=source)]
-            names = {name for name in listed if isinstance(name, str)}
+            names = set(listed)
             errors = [
                 f'the {source} path {_named_value(path)} starts with {_named_value(first)}, which {field_name} '
                 f'does not list: add it to {field_name} or remove the path'
@@ -1081,6 +1097,11 @@ class _Component:
         leaves = self.plan.leaves_for(choices)
         selector_names = {s.name for s in self.plan.selectors}
         out: Dict[str, Any] = {}
+        # The scope field legacy.scopeFromPaths checks the paths against: a stored scope is
+        # kept even when it equals the default, so the check reads the scope the pipe was
+        # saved with and never derives one in its place
+        rule = self.legacy.get('scopeFromPaths')
+        scope_field = rule.get('field') if isinstance(rule, dict) else None
 
         # Every selector whose chosen branch is not its default
         for selector in self.plan.selectors:
@@ -1167,7 +1188,7 @@ class _Component:
             value, note = _coerce(value, leaf.descriptor)
             if note:
                 self.warnings.append(f'{leaf.name}: {note}')
-            if _is_default(value, leaf.descriptor):
+            if _is_default(value, leaf.descriptor) and leaf.path != scope_field:
                 continue
             _set_path(out, leaf.path, value)
 

@@ -1053,7 +1053,8 @@ def _dotted_key_problems(where: str, legacy: dict, service: dict, schema_of) -> 
 
     A dotted key is read at exactly that path of the stored config. It must be
     a path the node's schema stores (a leaf of the root, a group or a branch,
-    or a selector), or a path the converter drops through ``legacy.dropped``,
+    a selector, or a declared group itself, ``parameters.auth``), or a path
+    the converter drops through ``legacy.dropped``,
     read as it reads a plain dropped key (``_Component._is_dropped`` over
     ``_without_dropped``'s two levels): the root block named bare
     (``parameters``), or the key inside it named bare or qualified by the block
@@ -1089,6 +1090,7 @@ def _dotted_key_problems(where: str, legacy: dict, service: dict, schema_of) -> 
     plan = worker.plan
     paths = {leaf.path for leaf in plan.root_leaves.values()} | {selector.path for selector in plan.selectors}
     paths |= {leaf.path for s in plan.selectors for leaves in s.branches.values() for leaf in leaves.values()}
+    paths |= _group_paths(schema.get('properties'))
     blocks = plan.groups | set(worker.profiles) | {branch for s in plan.selectors for branch in s.branches}
     problems = []
     for at, key in dotted:
@@ -1099,6 +1101,36 @@ def _dotted_key_problems(where: str, legacy: dict, service: dict, schema_of) -> 
             continue
         problems.append(f'{where} {at}: dotted key {key!r} is neither a schema path nor dropped by legacy.dropped')
     return problems
+
+
+def _group_paths(props) -> set:
+    """
+    The path of every group a resolved schema declares, at the root, nested, or inside a branch.
+
+    A group (``parameters``, ``parameters.auth``) is a path the stored config
+    holds an object at, so a dotted key may name it as it names a leaf.
+
+    Args:
+        props: A ``properties`` list of the resolved schema.
+
+    Returns:
+        The group paths.
+    """
+    found = set()
+    for prop in props if isinstance(props, list) else []:
+        if not isinstance(prop, dict):
+            continue
+        if isinstance(prop.get('enum'), dict):
+            for body in prop['enum'].values():
+                found |= _group_paths(body.get('properties') if isinstance(body, dict) else None)
+            continue
+        members = prop.get('properties')
+        if isinstance(members, list) and prop.get('type') != 'array':
+            path = prop.get('path') or prop.get('name')
+            if isinstance(path, str) and path:
+                found.add(path)
+            found |= _group_paths(members)
+    return found
 
 
 def _schema_for_service(service: dict, schema_of):
@@ -1295,12 +1327,27 @@ def test_the_well_formed_check_reads_scope_rules_and_dotted_keys_against_the_sch
                     {'key': 'parameters.accountKey', 'message': 'used {value}'},
                     {'key': 'old.url', 'message': 'used {value}'},
                     {'key': 'gone.deep.key', 'message': 'used {value}'},
+                    # A declared group is a path too
+                    {'key': 'parameters.auth', 'message': 'used {value}'},
                 ],
                 'scopeFromPaths': STORE_LEGACY['scopeFromPaths'],
             },
         },
     )
-    schemas = {'store_bad': STORE_SCHEMA, 'store_same': STORE_SCHEMA, 'store_good': STORE_SCHEMA}
+    _services(
+        tmp_path,
+        'store_grouped',
+        {
+            'protocol': 'store_grouped://',
+            'legacy': {'scopeFromPaths': {'field': 'parameters.buckets', 'from': 'include', 'message': DERIVED}},
+        },
+    )
+    schemas = {
+        'store_bad': STORE_SCHEMA,
+        'store_same': STORE_SCHEMA,
+        'store_good': STORE_SCHEMA,
+        'store_grouped': STORE_SCHEMA,
+    }
     report = '\n'.join(_refuse_rule_problems(tmp_path, schemas.get))
     for expected in (
         "store_bad/services.json legacy.scopeFromPaths: unknown members ['extra']",
@@ -1314,6 +1361,8 @@ def test_the_well_formed_check_reads_scope_rules_and_dotted_keys_against_the_sch
         "store_same/services.json legacy.scopeFromPaths: field 'label' is no array the schema stores at the root",
         'store_same/services.json legacy.scopeFromPaths: field and from name the same array',
         'store_unknown/services.json: no schema for None to check legacy.scopeFromPaths against',
+        "store_grouped/services.json legacy.scopeFromPaths: field 'parameters.buckets' is no array the schema "
+        'stores at the root',
     ):
         assert expected in report, expected
     assert 'store_good' not in report, report
@@ -1331,7 +1380,24 @@ STORE_SCHEMA = {
     'capabilities': 0,
     'params': [],
     'properties': [
-        {'name': 'parameters', 'properties': [{'name': 'account', 'path': 'parameters.account', 'type': 'string'}]},
+        {
+            'name': 'parameters',
+            'properties': [
+                {'name': 'account', 'path': 'parameters.account', 'type': 'string'},
+                # A grouped array (never a root array a scope rule may name) and a nested group
+                {
+                    'name': 'buckets',
+                    'path': 'parameters.buckets',
+                    'type': 'array',
+                    'item': {'name': 'bucket', 'type': 'string'},
+                },
+                {
+                    'name': 'auth',
+                    'path': 'parameters.auth',
+                    'properties': [{'name': 'user', 'path': 'parameters.auth.user', 'type': 'string'}],
+                },
+            ],
+        },
         {'name': 'containers', 'path': 'containers', 'type': 'array', 'item': {'name': 'container', 'type': 'string'}},
         {'name': 'include', 'path': 'include', 'type': 'array', 'item': {'name': 'path', 'type': 'string'}},
         {'name': 'label', 'path': 'label', 'type': 'string'},
@@ -1460,11 +1526,44 @@ def test_a_set_scope_that_is_no_list_is_never_overwritten():
         assert [e['message'] for e in result.errors] == [uncheckable], listed
         assert kept == config and not result.touched, listed
 
+    # So does a list with any entry that is no readable name, even when the path is inside the others
+    for listed in (['a', 7], ['a', ''], ['a', '  '], ['a', '${MORE}'], ['a', None], ['a', ['b']]):
+        config = {'containers': listed, 'include': ['a/x']}
+        result, kept = _store(config)
+        assert [e['message'] for e in result.errors] == [uncheckable], listed
+        assert kept == config and not result.touched, listed
+
 
 @pytest.mark.parametrize('unset', [None, '', []])
 def test_an_unset_scope_is_derived(unset):
     result, kept = _store({'containers': unset, 'include': ['beta/x', 'alpha']})
     assert not result.errors and kept['containers'] == ['alpha', 'beta']
+
+
+def test_an_old_configs_scope_equal_to_the_default_is_kept_and_checked():
+    # convert() leaves out a value equal to the schema's default; a scope must survive that, or
+    # the check would find none and derive one from the paths in place of the saved scope
+    schema = copy.deepcopy(STORE_SCHEMA)
+    next(p for p in schema['properties'] if p['name'] == 'containers')['default'] = ['alpha']
+    legacy = {**STORE_LEGACY, 'selector': 'profile', 'default': 'default', 'profiles': {'default': {}}}
+
+    def lookup_default(provider):
+        return (schema, {'title': 'Store', 'legacy': legacy}) if provider == 'store' else (None, None)
+
+    # An old config (it stores the legacy selector): a path outside the saved scope is refused
+    config = {'profile': 'default', 'containers': ['alpha'], 'include': ['beta/x']}
+    result = convert_pipeline(pipe(config, provider='store'), lookup_default)
+    assert [e['message'] for e in result.errors] == [
+        'the include path beta/x starts with beta, which containers does not list: add it to containers or remove the path'
+    ]
+    assert config_of(result) == config and not result.touched
+
+    # A path inside it converts, and the scope is the saved one, never replaced by a derived one
+    config = {'profile': 'default', 'containers': ['alpha'], 'include': ['alpha/x']}
+    result = convert_pipeline(pipe(config, provider='store'), lookup_default)
+    assert not result.errors and result.touched
+    assert config_of(result) == {'containers': ['alpha'], 'include': ['alpha/x']}
+    assert not any('reads the containers' in w['message'] for w in result.warnings)
 
 
 @pytest.mark.parametrize('config', [{}, {'include': []}, {'include': ['', '/']}, {'parameters': {'account': 'a'}}])
@@ -1544,6 +1643,9 @@ def test_a_scope_rule_that_names_no_root_array_refuses_and_never_writes():
         {'field': 'containers', 'from': 'parameters', 'message': DERIVED},
         {'field': 'include', 'from': 'include', 'message': DERIVED},
         {'field': 'containers', 'from': 'include', 'message': DERIVED, 'fields': 'containers'},
+        # A grouped array: root_leaves holds it, but it is no root array, and deriving would
+        # write a literal root key named "parameters.buckets"
+        {'field': 'parameters.buckets', 'from': 'include', 'message': DERIVED},
     ):
         result, kept = _store(config, scopeFromPaths=rule)
         assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE], rule
