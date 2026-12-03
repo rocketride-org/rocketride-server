@@ -414,6 +414,36 @@ def test_query_rejects_bad_params_without_touching_client():
     assert graph.calls == []
 
 
+@pytest.mark.parametrize(
+    'cypher', ['MATCH (n) DETACH DELETE n', "CALL apoc.cypher.runWrite('MATCH (n) DETACH DELETE n', {})"]
+)
+def test_query_refuses_a_write_while_writes_are_off(cypher):
+    """With allow_writes off the read check refuses the write before the server sees it."""
+    graph = _FakeGraph()
+    inst = _instance(_FakeGlobal(graph, allow_writes=False))
+    out = inst.query({'cypher': cypher})
+    assert 'write or admin' in out['error']
+    assert out['rows'] == []
+    assert graph.calls == []
+
+
+def test_a_caller_cannot_add_read_procedures():
+    """extra_read_procedures is config only: the same key in the tool arguments is ignored."""
+    graph = _FakeGraph()
+    inst = _instance(_FakeGlobal(graph))
+    out = inst.query({'cypher': 'CALL algo.pageRank()', 'extra_read_procedures': ['algo.pageRank']})
+    assert 'algo.pageRank' in out['error']
+    assert graph.calls == []
+
+
+def test_get_query_refuses_an_unlisted_procedure():
+    inst = _instance(_FakeGlobal(_FakeGraph()))
+    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'CALL apoc.meta.schema()'}
+    out = inst.get_query({'question': 'what is the schema?'})
+    assert out['valid'] is False
+    assert 'apoc.meta.schema' in out['error']
+
+
 def test_query_returns_error_dict_on_redis_error():
     graph = _FakeGraph(raise_error=mod.RedisError('bad cypher'))
     inst = _instance(_FakeGlobal(graph))
@@ -695,7 +725,7 @@ def test_get_query_surfaces_explain_failure_as_error_not_prose():
     glb = _FakeGlobal(graph)
     glb.call['max_attempts'] = 2
     inst = _instance(glb)
-    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (n RETURN n'}
+    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (n) RETRUN n'}
 
     out = inst.get_query({'question': 'broken'})
 
@@ -737,7 +767,7 @@ def test_write_questions_emits_error_not_broken_cypher_on_explain_exhaustion():
     glb = _FakeGlobal(graph)
     glb.call['max_attempts'] = 2
     inst = _instance(glb)
-    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (n RETURN n'}
+    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (n) RETRUN n'}
     cap = _CapturingInstance({'answers', 'text'})
     inst.instance = cap
 
@@ -745,7 +775,7 @@ def test_write_questions_emits_error_not_broken_cypher_on_explain_exhaustion():
 
     emitted = [str(e) for e in cap.answers + cap.text]
     assert emitted  # something was emitted
-    assert all('MATCH (n RETURN n' not in e for e in emitted)  # never the broken query
+    assert all('MATCH (n) RETRUN n' not in e for e in emitted)  # never the broken query
     assert any('error' in e.lower() for e in emitted)
 
 
