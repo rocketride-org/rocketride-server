@@ -214,3 +214,55 @@ def test_an_object_path_type_sends_a_dot_segment_httpx_would_resolve():
     response, targets, _ = asyncio.run(_send(schema, '/b/a/../c/./d//e', targets=('b',)))
     assert response.status_code == 200
     assert targets == [b'/b/a/../c/./d//e']
+
+
+def test_an_upstreams_own_proxy_marks_are_dropped_so_only_the_proxy_can_say_refused():
+    # x-rr-proxy and x-rr-proxy-error are the proxy's alone: a node believes them (proxy_refusal, objstore, azure)
+    received = []
+
+    async def go():
+        async def upstream(request):
+            received.append(request)
+            return httpx.Response(
+                401,
+                headers={'x-rr-proxy': 'refused', 'x-rr-proxy-error': 'fake: not the proxy', 'x-other': 'kept'},
+                stream=httpx.ByteStream(b'{"error": "invalid key"}'),
+            )
+
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e-marks')
+
+            async def grant(self, engine, label, name):
+                return Grant(label.control_id, label.account, name, 'https://api.example.com', {'apikey': APIKEY})
+
+        schema = kind(
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+            'https://api.example.com',
+            ('apikey',),
+        )
+        hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            app = create_http_app(identity=Identity(), types=types_of(t=schema), client=client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+            ) as engine:
+                return await engine.get('/h/t/v1/x', headers=hooks)
+
+    response = asyncio.run(go())
+    assert response.status_code == 401 and received
+    assert 'x-rr-proxy' not in response.headers and 'x-rr-proxy-error' not in response.headers
+    assert response.headers['x-other'] == 'kept'
+
+
+def test_the_grpc_lane_drops_an_upstreams_proxy_marks_too():
+    from ai.egress.grpc_relay import _Stream
+    from ai.egress.http_relay import secret_texts
+
+    leaks = secret_texts(Grant(CONTROL, 'n1', 't', 'https://api.example.com', {'apikey': APIKEY}))
+    kept, withheld = _Stream._filter(
+        [(b':status', b'200'), (b'x-rr-proxy', b'refused'), (b'x-rr-proxy-error', b'fake'), (b'x-other', b'kept')],
+        leaks,
+        response=True,
+    )
+    assert kept == [(b':status', b'200'), (b'x-other', b'kept')] and not withheld

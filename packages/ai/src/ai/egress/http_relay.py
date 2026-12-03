@@ -895,9 +895,20 @@ def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered)
     return '&'.join([*kept, *added])
 
 
+#: The prefix of the headers the proxy marks its own answers with (``x-rr-proxy``,
+#: ``x-rr-proxy-error``): never an upstream's, so a node that believes them
+#: (``ai.egress.client.proxy_refusal``, objstore, azure) believes only the proxy.
+PROXY_HEADER_PREFIX = b'x-rr-proxy'
+
+
 def _response_headers(headers: Iterable[Tuple[bytes, bytes]]) -> List[Tuple[bytes, bytes]]:
     """
-    The upstream's response headers as raw bytes, less hop-by-hop ones, names lowercased.
+    The upstream's response headers as raw bytes, less hop-by-hop ones and the proxy's own, names lowercased.
+
+    An upstream that sends ``x-rr-proxy: refused`` or ``x-rr-proxy-error``
+    would have its own text reported as the proxy's refusal (and a real
+    provider 401 read as anything but): every ``x-rr-proxy*`` header is the
+    proxy's alone, so an upstream's is dropped.
 
     Args:
         headers: The upstream's raw headers.
@@ -905,7 +916,11 @@ def _response_headers(headers: Iterable[Tuple[bytes, bytes]]) -> List[Tuple[byte
     Returns:
         The header list, ready for an ASGI response.
     """
-    return [(k.lower(), v) for k, v in headers if k.lower().decode('latin-1') not in HOP_BY_HOP]
+    return [
+        (k.lower(), v)
+        for k, v in headers
+        if k.lower().decode('latin-1') not in HOP_BY_HOP and not k.lower().startswith(PROXY_HEADER_PREFIX)
+    ]
 
 
 def _tap_accept_encoding(value: Optional[str]) -> str:
