@@ -282,7 +282,15 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 
 		// Step 4: the record's connection, chosen for the node before the
 		// run reads its choices, under the key only this connection is ever
-		// chosen under
+		// chosen under. The record is read once more first, with nothing
+		// awaited between that read and the choice: a commit that retired this
+		// pair during the stop above (the record deleted, or moved to another
+		// connection) refuses the start, and one that lands after the read
+		// sends its clear after this choice, so the clear wins
+		const now = getSavedConnection(conn.id);
+		if (current && !(now?.mode === 'direct' && now.connectionId === pair.connectionId && now.provider === pair.provider)) {
+			throw new Error(`${record.name} was deleted or moved to another connection while it was starting, so it is not started with the previous one`);
+		}
 		await client.credentials.choose(directAgentKey(pair), nodeId, [{ level: { kind: 'user' }, connectionId: record.connectionId }]);
 
 		// Step 5: the temp pipeline, its node config without any login field
@@ -315,6 +323,13 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 			}
 			started = await client.use(spec);
 			if (attachedToOtherSettings(started)) {
+				// Stopped before the refusal: nothing else holds its id, so it
+				// would run the previous settings until its ttl ended it
+				try {
+					await client.terminate(started.token);
+				} catch (err) {
+					console.log('[sql-ui] could not stop a temp pipeline still running previous settings', key, err);
+				}
 				throw new Error(`${record.name} is still running with its previous settings and could not be restarted with the new ones: close every query tab using it and open it again`);
 			}
 		}

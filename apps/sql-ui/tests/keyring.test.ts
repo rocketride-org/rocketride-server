@@ -716,6 +716,35 @@ describe('the temp pipeline\'s connection choice', () => {
 		for (let held = 0; held < 3; held++) await releaseDirectEndpoint(client, endpoint.key);
 	});
 
+	it('refuses a start whose record was deleted or moved while the previous connection\'s control was being stopped', async () => {
+		const conn: DirectConnection = { id: 'c13', name: 'Racing', mode: 'direct', provider: 'db_postgres', config: { database: 'r' }, connectionId: 'conn-k1' };
+		await loadSavedConnections(fakeStoreClient([conn]).client);
+		const { client, calls } = recordingClient();
+		const endpoint = await resolveEndpoint(client, conn);
+
+		// Moved to k2, and while the k1 control is being stopped the record is
+		// moved on to k3: the k2 pair it started for is retired, so its choice
+		// is never made again and nothing starts for it
+		await upsertSavedConnection({ ...conn, connectionId: 'conn-k2' });
+		(client as unknown as { terminate: (a: string) => Promise<void> }).terminate = async (address: string) => {
+			calls.push(['terminate', address]);
+			await upsertSavedConnection({ ...conn, connectionId: 'conn-k3' });
+		};
+		await assert.rejects(resolveEndpoint(client, getSavedConnection(conn.id)!), /Racing was deleted or moved to another connection while it was starting/);
+		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'terminate']);
+
+		// Deleted during the stop: refused the same way
+		(client as unknown as { terminate: (a: string) => Promise<void> }).terminate = async (address: string) => {
+			calls.push(['terminate', address]);
+			deleteSavedConnection(conn.id);
+		};
+		await resolveEndpoint(client, getSavedConnection(conn.id)!);
+		await upsertSavedConnection({ ...conn, connectionId: 'conn-k4' });
+		await assert.rejects(resolveEndpoint(client, getSavedConnection(conn.id)!), /while it was starting/);
+		assert.equal(calls.filter(([name]) => name === 'use').length, 2);
+		for (let held = 0; held < 2; held++) await releaseDirectEndpoint(client, endpoint.key);
+	});
+
 	it('never attaches to a control started under another connection, whatever realm started it', async () => {
 		// A fresh realm (a reload, another document) knows no live control:
 		// the record's connection is still in its project id, so a control a
@@ -750,8 +779,10 @@ describe('the temp pipeline\'s connection choice', () => {
 		const { client, calls } = recordingClient([['pipeline'], ['env']]);
 		await assert.rejects(resolveEndpoint(client, conn), /Stuck is still running with its previous settings and could not be restarted with the new ones: close every query tab using it and open it again/);
 
-		// One restart, never a second, and no endpoint holds the control
-		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'terminate', 'use']);
+		// One restart, never a second; the second control is stopped too, and no endpoint holds either
+		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'terminate', 'use', 'terminate']);
+		assert.equal(calls[2]![1], 'ctl-1');
+		assert.equal(calls[4]![1], 'ctl-2');
 		assert.equal(endpointForConnection(conn).address, '');
 		assert.equal(revivalFor(endpointForConnection(conn).key), undefined);
 	});
