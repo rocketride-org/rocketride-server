@@ -1,0 +1,119 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""The live chat tests' LLM node runs on a keyring connection, never a config key (R272) — no server required.
+
+The converted LLM schemas refuse a config ``apikey``: the chat pipeline
+carries none, and ``connect_chat_llm`` makes a connection from the env key
+and chooses it for the node under the run's ``dev:<project id>`` key. The
+TypeScript side is ``tests/chat-pipeline-connection.test.ts``.
+"""
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from chat_pipeline import connect_chat_llm, disconnect_chat_llm, get_chat_pipeline  # noqa: E402
+
+#: A stand-in key: nothing is sent anywhere
+DUMMY = 'sk-test-dummy'  # gitleaks:allow
+
+
+class _Credentials:
+    """Records what ``client.credentials`` was asked."""
+
+    def __init__(self) -> None:
+        self.calls = []
+
+    async def create(self, **params):
+        self.calls.append(('create', params))
+        return {'id': 'cred-1', 'name': params['name']}
+
+    async def choose(self, agent_key, node_id, changes):
+        self.calls.append(('choose', agent_key, node_id, changes))
+        return {}
+
+    async def delete(self, credential_id):
+        self.calls.append(('delete', credential_id))
+
+
+class _Client:
+    def __init__(self) -> None:
+        self.credentials = _Credentials()
+
+
+@pytest.fixture
+def only(monkeypatch):
+    """Set exactly one of the provider variables."""
+
+    def set_only(name, value=DUMMY):
+        for var in (
+            'ROCKETRIDE_OPENAI_KEY',
+            'ROCKETRIDE_ANTHROPIC_KEY',
+            'ROCKETRIDE_GEMINI_KEY',
+            'ROCKETRIDE_OLLAMA_HOST',
+        ):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv(name, value)
+
+    return set_only
+
+
+@pytest.mark.parametrize(
+    'variable, credential_type, node',
+    [
+        ('ROCKETRIDE_OPENAI_KEY', 'openai', 'llm_openai_1'),
+        ('ROCKETRIDE_ANTHROPIC_KEY', 'anthropic', 'llm_anthropic_1'),
+        ('ROCKETRIDE_GEMINI_KEY', 'gemini', 'llm_gemini_1'),
+    ],
+)
+def test_the_key_becomes_a_connection_chosen_for_the_node(only, variable, credential_type, node):
+    only(variable)
+    pipeline = get_chat_pipeline()
+    [llm] = [component for component in pipeline['components'] if component['id'] == node]
+    assert 'apikey' not in llm['config']
+
+    client = _Client()
+    connection = asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
+    create, choose = client.credentials.calls
+    assert create[0] == 'create'
+    assert (create[1]['type'], create[1]['scope'], create[1]['secret_fields']) == (
+        credential_type,
+        'user',
+        {'apikey': DUMMY},
+    )
+    assert choose == ('choose', 'dev:py-chat-1234', node, [{'level': {'kind': 'user'}, 'connectionId': 'cred-1'}])
+
+    asyncio.run(disconnect_chat_llm(client, connection))
+    assert client.credentials.calls[-1] == ('delete', 'cred-1')
+
+
+def test_ollama_needs_no_connection(only):
+    only('ROCKETRIDE_OLLAMA_HOST', 'http://localhost:11434')
+    client = _Client()
+    assert asyncio.run(connect_chat_llm(client, 'py-chat-1234')) is None
+    asyncio.run(disconnect_chat_llm(client, None))
+    assert client.credentials.calls == []
