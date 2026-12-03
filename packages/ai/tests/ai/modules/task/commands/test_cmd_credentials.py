@@ -1925,8 +1925,11 @@ async def test_s3_keeps_its_own_region_field_whatever_it_holds(keyring):
     [
         # A bucket's own virtual host on AWS: its name in the path would be a key prefix in that bucket
         ('https://my-bucket.s3.us-east-1.amazonaws.com', "a bucket's own host"),
-        # A path of the endpoint's own, in front of every bucket the rules judge
-        ('http://minio.lan:9000/tenant', 'holds a path'),
+        # A path on AWS's own domains could name a bucket the rules never judged
+        ('https://s3.us-east-1.amazonaws.com/tenant', 'holds a path'),
+        # Another store's path prefix is plain segments: no escape, no dot segment
+        ('http://minio.lan:9000/te%2Fnant', 'not plain segments'),
+        ('http://minio.lan:9000/tenant/..', 'not plain segments'),
     ],
 )
 async def test_an_s3_endpoint_its_requests_could_not_be_judged_under_is_refused_when_saved(keyring, endpoint, said):
@@ -1946,6 +1949,18 @@ async def test_an_s3_endpoint_its_requests_could_not_be_judged_under_is_refused_
     with pytest.raises(TaskError) as refused:
         await _call(_conn(), 'update', credentialId='own-s3', fields=fields)
     assert refused.value.field == 'fields.endpoint'
+
+
+@pytest.mark.asyncio
+async def test_a_store_behind_a_reverse_proxy_at_a_path_is_saved_with_it(keyring):
+    # MinIO or Ceph at https://host/s3: the signer sends the path in front of the bucket, which the rules judge after it
+    fields = {'endpoint': 'http://minio.lan:9000/tenant/s3', 'region': 'us-east-1', 'accessKeyId': 'AKIA0'}
+    await _call(_conn(), 'create', **_create_args(type='s3', fields=fields, secretFields={'secretAccessKey': APIKEY}))
+    assert keyring.created[-1]['fields']['endpoint'] == 'http://minio.lan:9000/tenant/s3'
+
+    keyring.add('own-s3', ORG, 'user', USER, provider='s3')
+    await _call(_conn(), 'update', credentialId='own-s3', fields=fields)
+    assert keyring.rows['own-s3'].fields['endpoint'] == 'http://minio.lan:9000/tenant/s3'
 
 
 @pytest.mark.asyncio
