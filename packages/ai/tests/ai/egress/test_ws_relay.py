@@ -543,6 +543,27 @@ def test_a_connect_url_the_type_allows_opens(stack):
     assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
 
 
+@pytest.mark.parametrize('query', ['q=a%0Ab', 'q=a%0D', 'q%00=1', 'q=%7F'])
+def test_a_connect_query_holding_a_control_character_is_refused_on_a_ruled_type_only(stack, query):
+    # locked's rule names no query: the refusal is the control character's, before any rule
+    reached = list(stack['state']['reached'])
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}/ws/locked/v1/realtime?{query}', client, headers=_hooks()) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+    assert stack['state']['reached'] == reached
+    # an unruled type's connect query goes on as the engine sent it
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime?{query}', client, headers=_hooks()) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['query'] == query
+    # and locked opens on the same query once it is clean
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/locked/v1/realtime?q=ab', client, headers=_hooks()) as ws:
+            assert json.loads(ws.receive_text())['query'] == 'q=ab'
+
+
 @pytest.mark.parametrize('path', ['/raw/x', '/v1/realtime/more', '/v1/realtime%2F', '/v1//realtime'])
 def test_a_connect_url_the_type_does_not_allow_is_refused_before_the_provider(stack, path):
     # the upgrade is answered 403 before any socket is accepted: httpx-ws raises

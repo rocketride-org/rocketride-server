@@ -1305,7 +1305,11 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js({ "allow": [{ "url": "^/c/(" }] })js"_json,
              "leaves a group or a class open"},
             {R"js({ "allow": [{ "url": "^/c/[z-a]" }] })js"_json,
-             "is not a regular expression"},
+             "has a url \"^/c/[z-a]\" has a reversed range z-a in a class"},
+            // A range ending in a class escape: MSVC's, libc++'s and RE2 all
+            // refuse it, so the compile check speaks
+            {R"js({ "allow": [{ "url": "^/c/[a-\\d]" }] })js"_json,
+             "has a url \"^/c/[a-\\d]\" is not a regular expression"},
             {R"js({ "deny": [{ "method": "delete" }] })js"_json,
              "upper-case METHOD"},
             {R"js({ "deny": [{ "method": [] }] })js"_json,
@@ -2498,6 +2502,84 @@ TEST_CASE("store::Services::credentialTypes") {
             if ((*types)["qdrant"].isMember(key))
                 qdrantRules[key] = (*types)["qdrant"][key];
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(qdrantRules)));
+    }
+
+    SECTION("a reversed range is refused by the engine, not the library") {
+        // libc++'s std::regex accepts each of these (it matches nothing)
+        // and MSVC's refuses it, so the engine finds them itself; the
+        // proxy's reversed_range (test_rules.py) refuses the same ones
+        // with the same words
+        const std::vector<std::pair<std::string, std::string>> reversed{
+            {R"(^/c/[z-a])", "z-a"},
+            {R"(^/c/[^z-a])", "z-a"},
+            {R"(^/c/[0-9b-a])", "b-a"},
+            {R"(^/c/[a-z-0z-a])", "z-a"},
+            {R"(^/c/[\x5a-\x41])", R"(\x5a-\x41)"},
+            {R"(^/c/[a-\]])", R"(a-\])"},
+            {R"(^/c/[\]-\-])", R"(\]-\-)"},
+            {R"(^/c/[\n-\t])", R"(\n-\t)"},
+            {"^/c/[\xC3\xA9-z]", "\xC3\xA9-z"},
+            {R"(^/c/[a]/[z-a])", "z-a"},
+        };
+        for (const auto &[pattern, range] : reversed) {
+            INFO(pattern);
+            auto type = ownType();
+            type["allow"][0]["url"] = pattern.c_str();
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam,
+                          _ts("has a url \"", pattern,
+                              "\" has a reversed range ", range, " in a class"));
+        }
+
+        // A header's, a query parameter's and queryNames' patterns too
+        auto header = ownType();
+        header["deny"][0]["header"]["x-mode"] = "^[9-0]";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(header)),
+                      Ec::InvalidParam,
+                      "has a header x-mode \"^[9-0]\" has a reversed range 9-0 "
+                      "in a class");
+        auto names = ownType();
+        names["deny"][0]["queryNames"] = "^[z-a]$";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(names)),
+                      Ec::InvalidParam,
+                      "has queryNames \"^[z-a]$\" has a reversed range z-a");
+
+        // What still loads: an escaped "-" is no range, an escaped "]"
+        // starts one, "-" first or last is itself, a "-" after a range is
+        // itself, a negated class, an escaped "[" opens no class
+        auto valid = ownType();
+        valid["allow"] = json::Value{json::arrayValue};
+        for (const auto *pattern :
+             {R"(^/c/[a\-z])", R"(^/c/[\]-a])", R"(^/c/[\]a])", R"(^/c/[-a])",
+              R"(^/c/[a-])", R"(^/c/[a-z-0])", R"(^/c/[^/]+$)",
+              R"(^/c/[\--/])", R"(^/c/[+--])", R"(^/c/[\x41-\x5a])",
+              R"(^/c/[a-a])", R"(^/c/\[z-a\])"}) {
+            json::Value rule{json::objectValue};
+            rule["url"] = pattern;
+            valid["allow"].append(rule);
+        }
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(valid)));
+    }
+
+    SECTION("every shared type's rules pass the checks") {
+        // Each type's allow, deny and bodyTargets on a type with scopes
+        size_t checked = 0;
+        for (const auto &name : types->getMemberNames()) {
+            auto rules = ownType();
+            rules.removeMember("allow");
+            rules.removeMember("deny");
+            bool any = false;
+            for (const auto *key : {"allow", "deny", "bodyTargets"}) {
+                if (!(*types)[name].isMember(key)) continue;
+                rules[key] = (*types)[name][key];
+                any = true;
+            }
+            if (!any) continue;
+            INFO(name);
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(rules)));
+            ++checked;
+        }
+        CHECK(checked >= 14);  // the types with rules the file holds today
     }
 
     SECTION("custom services: a declared type is seen by its call only") {

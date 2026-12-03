@@ -189,6 +189,146 @@ static bool isNameChar(char c) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads one character of UTF-8 text: its code point and how many
+///		bytes it takes, which its lead byte says (never past the text's
+///		end)
+///	@param[in] text
+///		The text
+///	@param[in] at
+///		Where the character starts
+//-------------------------------------------------------------------------
+static std::pair<uint32_t, size_t> readUtf8(const std::string &text,
+                                            size_t at) noexcept {
+    const auto lead = static_cast<unsigned char>(text[at]);
+    uint32_t code = lead;
+    size_t length = 1;
+    if (lead >= 0xF0) {
+        code = lead & 0x07;
+        length = 4;
+    } else if (lead >= 0xE0) {
+        code = lead & 0x0F;
+        length = 3;
+    } else if (lead >= 0xC0) {
+        code = lead & 0x1F;
+        length = 2;
+    }
+    length = std::min(length, text.size() - at);
+    for (size_t next = 1; next < length; ++next)
+        code = (code << 6) |
+               (static_cast<unsigned char>(text[at + next]) & 0x3F);
+    return {code, length};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one member of a character class: an escape or a character.
+///		It has a value, its code point, when every std::regex and RE2
+///		read it alike: a character, an escaped character that is no
+///		letter or digit ("\]", "\-", "\/"), "\x" and two hex digits, or
+///		"\n", "\r", "\t", "\f" or "\v". Any other escape ("\d", "\b",
+///		"\u0041") has none, and a range it ends is left to the compile.
+///		The same reading as the proxy's _class_member (packages/ai/src/
+///		ai/egress/rules.py); a change to one is a change to both
+///	@param[in] pattern
+///		The pattern
+///	@param[in] at
+///		Where the member starts, inside the class
+///	@param[out] value
+///		Its code point, or nothing
+///	@returns
+///		Where the member ends
+//-------------------------------------------------------------------------
+static size_t classMember(const std::string &pattern, size_t at,
+                          std::optional<uint32_t> &value) noexcept {
+    value.reset();
+    if (pattern[at] != '\\') {
+        const auto [code, length] = readUtf8(pattern, at);
+        value = code;
+        return at + length;
+    }
+    if (at + 1 >= pattern.size()) return pattern.size();
+    const char next = pattern[at + 1];
+    const auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    switch (next) {
+        case 'x':
+            if (at + 3 < pattern.size() && hex(pattern[at + 2]) >= 0 &&
+                hex(pattern[at + 3]) >= 0) {
+                value = static_cast<uint32_t>(hex(pattern[at + 2]) * 16 +
+                                              hex(pattern[at + 3]));
+                return at + 4;
+            }
+            return at + 2;
+        case 'n':
+            value = '\n';
+            return at + 2;
+        case 'r':
+            value = '\r';
+            return at + 2;
+        case 't':
+            value = '\t';
+            return at + 2;
+        case 'f':
+            value = '\f';
+            return at + 2;
+        case 'v':
+            value = '\v';
+            return at + 2;
+        default:
+            break;
+    }
+    const auto code = static_cast<unsigned char>(next);
+    if (code >= 0x80) return at + 1 + readUtf8(pattern, at + 1).second;
+    if (!isNameChar(next) || next == '_') value = code;
+    return at + 2;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Finds a character class's range whose start is above its end
+///		("[z-a]"). MSVC's std::regex refuses one and libc++'s accepts it
+///		(it matches nothing), so the engine refuses it itself rather
+///		than leave the answer to the library it was built with; RE2
+///		refuses it too. A class ends at its first unescaped "]", as
+///		checkPattern reads it, after an optional "^". The same check as
+///		the proxy's reversed_range (packages/ai/src/ai/egress/rules.py),
+///		with the same refusal; a change to one is a change to both
+///	@param[in] pattern
+///		The pattern
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text reversedRange(const std::string &pattern) {
+    for (size_t at = 0; at < pattern.size();) {
+        if (pattern[at] == '\\') {
+            at += 2;
+            continue;
+        }
+        if (pattern[at++] != '[') continue;
+        if (at < pattern.size() && pattern[at] == '^') ++at;
+        while (at < pattern.size() && pattern[at] != ']') {
+            const auto start = at;
+            std::optional<uint32_t> low, high;
+            at = classMember(pattern, at, low);
+            if (at + 1 >= pattern.size() || pattern[at] != '-' ||
+                pattern[at + 1] == ']')
+                continue;
+            at = classMember(pattern, at + 1, high);
+            if (low && high && *low > *high)
+                return _ts("\"", pattern, "\" has a reversed range ",
+                           pattern.substr(start, at - start), " in a class");
+        }
+        ++at;
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a value template ("Bearer $apikey"): every "$" starts the
 ///		short name of a credential field, collected into refs for the
 ///		check once the type's fields are expanded. There is no escape: a
@@ -401,7 +541,9 @@ static Text checkOrigin(const json::Value &value, std::vector<Text> &refs) {
 ///		"(?" form but "(?:"). "$scopes" is the one reference it may make,
 ///		the node's approved targets as an escaped alternation, and must be
 ///		a whole group ("($scopes)" or "(?:$scopes)") so the alternation
-///		stays inside it. With each reference replaced, it must compile.
+///		stays inside it. A class's range may not be reversed
+///		(reversedRange), whichever library would read it. With each
+///		reference replaced, it must compile.
 ///		std::regex compiles by recursion, so a pattern longer than
 ///		MaxPattern or nesting groups deeper than MaxDepth is refused
 ///		before it is compiled: a type comes from a custom service or any
@@ -503,6 +645,7 @@ static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
     }
     if (inClass || depth)
         return _ts("\"", pattern, "\" leaves a group or a class open");
+    if (auto wrong = reversedRange(pattern)) return wrong;
 
     try {
         std::regex check{compiled, std::regex::ECMAScript};
@@ -554,23 +697,7 @@ static constexpr std::array<const char *, 3> UsageKinds{"openai", "anthropic",
 //-------------------------------------------------------------------------
 static bool hasPythonSpace(const std::string &text) noexcept {
     for (size_t at = 0; at < text.size();) {
-        // One character: its lead byte says how many bytes it takes
-        const auto lead = static_cast<unsigned char>(text[at]);
-        uint32_t code = lead;
-        size_t length = 1;
-        if (lead >= 0xF0) {
-            code = lead & 0x07;
-            length = 4;
-        } else if (lead >= 0xE0) {
-            code = lead & 0x0F;
-            length = 3;
-        } else if (lead >= 0xC0) {
-            code = lead & 0x1F;
-            length = 2;
-        }
-        for (size_t next = 1; next < length && at + next < text.size(); ++next)
-            code = (code << 6) |
-                   (static_cast<unsigned char>(text[at + next]) & 0x3F);
+        const auto [code, length] = readUtf8(text, at);
         at += length;
 
         if ((code >= 0x09 && code <= 0x0D) || (code >= 0x1C && code <= 0x20) ||

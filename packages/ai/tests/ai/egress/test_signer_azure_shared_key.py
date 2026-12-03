@@ -598,6 +598,56 @@ def test_a_grant_of_root_reaches_its_blobs_only_as_dollar_root(live_signer):
     ]
 
 
+def test_a_legal_hold_is_refused_by_the_deny_rule_and_a_trailing_newline_does_not_slip_past_it(live_signer):
+    # deny[3] refuses comp=legalhold; decoded, "legalhold\n" would miss its "$"
+    # on RE2, so a control character in the query is refused before any rule
+    requests = [
+        ('PUT', '/h/azure_blob/photos/cat.jpg?comp=legalhold', VERSIONED, b''),
+        ('PUT', '/h/azure_blob/photos/cat.jpg?comp=legalhold%0A', VERSIONED, b''),
+        ('PUT', '/h/azure_blob/photos/cat.jpg?comp=LegalHold%0D%0A', VERSIONED, b''),
+    ]
+    (held, newline, crlf), service = asyncio.run(_relay(requests))
+    assert (held.status_code, held.json()['error']) == (403, 'request_not_allowed')
+    for response in (newline, crlf):
+        assert response.status_code == 400
+        assert response.headers['x-rr-proxy'] == 'refused'
+        assert response.json() == {
+            'error': 'bad_query',
+            'message': 'A query parameter holds a control character once decoded: '
+            'the azure_blob credential is not used for it',
+        }
+    assert service.seen == []
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        # the container's own read, its restype with a newline after it
+        '/h/azure_blob/photos?restype=container%0A',
+        # a CR, a NUL and a DEL in a parameter's name and in its value
+        '/h/azure_blob/photos/cat.jpg?comp%0D=metadata',
+        '/h/azure_blob/photos/cat.jpg?comp=metadata%0D',
+        '/h/azure_blob/photos/cat.jpg?x%00=1',
+        '/h/azure_blob/photos/cat.jpg?x=%00',
+        '/h/azure_blob/photos/cat.jpg?x=%7F',
+        '/h/azure_blob/photos/cat.jpg?x%7F=1',
+    ],
+)
+def test_a_query_holding_a_control_character_never_reaches_the_service(live_signer, path):
+    (response,), service = asyncio.run(_relay([('GET', path, VERSIONED, None)]))
+    assert response.status_code == 400
+    assert response.headers['x-rr-proxy'] == 'refused'
+    assert response.json()['error'] == 'bad_query'
+    assert service.seen == []
+
+
+def test_a_clean_query_goes_on_unchanged(live_signer):
+    path = '/h/azure_blob/photos?restype=container&comp=list&prefix=summer%20trip%2F'
+    (response,), service = asyncio.run(_relay([('GET', path, VERSIONED, None)]))
+    assert response.status_code == 200
+    assert [url for _, url, _, _ in service.seen] == [BLOB + path[len('/h/azure_blob') :]]
+
+
 def test_a_request_with_no_x_ms_version_is_refused_unsigned(live_signer):
     (response,), service = asyncio.run(_relay([('GET', '/h/azure_blob/photos/cat.jpg', {}, None)]))
     assert response.status_code == 400

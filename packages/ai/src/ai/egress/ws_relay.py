@@ -50,7 +50,9 @@ rule judges the credential written into a placement header, never the value
 the engine put there. The path is only ever read raw: a handshake whose raw
 path does not start ``/ws/<type>/`` as the type is named (an escaped letter
 in the name, which routing decodes), or holds a ``?`` or ``#``, is refused
-(``bad_path``), so the rules and the provider see one path. A refusal on the
+(``bad_path``), so the rules and the provider see one path. On a type with
+rules, a connect query whose decoded name or value holds a control character
+is refused before any rule is tried (``bad_query``). A refusal on the
 handshake rejects it (1008, which the engine sees as a 403) before the
 engine's socket is accepted and before anything reaches the provider. A frame type's
 handshake has no grant yet, so a rule naming ``$scopes`` is left out there;
