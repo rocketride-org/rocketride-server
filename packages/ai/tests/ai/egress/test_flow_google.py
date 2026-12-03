@@ -423,6 +423,48 @@ def test_a_row_forgotten_after_its_mint_was_accepted_keeps_no_loaded_key():
     assert len(flow._keys) == 0 and len(flow._tokens) == 0
 
 
+def test_a_grant_held_across_its_rows_forget_signs_but_keeps_neither_its_key_nor_its_token():
+    # R339: the grant was read before its row's forget; its mint loads the key
+    # after it and signs with it, and keeps nothing
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    held = replace(grant(), row_id='A')
+    flow.forget_row('A')
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(held, client)
+
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(flow._keys) == 0 and len(flow._tokens) == 0
+
+
+def test_a_key_loaded_for_a_row_evicted_then_forgotten_during_its_mint_is_dropped_as_the_mint_ends():
+    # R339 (thread T3 on #3692): A leaves the rows table before its worker
+    # loads the key, and A's forget comes after the load, so the forget cannot
+    # find the key; the mint, ending stale, drops it
+    clock, endpoint = Clock(), Endpoint()
+    flow = GoogleServiceAccount('google-service-account-datastore', clock=clock, wall=lambda: WALL, capacity=1)
+    real = flow._exchange
+
+    async def evicted_then_forgotten(*args):
+        flow._note_row('B', ('b@example.com', 'b-digest', ''))
+        assert 'A' not in flow._rows
+        result = await real(*args)
+        assert len(flow._keys) == 1
+        flow.forget_row('A')
+        return result
+
+    flow._exchange = evicted_then_forgotten
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(flow._keys) == 0 and len(flow._tokens) == 0
+
+
 def test_a_key_file_held_as_a_plain_field_mints_nothing():
     # a type that declares the key file without secret: true would store it
     # unsealed and list it, and the save check never sees it; the flow reads
