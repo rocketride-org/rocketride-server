@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // Parses this object from json
 template <typename JsonT>
@@ -115,4 +115,4 @@ inline void Options::__toString(Buffer &_buff,
     if (!opts.noColors()) _buff << Color::Reset;
 }
 
-}  // namespace ap::log
+}  // namespace rocketride::log

@@ -28,14 +28,6 @@
 #endif
 #include <core.h>
 
-namespace engine {
-using namespace ap;
-}
-
-#if BUILD_INFRA
-using namespace engine;
-#endif
-
 // Precompiled headers
 #include "headers.h"
 
@@ -164,10 +156,10 @@ using namespace engine;
 #include "index/db/types.h"
 #include "tag/word_index.hpp"
 #include "index/db/write.hpp"
-#include "index/db/internal/paginated_vector_word_db_data_supplier.hpp"
-#include "index/db/internal/lazy_paginated_vector_word_db_data_supplier.hpp"
-#include "index/db/internal/remote.hpp"
-#include "index/db/internal/local.hpp"
+#include "index/db/detail/paginated_vector_word_db_data_supplier.hpp"
+#include "index/db/detail/lazy_paginated_vector_word_db_data_supplier.hpp"
+#include "index/db/detail/remote.hpp"
+#include "index/db/detail/local.hpp"
 #include "index/db/read.hpp"
 
 #include "index/render.hpp"

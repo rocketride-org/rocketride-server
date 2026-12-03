@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Result queue is an asynchronous lambda execution class
 // which manages its own threads to execute the lambdas
@@ -542,4 +542,4 @@ private:
     std::atomic_bool m_stop = {};
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

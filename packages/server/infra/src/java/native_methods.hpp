@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::java {
+namespace rocketride::java {
 //-------------------------------------------------------------------------
 /// @details
 ///		This callback is called by the jvm when some kind of log message
@@ -65,4 +65,4 @@ inline void registerNativeCallbacks(java::Jvm &jvm) noexcept(false) {
                                 std::size(nativeMethodTable));
 }
 
-}  // namespace engine::java
+}  // namespace rocketride::java

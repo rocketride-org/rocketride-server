@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Forward declare the no position type into our namespace
 _const auto npos = std::string::npos;
@@ -54,12 +54,12 @@ public:
     using SizeType = typename Parent::size_type;
 
     // Api implementation aliases
-    using Api = ::ap::string::StrApi<CharacterType, TraitsType,
+    using Api = string::StrApi<CharacterType, TraitsType,
                                      std::allocator<CharacterType>>;
-    using NoCaseApi = ::ap::string::StrApi<CharacterType, TraitsType,
+    using NoCaseApi = string::StrApi<CharacterType, TraitsType,
                                            std::allocator<CharacterType>,
                                            NoCase<CharacterType>>;
-    using CaseApi = ::ap::string::StrApi<CharacterType, TraitsType,
+    using CaseApi = string::StrApi<CharacterType, TraitsType,
                                          std::allocator<CharacterType>,
                                          Case<CharacterType>>;
 
@@ -534,13 +534,13 @@ public:
     }
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string
 
 namespace std {
 // Allow our views to work in hashes
 template <typename CharacterType, typename Traits>
-struct hash<::ap::string::StrView<CharacterType, Traits>> {
-    using argument_type = ::ap::string::StrView<CharacterType, Traits>;
+struct hash<::rocketride::string::StrView<CharacterType, Traits>> {
+    using argument_type = ::rocketride::string::StrView<CharacterType, Traits>;
     using result_type = size_t;
 
     result_type operator()(const argument_type &str) const noexcept {

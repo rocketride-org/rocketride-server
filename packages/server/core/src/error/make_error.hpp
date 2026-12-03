@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::error {
+namespace rocketride::error {
 
 namespace {
 inline void postProcess(const Error &ccode, Location location,
@@ -65,4 +65,4 @@ inline Error makeError(Code &&code, Location location, Msg &&...msg) noexcept {
     postProcess(ccode, location);
     return ccode;
 }
-}  // namespace ap::error
+}  // namespace rocketride::error

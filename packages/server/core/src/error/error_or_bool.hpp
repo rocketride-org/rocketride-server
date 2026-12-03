@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 // Boolean specialization of ErrorOr
 template <>
 class ErrorOr<bool> : public std::variant<std::monostate, Error, bool> {
@@ -61,7 +61,7 @@ public:
     // Returns the ccode if set or the global singleton
     const Error &check() const noexcept {
         if (hasCcode()) return ccode();
-        return internal::NoErrSingleton();
+        return detail::NoErrSingleton();
     }
 
     // This alias for check throw allows us to use Error and
@@ -103,4 +103,4 @@ public:
     }
 };
 
-}  // namespace ap
+}  // namespace rocketride

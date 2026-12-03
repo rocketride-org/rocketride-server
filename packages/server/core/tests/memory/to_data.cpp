@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::memory {
+
 TEST_CASE("memory::toData") {
     SECTION("crypto::Sha512") {
         auto hash = crypto::Sha512::make("1234"_tv);
@@ -127,7 +129,7 @@ TEST_CASE("memory::toData") {
     }
 
     SECTION("file::Path") {
-        auto path = application::execPath();
+        auto path = app::execPath();
         checkPack(path);
     }
 
@@ -176,7 +178,7 @@ TEST_CASE("memory::toData") {
 #if 0
 	// Pack tags have changed and we haven't re-built on linux in a while so disable these for now
 	SECTION("VectorFromFile - Linux") {
-		auto path = testPath("linvector_1000_incrementing_ints.dat");
+		auto path = test::testPath("linvector_1000_incrementing_ints.dat");
 		auto cnt = *file::fetchFromData<std::vector<int>>(path);
 		REQUIRE(cnt.size() == 1'000);
 		for (auto i = 0; i < 1'000; i++)
@@ -184,7 +186,7 @@ TEST_CASE("memory::toData") {
 	}
 
 	SECTION("VectorFromFile - Windows") {
-		auto path = testPath("winvector_1000_incrementing_ints.dat");
+		auto path = test::testPath("winvector_1000_incrementing_ints.dat");
 		auto cnt = *file::fetchFromData<std::vector<int>>(path);
 		REQUIRE(cnt.size() == 1'000);
 		for (auto i = 0; i < 1'000; i++)
@@ -192,3 +194,5 @@ TEST_CASE("memory::toData") {
 	}
 #endif
 }
+
+}  // namespace rocketride::memory

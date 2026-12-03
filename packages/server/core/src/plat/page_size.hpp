@@ -23,10 +23,10 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 // For our purposes, we treat all platforms with a universal page size
 // allowing for cross platform memory mappable file types
 _const size_t pageSize() { return 64_kb; }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

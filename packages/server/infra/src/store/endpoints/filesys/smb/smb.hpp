@@ -33,8 +33,8 @@
 //-----------------------------------------------------------------------------
 #include "../base/base.hpp"
 
-namespace engine::store::filter::filesys::smb {
-using namespace engine::store::filter::filesys::base;
+namespace rocketride::store::filter::filesys::smb {
+using namespace rocketride::store::filter::filesys::base;
 
 class IFilterEndpoint;
 class IFilterGlobal;
@@ -128,7 +128,7 @@ public:
     //-----------------------------------------------------------------
     Error mapId(TextView idStr, std::unordered_set<Text> &mappedIds) noexcept {
         using namespace perms;
-        using namespace engine::smb::perms;
+        using namespace rocketride::smb::perms;
 
         if (!idStr) return {};
 
@@ -176,9 +176,9 @@ public:
     ErrorOr<perms::PermissionSet> getPermissions(Text serverName,
                                                  Text shareName,
                                                  Text filePath) {
-        using namespace engine::smb::perms;
+        using namespace rocketride::smb::perms;
         PermissionSet permSet;
-        auto ccode = ap::file::smb::client().getAcl(
+        auto ccode = file::smb::client().getAcl(
             m_endpoint.m_names, serverName, shareName, filePath);
         if (ccode.hasCcode()) {
             return MONERR(warning, Ec::Warning, "Could not get permissions",
@@ -246,7 +246,7 @@ public:
     //-----------------------------------------------------------------
     virtual Error getEffectivePermissions(
         Entry &entry, perms::PermissionSet &permSet) noexcept {
-        using namespace engine::smb::perms;
+        using namespace rocketride::smb::perms;
         // Get the path from entry
         Path path = entry.path();
 
@@ -409,7 +409,7 @@ public:
     ///     Permissions
     //-----------------------------------------------------------------
     virtual Error getPermissions(Entry &entry) noexcept override {
-        using namespace engine::smb::perms;
+        using namespace rocketride::smb::perms;
 
         LOGT("Getting permissions for", entry);
 
@@ -523,4 +523,4 @@ private:
     //-----------------------------------------------------------------
     std::vector<file::smb::MountCtx> m_mounts;
 };
-}  // namespace engine::store::filter::filesys::smb
+}  // namespace rocketride::store::filter::filesys::smb

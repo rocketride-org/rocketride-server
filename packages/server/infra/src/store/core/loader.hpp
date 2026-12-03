@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 namespace py = pybind11;
 
 //
@@ -48,4 +48,4 @@ public:
     // Current endpoint that provides a pipes for loading data.
     ServiceEndpoint target{};
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

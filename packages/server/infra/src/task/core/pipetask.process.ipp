@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-namespace engine::task {
+namespace rocketride::task {
 static constexpr uint32_t MAX_RETRIES = 5u;
 
 //-------------------------------------------------------------------------
@@ -360,13 +360,13 @@ Error IPipeTask<LvlT>::processInput(TextView line_, Url &parent) noexcept {
     if (line[0] == '<' && line[4] == '>') {
         // Yes, it is an os specifier
         if (line.substr(0, 5) == "<win>") {
-            if (!ap::plat::IsWindows) return {};
+            if (!plat::IsWindows) return {};
         } else if (line.substr(0, 5) == "<lin>") {
-            if (!ap::plat::IsLinux) return {};
+            if (!plat::IsLinux) return {};
         } else if (line.substr(0, 5) == "<mac>") {
-            if (!ap::plat::IsMac) return {};
+            if (!plat::IsMac) return {};
         } else if (line.substr(0, 5) == "<unx>") {
-            if (!ap::plat::IsUnix) return {};
+            if (!plat::IsUnix) return {};
         } else
             return {};
 
@@ -378,7 +378,7 @@ Error IPipeTask<LvlT>::processInput(TextView line_, Url &parent) noexcept {
     if (isComment(line)) return {};
 
     // If we are on debug mode, allow path substitution
-    if (ap::plat::IsDebug) line = config::expand(line);
+    if (plat::IsDebug) line = config::expand(line);
 
     // If this is a directory line
     if (isDirectoryEntry(line)) {
@@ -847,4 +847,4 @@ void IPipeTask<LvlT>::handleTerminalError(const Error &ccode) noexcept {
     // Signal the endpoint we have a terminal error
     m_sourceEndpoint->signal("terminalError", param);
 }
-}  // namespace engine::task
+}  // namespace rocketride::task

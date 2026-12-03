@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine {
+namespace rocketride {
 //-------------------------------------------------------------------------
 /// @details
 ///		Clears the metadata
@@ -200,4 +200,4 @@ TextView Metadata::getClosestKeyByIndex(size_t id) noexcept {
     if (it != m_wordIdWithKeys.end()) return it->second;
     return {};
 }
-}  // namespace engine
+}  // namespace rocketride

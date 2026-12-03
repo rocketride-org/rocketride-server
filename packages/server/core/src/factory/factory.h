@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Define the structure that is used to track active factories
 struct FACTORY {
@@ -313,4 +313,4 @@ public:
 #endif
 };
 
-}  // namespace ap
+}  // namespace rocketride

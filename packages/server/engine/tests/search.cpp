@@ -23,6 +23,8 @@
 
 #include "store.h"
 
+namespace rocketride::store {
+
 namespace {
 // Write out 10,000 words - non-duplicated
 _const int searchTotalWords = 1'000;
@@ -183,13 +185,13 @@ void testSearch3Words(
     config["config"]["opCodes"][1]["params"]["words"][2] = word3;
     /* create search task */
     file::Path path;
-    auto job = Factory::make<engine::task::ITask>(_location, path, config);
+    auto job = Factory::make<task::ITask>(_location, path, config);
     REQUIRE_NO_ERROR(job);
     /* execute task */
     auto executionResult = job->execute();
     REQUIRE_NO_ERROR(executionResult);
     /* get monitor */
-    auto searchResult = ::engine::config::monitor()->info();
+    auto searchResult = config::monitor()->info();
 
     LOG(Test, "Result is: {}", _ts(searchResult));
 
@@ -219,13 +221,13 @@ void testSearch3Words(
 #define TEST_SEARCH_EXECUTE_JOB_AND_COMPARE_CONTEXT(condition)              \
     /* create search task */                                                \
     file::Path path;                                                        \
-    auto job = Factory::make<engine::task::ITask>(_location, path, config); \
+    auto job = Factory::make<::rocketride::task::ITask>(_location, path, config); \
     REQUIRE_NO_ERROR(job);                                                  \
     /* execute task */                                                      \
     auto executionResult = job->execute();                                  \
     REQUIRE_NO_ERROR(executionResult);                                      \
     /* get monitor */                                                       \
-    auto searchResult = ::engine::config::monitor()->info();                \
+    auto searchResult = ::rocketride::config::monitor()->info();                \
     LOG(Test, "Result is: {}", _ts(searchResult));                          \
     auto docHash = searchResult.lookup<Text>("docHash");                    \
     REQUIRE(condition);                                                     \
@@ -285,11 +287,11 @@ void testSearch3Words(
 
 TEST_CASE("store::search::prepare", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // Prepare words for search
     SECTION("prepare dictionary for search") {
-        IFilterTest filter({"indexer"_itv}, indexConfig);
+        test::IFilterTest filter({"indexer"_itv}, indexConfig);
         Error ccode;
 
         // Build and connect the endpoint
@@ -324,7 +326,7 @@ TEST_CASE("store::search::prepare", "[.]") {
 
 TEST_CASE("store::search::general", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // Lookup each of the written words
     SECTION("search each of written words") {
@@ -344,7 +346,7 @@ TEST_CASE("store::search::general", "[.]") {
 
                 // create search task
                 file::Path path;
-                auto job = Factory::make<engine::task::ITask>(
+                auto job = Factory::make<task::ITask>(
                     _location, path, searchConfigStandard);
                 REQUIRE_NO_ERROR(job);
 
@@ -353,7 +355,7 @@ TEST_CASE("store::search::general", "[.]") {
                 REQUIRE_NO_ERROR(executionResult);
 
                 // get monitor
-                auto searchResult = ::engine::config::monitor()->info();
+                auto searchResult = config::monitor()->info();
                 auto docHash = searchResult.lookup<Text>("docHash");
                 REQUIRE(docHash);
             }
@@ -373,7 +375,7 @@ TEST_CASE("store::search::general", "[.]") {
 
         // create search task
         file::Path path;
-        auto job = Factory::make<engine::task::ITask>(_location, path,
+        auto job = Factory::make<task::ITask>(_location, path,
                                                       searchConfigStandard);
         REQUIRE_NO_ERROR(job);
 
@@ -382,7 +384,7 @@ TEST_CASE("store::search::general", "[.]") {
         REQUIRE_NO_ERROR(executionResult);
 
         // get monitor
-        auto searchResult = ::engine::config::monitor()->info();
+        auto searchResult = config::monitor()->info();
         auto docHash = searchResult.lookup<Text>("docHash");
         REQUIRE(!docHash);
     }
@@ -390,7 +392,7 @@ TEST_CASE("store::search::general", "[.]") {
 
 TEST_CASE("store::search::any", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // Lookup any word from words
     SECTION("search any of these words") {
@@ -561,7 +563,7 @@ TEST_CASE("store::search::any", "[.]") {
 
 TEST_CASE("store::search::all", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // Lookup all of these words
     SECTION("search all of these words") {
@@ -670,7 +672,7 @@ TEST_CASE("store::search::all", "[.]") {
 
 TEST_CASE("store::search::near", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // Lookup of these words near each other: one word
     SECTION("search these words near each other (1 word)") {
@@ -1218,7 +1220,7 @@ TEST_CASE("store::search::near", "[.]") {
 
 TEST_CASE("store::search::phrase", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // Lookup this phrase: one word
     SECTION("search this phrase (1 word)") {
@@ -1569,7 +1571,7 @@ TEST_CASE("store::search::phrase", "[.]") {
 // Lookup not any word from words
 TEST_CASE("store::search::not-any", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // 1 word scenario
     SECTION("search not any of these words (1 word)") {
@@ -1687,7 +1689,7 @@ TEST_CASE("store::search::not-any", "[.]") {
 // Lookup not all of these words
 TEST_CASE("store::search::not-all", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // 1 word scenario
     SECTION("search not all of these words (1 word)") {
@@ -1801,7 +1803,7 @@ TEST_CASE("store::search::not-all", "[.]") {
 // Lookup not near of these words
 TEST_CASE("store::search::not-near", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // 1 word scenario
     SECTION("search not near of these words (1 word)") {
@@ -1943,7 +1945,7 @@ TEST_CASE("store::search::not-near", "[.]") {
 // Lookup not phrase of these words
 TEST_CASE("store::search::not-phrase", "[.]") {
     initWords();
-    auto logScope = enableTestLogging(Lvl::Search);
+    auto logScope = test::enableTestLogging(Lvl::Search);
 
     // 1 word scenario
     SECTION("search not all of these words (1 word)") {
@@ -2085,3 +2087,5 @@ TEST_CASE("store::search::not-phrase", "[.]") {
                             emptyValues);
     }
 }
+
+}  // namespace rocketride::store

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 
 // The GIL thread state reference flag. Behind an accessor as thread_local
@@ -54,7 +54,7 @@ public:
                 threadId);
         }
 
-        if (ap::log::isLevelEnabled(Lvl::GIL)) {
+        if (log::isLevelEnabled(Lvl::GIL)) {
             // Get the current thread ID
             std::thread::id threadId = std::this_thread::get_id();
 
@@ -64,7 +64,7 @@ public:
     }
 
     ~LockPython() {
-        if (ap::log::isLevelEnabled(Lvl::GIL)) {
+        if (log::isLevelEnabled(Lvl::GIL)) {
             // Get the current thread ID
             std::thread::id threadId = std::this_thread::get_id();
 
@@ -94,7 +94,7 @@ void syncThreadName() noexcept;
 class UnlockPython {
 public:
     UnlockPython() {
-        if (ap::log::isLevelEnabled(Lvl::GIL)) {
+        if (log::isLevelEnabled(Lvl::GIL)) {
             // Get the current thread ID
             std::thread::id threadId = std::this_thread::get_id();
 
@@ -104,7 +104,7 @@ public:
     }
 
     ~UnlockPython() {
-        if (ap::log::isLevelEnabled(Lvl::GIL)) {
+        if (log::isLevelEnabled(Lvl::GIL)) {
             // Get the current thread ID
             std::thread::id threadId = std::this_thread::get_id();
 
@@ -122,4 +122,4 @@ private:
 
     py::gil_scoped_release m_release;
 };
-}  // namespace engine::python
+}  // namespace rocketride::python

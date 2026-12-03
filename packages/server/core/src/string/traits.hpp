@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::traits {
+namespace rocketride::traits {
 
 APTRAIT_DEF(PackAdapter, string::PackAdapter);
 
@@ -53,4 +53,4 @@ template <class Allocator>
 using GuideSizeTypeT = typename std::allocator_traits<std::conditional_t<
     IsAllocator<Allocator>::value, Allocator, std::allocator<int>>>::size_type;
 
-}  // namespace ap::traits
+}  // namespace rocketride::traits

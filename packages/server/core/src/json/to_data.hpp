@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 template <typename Out>
 inline void __toData(const json::Value &val, Out &out) noexcept(false) {
@@ -38,4 +38,4 @@ inline void __fromData(json::Value &val, const In &in) noexcept(false) {
     val = *parse(data);
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json

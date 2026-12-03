@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-----------------------------------------------------------------
 /// @details
 ///		This function sets up the selections for the task. This
@@ -57,10 +57,10 @@ ErrorOr<std::vector<Path>> IServiceEndpoint::initSelections() noexcept {
         // that may be present in the pipeline check it and don't do anythin
         // if they are not set. This is a bit of a hack, but it works
         uint32_t flags = 0;
-        flags |= ap::flags::ENTRY_FLAGS::INDEX;
-        flags |= ap::flags::ENTRY_FLAGS::CLASSIFY;
-        flags |= ap::flags::ENTRY_FLAGS::SIGNING;
-        flags |= ap::flags::ENTRY_FLAGS::PERMISSIONS;
+        flags |= flags::ENTRY_FLAGS::INDEX;
+        flags |= flags::ENTRY_FLAGS::CLASSIFY;
+        flags |= flags::ENTRY_FLAGS::SIGNING;
+        flags |= flags::ENTRY_FLAGS::PERMISSIONS;
 
         // And add it
         m_pSelections->addInclude((Text) "*", flags);
@@ -178,4 +178,4 @@ uint32_t IServiceEndpoint::getSelectionsHash() const noexcept {
     return m_pSelections->getHash();
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

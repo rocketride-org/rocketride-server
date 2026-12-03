@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 //-------------------------------------------------------------------------
 // Selections groups two glob groups together treating one as
 // an include list and another as an exclude list
@@ -124,13 +124,13 @@ public:
                 return ccode;
 
             // Setup the flags
-            if (flagClassify) flags |= ap::flags::ENTRY_FLAGS::CLASSIFY;
-            if (flagIndex) flags |= ap::flags::ENTRY_FLAGS::INDEX;
-            if (flagOcr) flags |= ap::flags::ENTRY_FLAGS::OCR;
-            if (flagMagick) flags |= ap::flags::ENTRY_FLAGS::MAGICK;
-            if (flagSign) flags |= ap::flags::ENTRY_FLAGS::SIGNING;
-            if (flagPermissions) flags |= ap::flags::ENTRY_FLAGS::PERMISSIONS;
-            if (flagVectorize) flags |= ap::flags::ENTRY_FLAGS::VECTORIZE;
+            if (flagClassify) flags |= flags::ENTRY_FLAGS::CLASSIFY;
+            if (flagIndex) flags |= flags::ENTRY_FLAGS::INDEX;
+            if (flagOcr) flags |= flags::ENTRY_FLAGS::OCR;
+            if (flagMagick) flags |= flags::ENTRY_FLAGS::MAGICK;
+            if (flagSign) flags |= flags::ENTRY_FLAGS::SIGNING;
+            if (flagPermissions) flags |= flags::ENTRY_FLAGS::PERMISSIONS;
+            if (flagVectorize) flags |= flags::ENTRY_FLAGS::VECTORIZE;
 
             // Add the entry
             if (auto ccode = addInclude(path, flags)) return ccode;
@@ -220,7 +220,7 @@ public:
             // If the last rule (file name rule) is exact and the exclude
             // matches to the path
             if (exclude.rule(exclude.ruleCount() - 1).type ==
-                    globber::Glob::Rule::Type::EXACT &&
+                    glob::Glob::Rule::Type::EXACT &&
                 exclude.matches(path, flags)) {
                 LOGT("Excluded: {} (Explicitly excluded by absolute rule {})",
                      path, exclude.pattern());
@@ -489,12 +489,12 @@ public:
                               "Include path in not UNC-formatted", path);
 
             if (uncPath.count() >= 2 && uncPath.at(0) == m_shareConfig.server) {
-                globber::Glob matcher;
-                if (auto ccode = globber::createPathMatcher(
+                glob::Glob matcher;
+                if (auto ccode = glob::createPathMatcher(
                         uncPath.at(1), 0, matcher, plat::PathCaseMode))
                     return ccode;
 
-                globber::Globs includes;
+                glob::Globs includes;
                 includes.add(_mv(matcher));
 
                 for (auto &shareName : m_shareConfig.names) {
@@ -541,12 +541,12 @@ public:
                               "Exclude path in not UNC-formatted", path);
 
             if (uncPath.count() >= 2 && uncPath.at(0) == m_shareConfig.server) {
-                globber::Glob matcher;
-                if (auto ccode = globber::createPathMatcher(
+                glob::Glob matcher;
+                if (auto ccode = glob::createPathMatcher(
                         uncPath.at(1), 0, matcher, plat::PathCaseMode))
                     return ccode;
 
-                globber::Globs excludes;
+                glob::Globs excludes;
                 excludes.add(_mv(matcher));
 
                 for (auto &shareName : m_shareConfig.names) {
@@ -590,7 +590,7 @@ public:
     //-----------------------------------------------------------------
     uint32_t getHash() const noexcept {
         boost::crc_32_type crc;
-        auto process_glob = [&crc](const globber::Glob &glob) {
+        auto process_glob = [&crc](const glob::Glob &glob) {
             auto pattern = glob.pattern();
             crc.process_bytes(
                 pattern.data(),
@@ -626,7 +626,7 @@ private:
     /// @param[in]	flags
     ///		The glob flags
     //-------------------------------------------------------------
-    Error addPattern(globber::Globs &patterns, Text pattern,
+    Error addPattern(glob::Globs &patterns, Text pattern,
                      uint32_t flags) noexcept {
         // While we have a leading /, \ or space
         Text::size_type i = 0;
@@ -666,8 +666,8 @@ private:
         }
 
         // Create a glob matcher
-        globber::Glob matcher;
-        if (auto ccode = globber::createPathMatcher(pattern, flags, matcher,
+        glob::Glob matcher;
+        if (auto ccode = glob::createPathMatcher(pattern, flags, matcher,
                                                     m_caseAware))
             return ccode;
 
@@ -689,7 +689,7 @@ private:
     /// @details
     ///		List of globs to include
     //-------------------------------------------------------------
-    globber::Globs m_includes;
+    glob::Globs m_includes;
 
     //-------------------------------------------------------------
     /// @details
@@ -701,7 +701,7 @@ private:
     /// @details
     ///		List of globs to include
     //-------------------------------------------------------------
-    globber::Globs m_excludes;
+    glob::Globs m_excludes;
 
     //-------------------------------------------------------------
     /// @details
@@ -722,4 +722,4 @@ private:
     bool m_caseAware = false;
 };
 
-}  // namespace ap::file
+}  // namespace rocketride::file

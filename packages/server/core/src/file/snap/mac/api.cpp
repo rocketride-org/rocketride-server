@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 ErrorOr<Context> create(const std::vector<Path> &path, bool persist) noexcept {
     return APERR(Ec::NotSupported);
@@ -45,4 +45,4 @@ void detach(Context &ctx) noexcept {}
 
 Error destroy(Context &ctx) noexcept { return APERR(Ec::NotSupported); }
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

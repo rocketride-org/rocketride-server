@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::internal {
+namespace rocketride::string::detail {
 
 template <typename B>
 inline Error unpackSystemStamp(time::SystemStamp &stamp,
@@ -80,4 +80,4 @@ inline Error unpack(T &arg, const FormatOptions &opts, B &buf,
                       "No way to pack type:", util::typeName<T>());
 }
 
-}  // namespace ap::string::internal
+}  // namespace rocketride::string::detail

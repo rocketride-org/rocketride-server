@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 namespace {
 //---------------------------------------------------------------------
 // Determines if the final MONCCODE(exit...) is
@@ -39,7 +39,7 @@ bool g_showExitCode = true;
 //		--monitor=Console	- renders human readable stuff
 //		--monitor=App		- rendered output optimized for parsing
 //-------------------------------------------------------------------------
-application::Opt MonitorType{"--monitor", "Console"};
+app::Opt MonitorType{"--monitor", "Console"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -105,4 +105,4 @@ void deinit() noexcept {
     config::monitor() = {};
 }
 
-}  // namespace engine::monitor
+}  // namespace rocketride::monitor

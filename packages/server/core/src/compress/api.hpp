@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::compress {
+namespace rocketride::compress {
 
 template <Type CompType, typename In, typename Out>
 inline auto deflate(const In &in, Out &out) noexcept {
@@ -55,4 +55,4 @@ inline auto inflate(Type type, const In &in, Out &out) noexcept {
     }
 }
 
-}  // namespace ap::compress
+}  // namespace rocketride::compress

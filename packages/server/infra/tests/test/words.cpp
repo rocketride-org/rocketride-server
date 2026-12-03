@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-namespace engine::test {
+namespace rocketride::test {
 std::array<TextView, 5442> WordList{"debonair"_tv,
                                     "meek"_tv,
                                     "bubble"_tv,
@@ -5467,4 +5467,4 @@ std::array<TextView, 5442> WordList{"debonair"_tv,
                                     u8"ΧΡΟΝΟΛΟΓΟΎΣΕ"_tv,
                                     u8"ΟΦΘΑΛΜΈ"_tv};
 
-}  // namespace engine::test
+}  // namespace rocketride::test

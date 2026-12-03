@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 namespace memory {
 using memory_resource = boost::container::pmr::memory_resource;
 
@@ -280,4 +280,4 @@ protected:
 };
 
 }  // namespace memory
-}  // namespace ap
+}  // namespace rocketride

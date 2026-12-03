@@ -30,7 +30,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //-----------------------------------------------------------------
 /// @details
 ///		Removes the entry
@@ -62,21 +62,21 @@ Error IBaseInstance<LvlT>::removeObject(Entry &entry) noexcept {
     if (auto ccode = Url::osPath(entry.url(), path)) return ccode;
 
     // Validate file path
-    if (!ap::file::exists(path)) {
+    if (!file::exists(path)) {
         entry.completionCode(APERR(Ec::Unexpected, "Path does not exist",
                                    (TextView)m_targetObjectUrl));
         return {};
     }
 
-    if (!ap::file::isFile(path)) {
+    if (!file::isFile(path)) {
         entry.completionCode(APERR(Ec::Unexpected, "Object is not a file",
                                    (TextView)m_targetObjectUrl));
         return {};
     }
 
     // Remove file
-    if (auto ccode = ap::file::remove(path)) entry.completionCode(ccode);
+    if (auto ccode = file::remove(path)) entry.completionCode(ccode);
 
     return {};
 }
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 namespace py = pybind11;
 
 // Static member definitions
@@ -51,14 +51,14 @@ void Debugger::debugEnter(IServiceFilterInstance *pInstance,
                           const json::Value &trace) noexcept {
     m_recurseLevel++;  // Track depth of recursive calls
 
-    if (::engine::config::monitor()->isAppMonitor()) {
+    if (config::monitor()->isAppMonitor()) {
         // Format it
         StackText msg;
         _tsbo(msg, {Format::HEX, {}, '*'}, "ENTER", pInstance->pipeId,
               pInstance->endpoint->getPipeCount(),
               pInstance->pipeType.id, trace.stringify());
 
-        ::engine::config::monitor()->other("DBG", msg);
+        config::monitor()->other("DBG", msg);
     }
 }
 
@@ -73,14 +73,14 @@ void Debugger::debugLeave(IServiceFilterInstance *pInstance,
                           const json::Value &trace) noexcept {
     m_recurseLevel--;
 
-    if (::engine::config::monitor()->isAppMonitor()) {
+    if (config::monitor()->isAppMonitor()) {
         // Format it
         StackText msg;
         _tsbo(msg, {Format::HEX, {}, '*'}, "LEAVE", pInstance->pipeId,
               pInstance->endpoint->getPipeCount(),
               pInstance->pipeType.id, trace.stringify());
 
-        ::engine::config::monitor()->other("DBG", msg);
+        config::monitor()->other("DBG", msg);
     }
 }
 
@@ -398,4 +398,4 @@ std::vector<std::string> Debugger::listDebuggers() {
     return result;
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

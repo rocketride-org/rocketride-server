@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 
 // Do nothing on Unix
 inline Error init() noexcept { return {}; }
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 template <typename BackingT>
 class PackAdapter;
 
-}  // namespace ap::string
+}  // namespace rocketride::string

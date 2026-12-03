@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 struct Stats {
     Size virtualMemoryTotal;
@@ -93,4 +93,4 @@ struct Stats {
 
 ROCKETRIDE_CORE_API ErrorOr<Stats> stats() noexcept;
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

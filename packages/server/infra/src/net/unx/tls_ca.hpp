@@ -25,7 +25,7 @@
 
 #include <openssl/x509.h>
 
-namespace engine::net {
+namespace rocketride::net {
 
 // This class implements normally searches the os certificate authority
 // for root signing certificates used for trust chain validation but
@@ -35,4 +35,4 @@ public:
     X509_STORE *loadStore() const noexcept { return {}; }
 };
 
-}  // namespace engine::net
+}  // namespace rocketride::net

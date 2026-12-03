@@ -29,7 +29,7 @@ extern "C" {
 static int fullCb(void *data __attribute__((unused)), uintptr_t pc,
                   const char *filename, int lineno,
                   const char *function) noexcept {
-    auto frames = static_cast<std::vector<Text> *>(data);
+    auto frames = static_cast<std::vector<rocketride::Text> *>(data);
 
     if (filename && function) {
         int status = {};
@@ -49,21 +49,21 @@ static void errorCb(void *data, const char *msg, int errnum) noexcept {
 
 }  // extern "C"
 
-std::vector<Text> createTrace() noexcept {
+std::vector<rocketride::Text> createTrace() noexcept {
     static struct backtrace_state *lbstate = nullptr;
-    static async::SpinLock lock;
+    static rocketride::async::SpinLock lock;
     if (lbstate == nullptr) {
         auto guard = lock.acquire();
         if (lbstate == nullptr)
             lbstate = backtrace_create_state(nullptr, 1, errorCb, NULL);
     }
 
-    std::vector<Text> frames;
+    std::vector<rocketride::Text> frames;
     backtrace_full(lbstate, 0, fullCb, errorCb, &frames);
     return _mv(frames);
 }
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 Backtrace::Backtrace() noexcept
     : m_cachedVec(createTrace()),
@@ -80,4 +80,4 @@ const TextView Backtrace::toString() const noexcept {
     return m_cachedStr;
 }
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev

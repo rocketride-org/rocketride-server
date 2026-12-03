@@ -59,11 +59,11 @@
 #include <boost/stacktrace.hpp>
 
 // Shell COM interfaces
-namespace ap::plat {
+namespace rocketride::plat {
 _COM_SMARTPTR_TYPEDEF(IShellLinkW, __uuidof(IShellLinkW));
 using IShellLinkPtr = IShellLinkWPtr;
 _COM_SMARTPTR_TYPEDEF(IPersistFile, __uuidof(IPersistFile));
-}  // namespace ap::plat
+}  // namespace rocketride::plat
 
 // Undefine/rename symbols from Windows.h
 #define kbhit _kbhit

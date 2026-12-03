@@ -29,7 +29,7 @@
 //-----------------------------------------------------------------------------
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 //-------------------------------------------------------------------------
 /// @details
 ///     Render object
@@ -261,4 +261,4 @@ Error IFilterInstance::sendTagEndStream(ServicePipe &target) noexcept {
     // Write the stream end tag
     return pDown->sendTag(target, &streamEndTag);
 };
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

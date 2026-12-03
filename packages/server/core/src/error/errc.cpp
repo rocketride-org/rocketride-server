@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap {
+namespace rocketride {
 // Define the rocketride error category, representing rocketride
 // error codes
 struct RocketRideErrorCategory : std::error_category {
@@ -45,4 +45,4 @@ ErrorCode make_error_code(Ec code) noexcept {
     return std::error_code{_cast<int>(code), g_rocketride};
 }
 
-}  // namespace ap
+}  // namespace rocketride

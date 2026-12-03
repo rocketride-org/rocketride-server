@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::error {
+
 static int g_moveCount;
 
 struct MoveCheck {
@@ -127,17 +129,19 @@ TEST_CASE("ErrorOr") {
         // ErorOr with error set should rethrow error
         _using(ErrorOr<Text> ec = APERR(Ec::InvalidParam)) {
             REQUIRE_THROWS_WITH(ec.rethrow(),
-                                ContainsSubstring("InvalidParam"));
+                                test::ContainsSubstring("InvalidParam"));
         }
 
         // ErrorOr with value set should throw "error not set" error
         _using(ErrorOr<Text> ec = Text("text")) {
-            REQUIRE_THROWS_WITH(ec.rethrow(), ContainsSubstring("Bug"));
+            REQUIRE_THROWS_WITH(ec.rethrow(), test::ContainsSubstring("Bug"));
         }
 
         // Null ErrorOr should throw "error not set" error
         _using(ErrorOr<Text> ec) {
-            REQUIRE_THROWS_WITH(ec.rethrow(), ContainsSubstring("Bug"));
+            REQUIRE_THROWS_WITH(ec.rethrow(), test::ContainsSubstring("Bug"));
         }
     }
 }
+
+}  // namespace rocketride::error

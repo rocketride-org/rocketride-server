@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // A thread context represents an actual thread, and it serves
 // as a common point of reference for our cancellation state. This
@@ -102,4 +102,4 @@ private:
     std::vector<TlsData> m_tlsData;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

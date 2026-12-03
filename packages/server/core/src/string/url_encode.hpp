@@ -26,9 +26,9 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 ROCKETRIDE_CORE_API Text urlEncode(TextView input,
                                    bool encodeSlash = false) noexcept;
 
-}  // namespace ap::string
+}  // namespace rocketride::string

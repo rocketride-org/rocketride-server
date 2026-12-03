@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 // Define the error code enum
 APUTIL_DEFINE_ENUM(
     Ec, 0, 94, NoErr = _begin, AccessDenied, AlreadyOpened, BatchExceeded,
@@ -46,13 +46,13 @@ APUTIL_DEFINE_ENUM(
 
 ROCKETRIDE_CORE_API ErrorCode make_error_code(Ec code) noexcept;
 
-}  // namespace ap
+}  // namespace rocketride
 
 namespace std {
 
 // Specialize the is_error_code_enum template to resolve to true for our error
 // codes
 template <>
-struct is_error_code_enum<ap::Ec> : true_type {};
+struct is_error_code_enum<rocketride::Ec> : true_type {};
 
 }  // namespace std

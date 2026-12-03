@@ -23,7 +23,9 @@
 
 #include "test.h"
 
-using namespace engine::net::rpc;
+namespace rocketride::net {
+
+using namespace rocketride::net::rpc;
 
 struct MyCommandParams {
     _const auto Name = "myCommand";
@@ -118,3 +120,5 @@ TEST_CASE("net::rpc") {
         }
     }
 }
+
+}  // namespace rocketride::net

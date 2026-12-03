@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::actionBaseCopy {
+namespace rocketride::task::action::base_copy {
 //-----------------------------------------------------------------
 /// @details
 ///		Setup for a copy operation
@@ -62,4 +62,4 @@ ErrorOr<Entry> Task::processLine(TextView line, const Url &parent) noexcept {
     // Process for A*{...} lines
     return Parent::processLine("A"_tv, line, parent);
 }
-}  // namespace engine::task::actionBaseCopy
+}  // namespace rocketride::task::action::base_copy

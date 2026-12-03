@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::stream {
+namespace rocketride::file::stream {
 
 // A file stream takes some generic stream type and wraps it in a
 // standard byte based stream interface
@@ -285,4 +285,4 @@ private:
     file::Path m_path;
 };
 
-}  // namespace ap::file::stream
+}  // namespace rocketride::file::stream

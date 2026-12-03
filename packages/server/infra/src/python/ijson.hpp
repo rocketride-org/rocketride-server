@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 
 //-------------------------------------------------------------------------
@@ -812,4 +812,4 @@ public:
         return result;
     }
 };
-}  // namespace engine::python
+}  // namespace rocketride::python

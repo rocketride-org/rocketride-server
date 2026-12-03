@@ -23,13 +23,13 @@
 
 #pragma once
 
-namespace ap::memory::adapter {
+namespace rocketride::memory::adapter {
 
 struct NullOutput {};
 
 // Specialize for null backing
 template <typename BackingT>
-class Output<BackingT, ap::traits::IfSameType<BackingT, NullOutput>> {
+class Output<BackingT, rocketride::traits::IfSameType<BackingT, NullOutput>> {
 public:
     using Traits = traits::ContainerTraits<Buffer>;
     using ElemType = uint8_t;
@@ -63,4 +63,4 @@ inline Output<NullOutput> makeNullOutput(Opt<file::Path> path = {}) noexcept {
     return Output<NullOutput>{};
 }
 
-}  // namespace ap::memory::adapter
+}  // namespace rocketride::memory::adapter

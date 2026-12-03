@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Lowercase hex digits, matching the literal used in pack_number.hpp so encoded
 // output stays byte-for-byte identical to the previous string::format path.
@@ -91,4 +91,4 @@ inline Text hexEncode(InputData input) noexcept {
 
 inline bool isHexEncoded(TextView text) noexcept { return string::isHex(text); }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

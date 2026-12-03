@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::smb {
+namespace rocketride::file::smb {
 
 inline Error checkPath(const file::Path& path) noexcept {
     if (!path.isUnc())
@@ -37,7 +37,7 @@ inline Error checkPath(const file::Path& path) noexcept {
 
 inline Text renderSmbUrlEncoded(const file::Path& path) noexcept {
     ASSERT(!checkPath(path));
-    return "smb:" + ap::string::urlEncode(path.gen());
+    return "smb:" + string::urlEncode(path.gen());
 }
 
 inline Text renderSmbUrl(const file::Path& path) noexcept {
@@ -53,4 +53,4 @@ inline Text renderSmbUrl(const Share& share) noexcept {
     return renderSmbUrl(share.server, share.originalName);
 }
 
-}  // namespace ap::file::smb
+}  // namespace rocketride::file::smb

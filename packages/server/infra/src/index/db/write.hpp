@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::db {
+namespace rocketride::index::db {
 // The write word db uses memory storage for speed and marshals out to a disk
 // representation suitable for the read store to map instantly
 template <>
@@ -1320,7 +1320,7 @@ public:
     // function!
     //---------------------------------------------------------------------
     Error commit(const DocHash &hash, WordIdList &wordIds,
-                 engine::store::VirtualBuffer &vbuf,
+                 store::VirtualBuffer &vbuf,
                  bool docStructChunked) noexcept {
         if ((docStructChunked && !vbuf.size()) ||
             (!docStructChunked && !wordIds.size())) {
@@ -1655,7 +1655,7 @@ private:
     /// document 		we write segments into it. When closing word db file we
     /// read from it.
     //-----------------------------------------------------------------
-    engine::store::VirtualBuffer m_segmentsFile{config::paths().cache};
+    store::VirtualBuffer m_segmentsFile{config::paths().cache};
 
     //-----------------------------------------------------------------
     /// @details
@@ -1714,4 +1714,4 @@ private:
     WordAddCallback m_wordAddCallback;
 };
 
-}  // namespace engine::index::db
+}  // namespace rocketride::index::db

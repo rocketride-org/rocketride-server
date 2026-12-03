@@ -333,7 +333,7 @@ struct ndr_interface_table {
     const struct ndr_interface_string_array *authservices;
 };
 
-namespace ap::file::smb {
+namespace rocketride::file::smb {
 
 ///
 
@@ -753,4 +753,4 @@ struct ClientApi {
     decltype(&lib::gfree_all) gfree_all = {};
 };
 
-}  // namespace ap::file::smb
+}  // namespace rocketride::file::smb

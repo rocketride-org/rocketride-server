@@ -30,7 +30,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::test {
+namespace rocketride::test {
 
 //------------------------------------------------------------------------
 /// @details
@@ -200,4 +200,4 @@ private:
     //-----------------------------------------------------------------
     uint32_t m_filterFlags = {};
 };
-}  // namespace engine::test
+}  // namespace rocketride::test

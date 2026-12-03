@@ -26,7 +26,7 @@
       (defined(__arm64__) || defined(__aarch64__)))
 #include <cpuid.h>
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 std::array<uint32_t, 4> CpuInfo::cpuid(int leaf) noexcept {
     // Use __get_cpuid_count instead of __get_cpuid because the latter clears
@@ -48,11 +48,11 @@ uint32_t CpuInfo::cpuidExMax() noexcept {
     return __get_cpuid_max(0x80000000, nullptr);
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat
 
 #else
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 std::array<uint32_t, 4> CpuInfo::cpuid(int leaf) noexcept {
     std::array<uint32_t, 4> ids = {};
@@ -63,6 +63,6 @@ uint32_t CpuInfo::cpuidMax() noexcept { return 0; }
 
 uint32_t CpuInfo::cpuidExMax() noexcept { return 0; }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat
 
 #endif

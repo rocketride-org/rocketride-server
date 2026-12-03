@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::classifyFiles {
+namespace rocketride::task::classify_files {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the classification test task which takes a series of
@@ -105,7 +105,7 @@ protected:
         // Get the url
         Url url;
         if (auto ccode = Url::toUrl(
-                engine::store::filter::filesys::filesys::Type, path, url))
+                store::filter::filesys::filesys::Type, path, url))
             return ccode;
 
         // Make an entry from the url
@@ -281,4 +281,4 @@ protected:
     //-----------------------------------------------------------------
     std::vector<json::Value> m_results;
 };
-}  // namespace engine::task::classifyFiles
+}  // namespace rocketride::task::classify_files

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 ///	@details
 ///		Define the class to handle services
@@ -312,4 +312,4 @@ private:
     inline static thread_local ServiceDefinitions *t_custom = nullptr;
 };
 
-}  // namespace engine::store
+}  // namespace rocketride::store

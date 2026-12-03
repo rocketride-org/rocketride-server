@@ -26,14 +26,15 @@
 
 // These need to go after catch/test.h. Without this comment
 // the vscode reformatter puts these above
-#include <application/mainstub.ipp>
+#include <app/mainstub.ipp>
 #include <test_main.ipp>
 #include <sstream>
 
-application::Opt NodeId{"--nodeId", "node"};
-application::Opt TestArgs{"--testArgs"};
+namespace rocketride::app {
 
-namespace ap::application {
+Opt NodeId{"--nodeId", "node"};
+Opt TestArgs{"--testArgs"};
+
 //-------------------------------------------------------------------------
 /// @details
 ///		Setup the paths. This looks in the curent directory and all the
@@ -42,15 +43,15 @@ namespace ap::application {
 //-------------------------------------------------------------------------
 Error setPaths() {
     // Setup the paths
-    config::paths() = testPath();
+    config::paths() = test::testPath();
 
     // Make the paths we need
     if (auto ccode = config::paths().makePaths()) return ccode;
 
     // Output some info
-    LOG(Test, "Executable   :", application::execPath());
-    LOG(Test, "Arguments    :", application::cmdline());
-    LOG(Test, "Test path    :", testPath());
+    LOG(Test, "Executable   :", app::execPath());
+    LOG(Test, "Arguments    :", app::cmdline());
+    LOG(Test, "Test path    :", test::testPath());
     return {};
 }
 
@@ -61,17 +62,17 @@ Error setPaths() {
 //-------------------------------------------------------------------------
 ErrorCode Main() {
     // This binary links infra statically - a node would load a 2nd engine
-    ap::Factory::nodeModulesSupported() = false;
+    Factory::nodeModulesSupported() = false;
 
     // Set the new efault to the test console
 
-    ::engine::monitor::MonitorType.setValue("TestConsole");
+    monitor::MonitorType.setValue("TestConsole");
 
     // Now, reset the options based on the command line options
-    ::ap::application::Options::get().init();
+    Options::get().init();
 
     // Init drivers
-    auto ccode = engine::init();
+    auto ccode = infra::init();
     if (ccode) dev::fatality(_location, "Failed engine init", ccode);
 
     // Enable some fixed default logs
@@ -81,14 +82,14 @@ ErrorCode Main() {
     if (auto ccode = setPaths()) return ccode.code();
 
     // Init python
-    if (engine::python::isPython()) {
-        if (auto ccode = engine::python::execPython()) return ccode;
+    if (python::isPython()) {
+        if (auto ccode = python::execPython()) return ccode;
         return {};
     }
 
     // Init java
-    if (auto ccode = engine::java::isJava()) {
-        if (auto ccode = engine::java::execJava()) return ccode;
+    if (auto ccode = java::isJava()) {
+        if (auto ccode = java::execJava()) return ccode;
         return {};
     }
 
@@ -120,8 +121,8 @@ ErrorCode Main() {
     auto res = TestMain(arguments);
     LOG(Test, "Test returning code", res);
 
-    engine::deinit();
+    infra::deinit();
 
     return res;
 }
-}  // namespace ap::application
+}  // namespace rocketride::app

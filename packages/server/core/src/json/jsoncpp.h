@@ -251,7 +251,7 @@ license you like.
 
 #endif  // if !defined(JSON_IS_AMALGAMATION)
 
-namespace ap::json {
+namespace rocketride::json {
 typedef int Int;
 typedef unsigned int UInt;
 #if defined(JSON_NO_INT64)
@@ -273,7 +273,7 @@ typedef UInt64 LargestUInt;
 #endif  // if defined(JSON_NO_INT64)
 #if JSONCPP_USING_SECURE_MEMORY
 #define JSONCPP_STRING \
-    ap::string::Str<char, std::char_traits<char>, json::SecureAllocator<char>>
+    ::rocketride::string::Str<char, std::char_traits<char>, json::SecureAllocator<char>>
 #define JSONCPP_OSTRINGSTREAM                              \
     std::basic_ostringstream<char, std::char_traits<char>, \
                              json::SecureAllocator<char>>
@@ -283,13 +283,13 @@ typedef UInt64 LargestUInt;
                              json::SecureAllocator<char>>
 #define JSONCPP_ISTREAM std::istream
 #else
-#define JSONCPP_STRING ap::string::Str<char>
+#define JSONCPP_STRING ::rocketride::string::Str<char>
 #define JSONCPP_OSTRINGSTREAM std::ostringstream
 #define JSONCPP_OSTREAM std::ostream
 #define JSONCPP_ISTRINGSTREAM std::istringstream
 #define JSONCPP_ISTREAM std::istream
 #endif  // if JSONCPP_USING_SECURE_MEMORY
-}  // end namespace ap::json
+}  // end namespace rocketride::json
 
 #endif  // JSON_CONFIG_H_INCLUDED
 
@@ -313,7 +313,7 @@ typedef UInt64 LargestUInt;
 #include "config.h"
 #endif  // if !defined(JSON_IS_AMALGAMATION)
 
-namespace ap::json {
+namespace rocketride::json {
 
 // writer.h
 class FastWriter;
@@ -335,7 +335,7 @@ class ValueIteratorBase;
 class ValueIterator;
 class ValueConstIterator;
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 #endif  // JSON_FORWARDS_H_INCLUDED
 
@@ -359,7 +359,7 @@ class ValueConstIterator;
 #include "forwards.h"
 #endif  // if !defined(JSON_IS_AMALGAMATION)
 
-namespace ap::json {
+namespace rocketride::json {
 
 /** \brief Configuration passed to reader and writer.
  * This configuration object can be used to force the Reader or Writer
@@ -401,7 +401,7 @@ public:
     bool allowNumericKeys_;
 };
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 #endif  // CPPTL_JSON_FEATURES_H_INCLUDED
 
@@ -459,7 +459,7 @@ public:
 
 /** \brief JSON (JavaScript Object Notation).
  */
-namespace ap::json {
+namespace rocketride::json {
 
 /** Base class for all exceptions we throw.
  *
@@ -1270,12 +1270,12 @@ public:
     pointer operator->() const { return &deref(); }
 };
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 namespace std {
 // Specialize std::swap() for json::Value.
 template <>
-inline void swap(ap::json::Value& a, ap::json::Value& b) {
+inline void swap(rocketride::json::Value& a, rocketride::json::Value& b) {
     a.swap(b);
 }
 }  // namespace std
@@ -1319,7 +1319,7 @@ inline void swap(ap::json::Value& a, ap::json::Value& b) {
 #pragma warning(disable : 4251)
 #endif  // if defined(JSONCPP_DISABLE_DLL_INTERFACE_WARNING)
 
-namespace ap::json {
+namespace rocketride::json {
 
 /** \brief Unserialize a <a HREF="http://www.json.org">JSON</a> document into a
  *Value.
@@ -1570,7 +1570,7 @@ public:
 
 Usage:
 \code
-  using namespace ap::json;
+  using namespace rocketride::json;
   CharReaderBuilder builder;
   builder["collectComments"] = false;
   Value value;
@@ -1683,7 +1683,7 @@ bool JSON_API parseFromStream(CharReader::Factory const&, JSONCPP_ISTREAM&,
 */
 JSON_API JSONCPP_ISTREAM& operator>>(JSONCPP_ISTREAM&, Value&);
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 #if defined(JSONCPP_DISABLE_DLL_INTERFACE_WARNING)
 #pragma warning(pop)
@@ -1721,7 +1721,7 @@ JSON_API JSONCPP_ISTREAM& operator>>(JSONCPP_ISTREAM&, Value&);
 #pragma warning(disable : 4251)
 #endif  // if defined(JSONCPP_DISABLE_DLL_INTERFACE_WARNING)
 
-namespace ap::json {
+namespace rocketride::json {
 
 class Value;
 
@@ -1729,7 +1729,7 @@ class Value;
 
 Usage:
 \code
-  using namespace ap::json;
+  using namespace rocketride::json;
   void writeToStdout(StreamWriter::Factory const& factory, Value const& value) {
     std::unique_ptr<StreamWriter> const writer(
       factory.newStreamWriter());
@@ -1775,7 +1775,7 @@ JSONCPP_STRING JSON_API writeString(StreamWriter::Factory const& factory,
 
 Usage:
 \code
-  using namespace ap::json;
+  using namespace rocketride::json;
   Value value = ...;
   StreamWriterBuilder builder;
   builder["commentStyle"] = "None";
@@ -2026,7 +2026,7 @@ JSONCPP_STRING JSON_API valueToQuotedString(const char* value);
 // \see json::operator>>()
 JSON_API JSONCPP_OSTREAM& operator<<(JSONCPP_OSTREAM&, const Value& root);
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 #if defined(JSONCPP_DISABLE_DLL_INTERFACE_WARNING)
 #pragma warning(pop)

@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::zip {
+namespace rocketride::store::filter::zip {
 //-------------------------------------------------------------------------
 /// @details
 ///		Open up the substream
@@ -123,4 +123,4 @@ Error IFilterInstance::close() noexcept {
 
     return ccode;
 }
-}  // namespace engine::store::filter::zip
+}  // namespace rocketride::store::filter::zip

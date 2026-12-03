@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::tag {
+namespace rocketride::tag {
 
 // Writes a header to an output with any number of data args
 // The data args will be converted to data and their size will be set in the
@@ -168,4 +168,4 @@ inline auto readData(const memory::adapter::Input<InT> &in,
     }
 }
 
-}  // namespace engine::tag
+}  // namespace rocketride::tag

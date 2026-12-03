@@ -23,7 +23,7 @@
 
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 //-------------------------------------------------------------------------
 /// @details
 ///		Checks if the object has changed. It does this by examining the
@@ -92,4 +92,4 @@ Error IFilterInstance::checkChanged(Entry &object) noexcept {
     return {};
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

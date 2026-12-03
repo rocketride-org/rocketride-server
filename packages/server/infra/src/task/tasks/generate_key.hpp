@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::generateKey {
+namespace rocketride::task::generate_key {
 
 // TODO: Don't know if this is actually used any more, but it has
 // been updated to at least compile, but has not been refactored
@@ -144,4 +144,4 @@ protected:
     }
 };
 
-}  // namespace engine::task::generateKey
+}  // namespace rocketride::task::generate_key

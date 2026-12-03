@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-namespace engine::task {
+namespace rocketride::task {
 //-------------------------------------------------------------------------
 /// @details
 ///		Open the output if we have one
@@ -260,4 +260,4 @@ Error IPipeTask<LvlT>::writeResult(const TextChr resultType,
     // And write it
     return writeResult(resultType, result);
 }
-}  // namespace engine::task
+}  // namespace rocketride::task

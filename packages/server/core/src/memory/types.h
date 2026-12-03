@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 using Buffer = memory::Data<uint8_t>;
 using BufferView = memory::DataView<uint8_t>;
 
-}  // namespace ap
+}  // namespace rocketride

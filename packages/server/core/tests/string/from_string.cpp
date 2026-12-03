@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::fromString") {
     SECTION("Opt") {
         REQUIRE(_fs<int>("4") == 4);
@@ -39,3 +41,5 @@ TEST_CASE("string::fromString") {
         REQUIRE(_fsh<uint32_t>("1234abcd") == 0x1234abcd);
     }
 }
+
+}  // namespace rocketride::string

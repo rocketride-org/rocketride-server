@@ -23,11 +23,13 @@
 
 #include "test.h"
 
-template <typename T>
-using Allocator = memory::ViewAllocator<T>;
+namespace rocketride::memory {
 
 template <typename T>
-using Arena = typename memory::ViewAllocatorArena;
+using Allocator = ViewAllocator<T>;
+
+template <typename T>
+using Arena = ViewAllocatorArena;
 
 TEST_CASE("memory::ViewAllocator") {
     SECTION("Basic") {
@@ -53,7 +55,7 @@ TEST_CASE("memory::ViewAllocator") {
     }
 
     SECTION("FileStream - vector") {
-        auto root = testPath();
+        auto root = test::testPath();
         auto backingFile = root / "allocator.dat";
 
         auto arenaSize = 1_mb;
@@ -96,7 +98,7 @@ TEST_CASE("memory::ViewAllocator") {
     }
 
     SECTION("FileStream - FlatMap") {
-        auto root = testPath();
+        auto root = test::testPath();
         auto backingFile = root / "allocator.dat";
 
         auto arenaSize = 10_mb;
@@ -163,3 +165,5 @@ TEST_CASE("memory::ViewAllocator") {
         }
     }
 }
+
+}  // namespace rocketride::memory

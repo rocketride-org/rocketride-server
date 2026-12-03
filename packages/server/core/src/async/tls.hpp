@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Constructor for the tls type, constructs the type in the platform
 // tls area and registers it with the current thread context for
@@ -67,4 +67,4 @@ inline const T *Tls<T>::operator&() const noexcept {
     return &m_data.get();
 }
 
-}  // namespace ap::async
+}  // namespace rocketride::async

@@ -32,8 +32,8 @@
 
 #include "base.hpp"
 
-namespace engine::store::filter::objstore {
-using namespace baseObjectStore;
+namespace rocketride::store::filter::objstore {
+using namespace objstore::base;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -102,4 +102,4 @@ public:
     IFilterEndpoint(const FactoryArgs &args) noexcept : Parent(args, Type) {};
     virtual ~IFilterEndpoint() {};
 };
-}  // namespace engine::store::filter::objstore
+}  // namespace rocketride::store::filter::objstore

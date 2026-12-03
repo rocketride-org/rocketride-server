@@ -48,12 +48,12 @@ using ArgChr = char;
 #endif
 
 namespace {
-using namespace ap;
+using namespace rocketride;
 
 //-------------------------------------------------------------------------
 // The options the test binaries accept
 //-------------------------------------------------------------------------
-application::Opt NodeId{"--nodeId", "node"};
+app::Opt NodeId{"--nodeId", "node"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -71,7 +71,7 @@ engine_test_runner &testRunner() noexcept {
 //-------------------------------------------------------------------------
 file::Path testPath() noexcept {
     static file::Path path =
-        application::execDir() / "test_files" /
+        app::execDir() / "test_files" /
         _ts(Format::HEX, crypto::randomNumber<uint16_t>());
 
     if (auto ccode = file::mkdir(path))
@@ -85,19 +85,19 @@ file::Path testPath() noexcept {
 ///		Bring the engine up, then run the tests
 //-------------------------------------------------------------------------
 ErrorCode engineTestMain() noexcept {
-    ::engine::monitor::MonitorType.setValue("TestConsole");
+    ::rocketride::monitor::MonitorType.setValue("TestConsole");
 
     // Now, reset the options based on the command line options
-    ::ap::application::Options::get().init();
+    ::rocketride::app::Options::get().init();
 
     // Init/deinit drivers
     auto guardEngine = util::Scope{
         []() noexcept {
-            if (auto ccode = engine::init())
+            if (auto ccode = rocketride::infra::init())
                 dev::fatality(_location, "Failed engine init", ccode);
         },
         []() noexcept {
-            engine::deinit();
+            rocketride::infra::deinit();
         }};
 
     // Enable some fixed default logs
@@ -108,16 +108,16 @@ ErrorCode engineTestMain() noexcept {
     config::paths() = path;
     if (auto ccode = config::paths().makePaths()) return ccode.code();
 
-    LOG(Test, "Executable   :", application::execPath());
-    LOG(Test, "Arguments    :", application::cmdline());
+    LOG(Test, "Executable   :", app::execPath());
+    LOG(Test, "Arguments    :", app::cmdline());
     LOG(Test, "Test path    :", path);
 
     // Running as the interpreter rather than as a test host
-    if (engine::python::isPython())
-        return engine::python::execPython().code();
+    if (rocketride::python::isPython())
+        return rocketride::python::execPython().code();
 
-    if (auto isJava = engine::java::isJava(); isJava)
-        return engine::java::execJava().code();
+    if (auto isJava = rocketride::java::isJava(); isJava)
+        return rocketride::java::execJava().code();
 
 #if ROCKETRIDE_PLAT_LIN
     // Abort if running under WSL1 (Word DB unit tests will fail)
@@ -143,5 +143,5 @@ ErrorCode engineTestMain() noexcept {
 extern "C" ENGINE_API int engine_test_run(int argc, const ArgChr **argv,
                                           engine_test_runner runner) noexcept {
     testRunner() = runner;
-    return ::ap::application::bootstrap(argc, argv, &engineTestMain);
+    return ::rocketride::app::bootstrap(argc, argv, &engineTestMain);
 }

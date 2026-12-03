@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Wrapper class for handling an std::thread, will join on destruction
 // and will not start on construction implicitly
@@ -200,4 +200,4 @@ private:
     Callback m_callback;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

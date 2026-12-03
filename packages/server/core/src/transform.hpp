@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Transform uses an ADL (argument dependent lookup) to allow for
 // global __transform methods to be defined and called for
@@ -54,4 +54,4 @@ inline TargetType transform(SourceType &&source, Args &&...args) noexcept {
     }
 }
 
-}  // namespace ap
+}  // namespace rocketride

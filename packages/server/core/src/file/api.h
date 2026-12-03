@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 template <typename DataT>
 Error put(const Path& src, const DataT& data) noexcept;
@@ -74,4 +74,4 @@ ErrorOr<typename Api::Type> hash(const file::Path& path,
 uint32_t getDriveMap() noexcept;
 #endif
 
-}  // namespace ap::file
+}  // namespace rocketride::file

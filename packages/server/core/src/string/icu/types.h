@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string::icu {
+namespace rocketride::string::icu {
 
 // Bridge the icu namespace directly into the string::icu namespace for ease
 // of access
@@ -38,4 +38,4 @@ _const size_t DefMaxWordSize = 256;
 // Alias our rule based break iterator
 using BreakPtr = UniquePtr<BreakIterator>;
 
-}  // namespace ap::string::icu
+}  // namespace rocketride::string::icu

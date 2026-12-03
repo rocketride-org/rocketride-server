@@ -93,10 +93,10 @@
 #include <boost/container/pmr/deque.hpp>
 
 // Within the ap namespace, use chrono and string literals
-namespace ap {
+namespace rocketride {
 using namespace std::literals;
 using namespace std::chrono_literals;
-}  // namespace ap
+}  // namespace rocketride
 
 // Macro to perfect forward API's to aliased names
 #define _aliasfcn(highLevelF, lowLevelF)               \

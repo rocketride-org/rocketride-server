@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::monitorTest {
+namespace rocketride::task::monitor_test {
 //-------------------------------------------------------------------------
 /// @details
 ///		This is called by the app for engine API testing [APPLAT-1506]
@@ -121,4 +121,4 @@ private:
     }
 };
 
-}  // namespace engine::task::monitorTest
+}  // namespace rocketride::task::monitor_test

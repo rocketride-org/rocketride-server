@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::crypto {
+
 namespace {
 
 _const auto Plaintext =
@@ -291,3 +293,5 @@ TEST_CASE("crypto::paramToken") {
         }
     }
 }
+
+}  // namespace rocketride::crypto

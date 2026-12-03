@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::tag {
+namespace rocketride::tag {
 
 // Align on a byte boundary for compactness
 #pragma pack(push, 1)
@@ -119,4 +119,4 @@ struct HdrData {
 
 #pragma pack(pop)
 
-}  // namespace engine::tag
+}  // namespace rocketride::tag

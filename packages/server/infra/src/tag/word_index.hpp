@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::tag {
+namespace rocketride::tag {
 
 // WordIndex is the tag representing the top level control file containing
 // the collations and associations of words to their doc ids, docs to their word
@@ -102,4 +102,4 @@ struct WordIndex {
 
 static_assert(std::is_standard_layout_v<WordIndex>);
 
-}  // namespace engine::tag
+}  // namespace rocketride::tag

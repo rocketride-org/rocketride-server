@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 Error IPythonInstanceBase::writeDocuments(
     const pybind11::object &documents) noexcept {
     py::object result;
@@ -51,4 +51,4 @@ Error IPythonInstanceBase::writeDocuments(
     // And return any thrown error
     return ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

@@ -27,7 +27,7 @@
 #include <netdb.h>
 #include <sys/types.h>
 
-namespace engine::net {
+namespace rocketride::net {
 
 // This class implements the lowest level of the socket
 class Socket final {
@@ -213,4 +213,4 @@ private:
     mutable int m_hSocket = InvalidSocket;
 };
 
-}  // namespace engine::net
+}  // namespace rocketride::net

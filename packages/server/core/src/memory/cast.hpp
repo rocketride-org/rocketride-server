@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 template <typename DataT = uint8_t, typename Arg>
 _const auto viewCast(Arg &arg) noexcept {
@@ -109,4 +109,4 @@ _const auto viewCast(const Arg &arg) noexcept {
         static_assert(sizeof(DataT) == 0, "Unable to cast type to data view");
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

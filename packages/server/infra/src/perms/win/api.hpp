@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 
 _const SID_IDENTIFIER_AUTHORITY AzureAdSidAuthority = {0, 0, 0, 0, 0, 12};
 
@@ -435,4 +435,4 @@ Error expandGroup(const WindowsIdentity &group, Callback &&callback) noexcept {
     }
 }
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

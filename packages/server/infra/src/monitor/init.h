@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace engine::monitor {
-extern application::Opt MonitorType;
+namespace rocketride::monitor {
+extern app::Opt MonitorType;
 
 Error init() noexcept;
 void deinit() noexcept;
-}  // namespace engine::monitor
+}  // namespace rocketride::monitor

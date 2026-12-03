@@ -25,7 +25,7 @@
 
 #include "../parse.hpp"
 
-namespace engine::store::filter::parse::Tika {
+namespace rocketride::store::filter::parse::Tika {
 namespace {
 //-----------------------------------------------------------------
 /// @details
@@ -113,4 +113,4 @@ Error TikaGlobal::end() noexcept {
     return {};
 }
 
-}  // namespace engine::store::filter::parse::Tika
+}  // namespace rocketride::store::filter::parse::Tika

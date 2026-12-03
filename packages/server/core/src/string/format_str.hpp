@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // The Format holds multiple specifiers and parses
 // a single format string, inside it holds all the parsed specifiers
@@ -374,4 +374,4 @@ private:
     const FieldInfo m_info = {};
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string

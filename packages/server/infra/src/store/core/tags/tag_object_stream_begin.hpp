@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Stream begin
@@ -204,4 +204,4 @@ private:
     //-----------------------------------------------------------------
     TAG_OBJECT_STREAM_BEGIN() = delete;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

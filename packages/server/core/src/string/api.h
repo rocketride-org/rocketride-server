@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Handy utility methods for numeric type rendering
 template <typename Number>
@@ -381,4 +381,4 @@ inline auto tokenizeView(Str<ChrT, TraitsT>& str, ChrT delimiter,
                                                delimiter, trimChars);
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

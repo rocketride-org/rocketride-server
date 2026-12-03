@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		This is the default validator
@@ -36,4 +36,4 @@ Error IServiceEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // Nothing else to do
     return {};
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

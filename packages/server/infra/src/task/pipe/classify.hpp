@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::classify {
+namespace rocketride::task::classify {
 //-------------------------------------------------------------------------
 /// @details
 ///		The instance task runs the the pipeline to sign and index
@@ -79,4 +79,4 @@ public:
     //-----------------------------------------------------------------
     Error processItem(Entry &entry) noexcept override;
 };
-}  // namespace engine::task::classify
+}  // namespace rocketride::task::classify

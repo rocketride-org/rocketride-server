@@ -30,14 +30,14 @@
 // class type will get prefixed, custom additional level to check
 #define LOGTTL(LEVEL, location, ...)                                     \
     do {                                                                 \
-        if (::ap::log::isLevelEnabled<false>(::ap::Lvl::LEVEL,           \
+        if (::rocketride::log::isLevelEnabled<false>(::rocketride::Lvl::LEVEL,           \
                                              this->LogLevel)) {          \
-            ::ap::log::writePrefix(                                      \
-                ::ap::FormatOptions{                                     \
-                    ::ap::Format::DECORATE | ::ap::Format::RTTIOK |      \
-                        ::ap::Format::JSONOK | ::ap::Format::ERROROROK | \
-                        ::ap::Format::LOGGING,                           \
-                    ::ap::Format::DefWidth, ' '},                        \
+            ::rocketride::log::writePrefix(                                      \
+                ::rocketride::FormatOptions{                                     \
+                    ::rocketride::Format::DECORATE | ::rocketride::Format::RTTIOK |      \
+                        ::rocketride::Format::JSONOK | ::rocketride::Format::ERROROROK | \
+                        ::rocketride::Format::LOGGING,                           \
+                    ::rocketride::Format::DefWidth, ' '},                        \
                 location, *this, __VA_ARGS__);                           \
         }                                                                \
                                                                          \
@@ -47,13 +47,13 @@
 // class type will get prefixed
 #define LOGTL(location, ...)                                             \
     do {                                                                 \
-        if (::ap::log::isLevelEnabled(this->LogLevel)) {                 \
-            ::ap::log::writePrefix(                                      \
-                ::ap::FormatOptions{                                     \
-                    ::ap::Format::DECORATE | ::ap::Format::RTTIOK |      \
-                        ::ap::Format::JSONOK | ::ap::Format::ERROROROK | \
-                        ::ap::Format::LOGGING,                           \
-                    ::ap::Format::DefWidth, ' '},                        \
+        if (::rocketride::log::isLevelEnabled(this->LogLevel)) {                 \
+            ::rocketride::log::writePrefix(                                      \
+                ::rocketride::FormatOptions{                                     \
+                    ::rocketride::Format::DECORATE | ::rocketride::Format::RTTIOK |      \
+                        ::rocketride::Format::JSONOK | ::rocketride::Format::ERROROROK | \
+                        ::rocketride::Format::LOGGING,                           \
+                    ::rocketride::Format::DefWidth, ' '},                        \
                 location, *this, __VA_ARGS__);                           \
         }                                                                \
                                                                          \
@@ -63,13 +63,13 @@
 // class type will get prefixed, custom level to check as an override
 #define LOGTTOL(LEVEL, location, ...)                                    \
     do {                                                                 \
-        if (::ap::log::isLevelEnabled<false>(::ap::Lvl::LEVEL)) {        \
-            ::ap::log::writePrefix(                                      \
-                ::ap::FormatOptions{                                     \
-                    ::ap::Format::DECORATE | ::ap::Format::RTTIOK |      \
-                        ::ap::Format::JSONOK | ::ap::Format::ERROROROK | \
-                        ::ap::Format::LOGGING,                           \
-                    ::ap::Format::DefWidth, ' '},                        \
+        if (::rocketride::log::isLevelEnabled<false>(::rocketride::Lvl::LEVEL)) {        \
+            ::rocketride::log::writePrefix(                                      \
+                ::rocketride::FormatOptions{                                     \
+                    ::rocketride::Format::DECORATE | ::rocketride::Format::RTTIOK |      \
+                        ::rocketride::Format::JSONOK | ::rocketride::Format::ERROROROK | \
+                        ::rocketride::Format::LOGGING,                           \
+                    ::rocketride::Format::DefWidth, ' '},                        \
                 location, *this, __VA_ARGS__);                           \
         }                                                                \
                                                                          \
@@ -87,28 +87,28 @@
 // Log no this with custom level and location, no prefix
 #define LOGL(LEVEL, location, ...)                                             \
     do {                                                                       \
-        if (::ap::log::isLevelEnabled(LEVEL)) {                                \
-            ::ap::log::write(::ap::FormatOptions{::ap::Format::DECORATE |      \
-                                                     ::ap::Format::RTTIOK |    \
-                                                     ::ap::Format::JSONOK |    \
-                                                     ::ap::Format::ERROROROK | \
-                                                     ::ap::Format::LOGGING,    \
-                                                 ::ap::Format::DefWidth, ' '}, \
+        if (::rocketride::log::isLevelEnabled(LEVEL)) {                                \
+            ::rocketride::log::write(::rocketride::FormatOptions{::rocketride::Format::DECORATE |      \
+                                                     ::rocketride::Format::RTTIOK |    \
+                                                     ::rocketride::Format::JSONOK |    \
+                                                     ::rocketride::Format::ERROROROK | \
+                                                     ::rocketride::Format::LOGGING,    \
+                                                 ::rocketride::Format::DefWidth, ' '}, \
                              location, __VA_ARGS__);                           \
         }                                                                      \
                                                                                \
     } while (false)
 
 // Log no this and custom level (without Lvl::), no prefix
-#define LOG(LEVEL, ...) LOGL(::ap::Lvl::LEVEL, _location, __VA_ARGS__)
+#define LOG(LEVEL, ...) LOGL(::rocketride::Lvl::LEVEL, _location, __VA_ARGS__)
 
 // Log no this and custom level (with Lvl::), no prefix
 #define LOGX(lvl, ...) LOGL(lvl, _location, __VA_ARGS__)
 
 #define LOGOUTPUT(...)                                                    \
-    ::ap::log::write(                                                     \
-        ::ap::FormatOptions{::ap::Format::RTTIOK | ::ap::Format::JSONOK | \
-                                ::ap::Format::ERROROROK |                 \
-                                ::ap::Format::LOGGING,                    \
-                            ::ap::Format::DefWidth, ' '},                 \
+    ::rocketride::log::write(                                                     \
+        ::rocketride::FormatOptions{::rocketride::Format::RTTIOK | ::rocketride::Format::JSONOK | \
+                                ::rocketride::Format::ERROROROK |                 \
+                                ::rocketride::Format::LOGGING,                    \
+                            ::rocketride::Format::DefWidth, ' '},                 \
         _location, __VA_ARGS__)

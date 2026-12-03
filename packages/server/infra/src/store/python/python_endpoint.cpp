@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Constructor - creates underlying python objects and binds them
@@ -46,8 +46,8 @@ IPythonEndpointBase::IPythonEndpointBase(const FactoryArgs &args) noexcept
                            : _cast<TextView>(pipeType.logicalType);
 
     // Load python module
-    engine::python::LockPython lock;
-    auto pyModule = engine::python::loadModule(servicePath, true);
+    python::LockPython lock;
+    auto pyModule = python::loadModule(servicePath, true);
     if (!pyModule) {
         m_boundError = pyModule.ccode();
         return;
@@ -88,7 +88,7 @@ IPythonEndpointBase::~IPythonEndpointBase() noexcept {
 
     // Clean up python side
     _block() {
-        engine::python::LockPython lock;
+        python::LockPython lock;
 
         m_pyEndpoint = {};
         m_pyModule = {};
@@ -107,7 +107,7 @@ Error IPythonEndpointBase::beginEndpoint(OPEN_MODE openMode_) noexcept {
 
     // @@HACK - Another barnacle - this should be handled by the python
     // endpoint driver itself.
-    if (taskType != task::commitScan::Task::Type) {
+    if (taskType != task::commit_scan::Task::Type) {
         // Hack:
         //  Config.openMode is needed in Python's IEndpont::beginEndpoint, but
         //  is not passed there. It is set in Parent::beginEndpoint. Reset is
@@ -181,10 +181,10 @@ Error IPythonEndpointBase::endEndpoint() noexcept {
             // commitScan
             auto taskType = config.jobConfig["type"].asString();
 
-            // @@HACK Use taskType == task::commitScan::Task::Type - do not use
+            // @@HACK Use taskType == task::commit_scan::Task::Type - do not use
             // Txticmp - that is the old C way. Also, this should always be
             // called regardless of the task type
-            if (Txticmp(taskType, task::commitScan::Task::Type) != 0) {
+            if (Txticmp(taskType, task::commit_scan::Task::Type) != 0) {
                 // This may actually fail, so grab the return code
                 ccode = _callChk([&] {
                     if (py::hasattr(m_pyEndpoint, "endEndpoint"))
@@ -209,4 +209,4 @@ Error IPythonEndpointBase::endEndpoint() noexcept {
     return Parent::endEndpoint();
 };
 
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

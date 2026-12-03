@@ -23,7 +23,9 @@
 
 #include "test.h"
 
-using namespace engine::store::pipeline;
+namespace rocketride::store {
+
+using namespace rocketride::store::pipeline;
 
 TEST_CASE("PipelineConfig") {
     PipelineConfig config(R"({
@@ -401,3 +403,5 @@ TEST_CASE("PipelineConfig") {
         }
     }
 }
+
+}  // namespace rocketride::store

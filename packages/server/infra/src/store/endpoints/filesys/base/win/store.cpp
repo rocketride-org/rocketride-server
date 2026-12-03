@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //-----------------------------------------------------------------------------
 // <Hard Link, Junctions, and Symbolic links>
 //
@@ -190,7 +190,7 @@ Error IBaseSysInstance<LvlT>::createParentPath(const Url &url) noexcept {
     if (auto ccode = Url::osPath(url.parent(), osPath)) return ccode;
 
     // Create it
-    return ap::file::mkdir(osPath);
+    return file::mkdir(osPath);
 }
 
 //-----------------------------------------------------------------------------
@@ -845,7 +845,7 @@ Error IBaseSysInstance<LvlT>::close() noexcept {
 
     if (!currentEntry->objectFailed()) {
         // update current entry with actual size
-        auto statOr = ap::file::stat(osPath, true);
+        auto statOr = file::stat(osPath, true);
         if (statOr.hasCcode())
             currentEntry->completionCode(statOr.ccode());
         else
@@ -882,4 +882,4 @@ Error IBaseSysInstance<LvlT>::close() noexcept {
 
     return Parent::close();
 }
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

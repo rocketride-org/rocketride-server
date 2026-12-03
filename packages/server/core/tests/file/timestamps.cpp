@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace ap;
+namespace rocketride::file {
 
 TEST_CASE("file::Timestamps") {
     const auto tmpFilePath = test::testPath() / "timestamp_tmp.txt";
@@ -116,3 +116,5 @@ TEST_CASE("file::Timestamps") {
 #endif
     }
 }
+
+}  // namespace rocketride::file

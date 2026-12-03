@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 //-------------------------------------------------------------------------
 // The console monitor is instantiated when a user is monitoring the engine
 // from the unit tester. This is pretty much the same as console
@@ -126,4 +126,4 @@ private:
     }
 };
 
-};  // namespace engine::monitor
+};  // namespace rocketride::monitor

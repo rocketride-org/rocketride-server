@@ -29,7 +29,7 @@
 //-----------------------------------------------------------------------------
 #include "s3.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //-----------------------------------------------------------------
 /// @details
 ///     Allocate a new AWS client
@@ -63,9 +63,9 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     AWSConfig &config) {
     // This is really ugly, but we have to set the default region so
     // ClientConfiguration doesn't call AWS to get it from the account
-    // Problem is that our ap::plat::setEnv uses the Windows
+    // Problem is that our rocketride::plat::setEnv uses the Windows
     // SetEnvironmentVariable whereas the AWSSDK use getenv. These two cannot be
-    // mixed. If we used ap::plat::setEnv, the AWSSDK would not see the variable
+    // mixed. If we used rocketride::plat::setEnv, the AWSSDK would not see the variable
     // #if ROCKETRIDE_PLAT_WIN
     //         _putenv("AWS_REGION=us-east-1");
     // #else
@@ -264,4 +264,4 @@ S3Request IBaseEndpoint::makeRequest(const Url &url) noexcept {
     }
     return makeRequest<S3Request>(path.toView());
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

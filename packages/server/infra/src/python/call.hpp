@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 
 namespace {
@@ -40,7 +40,7 @@ int excLineno = 0;
 
 //-------------------------------------------------------------------------
 /// @details
-///		This is the same as ap::error::callChk except it also handles
+///		This is the same as rocketride::error::callChk except it also handles
 ///		python errors. We cannot include the python handling in the
 ///		ap namespace since python/pybind11 is not included there
 ///
@@ -54,7 +54,7 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
         if constexpr (std::is_void_v<
                           typename std::invoke_result_t<Call, Args...>>)
             return ErrorOr<void>{_mv(ccode)};
-        else if constexpr (::ap::traits::IsSameTypeV<
+        else if constexpr (traits::IsSameTypeV<
                                typename std::invoke_result_t<Call, Args...>,
                                Error>)
             return ErrorOr<void>{_mv(ccode)};
@@ -68,7 +68,7 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
                           typename std::invoke_result_t<Call, Args...>>) {
             std::invoke(std::forward<Call>(call), std::forward<Args>(args)...);
             return ErrorOr<void>{};
-        } else if constexpr (::ap::traits::IsSameTypeV<
+        } else if constexpr (traits::IsSameTypeV<
                                  typename std::invoke_result_t<Call, Args...>,
                                  Error>)
             return ErrorOr<void>{std::invoke(std::forward<Call>(call),
@@ -185,14 +185,14 @@ inline Error __callPython(Location location, Call &&cb,
     LockPython lock;
 
     // Setup our thread debug if needed
-    engine::python::setupDebug();
+    python::setupDebug();
 
     // Hook this thread into an active profiling session. MUST stay after
     // setupDebug(), which is what names the thread for yappi's contexts
-    engine::python::setupProfiler();
+    python::setupProfiler();
 
     // Call it
-    if (auto res = engine::python::__call(location, std::forward<Call>(cb),
+    if (auto res = python::__call(location, std::forward<Call>(cb),
                                           std::forward<Args>(args)...);
         res.hasCcode())
         return _mv(res).ccode();
@@ -220,7 +220,7 @@ inline bool __checkCallParent(Error &ccode) noexcept {
     return true;
 }
 
-#define callPython(...) engine::python::__callPython(_location, __VA_ARGS__)
-#define checkCallParent(ccode) engine::python::__checkCallParent(ccode)
+#define callPython(...) ::rocketride::python::__callPython(_location, __VA_ARGS__)
+#define checkCallParent(ccode) ::rocketride::python::__checkCallParent(ccode)
 
-}  // namespace engine::python
+}  // namespace rocketride::python

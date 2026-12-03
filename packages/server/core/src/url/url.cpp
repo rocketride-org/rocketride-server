@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-namespace ap::url {
+namespace rocketride::url {
 //-------------------------------------------------------------------------
 /// @details
 /// 	The protocol to mapper registry for the process
@@ -162,4 +162,4 @@ Error UrlConfig::validate(const Url &url) {
     return (*mapper)->validate(url);
 }
 
-}  // namespace ap::url
+}  // namespace rocketride::url

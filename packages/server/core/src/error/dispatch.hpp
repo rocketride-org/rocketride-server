@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 // These templates create a dispatchable lambda for std::visit usage below
 template <class... Ts>
 struct overloaded : Ts... {
@@ -141,4 +141,4 @@ inline auto dispatch(ErrorOr<ResultType> &&variant,
                     std::move(variant), location);
 }
 
-}  // namespace ap
+}  // namespace rocketride

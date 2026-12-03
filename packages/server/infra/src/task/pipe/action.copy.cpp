@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::actionCopy {
+namespace rocketride::task::action::copy {
 
 //-----------------------------------------------------------------
 /// @details
@@ -70,4 +70,4 @@ Error Task::processItem(Entry &entry) noexcept {
     // And done
     return {};
 }
-}  // namespace engine::task::actionCopy
+}  // namespace rocketride::task::action::copy

@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 //---------------------------------------------------------------------
 /// @details
 ///		Check if error code corresponds to the situation when file was moved, or
@@ -48,4 +48,4 @@ inline bool IBaseSysInstance<LvlT>::isFileMovedOrUnavailable(
     }
     return false;
 }
-}  // namespace engine::store::filter::filesys::base
+}  // namespace rocketride::store::filter::filesys::base

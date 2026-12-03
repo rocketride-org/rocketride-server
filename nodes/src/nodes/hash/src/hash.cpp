@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include "hash.hpp"
 
-namespace engine::store::filter::hash {
+namespace rocketride::store::filter::hash {
 //-------------------------------------------------------------------------
 /// @details
 /// 	Clears the previous hash if set.
@@ -44,7 +44,7 @@ Error IFilterInstance::open(Entry &object) noexcept {
     m_isFinalized = false;
 
     // Create a new hashing context
-    m_context = ap::crypto::Sha512();
+    m_context = crypto::Sha512();
     return Parent::open(object);
 }
 
@@ -206,4 +206,4 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
     }
 }
 
-}  // namespace engine::store::filter::hash
+}  // namespace rocketride::store::filter::hash

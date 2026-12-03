@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::java {
+
 TEST_CASE("java::jni::raiseNativeError") {
     REQUIRE_NO_ERROR(java::init());
 
@@ -45,3 +47,5 @@ TEST_CASE("java::jni::raiseNativeError") {
     // getLastError should have cleared the exception state
     REQUIRE_NOTHROW(*jni.getLastError());
 }
+
+}  // namespace rocketride::java

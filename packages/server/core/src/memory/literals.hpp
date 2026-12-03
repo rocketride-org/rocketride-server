@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 inline memory::DataView<const char> operator""_dv(const char *str,
                                                    std::size_t count) noexcept {
     return {str, count};
 }
 
-}  // namespace ap
+}  // namespace rocketride

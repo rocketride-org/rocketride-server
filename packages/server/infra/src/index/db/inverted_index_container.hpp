@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::db {
+namespace rocketride::index::db {
 
 // Define inverted index entry
 #pragma pack( \
@@ -77,4 +77,4 @@ struct ControlTableEntry {
 // Control table used on merge step
 using SegmentsControlTable = std::vector<ControlTableEntry>;
 
-}  // namespace engine::index::db
+}  // namespace rocketride::index::db

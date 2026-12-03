@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 
 inline void __transform(const file::StatInfo &fsInfo,
                         ComponentInfo &info) noexcept {
@@ -47,4 +47,4 @@ inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {
     fs = _fj<file::StatInfo>(prov.internal);
 }
 
-}  // namespace engine
+}  // namespace rocketride

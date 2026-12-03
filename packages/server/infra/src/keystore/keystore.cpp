@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 ErrorOr<Text> KeyStore::getValue(TextView key) noexcept {
     return getValue(PARTITION_DEFAULT, key);
@@ -70,4 +70,4 @@ Error KeyStore::deleteKey(TextView key) noexcept {
 
 Error KeyStore::deleteAll() noexcept { return deleteAll(PARTITION_DEFAULT); }
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

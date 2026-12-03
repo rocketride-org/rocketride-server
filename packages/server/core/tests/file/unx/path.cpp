@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::UnxPath") {
     SECTION("Parent") {
         auto path = "\\john\\smith"_pth;
@@ -48,8 +50,8 @@ TEST_CASE("file::UnxPath") {
 
         SECTION("Absolute leaf paths") {
             // The parent of an absolute leaf path is absolute but empty
-            file::Path path{"/log.txt"};
-            REQUIRE(path.parent().type() == file::PathType::ABSOLUTE);
+            Path path{"/log.txt"};
+            REQUIRE(path.parent().type() == PathType::ABSOLUTE);
             REQUIRE(_ts(path.parent()) == "/");
 
             // Joining the empty absolute path with a relative path should yield
@@ -64,16 +66,16 @@ TEST_CASE("file::UnxPath") {
             REQUIRE(joined == stdPath2);
             REQUIRE(joined.string() == "/foo.txt");
 
-            // Now with ap::file::Path
-            REQUIRE(_ts(file::Path("stuff") / path) == "stuff/log.txt");
-            REQUIRE(_ts(file::Path("/stuff") / path) == "/stuff/log.txt");
+            // Now with rocketride::file::Path
+            REQUIRE(_ts(Path("stuff") / path) == "stuff/log.txt");
+            REQUIRE(_ts(Path("/stuff") / path) == "/stuff/log.txt");
 
             REQUIRE(_ts(path.setFileExt("test")) == "/log.test");
         }
 
         SECTION("Absolute non-leaf paths") {
-            file::Path path{"/file/john/log.txt"};
-            REQUIRE(path.parent().type() == file::PathType::ABSOLUTE);
+            Path path{"/file/john/log.txt"};
+            REQUIRE(path.parent().type() == PathType::ABSOLUTE);
             REQUIRE(_ts(path.parent()) == "/file/john");
 
             REQUIRE(_ts(path.setFileExt("test")) == "/file/john/log.test");
@@ -95,37 +97,37 @@ TEST_CASE("file::UnxPath") {
     }
 
     SECTION("Relative") {
-        REQUIRE(file::Path{"/"}.isAbsolute());
-        REQUIRE(file::Path{"\\"}.isAbsolute());
+        REQUIRE(Path{"/"}.isAbsolute());
+        REQUIRE(Path{"\\"}.isAbsolute());
 
-        REQUIRE(file::Path{"john"}.isRelative());
-        REQUIRE(file::Path{"john"}.isRelative());
+        REQUIRE(Path{"john"}.isRelative());
+        REQUIRE(Path{"john"}.isRelative());
 
-        REQUIRE(file::Path{"./"}.isRelative());
-        REQUIRE(file::Path{"./john"}.isRelative());
-        REQUIRE(file::Path{"./john"}.isRelative());
+        REQUIRE(Path{"./"}.isRelative());
+        REQUIRE(Path{"./john"}.isRelative());
+        REQUIRE(Path{"./john"}.isRelative());
 
-        REQUIRE(file::Path{"~/"}.isAbsolute());
-        REQUIRE(file::Path{"~/john"}.isAbsolute());
-        REQUIRE(!file::Path{"~/john"}.isRelative());
-        REQUIRE(file::Path{"~/john"}.prefix() == "~/");
-        REQUIRE(!file::Path{"./john"}.fileExt());
+        REQUIRE(Path{"~/"}.isAbsolute());
+        REQUIRE(Path{"~/john"}.isAbsolute());
+        REQUIRE(!Path{"~/john"}.isRelative());
+        REQUIRE(Path{"~/john"}.prefix() == "~/");
+        REQUIRE(!Path{"./john"}.fileExt());
 
-        REQUIRE(file::Path{"./john.txt"}.isRelative());
-        REQUIRE(file::Path{"./john.txt"}.isRelative());
-        REQUIRE(file::Path{"./john.txt"}.prefix() == "./");
-        REQUIRE(file::Path{"./john.txt"}.fileName() == "john.txt");
-        REQUIRE(file::Path{"./john.txt"}.fileExt() == "txt");
+        REQUIRE(Path{"./john.txt"}.isRelative());
+        REQUIRE(Path{"./john.txt"}.isRelative());
+        REQUIRE(Path{"./john.txt"}.prefix() == "./");
+        REQUIRE(Path{"./john.txt"}.fileName() == "john.txt");
+        REQUIRE(Path{"./john.txt"}.fileExt() == "txt");
     }
 
     SECTION("Weird") {
-        REQUIRE(file::Path{"|:"}.valid() == true);
-        REQUIRE(file::Path{"|:"}.count() == 1);
-        REQUIRE(file::Path{"|:"}[0] == "|:");
+        REQUIRE(Path{"|:"}.valid() == true);
+        REQUIRE(Path{"|:"}.count() == 1);
+        REQUIRE(Path{"|:"}[0] == "|:");
     }
 
     SECTION("Empty/Prefix") {
-        file::Path path{"/home/john/bobo"};
+        Path path{"/home/john/bobo"};
 
         for (auto i = 0; i < 3; i++) {
             switch (i) {
@@ -150,3 +152,5 @@ TEST_CASE("file::UnxPath") {
         REQUIRE(path.prefix() == "/");
     }
 }
+
+}  // namespace rocketride::file

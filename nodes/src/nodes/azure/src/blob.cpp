@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -219,4 +219,4 @@ IFilterEndpoint::getAccessPolicy(Path &path) noexcept {
     return permsValue;
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

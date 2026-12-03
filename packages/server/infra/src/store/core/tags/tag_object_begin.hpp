@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the object begin tag
@@ -57,4 +57,4 @@ public:
     //-----------------------------------------------------------------
     TAG_OBJECT_BEGIN() { build(this); }
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

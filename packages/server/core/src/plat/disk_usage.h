@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 struct DiskUsage {
     Size spaceTotal;
@@ -31,4 +31,4 @@ struct DiskUsage {
     int utilization = {};
 };
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

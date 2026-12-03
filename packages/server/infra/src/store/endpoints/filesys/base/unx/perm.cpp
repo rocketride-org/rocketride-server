@@ -23,12 +23,12 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::filesys::base {
+namespace rocketride::store::filter::filesys::base {
 template <log::Lvl LvlT>
 class IBaseEndpoint;
 }
 
-namespace engine::permission {
+namespace rocketride::perms {
 
 //-----------------------------------------------------------------
 /// @details
@@ -310,7 +310,7 @@ Error permissions::getPermissions(
     entry.permissionId.reset();
 
     // Map owner Uid
-    auto infoOr = ap::file::stat(osPath);
+    auto infoOr = file::stat(osPath);
     if (!infoOr) return infoOr.ccode();
     auto info = *infoOr;
 
@@ -355,4 +355,4 @@ Error permissions::getPermissions(
     return {};
 }
 
-}  // namespace engine::permission
+}  // namespace rocketride::perms

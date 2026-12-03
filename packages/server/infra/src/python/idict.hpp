@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 
 // IDict class that inherits from py::object (will be an py::dict)
@@ -46,4 +46,4 @@ public:
         }
     }
 };
-}  // namespace engine::python
+}  // namespace rocketride::python

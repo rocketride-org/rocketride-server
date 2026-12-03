@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 
 struct Rights {
     Opt<bool> canRead;
@@ -125,4 +125,4 @@ struct GroupRecord {
 };
 #endif
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

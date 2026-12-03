@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string::internal {
+namespace rocketride::string::detail {
 
 template <typename ArgType>
 struct PackTraits {
@@ -137,4 +137,4 @@ struct PackTraits {
         !IsClassString && !IsClassNumber && !IsClassContainer;
 };
 
-}  // namespace ap::string::internal
+}  // namespace rocketride::string::detail

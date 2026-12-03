@@ -48,7 +48,7 @@ namespace {
 ///		The test framework's result code
 //-------------------------------------------------------------------------
 int runTests() noexcept {
-    using namespace ap;
+    using namespace rocketride;
 
     // TestMain prepends the exec path itself, so this is argv[1] onwards
     std::vector<const Utf8Chr *> arguments;
@@ -56,13 +56,13 @@ int runTests() noexcept {
     // std::vector<const Utf8Chr*> can only hold pointers, so argumentList will
     // remain throughout. TextView is not terminated, hence the Text copies
     std::list<Text> argumentList;
-    auto &cmdline = application::cmdline();
+    auto &cmdline = app::cmdline();
     for (size_t i = 1; i < (size_t) cmdline.argc(); ++i) {
         argumentList.push_front(Text{cmdline[i]});
         arguments.push_back(argumentList.front());
     }
 
-    return ap::application::TestMain(arguments).code().value();
+    return rocketride::app::TestMain(arguments).code().value();
 }
 }  // namespace
 

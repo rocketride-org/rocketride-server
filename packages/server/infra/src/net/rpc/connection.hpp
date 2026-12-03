@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net::rpc {
+namespace rocketride::net::rpc {
 
 // A connection provides a rpc based api for communicating with a remote
 // rocketride service
@@ -254,4 +254,4 @@ private:
     TlsConnection::Options m_tlsOptions;
 };
 
-}  // namespace engine::net::rpc
+}  // namespace rocketride::net::rpc

@@ -27,7 +27,7 @@
 //	This module hosts the factory registry and all mutation of it
 //
 
-namespace ap {
+namespace rocketride {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -286,4 +286,4 @@ void Factory::deregisterFactoryEntry(const FACTORY &factory) noexcept {
     for (auto &expanded : expand(factory)) factories().erase(expanded);
 }
 
-}  // namespace ap
+}  // namespace rocketride

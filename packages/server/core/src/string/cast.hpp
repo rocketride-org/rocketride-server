@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 template <typename Character, typename Traits>
 inline std::ostream &operator<<(
@@ -35,4 +35,4 @@ inline std::ostream &operator<<(
     return out;
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

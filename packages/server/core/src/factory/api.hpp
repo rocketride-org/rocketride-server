@@ -24,12 +24,12 @@
 #pragma once
 
 #if ROCKETRIDE_FACTORY_DEBUG
-namespace ap::factory {
+namespace rocketride::factory {
 
 inline Count instanceCount() noexcept { return Factory::countInstances(); }
 
 inline void renderInstances() noexcept { return Factory::renderInstances(); }
 
-}  // namespace ap::factory
+}  // namespace rocketride::factory
 
 #endif

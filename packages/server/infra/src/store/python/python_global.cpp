@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Constructor - creates underlying python objects and binds them
@@ -58,7 +58,7 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
                                    : _cast<TextView>(pipeType.logicalType);
 
             // Load the module
-            auto pyModule = engine::python::loadModule(servicePath, true);
+            auto pyModule = python::loadModule(servicePath, true);
             if (!pyModule) return pyModule.ccode();
 
             // Save the module
@@ -66,7 +66,7 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
 
             // Load our util module so we can setup a dummy IEndpoint
             Text utilName = "rocketlib";
-            auto pyUtil = engine::python::loadModule(utilName);
+            auto pyUtil = python::loadModule(utilName);
             if (!pyUtil) return pyUtil.ccode();
 
             // Get the module
@@ -114,12 +114,12 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
 //-------------------------------------------------------------------------
 IPythonGlobalBase::~IPythonGlobalBase() noexcept {
     // Clean up python side
-    _block(){engine::python::LockPython lock;
+    _block(){python::LockPython lock;
 
 m_pyEndpoint = {};
 m_pyModule = {};
 m_pyGlobal = {};
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base
 }
 ;
 
@@ -193,4 +193,4 @@ Error IPythonGlobalBase::validateConfig() noexcept {
     return checkCallParent(ccode) ? Parent::validateConfig() : ccode;
 }
 
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

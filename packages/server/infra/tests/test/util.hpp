@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::test {
+namespace rocketride::test {
 
 inline auto initNewTestPath() {
     TestPath() = newTestPath();
@@ -38,4 +38,4 @@ inline auto testSignature() {
     return _fs<crypto::Sha512Hash>(testSignatureString());
 }
 
-}  // namespace engine::test
+}  // namespace rocketride::test

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 // From json
 template <typename ArgType, typename... Args>
@@ -77,4 +77,4 @@ using DetectValidMethod = decltype(std::declval<T &>().valid());
 template <typename T>
 _const auto HasValidV = traits::IsDetectedExact<bool, DetectValidMethod, T>{};
 
-}  // namespace ap::json
+}  // namespace rocketride::json
