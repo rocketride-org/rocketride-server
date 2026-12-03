@@ -165,6 +165,43 @@ REASON_LISTS_NOTHING = 'chosen connection lists no target for a per-call scope'
 #: connection lists".
 PER_CALL_SCOPE = '/per-call'
 
+#: The code a validation's ``credentials`` answer names each reason by (R344 group 4a): a closed set
+#: beside the reason's text, which the errors keep word for word. ``disabled`` is the chosen
+#: connection gone or disabled (the keyring tells the two apart for no one); ``chosen_unusable``
+#: the chosen one moved level, changed type, or names an address its type no longer takes
+REASON_CODES: Dict[str, str] = {
+    REASON_NOT_CHOSEN: 'none_chosen',
+    REASON_CHOICE_UNUSABLE: 'chosen_unusable',
+    REASON_NONE: 'no_connection_of_type',
+    REASON_NO_KEYRING: 'no_keyring',
+    REASON_NEEDS_ACCESS: 'needs_access',
+}
+
+#: Why a validation did not look a node's connection up, by code, with its sentence (R344 group 4a).
+UNCHECKED_REASONS: Dict[str, str] = {
+    'no_project_id': 'The pipeline names no project_id, so it has no key its run reads its connections under',
+    'single_component': 'A single component is validated without its pipeline, so its connection is not looked up',
+    'signed_out': 'No one is signed in to an org, so no connection is looked up',
+    'keyring_silent': 'The keyring did not answer, so this connection was not looked up',
+    'session_changed': 'The session changed during the validation, so its connections are not answered',
+    'scope_from_environment': 'A scope field is set from the environment, so the pipeline is refused before any connection is looked up',
+    'pipeline_key_too_long': 'The pipeline key is longer than a keyring keeps, so no connection is looked up',
+    'node_error': "The node's own credential settings are refused above, so its connection is not looked up",
+}
+
+#: Every reason code a ``credentials`` entry may carry: a connection not bound, or not looked up.
+BINDING_REASONS = frozenset(
+    {*(code for code in REASON_CODES.values() if code != 'needs_access'), 'disabled', *UNCHECKED_REASONS}
+)
+
+
+def _unchecked(entry: Dict[str, Any], code: str) -> None:
+    """Mark a ``credentials`` entry as not looked up, for the reason the code names (:data:`UNCHECKED_REASONS`)."""
+    for key in ('level', 'connection', 'missing', 'reason', 'message'):
+        entry.pop(key, None)
+    entry.update(status='unchecked', reason=code, message=UNCHECKED_REASONS[code])
+
+
 #: ``(control_id, node_id, credential type, label scopes) -> the node's
 #: resolved value``: the server's egress service computes it (``credential_value``).
 CredentialValue = Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]
@@ -823,6 +860,7 @@ class CredentialMissing(Exception):
         *,
         scopes: Optional[Iterable[str]] = None,
         credential_id: Optional[str] = None,
+        code: Optional[str] = None,
     ) -> None:
         """
         Args:
@@ -831,8 +869,12 @@ class CredentialMissing(Exception):
             reason: Why, one of the ``REASON_*`` texts.
             scopes: For ``needs additional access``, what the connection does not allow.
             credential_id: For ``needs additional access``, the connection's id.
+            code: The reason's code (:data:`REASON_CODES`) when it says more
+                than the text does (``disabled``); the text's own otherwise.
+                Never in ``entry``: a run's refusal lists what it always has.
         """
         super().__init__(f'{node_id}: {reason}')
+        self.code = code or REASON_CODES.get(reason, 'unbound')
         self.entry: Dict[str, Any] = {'node': node_id, 'type': kind, 'reason': reason}
         if scopes is not None:
             self.entry['scopes'] = list(scopes)
@@ -1112,7 +1154,10 @@ async def ladder_account(
             if row_id is None:
                 continue
             ref = backend.get(row_id)
-            if ref is None or ref.scope != kind or ref.provider != decl.type:
+            if ref is None:
+                # Gone or no longer active: one text for the run, the code says which kind
+                raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE, code='disabled')
+            if ref.scope != kind or ref.provider != decl.type:
                 raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
             if ctype is not None and origin_problem(ref, ctype) is not None:
                 raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
@@ -1324,11 +1369,24 @@ class CredentialCheck:
         from_env: A field a scope reads is set from the environment (rule
             6): the whole pipeline is refused before any keyring is read, so
             no connection was looked up and no requirement may be recorded.
+        bindings: One entry per node whose service needs a credential, in
+            the pipeline's order (R344 group 4a): ``{id, provider, type,
+            status}``, ``status`` one of ``bound``, ``unbound``,
+            ``insufficient`` or ``unchecked``. A bound or insufficient one
+            adds ``level`` (``user``, ``team``, ``org``) and ``connection``
+            ``{id, name}``, and an insufficient one ``missing``, the scopes
+            it needs beyond the connection's; an unbound or unchecked one
+            adds ``reason``, a code of :data:`BINDING_REASONS`, and
+            ``message``, a sentence. Only what the caller may already list:
+            the ladder's levels are the person's own, their home team's and
+            their org's, each of which their connection list shows, and the
+            scopes are literals of their own ``.pipe``.
     """
 
     errors: List[Dict[str, Any]] = field(default_factory=list)
     warnings: List[Dict[str, Any]] = field(default_factory=list)
     from_env: bool = False
+    bindings: List[Dict[str, Any]] = field(default_factory=list)
 
 
 async def check_credentials(
@@ -1339,6 +1397,8 @@ async def check_credentials(
     team_id: str = '',
     key: str = '',
     current: Callable[[], bool] = lambda: True,
+    single: bool = False,
+    unchecked: Optional[str] = None,
 ) -> CredentialCheck:
     """
     A validation's credential checks, for the person validating (spec §6): what a run of theirs would refuse.
@@ -1372,14 +1432,30 @@ async def check_credentials(
             and after each keyring lookup: once it is not, no lookup is
             made and none's result is answered, only the checks of the
             ``.pipe`` alone.
+        single: The single-component form is validated (its ``credentials``
+            entries say ``single_component`` when no key is given).
+        unchecked: Why no keyring is looked up at all, when the caller
+            knows better than the arguments do (``session_changed``).
 
     Returns:
-        The errors, the warnings and whether a scope field is set from the environment.
+        The errors, the warnings, whether a scope field is set from the
+        environment, and each credentialed node's binding (``bindings``:
+        what the run would find, or why it was not looked up). The errors
+        and the warnings are the same with or without the bindings.
     """
     check = CredentialCheck()
     errors = check.errors
     readable: List[Tuple[str, CredentialDecl, NodeScopes]] = []
     listed = [component for component in components if isinstance(component, Mapping)]
+    entries: Dict[str, Dict[str, Any]] = {}
+
+    def binding(node_id: str, provider: str, decl: CredentialDecl) -> Dict[str, Any]:
+        """A node's ``credentials`` entry, in the pipeline's order; not looked up until Step 4 says otherwise."""
+        entry: Dict[str, Any] = {'id': node_id, 'provider': provider, 'type': decl.type}
+        _unchecked(entry, 'node_error')
+        check.bindings.append(entry)
+        entries[node_id] = entry
+        return entry
 
     # Step 0: rule 6 over the whole pipeline first, as a start makes it: a
     # scope field any node sets from the environment refuses the pipeline as
@@ -1395,6 +1471,14 @@ async def check_credentials(
         if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or not provider:
             continue
         if node_id in refused:
+            # Refused for a scope set from the environment (rule 6); its entry, if its
+            # service needs a credential, says so, with no error beyond rule 6's
+            try:
+                decl = service_credential(provider)
+            except ValueError:
+                decl = None
+            if decl is not None and node_id not in entries:
+                _unchecked(binding(node_id, provider, decl), 'scope_from_environment')
             continue
 
         # Step 1: the block (V1)
@@ -1405,6 +1489,10 @@ async def check_credentials(
             continue
         if decl is None:
             continue
+        if node_id in entries:
+            # A second component of the same id: the engine's structural error, one entry
+            continue
+        entry = binding(node_id, provider, decl)
 
         # Step 2: its scopes from the .pipe: literal, non-empty, taken by the type (rule 6, V2, V3)
         stored = component.get('config')
@@ -1439,29 +1527,46 @@ async def check_credentials(
     # (rule 6 refuses the whole pipeline before any keyring is read). A key
     # longer than a keyring keeps is the run's refusal, on each node that
     # needs a connection, and no keyring is read under it either
-    if check.from_env or not (org_id and user_id and key):
+    def none_looked_up(code: str) -> CredentialCheck:
+        """Every looked-for node's entry says why no connection was looked up; the check as it stands."""
+        for node_id, _, _ in readable:
+            _unchecked(entries[node_id], code)
         return check
+
+    if unchecked:
+        return none_looked_up(unchecked)
+    if check.from_env:
+        return none_looked_up('scope_from_environment')
+    if not (org_id and user_id):
+        return none_looked_up('signed_out')
+    if not key:
+        return none_looked_up('single_component' if single else 'no_project_id')
     overlong = overlong_key(key)
     if overlong:
         errors.extend({'id': node_id, 'message': overlong} for node_id, _, _ in readable)
-        return check
+        return none_looked_up('pipeline_key_too_long')
     types = credential_types()
     found: List[Dict[str, Any]] = []
+    # What each lookup found, for the node's entry: kept apart until the end, so a
+    # session that changed meanwhile is answered none of it, as the errors are not
+    looked: Dict[str, Dict[str, Any]] = {}
     silent = False
     for node_id, decl, scopes in readable:
         # Each lookup awaits the keyring, so the session may be replaced
         # meanwhile: none is made, and none answered, once it is not this
         # person's (the last node's included); what the lookups found is dropped
         if not current():
-            return check
+            return none_looked_up('session_changed')
         try:
             account = await ladder_account(
                 org_id=org_id, user_id=user_id, team_id=team_id or None, key=key, node_id=node_id, decl=decl
             )
         except CredentialMissing as exc:
             if not current():
-                return check
-            found.append({'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(exc.entry)}'})
+                return none_looked_up('session_changed')
+            message = f'The pipeline needs a credential for {missing_text(exc.entry)}'
+            found.append({'id': node_id, 'message': message})
+            looked[node_id] = {'status': 'unbound', 'reason': exc.code, 'message': message}
             continue
         except Exception as exc:
             # A keyring that cannot answer makes no more of these checks: a
@@ -1471,13 +1576,15 @@ async def check_credentials(
             silent = True
             break
         if not current():
-            return check
+            return none_looked_up('session_changed')
         ctype = types.get(decl.type)
         if ctype is not None and lists_no_target(ctype, account.scopes, scopes):
             entry = CredentialMissing(node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE]).entry
             found.append({'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(entry)}'})
             continue
         beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
+        # The level is whose row it is, the level that chose it (each chooses only among its own)
+        chosen = {'level': account.scope, 'connection': {'id': account.row_id, 'name': account.name}}
         if beyond:
             entry = CredentialMissing(node_id, decl.type, REASON_NEEDS_ACCESS, scopes=beyond).entry
             found.append(
@@ -1486,12 +1593,24 @@ async def check_credentials(
                     'message': f'The pipeline needs a credential for {missing_text(entry)}: {", ".join(beyond)}',
                 }
             )
+            looked[node_id] = {'status': 'insufficient', **chosen, 'missing': list(beyond)}
+        else:
+            looked[node_id] = {'status': 'bound', **chosen}
     # Every way out, a keyring that failed included: what the lookups found,
     # and that one failed, is answered only while the session is still this person's
-    if current():
-        errors.extend(found)
-        if silent:
-            check.warnings.append({'message': KEYRING_SILENT})
+    if not current():
+        return none_looked_up('session_changed')
+    errors.extend(found)
+    if silent:
+        check.warnings.append({'message': KEYRING_SILENT})
+    for node_id, _, _ in readable:
+        entry = entries[node_id]
+        if node_id in looked:
+            for stale in ('reason', 'message'):
+                entry.pop(stale, None)
+            entry.update(looked[node_id])
+        else:
+            _unchecked(entry, 'keyring_silent')
     return check
 
 
