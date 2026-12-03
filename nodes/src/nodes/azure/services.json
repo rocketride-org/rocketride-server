@@ -116,7 +116,10 @@
 		"azure.account": {
 			"type": "string",
 			"title": "Account label",
-			"description": "The name this node's object paths start with (/<account>/<container>/...). A label only: the storage account itself, its endpoint and its key are the Azure Blob Storage connection's.",
+			"description": "The name this node's object paths start with (/<account>/<container>/...), in a storage account's form: 3 to 24 lowercase letters and digits. A label only: the storage account itself, its endpoint and its key are the Azure Blob Storage connection's.",
+			"pattern": "^[a-z0-9]{3,24}$",
+			"minLength": 3,
+			"maxLength": 24,
 			"required": true
 		},
 		"azure.containers": {

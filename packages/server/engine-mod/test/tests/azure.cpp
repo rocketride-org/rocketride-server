@@ -35,6 +35,11 @@
 #include "../test.h"
 #include "egress/standin.hpp"
 
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <tuple>
+
 // A named namespace, not an anonymous one: nodetest builds its tests as one
 // unity source, where another test's helpers of the same name would collide
 namespace azure_test {
@@ -349,32 +354,128 @@ TEST_CASE("azure: a container the node does not list never leaves") {
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
         engine::store::Path path{_ts(Account, "/gamma/docs")};
-        REQUIRE((*endpoint)->scanObjects(path,
-                                         [](Entry &) -> Error { return {}; }));
+        REQUIRE_ERROR(
+            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }),
+            Ec::InvalidParam, "The container is not one this node lists:");
     }
 
     SECTION("a path under another account label") {
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
         engine::store::Path path{"other/alpha/docs"};
-        REQUIRE((*endpoint)->scanObjects(path,
-                                         [](Entry &) -> Error { return {}; }));
+        REQUIRE_ERROR(
+            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }),
+            Ec::InvalidParam,
+            "The path does not start with this node's account label");
     }
 
     SECTION("an include path outside the containers refuses the node") {
         auto service = rig.settings("source");
         service["include"].append("gamma/docs");
-        REQUIRE(!rig.source(service));
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
+                      "which containers does not list");
     }
 
     SECTION("a container pattern refuses the node") {
         auto service = rig.settings("source");
         service["include"].append("*/docs");
-        REQUIRE(!rig.source(service));
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
+                      "A path names its container, not a pattern:");
     }
 
     REQUIRE(rig.proxy.requests().empty());
     REQUIRE(rig.trap.requests().empty());
+}
+
+TEST_CASE(
+    "azure: a container is a name Azure takes, and the account label a storage "
+    "account's") {
+    Rig rig;
+
+    // Each listed container as the node starts: no dot segment, pattern,
+    // escape, capital or path, by the check a save runs
+    for (const auto &[container, message] : std::vector<std::pair<Text, Text>>{
+             {"..", "Container name must be at least 3 characters"},
+             {"...", "Container name must start and end with a lowercase"},
+             {"a?bc", "Container name can only contain lowercase a-z"},
+             {"a%2fb", "Container name can only contain lowercase a-z"},
+             {"Alpha", "Container name must start and end with a lowercase"},
+             {"al/pha", "Container name can only contain lowercase a-z"},
+             {"al--pha", "Container name can only contain a hyphen followed"},
+             {Text(64, 'a'), "Container name must be at most 63 characters"}}) {
+        INFO("container " << container);
+        auto service = rig.settings("source");
+        service["containers"] = json::ValueType::arrayValue;
+        service["containers"].append(container);
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam, message);
+    }
+
+    // The account label: 3 to 24 lowercase letters and digits
+    for (const auto &[account, message] : std::vector<std::pair<Text, Text>>{
+             {"ab", "The account label must be 3 to 24 characters"},
+             {Text(25, 'a'), "The account label must be 3 to 24 characters"},
+             {"Contoso", "The account label can only contain lowercase"},
+             {"contoso-data", "The account label can only contain lowercase"},
+             {"con/toso", "The account label can only contain lowercase"}}) {
+        INFO("account " << account);
+        auto service = rig.settings("source");
+        service["parameters"]["account"] = account;
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam, message);
+    }
+
+    REQUIRE(rig.proxy.requests().empty());
+}
+
+TEST_CASE(
+    "azure: the endpoint's key is the account label and the credential's "
+    "node") {
+    Rig rig;
+
+    auto keyOf = [&](TextView node) {
+        auto service = rig.settings("source");
+        service["credential"]["node"] = Text{node};
+        auto endpoint = rig.source(service);
+        REQUIRE_NO_ERROR(endpoint);
+        Text key;
+        REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
+        return key;
+    };
+
+    // Two nodes on one label key two endpoints; the control, a new id for
+    // every control, is not in it
+    REQUIRE(keyOf("azure_1") == _ts(Account, "/azure_1"));
+    REQUIRE(keyOf("azure_2") == _ts(Account, "/azure_2"));
+}
+
+TEST_CASE(
+    "azure: a CA bundle of more than one certificate is refused, never half "
+    "trusted") {
+    // Under k8s the hop is TLS with the proxy's CA bundle; the Blob client
+    // trusts exactly one certificate
+    // (TransportOptions.ExpectedTlsRootCertificate)
+    Rig rig;
+    const auto bundle = std::filesystem::temp_directory_path() /
+                        _ts("azure-nodetest-ca-", ::rand(), ".pem").c_str();
+    {
+        std::ofstream file{bundle};
+        for (int at = 0; at < 2; ++at)
+            file << "-----BEGIN CERTIFICATE-----\nAAAA\n"
+                    "-----END CERTIFICATE-----\n";
+    }
+
+    egress::uninstall();
+    json::Value section = json::ValueType::objectValue;
+    section["egress"]["runtime"] = "k8s";
+    section["egress"]["host"] = "127.0.0.1";
+    section["egress"]["ports"]["http"] = rig.proxy.port();
+    section["egress"]["token"] = Token;
+    section["egress"]["ca"] = bundle.string();
+    REQUIRE_NO_ERROR(egress::install(section));
+
+    REQUIRE_ERROR(rig.source(), Ec::InvalidParam,
+                  "holds more than one certificate");
+    std::filesystem::remove(bundle);
+    REQUIRE(rig.proxy.requests().empty());
 }
 
 TEST_CASE("azure: with no credential or no proxy there is no client") {
@@ -516,7 +617,9 @@ TEST_CASE(
     REQUIRE(rig.trap.requests().empty());
 }
 
-TEST_CASE("azure: a proxy refusal fails at once, never retried") {
+TEST_CASE(
+    "azure: a refusal fails at once, never retried, never read as a deleted "
+    "blob") {
     Rig rig;
     auto endpoint = rig.source();
     REQUIRE_NO_ERROR(endpoint);
@@ -524,32 +627,81 @@ TEST_CASE("azure: a proxy refusal fails at once, never retried") {
     REQUIRE_NO_ERROR(pipe);
     auto entry = blobEntry("alpha/docs/a.txt");
 
-    for (int status : {403, 400}) {
-        INFO("status " << status);
-        rig.proxy.clear();
-        rig.proxy.reply(refusal(status));
+    SECTION("the proxy's 401, 403, 404 and 400, and the account's own 401") {
+        std::vector<std::pair<Text, test::StandInProxy::Handler>> refusals{
+            {"proxy 401", refusal(401)},
+            {"proxy 403", refusal(403)},
+            {"proxy 404", refusal(404)},
+            {"proxy 400", refusal(400)},
+            {"account 401", [](const test::StandInRequest &) {
+                 return test::StandInReply{401, blobHeaders(), {}};
+             }}};
+        for (const auto &[what, handler] : refusals) {
+            INFO(what);
+            rig.proxy.clear();
+            rig.proxy.reply(handler);
 
-        // stat reads a failed HEAD as a blob gone
+            // An error, never "the blob is gone"
+            REQUIRE_ERROR((*pipe)->stat(entry), Ec::NoPermissions,
+                          "Checking the Azure blob");
+
+            // A refused delete is the object's error, not a crash
+            REQUIRE_ERROR((*pipe)->removeObject(entry), Ec::Exception,
+                          "Removing Azure object");
+
+            // Each sent once
+            auto requests = rig.proxy.requests();
+            REQUIRE(requests.size() == 2);
+            requireEgress(requests);
+        }
+    }
+
+    SECTION("only the storage account's own 404 is a deleted blob") {
+        rig.proxy.reply([](const test::StandInRequest &) {
+            auto headers = blobHeaders();
+            headers.emplace_back("x-ms-error-code", "BlobNotFound");
+            return test::StandInReply{404, headers, {}};
+        });
         auto missing = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(missing);
         REQUIRE(missing.value());
-
-        // A delete the proxy refuses is the object's error, not a crash
-        REQUIRE((*pipe)->removeObject(entry));
-
-        auto requests = rig.proxy.requests();
-        REQUIRE(requests.size() == 2);
-        requireEgress(requests);
+        REQUIRE(rig.proxy.requests().size() == 1);
     }
 
-    // A server error is retried, so the retry policy is the one in effect
-    rig.proxy.clear();
-    rig.proxy.reply([](const test::StandInRequest &) {
-        return test::StandInReply{503, blobHeaders(), {}};
-    });
-    auto missing = (*pipe)->stat(entry);
-    REQUIRE_NO_ERROR(missing);
-    REQUIRE(rig.proxy.requests().size() == 4);
+    SECTION("a server error is retried, then is an error") {
+        // The retry policy in effect: a 503 three times more, a refusal never
+        rig.proxy.reply([](const test::StandInRequest &) {
+            return test::StandInReply{503, blobHeaders(), {}};
+        });
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
+                      "Checking the Azure blob");
+        REQUIRE(rig.proxy.requests().size() == 4);
+    }
+
+    REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
+    REQUIRE(rig.trap.requests().empty());
+}
+
+TEST_CASE("azure: a transport failure is an error, never a deleted blob") {
+    Rig rig;
+
+    // A port nothing listens on any more
+    int closed = 0;
+    {
+        test::StandInProxy gone;
+        closed = gone.port();
+    }
+    auto service = rig.settings("source");
+    service["credential"]["url"] =
+        _ts("http://127.0.0.1:", closed, "/h/azure_blob");
+    auto endpoint = rig.source(service);
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = blobEntry("alpha/docs/a.txt");
+
+    REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
+                  "Checking the Azure blob");
 
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
     REQUIRE(rig.trap.requests().empty());

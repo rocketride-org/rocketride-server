@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 from rocketlib import IJson, getServiceDefinitions
 
-from ai.modules.task.task_convert import convert_pipeline
+from ai.modules.task.task_convert import _resolves, convert_pipeline
 from ai.modules.task.task_credentials import credential_decl, node_scopes
 
 #: The repository root (this file is nodes/test/azure/).
@@ -157,6 +157,21 @@ def test_a_container_pattern_is_refused(node):
     result, kept = _convert(node, config)
     assert len(result.errors) == 1 and 'names no single one of its containers' in result.errors[0]['message']
     assert kept == config
+
+
+@pytest.mark.parametrize('account', ['ab', 'a' * 25])
+def test_an_account_label_of_the_wrong_length_does_not_resolve(node, account):
+    # 3 to 24 characters, as a storage account's name is. Its characters (lowercase
+    # letters and digits) the node checks at save and at start (the nodetest's cases):
+    # the resolver takes no pattern
+    schema, _ = node
+    assert _resolves(schema, {'parameters': {'account': account}, 'containers': ['reports']}) is not None
+
+
+@pytest.mark.parametrize('account', ['abc', 'contosodata', 'devstoreaccount1', 'a' * 24])
+def test_a_storage_account_name_is_a_valid_label(node, account):
+    schema, _ = node
+    assert _resolves(schema, {'parameters': {'account': account}, 'containers': ['reports']}) is None
 
 
 def test_a_pipe_with_no_paths_converts_with_no_containers(node):

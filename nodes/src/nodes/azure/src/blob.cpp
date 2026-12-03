@@ -139,17 +139,19 @@ private:
 
 //-------------------------------------------------------------------------
 /// @details
-///		The base64 body of the first certificate in a PEM file: the form
-///		TransportOptions.ExpectedTlsRootCertificate takes
+///		The base64 body of the one certificate in a PEM file: the form
+///		TransportOptions.ExpectedTlsRootCertificate takes. That option holds
+///		exactly one certificate (azure-core hands WinHTTP and libcurl that
+///		one), so a bundle of several fails, naming why, rather than trust
+///		only its first
 ///	@param[in]	path
 ///		The CA bundle's path
 //-------------------------------------------------------------------------
-static ErrorOr<Text> firstPemCertificate(TextView path) noexcept {
+static ErrorOr<Text> onlyPemCertificate(TextView path) noexcept {
     const std::string Begin = "-----BEGIN CERTIFICATE-----";
     const std::string End = "-----END CERTIFICATE-----";
 
-    std::ifstream file{std::string{path.data(), path.size()},
-                       std::ios::binary};
+    std::ifstream file{std::string{path.data(), path.size()}, std::ios::binary};
     if (!file)
         return APERR(Ec::InvalidParam,
                      "The egress proxy's CA bundle cannot be read");
@@ -162,6 +164,11 @@ static ErrorOr<Text> firstPemCertificate(TextView path) noexcept {
     if (end == std::string::npos)
         return APERR(Ec::InvalidParam,
                      "The egress proxy's CA bundle holds no certificate");
+    if (pem.find(Begin, end) != std::string::npos)
+        return APERR(Ec::InvalidParam,
+                     "The egress proxy's CA bundle holds more than one "
+                     "certificate, and the Blob client can trust only one "
+                     "(TransportOptions.ExpectedTlsRootCertificate)");
 
     Text body;
     for (auto at = begin + Begin.size(); at < end; ++at)
@@ -195,7 +202,7 @@ IFilterEndpoint::clientOptions(
 
     // The hop is TLS under k8s: trust the proxy's CA
     if (credential.ca) {
-        auto certificate = firstPemCertificate(credential.ca);
+        auto certificate = onlyPemCertificate(credential.ca);
         if (!certificate) return certificate.ccode();
         options.Transport.ExpectedTlsRootCertificate = _mv(*certificate);
     }
@@ -215,13 +222,17 @@ IFilterEndpoint::clientOptions(
 ///		Make static, finalized configs
 //-----------------------------------------------------------------
 Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
-    // The account label alone: the endpoint suffix went to the connection,
-    // so a converted pipe keys a new endpoint and its keystore (one re-scan)
-    if (config.serviceMode == SERVICE_MODE::SOURCE) {
-        key = m_blobConfig.account;
-    } else {
-        key = _ts(m_blobConfig.account, "/", config.storePath);
-    }
+    // The account label and the node the credential names: the account
+    // and its endpoint suffix are the connection's now, which the engine
+    // never sees, so two nodes on one label still key two endpoints. Not
+    // the whole label: its control part is a new id for every control, and
+    // would re-key the endpoint on every start. A converted pipe keys a new
+    // endpoint (it was account/suffix)
+    key = m_blobConfig.account;
+    if (m_blobConfig.credentialNode)
+        key = _ts(key, "/", m_blobConfig.credentialNode);
+    if (config.serviceMode != SERVICE_MODE::SOURCE)
+        key = _ts(key, "/", config.storePath);
     return {};
 }
 

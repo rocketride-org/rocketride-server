@@ -26,9 +26,10 @@ the container, and it must be one of the node's containers.
 
 ### Account label
 
-The name the node's object paths start with (`/<account>/<container>/...`). It
-is a label only: the storage account itself is the connection's. A converted
-pipe keeps its old account name here.
+The name the node's object paths start with (`/<account>/<container>/...`), in
+a storage account's form: 3 to 24 lowercase letters and digits. It is a label
+only: the storage account itself is the connection's. A converted pipe keeps its
+old account name here.
 
 ### Containers
 
@@ -65,6 +66,15 @@ The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment
 The Blob client retries a timeout, a throttle (429) or a server error (500,
 502, 503, 504) up to three times; a proxy refusal (400 or 403) fails at once.
 
+Only the storage account's own 404 reads as a blob that is gone. A refusal (the
+proxy's, which it marks with `x-rr-proxy: refused`, or a 401 or 403), any other
+status and a transport failure are errors, never a deletion, so nothing that
+syncs deletions acts on files that are still there.
+
+Under Kubernetes the hop to the proxy is TLS, and the node trusts the proxy's CA
+bundle. The Blob client can trust exactly one certificate, so a bundle of more
+than one is refused when the node starts, naming why.
+
 ### Converting a saved pipe
 
 A pipe saved with the account's name, key and endpoint suffix is converted when
@@ -78,13 +88,16 @@ The conversion names the account, the suffix and the containers it found, so
 the connection is chosen for them. A pipe whose include path starts with a
 pattern, or with a container its listed containers leave out, is refused.
 
-The node's endpoint is now keyed by the account label alone, so a converted
-pipe re-scans its containers once.
+The node's endpoint is now keyed by the account label and the node's id (it was
+the account name and the endpoint suffix), so a converted pipe keys a new
+endpoint, and anything keyed by the old one starts over: one full re-scan. The
+node keeps no delta state of its own (it is not a sync source).
 
 ### Save-time validation
 
-When the configuration is saved, the node checks the account label and each
-container's name (3 to 63 lowercase letters, digits and single hyphens). Nothing
+When the configuration is saved, the node checks the account label (3 to 24
+lowercase letters and digits) and each container's name (3 to 63 lowercase
+letters, digits and single hyphens), and checks both again when it starts. Nothing
 is probed: the account is reached only through the connection, which a save
 does not open. Access is checked when the pipeline runs.
 

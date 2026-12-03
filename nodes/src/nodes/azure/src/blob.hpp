@@ -68,6 +68,66 @@ struct BlobConfig {
 
     bool deleted = false;
 
+    /// The id of the node the credential names (its label's account part):
+    /// with the account label, the endpoint's key. Empty before the server
+    /// resolved a credential (a save-time validation)
+    Text credentialNode;
+
+    //---------------------------------------------------------------------
+    /// @details
+    ///		Why an account label is not in the storage account's form (3 to
+    ///		24 lowercase letters and digits), or empty when it is
+    ///	@param[in]	account
+    ///		The label
+    //---------------------------------------------------------------------
+    static Text accountProblem(TextView account) noexcept {
+        if (account.size() < 3 || account.size() > 24)
+            return "The account label must be 3 to 24 characters";
+        for (auto chr : account)
+            if (!((chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9')))
+                return "The account label can only contain lowercase a-z or "
+                       "a number";
+        return {};
+    }
+
+    //---------------------------------------------------------------------
+    /// @details
+    ///		Why a container name is not one Azure takes (3 to 63 lowercase
+    ///		letters, digits and single hyphens, starting and ending with a
+    ///		letter or digit), or empty when it is
+    ///	@param[in]	container
+    ///		The container's name
+    //---------------------------------------------------------------------
+    static Text containerProblem(TextView container) noexcept {
+        const auto lowerCaseOrNum = [](char chr) {
+            return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
+        };
+
+        if (container.size() < 3)
+            return "Container name must be at least 3 characters";
+        if (container.size() > 63)
+            return "Container name must be at most 63 characters";
+
+        // Name must start or end with a lowercase letter or a number
+        if (!lowerCaseOrNum(container.front()) ||
+            !lowerCaseOrNum(container.back()))
+            return "Container name must start and end with a lowercase "
+                   "letter or number";
+
+        // Only lowercase letters, numbers or a '-' followed by a letter or a
+        // number
+        for (size_t i = 0; i < container.size(); ++i) {
+            if (lowerCaseOrNum(container[i])) continue;
+            if (container[i] != '-')
+                return "Container name can only contain lowercase a-z, a "
+                       "hyphen or a number";
+            if (i + 1 >= container.size() || !lowerCaseOrNum(container[i + 1]))
+                return "Container name can only contain a hyphen followed by "
+                       "letter or number";
+        }
+        return {};
+    }
+
     //---------------------------------------------------------------------
     /// @details
     ///		Whether a container is one this node lists
@@ -106,27 +166,27 @@ struct BlobConfig {
             return APERR(Ec::InvalidParam,
                          "Missing the account label this node's paths start "
                          "with");
-        if (blobConfig.account.find_first_of("/\\") != Text::npos)
-            return APERR(Ec::InvalidParam,
-                         "The account label is one path segment: no / or \\");
+        if (auto problem = accountProblem(blobConfig.account); !problem.empty())
+            return APERR(Ec::InvalidParam, problem);
 
-        // Step 2: the containers, each one name (a wildcard is no container
-        // a connection could allow)
+        // The node the credential names, for the endpoint's key
         const json::Value &service = serviceConfig.serviceConfig;
+        const auto &credential = service[egress::CredentialKey];
+        if (credential.isObject() && credential["node"].isString())
+            blobConfig.credentialNode = credential["node"].asString();
+
+        // Step 2: the containers, each a name Azure takes (no path, pattern,
+        // dot segment or escape: none is a container a connection allows)
         const auto &listed = service["containers"];
         if (!listed.isNull() && !listed.isArray())
             return APERR(Ec::InvalidParam, "containers is not a list");
         for (const auto &item : listed) {
-            if (!item.isString() || item.asString().empty())
+            if (!item.isString())
                 return APERR(Ec::InvalidParam,
                              "containers holds a value that is not a name");
             Text container = item.asString();
-            if (container.find_first_of("/\\") != Text::npos ||
-                ap::globber::containsWildcard(container))
-                return APERR(Ec::InvalidParam,
-                             "A container is one name, not a path or a "
-                             "pattern:",
-                             container);
+            if (auto problem = containerProblem(container); !problem.empty())
+                return APERR(Ec::InvalidParam, problem, container);
             if (!blobConfig.lists(container))
                 blobConfig.containers.push_back(_mv(container));
         }

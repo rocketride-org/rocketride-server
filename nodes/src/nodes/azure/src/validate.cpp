@@ -40,76 +40,21 @@ Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // Every validation is syntax only (see above)
     (void)syntaxOnly;
 
-    // Verify the basic settings: the account label and the containers
-    const auto verifySettings = localfcn()->Error {
-        if (!m_blobConfig.account)
-            MONERR(error, Ec::InvalidParam, "Account label is missing");
+    // The account label in the storage account's form, and each container
+    // a name Azure takes: the same checks the node runs when it starts
+    // (BlobConfig::__fromJson), reported here as the save's errors
+    if (auto problem = BlobConfig::accountProblem(m_blobConfig.account);
+        !problem.empty())
+        MONERR(error, Ec::InvalidParam, problem);
 
-        if (!m_blobConfig.deleted && m_blobConfig.containers.empty())
-            MONERR(error, Ec::InvalidParam, "Containers are missing");
+    if (!m_blobConfig.deleted && m_blobConfig.containers.empty())
+        MONERR(error, Ec::InvalidParam, "Containers are missing");
 
-        return {};
-    };
-
-    // Verify each container name: a valid DNS name containing only
-    // lowercase letters, numbers and hyphens
-    const auto verifyContainer = localfcn(const Text &container)->Error {
-        const auto lowerCaseOrNum = localfcn(TextChr chr)->bool {
-            return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
-        };
-        const auto isHyphen = localfcn(TextChr chr)->bool {
-            return (chr == '-');
-        };
-
-        // Verify the container size
-        if (container.size() < 3) {
-            MONERR(error, Ec::InvalidParam,
-                   "Container name must be at least 3 characters");
-            return {};
-        }
-        if (container.size() > 63) {
-            MONERR(error, Ec::InvalidParam,
-                   "Container name must be at most 63 characters");
-        }
-
-        // Name must start or end with a lowercase letter or a number
-        if (!(lowerCaseOrNum(container[0]) &&
-              lowerCaseOrNum(*container.rbegin()))) {
-            MONERR(error, Ec::InvalidParam,
-                   "Container name must start with a lowercase letter or "
-                   "number");
-        }
-
-        // Name can contain only lowercase letters, numbers or '-' followed
-        // by letter or a number
-        for (size_t i = 0; i < container.size(); ++i) {
-            if (lowerCaseOrNum(container[i])) {
-                continue;
-            } else if (isHyphen(container[i])) {
-                ++i;
-                if (i < container.size() && lowerCaseOrNum(container[i])) {
-                    continue;
-                } else {
-                    MONERR(error, Ec::InvalidParam,
-                           "Container name can only contain a hyphen "
-                           "followed by letter or number");
-                    break;
-                }
-            } else {
-                MONERR(error, Ec::InvalidParam,
-                       "Container name can only contain lowercase a-z, a "
-                       "hyphen or a number");
-                break;
-            }
-        }
-
-        return {};
-    };
-
-    // Run the verifications
-    if (auto ccode = verifySettings()) return ccode;
     for (const auto &container : m_blobConfig.containers)
-        if (auto ccode = verifyContainer(container)) return ccode;
+        if (auto problem = BlobConfig::containerProblem(container);
+            !problem.empty())
+            MONERR(error, Ec::InvalidParam, problem, container);
+
     MONITOR(status,
             "Syntax only validation: access to the containers is checked "
             "when the pipeline runs.");
