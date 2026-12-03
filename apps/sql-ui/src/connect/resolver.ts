@@ -26,7 +26,10 @@
 // node it saved. A DIRECT connection has no pipe of its own, so this module
 // starts one for it — a two-node spec (a `tools` source hosting the
 // configured database node) through `client.use()`, which answers the id
-// of the caller's @spec control in the token slot. That control id is what
+// of the caller's @spec control in the token slot. The node holds no login:
+// before each start the record's keyring connection is chosen for it at the
+// person's own level, under the key the temp pipeline's run reads its
+// choices under (`dev:sqlconn-<id>`). That control id is what
 // every tool call on the direct endpoint is made on (the slot `client.tool()`
 // sends its `address` in); it is remembered per endpoint key
 // along with the start procedure (revival) and a holder count, so the temp
@@ -37,6 +40,8 @@
 import type { RocketRideClient } from 'rocketride';
 import type { SqlEndpoint } from './types';
 import type { DirectConnection, SavedSqlConnection } from './savedConnections';
+import { getSavedConnection } from './savedConnections';
+import { withoutLogin } from './keyring';
 
 // =============================================================================
 // CONSTANTS
@@ -50,6 +55,12 @@ const TOOLS_PROVIDER = 'tools';
 const TOOLS_SOURCE_ID = 'tools_1';
 /** Project-id prefix of the temp pipelines (also what discovery skips). */
 const DIRECT_PROJECT_PREFIX = 'sqlconn-';
+/**
+ * The prefix of the key an unpublished pipeline's run reads its connection
+ * choices under: `dev:<project id>` (the server's `pipeline_key_for`). An
+ * `appId` on the start never changes it.
+ */
+const DEV_AGENT_KEY_PREFIX = 'dev:';
 
 // =============================================================================
 // THE APP THE TEMP PIPELINES RUN FOR
@@ -97,6 +108,17 @@ function directProjectId(conn: DirectConnection): string {
  */
 function directNodeId(conn: DirectConnection): string {
 	return `${conn.provider}_1`;
+}
+
+/**
+ * The agent key a direct connection's temp pipeline reads its connection
+ * choices under: the dev key of its project id.
+ *
+ * @param conn - The direct connection.
+ * @returns `dev:sqlconn-<id>`.
+ */
+function directAgentKey(conn: DirectConnection): string {
+	return `${DEV_AGENT_KEY_PREFIX}${directProjectId(conn)}`;
 }
 
 /**
@@ -234,13 +256,28 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 	// that opened it.
 	const appId = activeAppId;
 	const start = async (): Promise<void> => {
+		// Step 1: the record as it is NOW. A revival after the record was
+		// edited or moved into a connection starts with its current config and
+		// connection, never the copy this endpoint was first opened with.
+		const current = getSavedConnection(conn.id);
+		const record = current?.mode === 'direct' ? current : conn;
+
+		// Step 2: the record's connection, chosen for the node before the run
+		// reads its choices. A record naming none starts without a choice, and
+		// the server refuses the run with TASK_AUTH_REQUIRED.
+		if (record.connectionId) {
+			await client.credentials.choose(directAgentKey(record), nodeId, [{ level: { kind: 'user' }, connectionId: record.connectionId }]);
+		}
+
+		// Step 3: the temp pipeline, its node config without any login field
+		// an old record may still hold
 		const started = await client.use({
 			pipeline: {
 				project_id: projectId,
 				source: TOOLS_SOURCE_ID,
 				components: [
 					{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} },
-					{ id: nodeId, provider: conn.provider, config: conn.config, control: [{ classType: 'tool', from: TOOLS_SOURCE_ID }] },
+					{ id: nodeId, provider: record.provider, config: withoutLogin(record.config), control: [{ classType: 'tool', from: TOOLS_SOURCE_ID }] },
 				],
 			},
 			useExisting: true,

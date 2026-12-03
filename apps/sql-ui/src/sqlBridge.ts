@@ -56,6 +56,7 @@ import { applySavedConnections, getSavedConnections, getSavedConnectionsStatus, 
 import type { SavedSqlConnection } from './connect';
 import { serveSqlOps } from './ops';
 import type { SqlStateMap, SqlEventMap } from './ops';
+import { isAuthRequiredRefusal } from 'shared/tools/pipelines/authRequired';
 import { getActiveConnection, subscribeActiveConnection } from './navigation';
 import { connectionEditorDocKey, connectionEditorUri, connectionUri, getDocs } from './docs';
 
@@ -71,6 +72,19 @@ import { connectionEditorDocKey, connectionEditorUri, connectionUri, getDocs } f
 // TYPES
 // =============================================================================
 
+/** An open that failed, as the sidebar shows it. */
+export interface SqlOpenFailure {
+	/** What went wrong, in the failure's own words. */
+	message: string;
+	/** The saved connection that failed to open, when known. */
+	connId: string | null;
+	/**
+	 * True when the run was refused because its node has no connection it
+	 * may use (`TASK_AUTH_REQUIRED`): the sidebar offers "Choose connections".
+	 */
+	chooseConnections: boolean;
+}
+
 /** The sidebar's frame-facing actions plus the frame's state feeds. */
 export interface SqlSidebarBridge {
 	/** Open (or focus) a saved connection's workbench document. */
@@ -80,7 +94,7 @@ export interface SqlSidebarBridge {
 	/** Subscribe to the active connection key (replays current). Returns unsubscribe. */
 	subscribeActive(cb: (key: string | null) => void): () => void;
 	/** Subscribe to open failures (direct resolves can fail). Returns unsubscribe. */
-	subscribeError(cb: (message: string) => void): () => void;
+	subscribeError(cb: (failure: SqlOpenFailure) => void): () => void;
 }
 
 /** What a mount hands the bridge builders — straight from DevToolProps. */
@@ -126,14 +140,20 @@ function needRealmClient(): RocketRideClient {
 // =============================================================================
 
 // Open-failure emitter for the in-document path.
-const localErrorSubs = new Set<(message: string) => void>();
+const localErrorSubs = new Set<(failure: SqlOpenFailure) => void>();
 
 /** The in-document bridge — straight calls into the shared singletons. */
 export const localSidebarBridge: SqlSidebarBridge = {
 	openConnection(conn) {
 		openSavedConnection(conn).catch((err: unknown) => {
-			const message = err instanceof Error ? err.message : String(err);
-			localErrorSubs.forEach((fn) => fn(message));
+			// The refusal's code, not its words, decides whether the sidebar
+			// offers "Choose connections"
+			const failure: SqlOpenFailure = {
+				message: err instanceof Error ? err.message : String(err),
+				connId: conn.id,
+				chooseConnections: isAuthRequiredRefusal(err),
+			};
+			localErrorSubs.forEach((fn) => fn(failure));
 		});
 	},
 
@@ -167,7 +187,7 @@ export const localSidebarBridge: SqlSidebarBridge = {
 export function createSidebarToolBridge(ctx: SqlToolMountContext): SqlSidebarBridge {
 	const channel = channelOf(ctx);
 	const activeSubs = new Set<(key: string | null) => void>();
-	const errorSubs = new Set<(message: string) => void>();
+	const errorSubs = new Set<(failure: SqlOpenFailure) => void>();
 	let activeKey: string | null = null;
 
 	// ── Channel duties of the OWNER realm ────────────────────────────────────
@@ -200,7 +220,9 @@ export function createSidebarToolBridge(ctx: SqlToolMountContext): SqlSidebarBri
 		activeSubs.forEach((fn) => fn(activeKey));
 	});
 	channel.onEvent('openError', (payload) => {
-		errorSubs.forEach((fn) => fn(String(payload)));
+		// A frame's report carries words only; its document shows any offer itself
+		const failure: SqlOpenFailure = { message: String(payload), connId: null, chooseConnections: false };
+		errorSubs.forEach((fn) => fn(failure));
 	});
 
 	// ── The sidebar's actions ────────────────────────────────────────────────

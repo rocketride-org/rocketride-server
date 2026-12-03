@@ -31,7 +31,13 @@ export interface ISqlOpsClient {
 export function createSqlOpsClient(channel: ToolChannel): ISqlOpsClient {
 	const call = createToolOpClient<SqlOps>(channel);
 	return {
-		resolveEndpoint: (connId) => call('sql.resolveEndpoint', { connId }),
+		resolveEndpoint: async (connId) => {
+			// A refusal comes back as a value; it is thrown here again as an
+			// error carrying the server's code, as the local resolve throws it
+			const reply = await call('sql.resolveEndpoint', { connId });
+			if ('endpoint' in reply) return reply.endpoint;
+			throw Object.assign(new Error(reply.refused.message), reply.refused.code ? { code: reply.refused.code } : {});
+		},
 		releaseEndpoint: (key) => {
 			void call('sql.releaseEndpoint', { key }).catch(() => undefined);
 		},

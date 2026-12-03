@@ -48,4 +48,10 @@ export {
 	applySavedConnections, subscribeSavedConnections, getSavedConnections, getSavedConnectionsStatus,
 } from './savedConnections';
 export type { SavedSqlConnection, PipelineBoundConnection, DirectConnection, SavedConnectionsStatus } from './savedConnections';
+export {
+	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, holdsPassword, connectionNeed, connectionNameFor, connectionCreateParams,
+	credentialTypeOfService, keyringFromClient, loginDraftOf, loginFromDraft, moveAllToConnections, moveRecordToConnection, readConfigField,
+	recordLoginOf, refreshListedConnections, useListedConnectionIds, withoutLogin,
+} from './keyring';
+export type { ConnectionNeed, LoginDraft, MoveFailure, RecordLogin, SqlKeyring } from './keyring';
 export { resolveEndpoint, setDirectAppId, endpointForConnection, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';

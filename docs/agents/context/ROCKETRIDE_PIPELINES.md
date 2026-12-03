@@ -1203,14 +1203,19 @@ Two Postgres providers, two different jobs; mixing them up fails validation:
 | Role | Vector store INSIDE your Postgres (pgvector extension) | Text-to-SQL over existing tables |
 | Lanes | `documents` in (terminal); `questions` in → `documents`/`answers`/`questions` | `questions` in → `table`/`text`/`answers` |
 | LLM | No `llm` port — never wire `control` to it | `llm` control connection only for natural-language questions (writes the SQL; `max_attempts` retries via EXPLAIN); raw SQL through `execute` needs none (`allow_execute` off by default) |
-| Config | profile `local`: `host`, `port`, `user`, `password`, `database`, `collection` (table name), `similarity` (`cosine`/`l2`/`inner_product`); needs `embedding_transformer` in front of BOTH lanes | profile `default`: `host`, `user`, `password`, `database`, `table`, `db_description` (describe the schema — better SQL) |
+| Config | `database`, `collection` (table name), `similarity` (`cosine`/`l2`/`inner_product`); needs `embedding_transformer` in front of BOTH lanes | `database`, `table`, `db_description` (describe the schema — better SQL) |
+| Login | a `postgres` connection, chosen in Settings > Agent Connections | the same |
+
+Neither node holds a host, user or password: each logs in through the egress proxy with a
+`postgres` connection that holds the server's address and login and allows the write tier and
+the node's `database` (a scope field: a literal, never `${...}`, rule 5 of the substitution
+rules). A run with no connection chosen for the node is refused (`TASK_AUTH_REQUIRED`), and a
+pipeline's old `host`/`port`/`user`/`password` are dropped on conversion.
 
 Wiring is identical to `qdrant` (Starter 2 / Pattern 3) — only the config block changes:
-`{ "profile": "local", "local": { "host": "${ROCKETRIDE_PG_HOST}", "port": 5432, "user":
-"postgres", "password": "${ROCKETRIDE_PG_PASSWORD}", "database": "rocketride", "collection":
-"documents" }, "parameters": {} }`. Both can also serve an agent as a tool (`postgres` exposes
-`search`/`upsert`/`delete`). Use `postgres` to avoid running a separate vector database when
-you already operate Postgres.
+`{ "database": "rocketride", "collection": "documents", "similarity": "cosine" }`. Both can also
+serve an agent as a tool (`postgres` exposes `search`/`upsert`/`delete`). Use `postgres` to
+avoid running a separate vector database when you already operate Postgres.
 
 > **Pitfall 15 — vector store wired like a SQL node (or vice versa).** `db_postgres` without
 > an `llm` control connection cannot answer natural-language questions (raw SQL through

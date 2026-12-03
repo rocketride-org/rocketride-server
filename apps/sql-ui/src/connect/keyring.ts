@@ -1,0 +1,631 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// =============================================================================
+// CONNECT — KEYRING (the connection a direct record logs in with)
+// =============================================================================
+//
+// The database nodes hold no host, user or password: each logs in through
+// the egress proxy's login lane with a keyring connection chosen for it. A
+// direct saved connection therefore names a keyring connection by
+// `connectionId` and stores no secret; the resolver chooses that connection
+// for the temp pipeline's node before the pipeline starts (resolver.ts).
+//
+// Records saved before that still carry the node's old login fields, the
+// password among them, in the user's server store. Every app the user runs
+// can read that store, so this module also moves such a record into a
+// keyring connection: it creates the connection from the record's host,
+// port, user, password and database, then hands back the record rewritten
+// to name the connection, with every login field removed. Each record is its
+// own create-and-rewrite: one that fails leaves the others alone and is
+// named in the result.
+//
+// Nothing here logs or returns a password: the log lines name a record by
+// its id and name, and a failure's message has the record's password masked
+// should a server ever echo it.
+// =============================================================================
+
+import { useSyncExternalStore } from 'react';
+import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
+import type { DirectConnection, SavedSqlConnection } from './savedConnections';
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/**
+ * The node config keys that belong to the connection now, never to the
+ * node: the old login fields, and the TLS and read-only fields of the
+ * database credential types (core/services.credentials.json).
+ */
+const LOGIN_FIELDS: ReadonlySet<string> = new Set(['host', 'port', 'user', 'password', 'sslmode', 'sslrootcert', 'readUser', 'readPassword']);
+
+/** The port a moved record's connection takes when the record named none, by credential type. */
+const DEFAULT_PORTS: Readonly<Record<string, number>> = { postgres: 5432, mysql: 3306, mariadb: 3306 };
+
+/** The access tier every database node asks its connection for (its `credentials.scopes`). */
+const WRITE_SCOPE = 'write';
+
+/** The longest connection name the keyring accepts. */
+const CONNECTION_NAME_MAX = 64;
+
+/** What a masked password reads as in a failure message. */
+const MASK = '***';
+
+/** The sidebar banner's words while any direct record still holds a password. */
+export const MOVE_BANNER_TEXT = 'Saved passwords here are stored in your workspace settings. Move them into connections, which keep them encrypted.';
+
+/** The per-record action's words. */
+export const MOVE_ONE_LABEL = 'Move these settings into a connection';
+
+// =============================================================================
+// TYPES
+// =============================================================================
+
+/**
+ * The keyring calls this app makes, over the person's own level only: a
+ * direct record's connection is always one the person owns, since a level
+ * can choose only its own connections for a node.
+ */
+export interface SqlKeyring {
+	/**
+	 * The person's own connections, of one credential type when given.
+	 *
+	 * @param type - The credential type (`postgres`), or undefined for every type.
+	 * @returns The connections; none carries a secret.
+	 */
+	list(type?: string): Promise<CredentialRecord[]>;
+	/**
+	 * Adds a connection.
+	 *
+	 * @param params - The create parameters (scope `user`).
+	 * @returns The new connection's summary.
+	 */
+	create(params: CreateCredentialParams): Promise<CredentialSummary>;
+	/**
+	 * Adds scopes or targets to what a connection allows.
+	 *
+	 * @param connectionId - The connection.
+	 * @param scopes - What it should allow, at least one.
+	 * @returns The connection as it now is.
+	 */
+	allow(connectionId: string, scopes: string[]): Promise<CredentialRecord>;
+	/**
+	 * The credential type a database node declares in the services catalog.
+	 *
+	 * @param provider - The node's provider (`db_postgres`).
+	 * @returns The type, or undefined when the node declares none.
+	 */
+	credentialType(provider: string): Promise<string | undefined>;
+}
+
+/** Where a saved connection stands with the keyring. */
+export type ConnectionNeed =
+	/** Openable: a pipeline-bound record, or a direct one naming a listed connection. */
+	| 'ready'
+	/** A direct record that still holds a password: it can be moved into a connection. */
+	| 'move'
+	/** A direct record with no connection it can use: none named, or the one named is gone. */
+	| 'needs-connection';
+
+/** A record that could not be moved, and why. */
+export interface MoveFailure {
+	/** The record's id. */
+	id: string;
+	/** The record's name, as the sidebar shows it. */
+	name: string;
+	/** Why, in words a person reads; never the password. */
+	message: string;
+}
+
+/** A new connection's fields as the connection editor holds them: text as typed. */
+export interface LoginDraft {
+	/** The database server's host. */
+	host: string;
+	/** Its port, as typed ('' for the type's usual port). */
+	port: string;
+	/** The user the connection logs in as. */
+	user: string;
+	/** That user's password. */
+	password: string;
+	/** The TLS mode ('' for the type's default). */
+	sslmode: string;
+}
+
+/** What a moved record's connection is made from. */
+export interface RecordLogin {
+	/** The database server's host. */
+	host: string;
+	/** Its port. */
+	port: number;
+	/** The user the connection logs in as. */
+	user: string;
+	/** That user's password. */
+	password: string;
+	/** The database the record's node opens; the connection must allow it. */
+	database: string;
+	/** The TLS mode, when the record named one. */
+	sslmode?: string;
+	/** The CA certificate, when the record named one. */
+	sslrootcert?: string;
+}
+
+// =============================================================================
+// READING A RECORD'S CONFIG
+// =============================================================================
+
+/**
+ * Whether a value is a plain object (a profile block of an old config).
+ *
+ * @param value - Any value.
+ * @returns True for a non-array object.
+ */
+function isBlock(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The short name of a config key: the part after its last dot, as the
+ * engine reads `postgresdb.host` as `host`.
+ *
+ * @param key - A config key.
+ * @returns Its short name.
+ */
+function shortName(key: string): string {
+	return key.slice(key.lastIndexOf('.') + 1);
+}
+
+/**
+ * Reads one field of a node config in any of the shapes a saved record may
+ * hold: flat at the root (bare or dotted), or inside an old profile block
+ * (the selected profile first, then any other block).
+ *
+ * @param config - The record's node config.
+ * @param name - The field's short name (`host`).
+ * @returns The value, or undefined when the config holds none.
+ */
+export function readConfigField(config: Record<string, unknown>, name: string): unknown {
+	// Step 1: the root, where a current (flat) config keeps every field
+	for (const [key, value] of Object.entries(config)) {
+		if (shortName(key) === name && !isBlock(value)) return value;
+	}
+
+	// Step 2: the old profile form, the selected profile's block before any other
+	const profile = typeof config.profile === 'string' ? config.profile : undefined;
+	const blocks = [profile !== undefined ? config[profile] : undefined, ...Object.values(config)].filter(isBlock);
+	for (const block of blocks) {
+		for (const [key, value] of Object.entries(block)) {
+			if (shortName(key) === name) return value;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * A node config without its login fields, at the root and inside every old
+ * profile block, so a rewritten record stores no secret in any shape.
+ *
+ * @param config - The record's node config.
+ * @returns A copy without the login fields.
+ */
+export function withoutLogin(config: Record<string, unknown>): Record<string, unknown> {
+	const kept: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(config)) {
+		// A login field at the root goes, bare or dotted
+		if (LOGIN_FIELDS.has(shortName(key))) continue;
+		// A profile block keeps its other fields
+		kept[key] = isBlock(value) ? Object.fromEntries(Object.entries(value).filter(([name]) => !LOGIN_FIELDS.has(shortName(name)))) : value;
+	}
+	return kept;
+}
+
+/**
+ * Whether a value is an environment reference (`${ROCKETRIDE_PG_PASSWORD}`):
+ * a name the server resolves, not a password stored in the record.
+ *
+ * @param value - A config value.
+ * @returns True for a reference.
+ */
+function isEnvReference(value: string): boolean {
+	return /^\$\{[^}]+\}$/.test(value.trim());
+}
+
+/**
+ * The literal password a record's config holds, if any. An environment
+ * reference is not one: the record never held the secret itself.
+ *
+ * @param conn - A saved connection.
+ * @returns The password, or undefined.
+ */
+function passwordOf(conn: SavedSqlConnection): string | undefined {
+	if (conn.mode !== 'direct') return undefined;
+	const value = readConfigField(conn.config, 'password');
+	return typeof value === 'string' && value.length > 0 && !isEnvReference(value) ? value : undefined;
+}
+
+// =============================================================================
+// WHERE A RECORD STANDS
+// =============================================================================
+
+/**
+ * Whether a saved connection still holds a password in the user's store.
+ *
+ * @param conn - A saved connection.
+ * @returns True for a direct record whose config holds a literal password.
+ */
+export function holdsPassword(conn: SavedSqlConnection): boolean {
+	return passwordOf(conn) !== undefined;
+}
+
+/**
+ * Whether any saved connection still holds a password: the sidebar's banner
+ * shows whenever this is true, whichever record is open.
+ *
+ * @param list - The saved connections.
+ * @returns True when at least one record holds a password.
+ */
+export function anyHoldsPassword(list: readonly SavedSqlConnection[]): boolean {
+	return list.some(holdsPassword);
+}
+
+/**
+ * Where a saved connection stands with the keyring.
+ *
+ * @param conn - A saved connection.
+ * @param listed - The ids of the person's own connections, or null while
+ *                 they are not known (a named connection is then taken as present).
+ * @returns `move` for a record holding a password, `needs-connection` for a
+ *          direct record naming no connection or one no longer listed, else `ready`.
+ */
+export function connectionNeed(conn: SavedSqlConnection, listed: ReadonlySet<string> | null): ConnectionNeed {
+	// Step 1: a pipeline-bound record logs in through its pipeline's own choices
+	if (conn.mode !== 'direct') return 'ready';
+
+	// Step 2: a password still in the store is moved before anything else
+	if (holdsPassword(conn)) return 'move';
+
+	// Step 3: a direct record must name a connection that still exists
+	if (!conn.connectionId) return 'needs-connection';
+	if (listed !== null && !listed.has(conn.connectionId)) return 'needs-connection';
+	return 'ready';
+}
+
+// =============================================================================
+// THE CONNECTION A RECORD MOVES INTO
+// =============================================================================
+
+/**
+ * A keyring connection name for a record: the record's name in the
+ * characters the keyring accepts (letters, digits, `-`, `_`), with the start
+ * of the record's id after it so two records of one name never collide.
+ *
+ * @param recordName - The record's name.
+ * @param recordId - The record's id.
+ * @returns A name of at most 64 characters.
+ */
+export function connectionNameFor(recordName: string, recordId: string): string {
+	// Step 1: the id's start, letters and digits only
+	const suffix = recordId.replace(/[^A-Za-z0-9]/g, '').slice(0, 8) || 'conn';
+
+	// Step 2: the name, every run of refused characters one dash
+	const slug = recordName.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'sql';
+	return `${slug.slice(0, CONNECTION_NAME_MAX - suffix.length - 1)}-${suffix}`;
+}
+
+/**
+ * The port a record names, as an integer, or the credential type's usual
+ * port when it names none.
+ *
+ * @param value - The record's `port` value.
+ * @param type - The credential type.
+ * @returns The port.
+ * @throws When the record names a port that is not one, or none and the type has no usual port.
+ */
+function portOf(value: unknown, type: string): number {
+	// Step 1: none named takes the type's usual port
+	if (value === undefined || value === null || value === '') {
+		const fallback = DEFAULT_PORTS[type];
+		if (fallback === undefined) throw new Error('it names no port');
+		return fallback;
+	}
+
+	// Step 2: a number or a numeric string between 1 and 65535
+	const port = typeof value === 'number' ? value : Number(String(value).trim());
+	if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('its port is not a port number');
+	return port;
+}
+
+/**
+ * The text of a config value, trimmed, or '' for anything that is not text.
+ *
+ * @param value - A config value.
+ * @returns The text.
+ */
+function textOf(value: unknown): string {
+	if (typeof value === 'number') return String(value);
+	return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * What a record's connection is made from: its host, port, user, password
+ * and database, with its TLS fields when present.
+ *
+ * @param conn - A direct record that holds a password.
+ * @param type - The credential type its node declares.
+ * @returns The login.
+ * @throws When the record lacks a field the connection needs, in words naming it.
+ */
+export function recordLoginOf(conn: DirectConnection, type: string): RecordLogin {
+	// Step 1: the fields a database connection requires
+	const host = textOf(readConfigField(conn.config, 'host'));
+	const user = textOf(readConfigField(conn.config, 'user'));
+	const database = textOf(readConfigField(conn.config, 'database'));
+	const password = passwordOf(conn);
+	if (!host) throw new Error('it names no host');
+	if (!user) throw new Error('it names no user');
+	if (!database) throw new Error('it names no database');
+	if (!password) throw new Error('it holds no password');
+
+	// Step 2: the TLS fields ride along only when the record named them
+	const sslmode = textOf(readConfigField(conn.config, 'sslmode'));
+	const sslrootcert = textOf(readConfigField(conn.config, 'sslrootcert'));
+	return {
+		host,
+		port: portOf(readConfigField(conn.config, 'port'), type),
+		user,
+		password,
+		database,
+		...(sslmode ? { sslmode } : {}),
+		...(sslrootcert ? { sslrootcert } : {}),
+	};
+}
+
+/**
+ * The editor's starting fields for a new connection: a record that still
+ * holds its old login starts from it, so saving moves it; any other record
+ * starts empty. An environment reference is not carried as a password: the
+ * editor cannot resolve it, so the person types the password.
+ *
+ * @param conn - The record being edited, or null for a new one.
+ * @returns The draft.
+ */
+export function loginDraftOf(conn: SavedSqlConnection | null): LoginDraft {
+	if (conn?.mode !== 'direct') return { host: '', port: '', user: '', password: '', sslmode: '' };
+	const text = (name: string): string => textOf(readConfigField(conn.config, name));
+	return { host: text('host'), port: text('port'), user: text('user'), password: passwordOf(conn) ?? '', sslmode: text('sslmode') };
+}
+
+/**
+ * A new connection's login from the editor's fields.
+ *
+ * @param draft - The fields as typed.
+ * @param type - The credential type.
+ * @param database - The database the record's node opens.
+ * @returns The login.
+ * @throws When a required field is empty or the port is not a port, in words naming the field.
+ */
+export function loginFromDraft(draft: LoginDraft, type: string, database: string): RecordLogin {
+	// Step 1: the fields a database connection requires
+	const host = draft.host.trim();
+	const user = draft.user.trim();
+	if (!host) throw new Error('Enter the database server\'s host.');
+	if (!user) throw new Error('Enter the user the connection logs in as.');
+	if (!draft.password) throw new Error('Enter that user\'s password.');
+
+	// Step 2: the port as typed, or the type's usual one; TLS only when chosen
+	let port: number;
+	try {
+		port = portOf(draft.port.trim(), type);
+	} catch {
+		throw new Error('Enter the port the database server listens on.');
+	}
+	const sslmode = draft.sslmode.trim();
+	return { host, port, user, password: draft.password, database, ...(sslmode ? { sslmode } : {}) };
+}
+
+/**
+ * The create parameters of a connection: the person's own level, allowing
+ * the write tier and the record's database, the password as its one secret.
+ *
+ * @param type - The credential type.
+ * @param name - The connection's name.
+ * @param login - What it is made from.
+ * @returns The parameters for `credentials.create`.
+ */
+export function connectionCreateParams(type: string, name: string, login: RecordLogin): CreateCredentialParams {
+	return {
+		type,
+		scope: 'user',
+		name,
+		fields: {
+			host: login.host,
+			port: login.port,
+			user: login.user,
+			scopes: [WRITE_SCOPE, login.database],
+			...(login.sslmode ? { sslmode: login.sslmode } : {}),
+			...(login.sslrootcert ? { sslrootcert: login.sslrootcert } : {}),
+		},
+		secretFields: { password: login.password },
+	};
+}
+
+/**
+ * A message with a secret masked, so a server that echoed it could never
+ * carry it into the sidebar or the log.
+ *
+ * @param message - The message.
+ * @param secret - The secret, or undefined.
+ * @returns The message with every occurrence of the secret masked.
+ */
+function masked(message: string, secret: string | undefined): string {
+	return secret ? message.split(secret).join(MASK) : message;
+}
+
+/**
+ * The words of what a failed call threw.
+ *
+ * @param err - What it threw.
+ * @returns Its message.
+ */
+function messageOf(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}
+
+// =============================================================================
+// MOVING
+// =============================================================================
+
+/**
+ * Moves one record into a keyring connection: creates the connection from
+ * the record's login, then returns the record rewritten to name it, with
+ * every login field removed. The caller commits the rewritten record; until
+ * then the stored record is untouched, so a failure changes nothing.
+ *
+ * @param keyring - The keyring calls.
+ * @param conn - A direct record that holds a password.
+ * @returns The rewritten record.
+ * @throws When the node declares no credential type, the record lacks a
+ *         field the connection needs, or the keyring refuses the create; the
+ *         message never carries the password.
+ */
+export async function moveRecordToConnection(keyring: SqlKeyring, conn: DirectConnection): Promise<DirectConnection> {
+	const secret = passwordOf(conn);
+	try {
+		// Step 1: the credential type the record's node logs in with
+		const type = await keyring.credentialType(conn.provider);
+		if (!type) throw new Error(`${conn.provider} declares no connection type`);
+
+		// Step 2: the connection, made from the record's own login
+		const login = recordLoginOf(conn, type);
+		const created = await keyring.create(connectionCreateParams(type, connectionNameFor(conn.name, conn.id), login));
+
+		// Step 3: the record names it and keeps no login field
+		return { id: conn.id, mode: 'direct', name: conn.name, provider: conn.provider, config: withoutLogin(conn.config), connectionId: created.id };
+	} catch (err) {
+		// Whatever failed, its words leave here with the password masked
+		throw new Error(masked(messageOf(err), secret));
+	}
+}
+
+/**
+ * Moves every record that holds a password, one at a time, each its own
+ * create-and-rewrite: a record that fails is named in the result and the
+ * others go on. Each moved record is committed as soon as it is rewritten.
+ *
+ * @param keyring - The keyring calls.
+ * @param list - The saved connections.
+ * @param commit - Writes one rewritten record to the store.
+ * @returns The records that could not be moved, in list order.
+ */
+export async function moveAllToConnections(keyring: SqlKeyring, list: readonly SavedSqlConnection[], commit: (conn: SavedSqlConnection) => void): Promise<MoveFailure[]> {
+	const failures: MoveFailure[] = [];
+	for (const conn of list) {
+		// Only a direct record still holding a password moves
+		if (conn.mode !== 'direct' || !holdsPassword(conn)) continue;
+		try {
+			// Its create and its rewrite, then the commit that drops the password
+			commit(await moveRecordToConnection(keyring, conn));
+			console.log('[sql-ui] moved a saved connection into a keyring connection', conn.id, conn.name);
+		} catch (err) {
+			// One failure is named and leaves every other record alone
+			const message = messageOf(err);
+			failures.push({ id: conn.id, name: conn.name, message });
+			console.log('[sql-ui] could not move a saved connection into a keyring connection', conn.id, conn.name, message);
+		}
+	}
+	return failures;
+}
+
+// =============================================================================
+// THE KEYRING OVER A CLIENT
+// =============================================================================
+
+/**
+ * The credential type a full service definition declares in its
+ * `credentials` block.
+ *
+ * @param service - The full service definition.
+ * @returns The type, or undefined.
+ */
+export function credentialTypeOfService(service: unknown): string | undefined {
+	if (!isBlock(service) || !isBlock(service.credentials)) return undefined;
+	const type = service.credentials.type;
+	return typeof type === 'string' && type.length > 0 ? type : undefined;
+}
+
+/**
+ * The keyring calls over a realm's client: the person's own level only.
+ *
+ * @param client - The realm's connected client.
+ * @returns The keyring calls.
+ */
+export function keyringFromClient(client: RocketRideClient): SqlKeyring {
+	return {
+		list: (type) => client.credentials.list({ scope: 'user', ...(type ? { type } : {}) }),
+		create: (params) => client.credentials.create(params),
+		allow: (connectionId, scopes) => client.credentials.allow(connectionId, scopes),
+		credentialType: async (provider) => credentialTypeOfService(await client.getService(provider)),
+	};
+}
+
+// =============================================================================
+// THE PERSON'S CONNECTIONS (per realm)
+// =============================================================================
+
+/** The ids of the person's own connections, or null while not known. */
+let listedIds: ReadonlySet<string> | null = null;
+const listedListeners = new Set<() => void>();
+/** Monotonic refresh counter: an outdated in-flight listing never wins. */
+let listSeq = 0;
+
+/**
+ * Re-reads the person's own connections. A failure (a server without the
+ * keyring among them) leaves the ids unknown, so no record is marked as
+ * needing a connection on a guess.
+ *
+ * @param keyring - The keyring calls.
+ */
+export async function refreshListedConnections(keyring: SqlKeyring): Promise<void> {
+	const seq = ++listSeq;
+	let next: ReadonlySet<string> | null;
+	try {
+		next = new Set((await keyring.list()).map((row) => row.id));
+	} catch (err) {
+		console.log('[sql-ui] could not list keyring connections', messageOf(err));
+		next = null;
+	}
+	if (seq !== listSeq) return;
+	listedIds = next;
+	listedListeners.forEach((fn) => fn());
+}
+
+/**
+ * Subscribes to the ids of the person's own connections.
+ *
+ * @returns The ids, or null while not known.
+ */
+export function useListedConnectionIds(): ReadonlySet<string> | null {
+	return useSyncExternalStore(
+		(cb) => { listedListeners.add(cb); return () => listedListeners.delete(cb); },
+		() => listedIds,
+	);
+}

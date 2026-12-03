@@ -1544,9 +1544,10 @@ class TaskEngine(DAPBase):
         'this server has no RocketRide cloud database (no database broker is configured). '
         'The rocketride_sql, rocketride_vector and rocketride_graph nodes need a server with a '
         'RocketRide cloud database (RocketRide Cloud, or a self-hosted engine with a database '
-        'broker); on this server use a node with its own connection settings instead '
-        '(db_postgres for SQL, PostgreSQL (pgvector) with provider postgres for vectors, '
-        'graph_neo4j for graphs)'
+        'broker); on this server use a node that reaches a database of your own instead '
+        '(db_postgres for SQL or PostgreSQL (pgvector) with provider postgres for vectors, '
+        'each logging in with a postgres connection chosen in Settings > Agent Connections; '
+        'graph_neo4j, with its own connection settings, for graphs)'
     )
     _CLOUD_DB_CONFIG_ERROR_REASON = (
         'this RocketRide Cloud server is missing required database broker configuration. '

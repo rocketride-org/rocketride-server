@@ -32,25 +32,31 @@
 //
 // "Direct": pick a database node type from the services catalog, then
 // configure it with the shared NodeConfigForm — the pipeline editor's own
-// config form (schema-driven, secured fields, `${ROCKETRIDE_*}` env
-// references). The full Pipe schema is fetched on demand (the cached
-// services summary may not carry it); the form mounts once it resolves.
-// Save validates the single component server-side before persisting.
+// config form (schema-driven). The full Pipe schema is fetched on demand
+// (the cached services summary may not carry it); the form mounts once it
+// resolves. The node holds no login: the record names a keyring connection
+// of the node's credential type, one of the person's own picked here or a
+// new one created from the host, port, user and password typed here (scope
+// user, allowing the write tier and the record's database). A picked
+// connection that does not allow the database is allowed it first. Save
+// validates the single component server-side before persisting, and the
+// record stores no secret.
 // =============================================================================
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ConnectionManager, ContentHeader, Modal, NodeConfigForm, PIPELINE_SCHEMA_VERSION, hasConfigurableSchema, validationProblemFromResponse } from 'shell';
+import { Banner, Button, ConnectionManager, ContentHeader, InputField, Modal, NodeConfigForm, PIPELINE_SCHEMA_VERSION, ToggleGroup, hasConfigurableSchema, validationProblemFromResponse } from 'shell';
 import type { IFormData, INodeConfigFormHandle, IService } from 'shell';
+import type { CredentialRecord } from 'rocketride';
 import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {
 	DATABASE_CLASS_TYPE,
-	endpointFromChoice,
-	newConnectionId, upsertSavedConnection,
+	connectionCreateParams, connectionNameFor, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
+	newConnectionId, readConfigField, upsertSavedConnection, withoutLogin,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
-import type { SqlEndpoint, SavedSqlConnection } from '../connect';
+import type { LoginDraft, SqlEndpoint, SavedSqlConnection } from '../connect';
 import { DatabaseIcon } from '../icons';
 
 // =============================================================================
@@ -81,6 +87,41 @@ const PROVIDER_TITLES: Record<string, string> = {
 	db_postgres: 'PostgreSQL',
 	db_clickhouse: 'ClickHouse',
 };
+
+/** The connection choice that creates a new connection instead of picking one. */
+const NEW_CONNECTION = '*new*';
+
+/** The TLS modes of the database credential types, as libpq names them. */
+const TLS_OPTIONS = [
+	{ id: 'disable', label: 'Disable' },
+	{ id: 'allow', label: 'Allow' },
+	{ id: 'prefer', label: 'Prefer' },
+	{ id: 'require', label: 'Require' },
+	{ id: 'verify-ca', label: 'Verify CA' },
+	{ id: 'verify-full', label: 'Verify full' },
+];
+
+/** The TLS mode a new connection takes when none is chosen (the credential types' default). */
+const DEFAULT_TLS = 'prefer';
+
+/**
+ * The database a direct record's node opens: the form's value, else the
+ * schema's default for the field (the form may leave a default unstated).
+ *
+ * @param formData - The node config the form submitted.
+ * @param service - The node's full service definition.
+ * @returns The database name, or '' when neither names one.
+ */
+function databaseOf(formData: IFormData, service: IService | null): string {
+	// Step 1: what the form holds
+	const typed = readConfigField(formData, 'database');
+	if (typeof typed === 'string' && typed.trim()) return typed.trim();
+
+	// Step 2: the field's default in the node's schema
+	const fields = service?.properties as unknown as Array<{ path?: unknown; default?: unknown } | null> | undefined;
+	const field = fields?.find((p) => p?.path === 'database');
+	return typeof field?.default === 'string' ? field.default.trim() : '';
+}
 
 // =============================================================================
 // STYLES
@@ -219,6 +260,23 @@ const styles = {
 	pageBody: {
 		maxWidth: 560,
 	} as CSSProperties,
+
+	// ── Direct path: the keyring connection ──────────────────────────────────
+
+	/** A muted sentence under a field label. */
+	fieldHint: {
+		fontSize: 12,
+		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
+
+	/** The new connection's fields, indented under the choice. */
+	loginFields: {
+		display: 'flex',
+		flexDirection: 'column',
+		marginTop: 10,
+		paddingLeft: 12,
+		borderLeft: '2px solid var(--rr-border)',
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -277,9 +335,25 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	const [provider, setProvider] = useState<string | null>(editing?.mode === 'direct' ? editing.provider : null);
 	const [service, setService] = useState<IService | null>(null);
 	const [schemaError, setSchemaError] = useState('');
-	const [config, setConfig] = useState<IFormData>(editing?.mode === 'direct' ? editing.config : {});
+	// The form never holds a login field: an old record's stay out of it, and
+	// the save writes the config without them.
+	const [config, setConfig] = useState<IFormData>(editing?.mode === 'direct' ? withoutLogin(editing.config) : {});
 	const [envKeys, setEnvKeys] = useState<string[]>([]);
 	const formRef = useRef<INodeConfigFormHandle | null>(null);
+
+	// ── Direct path: the keyring connection the node logs in with ────────────
+	// The node's credential type comes from its service definition; the
+	// person's own connections of that type are the ones a record may name.
+	const credentialType = useMemo(() => credentialTypeOfService(service), [service]);
+	const [ownConnections, setOwnConnections] = useState<CredentialRecord[] | null>(null);
+	const [listError, setListError] = useState('');
+	const [choice, setChoice] = useState<string>(editing?.mode === 'direct' && editing.connectionId ? editing.connectionId : NEW_CONNECTION);
+	// A connection the edited record named that is no longer listed.
+	const [missingConnection, setMissingConnection] = useState(false);
+	// A record that still holds its old login starts the new connection from
+	// it, so saving moves the password out of the workspace settings.
+	const [login, setLogin] = useState<LoginDraft>(() => loginDraftOf(editing));
+	const editingHoldsPassword = editing !== null && holdsPassword(editing);
 
 	// Provider titles from the cached services summary (fallback map until it
 	// arrives — the summary fetch is lazy and connection-scoped).
@@ -317,6 +391,33 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		void env.getEnvironmentKeys().then((keys) => setEnvKeys(keys));
 	}, [env]);
 
+	// The person's own connections of the node's credential type, read once
+	// the type is known. A failure still lets a new connection be created.
+	useEffect(() => {
+		if (!credentialType || !env.ready) { setOwnConnections(null); return; }
+		let alive = true;
+		setOwnConnections(null);
+		setListError('');
+		void (async () => {
+			let rows: CredentialRecord[] = [];
+			try {
+				rows = await env.keyring().list(credentialType);
+			} catch (err) {
+				if (alive) setListError(err instanceof Error ? err.message : String(err));
+			}
+			if (!alive) return;
+			setOwnConnections(rows);
+			// A named connection no longer listed was deleted: say so, and
+			// fall back to creating one
+			setChoice((current) => {
+				if (current === NEW_CONNECTION || rows.some((row) => row.id === current)) return current;
+				setMissingConnection(true);
+				return NEW_CONNECTION;
+			});
+		})();
+		return () => { alive = false; };
+	}, [credentialType, env]);
+
 	// ── Save paths ───────────────────────────────────────────────────────────
 
 	/** Persists the pipeline-bound record from the chosen node. */
@@ -347,12 +448,19 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		onClose();
 	}, [chosen, name, editing, commit, onClose, onSaved]);
 
-	/** Validates the configured component server-side, then persists. */
+	/**
+	 * Validates the configured component server-side, settles the keyring
+	 * connection the record names (creating it, or allowing it the record's
+	 * database), then persists the record with no login field in it.
+	 *
+	 * @param formData - The node config the form submitted.
+	 */
 	const saveDirect = useCallback(async (formData: IFormData) => {
 		if (!provider) return;
 		setSaving(true);
 		setError('');
 		try {
+			// Step 1: the node config must validate as a component
 			if (env.ready) {
 				// Single-component validate payload (the editor's shape). The
 				// `ui` block is canvas bookkeeping the validator ignores, but
@@ -370,12 +478,37 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 				const problem = validationProblemFromResponse(resp);
 				if (problem) throw new Error(problem);
 			}
+
+			// Step 2: what the connection must allow, and its type
+			const recordId = editing?.id ?? newConnectionId();
+			const recordName = name.trim() || providerTitle(provider);
+			const database = databaseOf(formData, service);
+			if (!database) throw new Error('Name the database this connection opens.');
+			if (!credentialType) throw new Error(`${providerTitle(provider)} declares no connection type, so it cannot log in.`);
+			const keyring = env.keyring();
+
+			// Step 3: the connection the record names: a new one made from the
+			// fields typed here, or a picked one, allowed the database when it
+			// does not allow it yet
+			let connectionId: string;
+			if (choice === NEW_CONNECTION) {
+				const created = await keyring.create(connectionCreateParams(credentialType, connectionNameFor(recordName, recordId), loginFromDraft(login, credentialType, database)));
+				connectionId = created.id;
+			} else {
+				const picked = ownConnections?.find((row) => row.id === choice);
+				if (!picked) throw new Error('Choose a connection, or create a new one.');
+				if (!picked.scopes.includes(database)) await keyring.allow(picked.id, [...picked.scopes, database]);
+				connectionId = picked.id;
+			}
+
+			// Step 4: the record names the connection and holds no login field
 			const record: SavedSqlConnection = {
-				id: editing?.id ?? newConnectionId(),
+				id: recordId,
 				mode: 'direct' as const,
-				name: name.trim() || providerTitle(provider),
+				name: recordName,
 				provider,
-				config: formData,
+				config: withoutLogin(formData),
+				connectionId,
 			};
 			commit(record);
 			onSaved?.(record);
@@ -385,7 +518,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		} finally {
 			setSaving(false);
 		}
-	}, [provider, env, name, editing, commit, onClose, onSaved, providerTitle]);
+	}, [provider, env, name, editing, commit, onClose, onSaved, providerTitle, service, credentialType, choice, login, ownConnections]);
 
 	/** Footer Save — routes to the active path. */
 	const handleSave = useCallback(() => {
@@ -395,10 +528,24 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		else formRef.current?.submit();
 	}, [path, savePipeline]);
 
+	/**
+	 * Picks the direct path's database type: a fresh node config, and a fresh
+	 * connection choice, since connections are of one credential type.
+	 *
+	 * @param p - The provider picked.
+	 */
+	const pickProvider = useCallback((p: string) => {
+		setProvider(p);
+		setConfig({});
+		setChoice(NEW_CONNECTION);
+		setMissingConnection(false);
+	}, []);
+
 	// No list-readiness gate here: commits run in (or are queued for) the
 	// OWNER realm's loaded store, so a save can never land on a half-loaded
-	// list whatever this document's own read state is.
-	const saveReady = path === 'pipeline' ? chosen !== null || savedBinding !== null : provider !== null && service !== null;
+	// list whatever this document's own read state is. The direct path waits
+	// for the person's connections, which the choice is made from.
+	const saveReady = path === 'pipeline' ? chosen !== null || savedBinding !== null : provider !== null && service !== null && ownConnections !== null;
 
 	// Database providers, stable order. Direct connections configure a node of their own: every catalog node
 	// carrying the `database` classType is offered — the catalog is the word
@@ -483,8 +630,8 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 									role="button"
 									tabIndex={0}
 									style={styles.row(provider === p)}
-									onClick={() => { setProvider(p); setConfig({}); }}
-									onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { setProvider(p); setConfig({}); } }}
+									onClick={() => pickProvider(p)}
+									onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') pickProvider(p); }}
 								>
 									<span style={styles.rowGlyph}><DatabaseIcon /></span>
 									<span>{providerTitle(p)}</span>
@@ -493,6 +640,53 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 							))}
 						</div>
 					</div>
+
+					{/* The keyring connection the node logs in with — once the
+					    node's schema (and so its credential type) is known. */}
+					{provider && service && (
+						<div style={styles.field}>
+							<span style={styles.fieldLabel}>Connection</span>
+							<span style={styles.fieldHint}>The server, user and password live in a connection, which keeps them encrypted. This record names it and stores no password.</span>
+							{!credentialType && <div style={styles.bannerWrap}><Banner variant="error">{providerTitle(provider)} declares no connection type, so it cannot log in.</Banner></div>}
+							{missingConnection && <div style={styles.bannerWrap}><Banner variant="warning">The connection this record named no longer exists. Choose another, or create a new one.</Banner></div>}
+							{editingHoldsPassword && <div style={styles.bannerWrap}><Banner variant="warning">This record's password is saved in your workspace settings. Saving creates a connection from it and removes it from there.</Banner></div>}
+							{listError && <div style={styles.bannerWrap}><Banner variant="error">Could not read your connections: {listError}</Banner></div>}
+							{credentialType && ownConnections === null && <div style={styles.listEmpty}>Loading your connections…</div>}
+							{ownConnections !== null && (
+								<ToggleGroup
+									wrap
+									options={[...ownConnections.map((row) => ({ id: row.id, label: row.name })), { id: NEW_CONNECTION, label: 'New connection' }]}
+									value={choice}
+									onChange={setChoice}
+									disabled={saving}
+								/>
+							)}
+							{ownConnections !== null && choice === NEW_CONNECTION && (
+								<div style={styles.loginFields}>
+									<label style={styles.field}>
+										<span style={styles.fieldLabel}>Host</span>
+										<InputField value={login.host} placeholder="db.example.com" onChange={(e) => setLogin({ ...login, host: e.target.value })} disabled={saving} />
+									</label>
+									<label style={styles.field}>
+										<span style={styles.fieldLabel}>Port</span>
+										<InputField type="number" value={login.port} placeholder="The server's usual port" onChange={(e) => setLogin({ ...login, port: e.target.value })} disabled={saving} />
+									</label>
+									<label style={styles.field}>
+										<span style={styles.fieldLabel}>User</span>
+										<InputField value={login.user} autoComplete="off" onChange={(e) => setLogin({ ...login, user: e.target.value })} disabled={saving} />
+									</label>
+									<label style={styles.field}>
+										<span style={styles.fieldLabel}>Password</span>
+										<InputField type="password" value={login.password} autoComplete="new-password" onChange={(e) => setLogin({ ...login, password: e.target.value })} disabled={saving} />
+									</label>
+									<div style={styles.field}>
+										<span style={styles.fieldLabel}>TLS</span>
+										<ToggleGroup wrap options={TLS_OPTIONS} value={login.sslmode || DEFAULT_TLS} onChange={(mode) => setLogin({ ...login, sslmode: mode })} disabled={saving} />
+									</div>
+								</div>
+							)}
+						</div>
+					)}
 
 					{/* Config form — mounts once the full schema resolves. */}
 					{schemaError && <div style={styles.bannerWrap}><Banner variant="error">{schemaError}</Banner></div>}

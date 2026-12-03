@@ -27,17 +27,19 @@
 // A saved connection is one of two records:
 //  - 'pipeline': bound to a database node DISCOVERED inside a user pipeline —
 //    usable only while that pipeline runs.
-//  - 'direct': owns a full node config captured from the services catalog —
-//    always openable; the resolver materialises a temporary tool pipeline on
-//    demand (see resolver.ts).
+//  - 'direct': owns its node config (the database, table and execution
+//    settings) and names the keyring connection the node logs in with
+//    (`connectionId`); the resolver materialises a temporary tool pipeline on
+//    demand and chooses that connection for its node first (see resolver.ts).
 //
 // Persistence: the list lives in the USER'S SERVER STORE
 // (`@me/.workspace/rocketride.sql.json`) — a connection describes a database
 // reachable through the connected server, so its scope is per-user-per-server,
 // and every host (the shell app, the App Builder preview, the VS Code tool
-// mount) reads the same list. Configs are stored AS-IS (no fake client-side
-// crypto): secret fields should carry `${ROCKETRIDE_*}` env references, which
-// the server stores encrypted.
+// mount) reads the same list. Every app the user runs can read that store,
+// so a record holds no secret: the host, user and password live in the
+// keyring connection, which keeps them encrypted. A record saved before
+// that may still hold its node's old login fields; keyring.ts moves it.
 //
 // OWNERSHIP (one writer): exactly one realm loads this store with
 // persistence — the CONTROLLER realm, i.e. whichever document renders the
@@ -89,8 +91,18 @@ export interface DirectConnection extends SavedConnectionBase {
 	mode: 'direct';
 	/** Component provider, e.g. 'db_mysql'. */
 	provider: string;
-	/** The node configuration (NodeConfigForm output, stored as-is). */
+	/**
+	 * The node configuration (NodeConfigForm output). It holds no login
+	 * field; a record saved before keyring connections may still hold the
+	 * old ones until it is moved (keyring.ts).
+	 */
 	config: Record<string, unknown>;
+	/**
+	 * The keyring connection the node logs in with: one of the person's own,
+	 * chosen for the temp pipeline's node before it starts. Absent on a
+	 * record saved before keyring connections.
+	 */
+	connectionId?: string;
 }
 
 /** One saved connection. */
