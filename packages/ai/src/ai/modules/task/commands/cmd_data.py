@@ -43,11 +43,17 @@ from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import require_session
+from ..types import SessionChanged, require_session, session_standing
 from .engine_access import engine_for, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
 _SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
+
+#: A frame's answer withheld because another principal holds the connection now (R324): what it did stands
+_ANSWER_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent'
+
+#: An open's answer withheld (R324): the pipe it opened was closed, so the next principal never learns its id
+_OPEN_SESSION_CHANGED = 'The session changed while the pipe was opened, so it was closed and its answer was not sent'
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -180,7 +186,12 @@ class DataCommands(DAPConn):
             OutOfCreditsError: The control's paying unit is out of credit.
             SubscriptionRequiredError: The caller has no subscription to a
                 subscription-priced publication.
+            SessionChanged: Another principal holds the connection: before
+                the frame went out (R314), or once it came back (R324: no
+                body, and an open's pipe closed).
         """
+        # Read in Step 1; None until then (a frame refused before Step 1 is answered with its own error)
+        standing = None
         try:
             arguments = request.get('arguments')
             if not isinstance(arguments, dict):
@@ -199,6 +210,10 @@ class DataCommands(DAPConn):
             # and the account are read first, before any await (R314)
             epoch = getattr(self, '_session_epoch', 0)
             info = self._account_info
+            # Who the frame is for and what they may do (R324): its answer goes
+            # back only while that principal holds the connection, which a
+            # refresh of the same person's token with the same rights does
+            standing = session_standing(info)
             control = await self._control_for(request, subcommand, pipe_id)
 
             # The control was resolved for that session (an address awaits the
@@ -263,13 +278,31 @@ class DataCommands(DAPConn):
                 if control.draining:
                     await self._server.settle_drains(control)
 
+            # Step 5: the answer is the principal's who sent the frame (R324),
+            # read after the last await. Another principal holding the
+            # connection now gets no body: what the frame did stands, and a
+            # pipe an open opened is closed here, so it is never left open
+            # with no one holding its id
+            if session_standing(getattr(self, '_account_info', None)) != standing:
+                if kept:
+                    await self._close_unanswered(control, request, body, info)
+                    raise SessionChanged(_OPEN_SESSION_CHANGED)
+                raise SessionChanged(_ANSWER_SESSION_CHANGED)
+
             # The envelope is keyed off the INBOUND request so the inbound
             # DAPConn correlates it to the originating client (_send_data
             # builds its own outbound packet with a fresh seq)
             return self.build_response(request, body=body)
+        except SessionChanged:
+            self.debug_message('A data request was refused: the session changed')
+            raise
         except Exception as e:
-            # The context for debugging; the client gets the original error
+            # The context for debugging; the client gets the original error,
+            # unless another principal holds the connection now: an engine's
+            # error speaks of the pipe and the data of the one who sent it
             self.debug_message(f'Failed to process data request: {str(e)}')
+            if standing is not None and session_standing(getattr(self, '_account_info', None)) != standing:
+                raise SessionChanged(_ANSWER_SESSION_CHANGED) from None
             raise
 
     # ==== The steps ===================================================================
@@ -438,7 +471,12 @@ class DataCommands(DAPConn):
         return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record)
 
     async def _forward(
-        self, control: 'TaskControl', frame: '_Frame', request: Dict[str, Any], arguments: Dict[str, Any]
+        self,
+        control: 'TaskControl',
+        frame: '_Frame',
+        request: Dict[str, Any],
+        arguments: Dict[str, Any],
+        caller: Any = None,
     ) -> Any:
         """
         Send one frame to its engine with the caller stamped; return the engine's body.
@@ -448,6 +486,9 @@ class DataCommands(DAPConn):
             frame: The binding the frame belongs to.
             request: The inbound DAP request (its envelope is reused).
             arguments: The frame's arguments as the client sent them.
+            caller: The account the frame's ``_caller`` is minted from; None
+                for the connection's own (a frame the client sent, minted
+                with no await after its session check).
 
         Returns:
             The engine's response body.
@@ -456,7 +497,7 @@ class DataCommands(DAPConn):
         # reserved key the client sent is removed, the server's _caller set
         # (the control id on every frame, the control's config on the open)
         stamped = caller_stamp.prepare(
-            self, control, arguments, correlation_id=frame.correlation_id, params=frame.params
+            self, control, arguments, correlation_id=frame.correlation_id, params=frame.params, caller=caller
         )
         # An open carries its request id in the clear too: the engine's
         # idempotent open keys on it (ALB seam 7)
@@ -551,6 +592,47 @@ class DataCommands(DAPConn):
             version=version,
             app_id=control.app_id,
         )
+
+    async def _close_unanswered(self, control: 'TaskControl', request: Dict[str, Any], body: Any, caller: Any) -> None:
+        """
+        Close a pipe whose open goes unanswered: another principal holds the connection now (R324).
+
+        The open was recorded on the control, but its answer (the pipe id
+        every later frame names) is not sent, so nobody could send its
+        close. It is closed here as a client's close would be: the close
+        goes to the engine the pipe is open on, under the opener's account,
+        the record is retired and the binding ended. Best effort: a close
+        the engine refuses still retires the record, as any close does.
+
+        Args:
+            control: The caller's control.
+            request: The open's inbound request (its envelope is reused).
+            body: The engine's open response (``pipeId``, ``traceId``).
+            caller: The opener's account, the handler's snapshot.
+        """
+        trace_id = body.get('traceId')
+        arguments = {'subcommand': 'close', 'pipeId': body['pipeId']}
+        if trace_id:
+            arguments['traceId'] = trace_id
+        try:
+            frame = self._attached_binding(control, body['pipeId'], trace_id or None)
+        except PermissionError as e:
+            # Nothing is recorded under the slot any more (the engine reaped it): nothing to close
+            self.debug_message(f'An unanswered open has no record left to close: {e}')
+            return
+        succeeded = False
+        closed = None
+        try:
+            closed = await self._forward(control, frame, request, arguments, caller=caller)
+            succeeded = True
+        except Exception as e:
+            self.debug_message(f'Closing an unanswered open failed: {e}')
+        finally:
+            # Retiring ends the binding too, as a client's close does
+            if frame.record is not None:
+                self._retire(control, frame.record, succeeded and not _object_failed(closed))
+            if control.draining:
+                await self._server.settle_drains(control)
 
     def _retire(self, control: 'TaskControl', record: OpenPipe, succeeded: bool) -> None:
         """

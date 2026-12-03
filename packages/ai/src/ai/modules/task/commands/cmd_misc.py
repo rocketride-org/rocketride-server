@@ -64,7 +64,7 @@ from ..task_credentials import (
     record_requirements,
 )
 from ..task_convert import convert_pipeline
-from ..types import SessionChanged
+from ..types import SessionChanged, session_standing
 from ..pipeline import (
     MultipleSourcesError,
     resolve_implied_source,
@@ -427,6 +427,8 @@ class MiscCommands(DAPConn):
             info = getattr(self, '_account_info', None)
             identity = _session_identity(info)
             ladder_team = _ladder_team(info)
+            # And what the session may do (R324): a refresh that takes a right away is a change, a plain one is not
+            standing = session_standing(info)
 
             # An app's own pipe, named by reference (R252): loaded exactly as
             # a run loads it, from a version the server serves the caller,
@@ -437,7 +439,7 @@ class MiscCommands(DAPConn):
             app_key = ''
             if args.get(APP_ARGUMENT) is not None:
                 pipeline, ref = await resolve_app_pipe(self, args)
-                if not self._validating_still(identity, ladder_team):
+                if not self._validating_still(identity, ladder_team, standing):
                     raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
                 app_key = app_key_for(ref.app_id, ref.project_id)
             # Accept the wrapped .pipe file form too — the config is
@@ -619,7 +621,7 @@ class MiscCommands(DAPConn):
             # connection for each node (V4) and what it allows. No message
             # quotes an environment value: scopes are literals of the .pipe.
             # Added to the reply after the last await below
-            credentials = await self._credential_check(submitted, identity, ladder_team, key=app_key)
+            credentials = await self._credential_check(submitted, identity, ladder_team, key=app_key, standing=standing)
 
             if conversion is not None:
                 data = dict(data)
@@ -645,7 +647,7 @@ class MiscCommands(DAPConn):
             # the validating person's keyring, under their home team, so a
             # session that is no longer that person, org and team is answered
             # the .pipe's own checks only, never what that keyring held
-            if not self._validating_still(identity, ladder_team):
+            if not self._validating_still(identity, ladder_team, standing):
                 credentials = await self._credential_check(submitted, None, unchecked='session_changed')
             if credentials.errors:
                 data = dict(data)
@@ -667,7 +669,7 @@ class MiscCommands(DAPConn):
             # loaded for: one replaced during any await since the load (the
             # environment, the keyring, the requirements) is refused here,
             # after the last await, so the reply never carries the pipe to it
-            if app_key and not self._validating_still(identity, ladder_team):
+            if app_key and not self._validating_still(identity, ladder_team, standing):
                 raise SessionChanged("The session changed while the app's pipe was validated: validate it again")
 
             # Return the results
@@ -690,22 +692,31 @@ class MiscCommands(DAPConn):
                 raise RuntimeError(message) from None
             raise
 
-    def _validating_still(self, identity: Optional[Tuple[str, str]], team_id: str) -> bool:
+    def _validating_still(
+        self, identity: Optional[Tuple[str, str]], team_id: str, standing: Optional[Tuple[Any, ...]] = None
+    ) -> bool:
         """
         Whether the connection's session is still the one a validation began for: the same person, org and home team.
 
         A refresh of the same person's session can move their home team
         (their team order), and the ladder's team level is that team, so the
         team is compared too, read as the validation read it at its start.
+        So are the session's rights when the validation took them (R324): a
+        refresh that took one away is not the session the keyring was read
+        for, while a plain refresh still is.
 
         Args:
             identity: ``(user id, org id)`` the validation began for.
             team_id: The ladder's team it began with (:func:`_ladder_team`).
+            standing: ``session_standing`` as the validation began, or None
+                when the rights are not compared.
 
         Returns:
-            True while all three are unchanged.
+            True while all of them are unchanged.
         """
         info = getattr(self, '_account_info', None)
+        if standing is not None and session_standing(info) != standing:
+            return False
         return _session_identity(info) == identity and _ladder_team(info) == team_id
 
     async def _credential_check(
@@ -716,6 +727,7 @@ class MiscCommands(DAPConn):
         *,
         key: str = '',
         unchecked: Optional[str] = None,
+        standing: Optional[Tuple[Any, ...]] = None,
     ) -> CredentialCheck:
         """
         A validation's credential checks, for the person validating (``task_credentials.check_credentials``).
@@ -739,6 +751,9 @@ class MiscCommands(DAPConn):
                 pipeline the call sent, whose dev key is derived here.
             unchecked: Why no keyring is read at all, for the bindings
                 (``session_changed``), when the caller knows it.
+            standing: The session's ``session_standing`` as the validation
+                began (R324): a session that lost a right since is not
+                answered about the keyring either. None compares no rights.
 
         Returns:
             The errors (``{id, message}``), the warnings (``{message}``),
@@ -754,7 +769,7 @@ class MiscCommands(DAPConn):
 
         def current() -> bool:
             """Whether the connection's session is still the person, org and home team the validation began for."""
-            return self._validating_still(identity, team_id)
+            return self._validating_still(identity, team_id, standing)
 
         return await check_credentials(
             components if isinstance(components, list) else [],

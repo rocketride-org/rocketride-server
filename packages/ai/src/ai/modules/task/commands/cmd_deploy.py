@@ -89,10 +89,23 @@ from ai.common.list_rows import paginate_rows
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
-from ..types import SessionChanged, require_session
+from ..types import SessionChanged, require_session, require_standing, session_standing
 
-#: The refusal of a deploy request whose session was replaced while it awaited (R314)
-_DEPLOY_SESSION_CHANGED = 'The session changed while the deployment was changed: send the request again'
+#: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything (R314)
+_DEPLOY_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
+
+#: The refusal of a deploy request whose session was replaced after its change was made (R324): sending it again
+#: would make the change twice, so the caller is pointed at what stands
+_DEPLOY_DONE_SESSION_CHANGED = (
+    'The session changed after the change was made, so its answer was not sent: read the deployment to see it'
+)
+
+#: The refusal of a run whose session was replaced after it started (R324): the run is the previous session's
+_RUN_SESSION_CHANGED = "The session changed after the run started: it is the previous session's"
+
+#: The refusal of an answer whose session was replaced while it was read (R324): one session's rows, described
+#: with the next session's identity, never reach it
+_DEPLOY_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
 
 if TYPE_CHECKING:
     from ..task_scheduler import TaskScheduler
@@ -172,18 +185,21 @@ class _DeployBase(DAPConn):
         """
         return getattr(self, '_session_epoch', 0), self._actor()
 
-    def _require_same_session(self, epoch: int) -> None:
+    def _require_same_session(self, epoch: int, done: str = '') -> None:
         """
         Refuse once the session a deploy handler snapshotted was replaced (R314).
 
         Args:
             epoch: The epoch ``_session_snapshot`` returned.
+            done: The refusal once the handler's change was made ('' before
+                it): it says what stands, never "send it again", which would
+                make the change twice (R324).
 
         Raises:
             SessionChanged: The session changed: nothing more is written and
                 no reply goes to the next session.
         """
-        require_session(self, epoch, _DEPLOY_SESSION_CHANGED)
+        require_session(self, epoch, done or _DEPLOY_SESSION_CHANGED)
 
     def _registry_id(self, project_id: Any) -> str:
         """
@@ -573,16 +589,27 @@ class _DeployBase(DAPConn):
         gate, any registry call) reaches the replacing session as
         ``SessionChanged``, never as the error, whose text names the previous
         session's versions, states and storage. What the handler did before
-        it failed stands (a version it marked failed stays so).
+        it failed stands (a version it marked failed stays so). So does its
+        answer (R324): a read that awaited the registry and then described
+        its rows with the connection's identity (``_describe``, the audience
+        handles) would describe one session's rows with the next session's
+        teams; once another principal holds the connection, no answer is
+        sent (``session_standing``: a refresh of the same person with the
+        same rights still gets it).
         """
         epoch = getattr(self, '_session_epoch', 0)
+        standing = session_standing(getattr(self, '_account_info', None))
         try:
             args = request.get('arguments') or {}
             subcommand = args.get('subcommand')
             if not subcommand:
                 raise ValueError('Subcommand is required')
             if handler := handlers.get(subcommand):
-                return await handler(request, args)
+                response = await handler(request, args)
+                # A mutating handler refused already, saying what stands; this is a read's: another principal
+                # gets no answer, while a refresh of the same person's session with the same rights still does
+                require_standing(self, standing, _DEPLOY_READ_SESSION_CHANGED)
+                return response
             raise ValueError(f'Unknown subcommand: {subcommand}')
         except SessionChanged:
             self.debug_message(f'{label} operation refused: the session changed')
@@ -840,7 +867,11 @@ class DeployCommands(_DeployBase):
         # session meanwhile is refused the rest (R314): the one-step deploy
         # is not made on the previous session's authority, and the reply
         # (the artifact, the org) never goes to the next session
-        session_changed = 'The session changed while the pipeline was deployed: deploy it again'
+        # The refusals say what stands (R324): sending the request again would add another version
+        session_changed = (
+            'The session changed after the version was added, so it was not deployed and its answer was '
+            'not sent: deploy that version from the deployment rail'
+        )
         require_session(self, epoch, session_changed)
         if deploy_team:
             # One-step add+deploy onto the target read above. The store takes
@@ -855,7 +886,7 @@ class DeployCommands(_DeployBase):
             self._scheduler.sync(org_id, dep)
             body['deployment'] = self._describe(dep)
             await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy')
-            require_session(self, epoch, session_changed)
+            self._require_same_session(epoch, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=body)
 
     async def _withdraw_stale_submissions(
@@ -939,7 +970,7 @@ class DeployCommands(_DeployBase):
         # Registry rails re-fetch on the org-scoped signal (nothing served
         # the version, so there is no hold to release and no scheduler row)
         await self._notify_deploy_changed(org_id, '', project_id, 'delete')
-        self._require_same_session(epoch)
+        self._require_same_session(epoch, done=_DEPLOY_DONE_SESSION_CHANGED)
         body = {**body, 'orgId': org_id}
         return self.build_response(request, body=body)
 

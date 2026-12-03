@@ -48,6 +48,9 @@ import pytest
 from ai.account import account as account_singleton
 from ai.account import manifest_push
 from ai.account.app_deploy import (
+    _APP_DONE_SESSION_CHANGED,
+    _APP_READ_SESSION_CHANGED,
+    _APP_SESSION_CHANGED,
     _REPLY_MAX_CHARS,
     _rail_entry,
     artifact_file_url,
@@ -2494,3 +2497,147 @@ async def test_public_pages_gate_fails_closed_without_an_artifact_path(registry,
     result = await handle_deploy_app(dev, _platform_request('publish', version=1, target='@public'))
     assert result['success'] is False and 'no artifact path' in result['message']
     assert registry.set_calls == []
+
+
+# =============================================================================
+# ONE SESSION PER VERB (R324)
+# =============================================================================
+
+
+def _another_person():
+    """Another person's session in another org: what a second auth on the connection installs."""
+    return SimpleNamespace(
+        userId='u2',
+        displayName='User Two',
+        email='u2@example.com',
+        organization={'id': 'org2', 'teams': [], 'developerId': 'other'},
+    )
+
+
+def _refreshed(conn, **changes):
+    """The same person's session again (a token refresh), with ``changes`` to what it carries."""
+    fields = dict(vars(conn._account_info))
+    fields['organization'] = {**fields['organization'], **changes}
+    return SimpleNamespace(**fields)
+
+
+def _then_session(monkeypatch, name, conn, info):
+    """Once the registry call ``name`` answers, ``info`` holds the connection, as a second auth leaves it."""
+    original = getattr(account_singleton, name)
+
+    async def answered_then_replaced(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        conn._account_info = info
+        return result
+
+    monkeypatch.setattr(account_singleton, name, answered_then_replaced, raising=False)
+
+
+@pytest.mark.asyncio
+async def test_a_publish_binds_nothing_once_another_person_holds_the_connection(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    # The first await (the app's home org) answers, and another person signs in on the connection
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+    assert registry.set_calls == []
+    assert quiet_push == []
+
+
+@pytest.mark.asyncio
+async def test_a_publish_made_before_the_session_changed_names_its_own_session_and_answers_no_one(
+    registry, quiet_push, monkeypatch
+):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'publish_set', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    # The binding stands, for the person who asked, and their manifest is refreshed, never the next person's
+    assert registry.set_calls[0]['audience'] == {'type': 'user', 'id': 'u1', 'name': 'User One'}
+    assert quiet_push == [{'user_id': 'u1', 'source': 'app-publish'}]
+    # The next person gets no row: a refusal saying the change was made
+    assert result == {'success': False, 'message': _APP_DONE_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_of_the_same_persons_session_with_the_same_rights_still_publishes(
+    registry, quiet_push, monkeypatch
+):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _refreshed(conn))
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result['success'] is True
+    assert len(registry.set_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_that_takes_a_team_away_is_a_change(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _refreshed(conn, teams=[]))
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+    assert registry.set_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_read_goes_only_to_the_session_that_asked(registry, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    result = await handle_deploy_app(conn, _request('versions'))
+
+    assert result == {'success': False, 'message': _APP_READ_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_an_error_naming_the_apps_versions_goes_only_to_the_session_that_asked(registry, quiet_push, monkeypatch):
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+    conn = _FakeConn(teams=_TEAMS)
+    _then_session(monkeypatch, 'deployments_versions', conn, _another_person())
+
+    # Version 9 does not exist: the asker would hear so, the next person hears only that the session changed
+    result = await handle_deploy_app(conn, _request('publish', version=9, target='@team'))
+
+    assert result == {'success': False, 'message': _APP_SESSION_CHANGED}
+
+
+@pytest.mark.asyncio
+async def test_a_deploy_writes_every_row_as_the_deploying_session_and_answers_no_one_after_it(
+    registry, content_store, monkeypatch
+):
+    from ai.modules.task.types import SessionChanged
+
+    registry.add_version(1, '1.0.0', state='submit')
+    actors = []
+    set_state = account_singleton.set_artifact_state
+
+    async def recorded(org_id, project_id, version, new_state, actor):
+        actors.append((org_id, version, actor['userId']))
+        return await set_state(org_id, project_id, version, new_state, actor)
+
+    monkeypatch.setattr(account_singleton, 'set_artifact_state', recorded, raising=False)
+    conn = _FakeConn()
+    # The version is allocated, and another person signs in before its content, review and build
+    _then_session(monkeypatch, 'deployments_publish', conn, _another_person())
+
+    with pytest.raises(SessionChanged) as refused:
+        await handle_app_add(conn, _add_request(data=_app_zip()))
+
+    assert str(refused.value) == _APP_DONE_SESSION_CHANGED
+    # The version and the withdrawn review are the deploying person's, in their org
+    assert registry.publish_calls[0]['actor']['userId'] == 'u1'
+    assert actors == [('org1', 1, 'u1')]
+    states = {int(v['version']): str(v['state']) for v in registry.versions}
+    assert states == {1: 'private', 2: 'private'}
