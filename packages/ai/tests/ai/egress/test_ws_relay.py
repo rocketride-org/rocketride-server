@@ -301,6 +301,84 @@ def test_a_handshake_key_is_written_into_the_upstream_handshake(stack):
     assert seen['query'] == 'model=gpt-realtime'
 
 
+def _holds(value, secret, depth=0):
+    """Whether a frame local holds the secret: as text, bytes, a grant, headers or a request, a level or two down."""
+    if depth > 3:
+        return False
+    if isinstance(value, str):
+        return secret in value
+    if isinstance(value, (bytes, bytearray)):
+        return secret.encode() in value
+    if isinstance(value, Grant):
+        return any(secret in v for v in value.secrets.values())
+    if isinstance(value, httpx.Headers):
+        return any(secret.encode() in v for _, v in value.raw)
+    if isinstance(value, httpx.Request):
+        return _holds(value.headers, secret, depth + 1) or _holds(str(value.url), secret, depth + 1)
+    if isinstance(value, httpx.Response):
+        try:
+            return _holds(value.request, secret, depth + 1)
+        except RuntimeError:
+            return False
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_holds(v, secret, depth + 1) for v in value)
+    if isinstance(value, dict):
+        return any(_holds(v, secret, depth + 1) for v in value.values())
+    if hasattr(value, 'response') and isinstance(getattr(value, 'response', None), httpx.Response):
+        return _holds(value.response, secret, depth + 1)
+    return False
+
+
+def _suspended_frames(*modules):
+    """The frames of every suspended coroutine, async generator and generator whose code is in one of the modules."""
+    import gc
+    import types
+
+    found = []
+    for obj in gc.get_objects():
+        if isinstance(obj, types.CoroutineType):
+            frame = obj.cr_frame
+        elif isinstance(obj, types.AsyncGeneratorType):
+            frame = obj.ag_frame
+        elif isinstance(obj, types.GeneratorType):
+            frame = obj.gi_frame
+        else:
+            continue
+        if frame is not None and any(m in frame.f_code.co_filename for m in modules):
+            found.append(frame)
+    return found
+
+
+def test_an_open_socket_holds_no_handshake_key(stack):
+    # R98 item 31: once the provider's socket is open, the relay's frames and
+    # httpx-ws's no longer hold the key written into the handshake. The
+    # identity's cache keeps its grant, by design, for its own expiry
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/realtime/v1/realtime?model=gpt-realtime',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            json.loads(ws.receive_text())
+            ws.send_text('hello')
+            assert ws.receive_text() == 'echo:hello'
+            # the relay's and httpx-ws's suspended frames, while the socket is open
+            frames = _suspended_frames('ws_relay.py', 'httpx_ws')
+            assert any(f.f_code.co_name == 'relay' for f in frames)
+            holding = [f.f_code.co_name for f in frames if any(_holds(v, APIKEY) for v in f.f_locals.values())]
+            assert holding == []
+
+
+def test_the_frame_check_proves_it_sees_a_key_it_is_shown():
+    # the check above is only as good as _holds: it finds the key in each place it looks
+    request = httpx.Request('GET', 'http://p/x', headers={'authorization': f'Bearer {APIKEY}'})
+    assert _holds(request, APIKEY)
+    assert _holds(httpx.Headers({'authorization': f'Bearer {APIKEY}'}), APIKEY)
+    assert _holds(Grant('=control/' + HEX, 'work', 'realtime', 'http://o', {'apikey': APIKEY}), APIKEY)
+    assert _holds([('authorization', f'Bearer {APIKEY}')], APIKEY)
+    assert not _holds(httpx.Headers({'authorization': 'Bearer placeholder'}), APIKEY)
+
+
 def test_an_escaped_path_reaches_the_provider_as_the_engine_sent_it(parsed):
     # decoded, the %2F would become a segment break and the %3F the start of the query
     with httpx.Client() as client:
