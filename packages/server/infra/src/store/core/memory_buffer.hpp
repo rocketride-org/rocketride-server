@@ -116,7 +116,7 @@ private:
 template <typename Buffer>
 void MemoryBuffer::__toString(Buffer &buff) const noexcept {
     buff << string::format("MemoryBuffer 0x{,X,16} [{}/{}]",
-                           _reCast<uint64_t>(this), m_buffer.size(),
+                           reinterpret_cast<uint64_t>(this), m_buffer.size(),
                            m_readSize);
 }
 }  // namespace rocketride::store

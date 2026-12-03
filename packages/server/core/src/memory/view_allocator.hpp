@@ -33,7 +33,7 @@ public:
     }
 
     ViewAllocatorArena(InputData data) noexcept
-        : m_data(_constCast<uint8_t *>(data.data()), data.size()),
+        : m_data(const_cast<uint8_t *>(data.data()), data.size()),
           m_rehydrate(true),
           m_readOnly(true) {
         reset();
@@ -118,14 +118,14 @@ public:
 
     T *allocate(size_t count) noexcept(false) {
         if constexpr (traits::IsSameTypeV<RType, T>)
-            return _reCast<T *>(parent().allocate(count * sizeof(T)));
+            return reinterpret_cast<T *>(parent().allocate(count * sizeof(T)));
         else
             return ParentAllocator::allocate(count);
     }
 
     void deallocate(T *p, size_t count) noexcept {
         if constexpr (traits::IsSameTypeV<RType, T>)
-            parent().deallocate(_reCast<uint8_t *>(p), count * sizeof(T));
+            parent().deallocate(reinterpret_cast<uint8_t *>(p), count * sizeof(T));
         else
             ParentAllocator::deallocate(p, count);
     }

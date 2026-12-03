@@ -44,7 +44,7 @@ private:
         jobject createNativeInputStream(const java::Jni &jni,
                                         void *userData) noexcept(false) {
             return jni.createObject(m_class, m_constructorMethodId,
-                                    _reCast<jlong>(userData));
+                                    reinterpret_cast<jlong>(userData));
         }
 
         jclass m_class;

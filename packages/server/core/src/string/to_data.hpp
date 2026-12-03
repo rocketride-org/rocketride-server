@@ -33,14 +33,14 @@ inline void __fromData(Str<ChrT, TraitsT, AllocT> &str,
     // Strings are always encoded in utf8 when packed
     if constexpr (sizeof(ChrT) == sizeof(Utf8Chr)) {
         str.resize(byteSize);
-        in.read({_reCast<uint8_t *>(str.data()), byteSize});
+        in.read({reinterpret_cast<uint8_t *>(str.data()), byteSize});
     } else {
         // Gotta convert it, do it on the stack
         StackTextArena arena;
         StackText utf8Str{arena};
         utf8Str.resize(byteSize);
 
-        in.read({_reCast<uint8_t *>(utf8Str.data()), byteSize});
+        in.read({reinterpret_cast<uint8_t *>(utf8Str.data()), byteSize});
 
         __transform(utf8Str, str);
     }
@@ -53,7 +53,7 @@ inline void __toData(const Str<ChrT, TraitsT, AllocT> &str,
     if constexpr (sizeof(ChrT) == sizeof(Utf8Chr)) {
         auto byteSize = str.size();
         out.write(viewCast(memory::PackHdr(byteSize)));
-        out.write({_reCast<const uint8_t *>(str.data()), byteSize});
+        out.write({reinterpret_cast<const uint8_t *>(str.data()), byteSize});
     } else {
         // Gotta convert it, do it on the stack
         StackTextArena arena;

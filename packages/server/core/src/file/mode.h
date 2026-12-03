@@ -37,7 +37,7 @@ inline auto isClosedMode(Mode mode) noexcept {
         case Mode::NONE:
             return true;
         default:
-            dev::fatality(_location, "Invalid mode", _cast<int>(mode));
+            dev::fatality(_location, "Invalid mode", static_cast<int>(mode));
     }
 }
 
@@ -55,7 +55,7 @@ inline auto isCreateMode(Mode mode) noexcept {
             return true;
 
         default:
-            dev::fatality(_location, "Invalid mode", _cast<int>(mode));
+            dev::fatality(_location, "Invalid mode", static_cast<int>(mode));
     }
 }
 
@@ -71,7 +71,7 @@ inline auto isReadMode(Mode mode) noexcept {
             return false;
 
         default:
-            dev::fatality(_location, "Invalid mode", _cast<int>(mode));
+            dev::fatality(_location, "Invalid mode", static_cast<int>(mode));
     }
 }
 
@@ -87,7 +87,7 @@ inline auto isWriteMode(Mode mode) noexcept {
             return false;
 
         default:
-            dev::fatality(_location, "Invalid mode", _cast<int>(mode));
+            dev::fatality(_location, "Invalid mode", static_cast<int>(mode));
     }
 }
 

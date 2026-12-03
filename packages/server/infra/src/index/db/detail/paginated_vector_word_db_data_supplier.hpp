@@ -70,7 +70,7 @@ public:
     virtual bool loadPage(size_t pageSize, size_t pageNumber,
                           Type *data) override {
         if (pageNumber < m_pages.size()) {
-            Type *buffer = _constCast<Type *>(std::get<0>(m_pages[pageNumber]));
+            Type *buffer = const_cast<Type *>(std::get<0>(m_pages[pageNumber]));
             size_t compressedSize = std::get<1>(m_pages[pageNumber]);
             size_t uncompressedSize = std::get<2>(m_pages[pageNumber]);
 

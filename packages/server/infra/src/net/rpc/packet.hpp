@@ -51,8 +51,8 @@ struct PacketHdr {
     auto __toString(Buffer &buff) const noexcept {
         if (auto ccode =
                 _tsbo(buff, {Format::HEX | Format::FILL, {}, ':'}, "@PDU", type,
-                      _cast<uint32_t>(id), _cast<uint32_t>(length),
-                      _cast<uint32_t>(dataLength)))
+                      static_cast<uint32_t>(id), static_cast<uint32_t>(length),
+                      static_cast<uint32_t>(dataLength)))
             return ccode;
         buff << '@';
         return Error{};

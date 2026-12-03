@@ -147,7 +147,7 @@ public:
 
         // Cheating, but there are no const reads of files in Win32-- reading
         // always changes the file pointer
-        if (auto ccode = _constCast<File *>(this)->setOffset(offset))
+        if (auto ccode = const_cast<File *>(this)->setOffset(offset))
             return ccode;
 
         return read(data);
@@ -180,7 +180,7 @@ public:
         auto low = ::GetFileSize(m_hFile.get(), &high);
         if (low == INVALID_FILE_SIZE)
             return APERRT(::GetLastError(), "Failed to get length");
-        return (_cast<uint64_t>(high) << 32) + low;
+        return (static_cast<uint64_t>(high) << 32) + low;
     }
 
     ErrorOr<uint64_t> sizeAt(uint64_t pos) const noexcept {

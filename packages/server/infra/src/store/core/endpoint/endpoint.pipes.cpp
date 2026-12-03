@@ -279,7 +279,7 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
         // new ones behind itself while it begins (insertFilter): those get
         // their globals created and validated here, aligned with the pipe
         // stack, and are begun next in turn
-        for (; _cast<size_t>(pipeStackIndex) < m_globalStack.size();
+        for (; static_cast<size_t>(pipeStackIndex) < m_globalStack.size();
              ++pipeStackIndex) {
             const auto begun = pipeStackIndex;
             auto global = m_globalStack[begun];
@@ -290,7 +290,7 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
             // insertFilter moved pipeStackIndex past each filter it added
             for (auto inserted = begun + 1; inserted <= pipeStackIndex;
                  ++inserted) {
-                if (auto ccode = makeGlobal(_cast<size_t>(inserted)))
+                if (auto ccode = makeGlobal(static_cast<size_t>(inserted)))
                     return ccode;
 
                 if (config.openMode == OPEN_MODE::PIPELINE)

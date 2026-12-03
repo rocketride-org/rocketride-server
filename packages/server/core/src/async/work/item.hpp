@@ -56,7 +56,7 @@ public:
     Item &operator=(const Item &) = delete;
 
     // Boolean cast, equates to true if context is valid
-    explicit operator bool() const noexcept { return _cast<bool>(m_ctx); }
+    explicit operator bool() const noexcept { return static_cast<bool>(m_ctx); }
 
     // Deref operator forwards our context ptr
     auto operator->() const noexcept {

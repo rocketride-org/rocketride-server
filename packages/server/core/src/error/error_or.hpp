@@ -123,7 +123,7 @@ public:
     Error &&ccode() && noexcept(false) {
         if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
-        return _mv(std::get<Error>(_cast<ErrorOr &&>(*this)));
+        return _mv(std::get<Error>(static_cast<ErrorOr &&>(*this)));
     }
 
     // Value accessor, throws if ccode held
@@ -138,8 +138,8 @@ public:
     }
 
     ResultType &&value() && noexcept(false) {
-        if (!hasValue()) throw _mv(_cast<ErrorOr &&>(*this).ccode());
-        return _mv(std::get<ResultType>(_cast<ErrorOr &&>(*this)));
+        if (!hasValue()) throw _mv(static_cast<ErrorOr &&>(*this).ccode());
+        return _mv(std::get<ResultType>(static_cast<ErrorOr &&>(*this)));
     }
 
     // Deref, automatically forwards the -> along if the type supports it
@@ -163,7 +163,7 @@ public:
     ResultType &operator*() & noexcept(false) { return value(); }
 
     ResultType &&operator*() && noexcept(false) {
-        return _mv(_cast<ErrorOr &&>(*this).value());
+        return _mv(static_cast<ErrorOr &&>(*this).value());
     }
 
     // No throw valueOr conditional return
@@ -172,7 +172,7 @@ public:
     }
 
     ResultType &&valueOr(ResultType &&def) && noexcept {
-        if (hasValue()) return _mv(_cast<ErrorOr &&>(*this).value());
+        if (hasValue()) return _mv(static_cast<ErrorOr &&>(*this).value());
         return _mv(def);
     }
 
@@ -189,7 +189,7 @@ public:
     // Result type casting
     template <typename T = ResultType, typename = IfNotNumeric<T>>
     [[nodiscard]] operator ResultType &&() && noexcept(false) {
-        return _mv(_cast<ErrorOr &&>(*this).value());
+        return _mv(static_cast<ErrorOr &&>(*this).value());
     }
 
     template <typename T = ResultType, typename = IfNotNumeric<T>>
@@ -222,7 +222,7 @@ public:
     }
 
     [[nodiscard]] explicit operator Error &&() && noexcept(false) {
-        return _mv(_cast<ErrorOr &&>(*this).check());
+        return _mv(static_cast<ErrorOr &&>(*this).check());
     }
 
     // Throws if error set
@@ -253,7 +253,7 @@ public:
                 *this = err.ccode();
         } else {
             if (err.hasValue())
-                *this = _cast<ResultType>(err.value());
+                *this = static_cast<ResultType>(err.value());
             else
                 *this = err.ccode();
         }

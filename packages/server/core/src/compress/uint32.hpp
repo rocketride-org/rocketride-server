@@ -57,31 +57,31 @@ struct CompApi<Type::UINT32> {
             if (num <= 0x0000007F) {
                 // 1 byte sequence
                 //      <0xxx:xxxx>     bits 0-7
-                *iter++ = _cast<uint8_t>(num);
+                *iter++ = static_cast<uint8_t>(num);
             } else if (num <= 0x00003FFF) {
                 // 2 byte sequence
                 //      <1xxx:xxxx>     bits 8-14
                 //      <0xxx:xxxx>     bits 0-7
-                *iter++ = 0x80 | _cast<uint8_t>(((num >> 7) & 0x7F));
-                *iter++ = _cast<uint8_t>((num & 0x7F));
+                *iter++ = 0x80 | static_cast<uint8_t>(((num >> 7) & 0x7F));
+                *iter++ = static_cast<uint8_t>((num & 0x7F));
             } else if (num <= 0x001FFFFF) {
                 // 3 byte sequence
                 //      <1xxx:xxxx>     bits 15-21
                 //      <1xxx:xxxx>     bits 8-14
                 //      <0xxx:xxxx>     bits 0-7
-                *iter++ = 0x80 | _cast<uint8_t>(((num >> 14) & 0x7F));
-                *iter++ = 0x80 | _cast<uint8_t>(((num >> 7) & 0x7F));
-                *iter++ = _cast<uint8_t>((num & 0x7F));
+                *iter++ = 0x80 | static_cast<uint8_t>(((num >> 14) & 0x7F));
+                *iter++ = 0x80 | static_cast<uint8_t>(((num >> 7) & 0x7F));
+                *iter++ = static_cast<uint8_t>((num & 0x7F));
             } else if (num <= 0x001FFFFF) {
                 // 4 byte sequence
                 //      <1xxx:xxxx>     bits 22-28
                 //      <1xxx:xxxx>     bits 15-21
                 //      <1xxx:xxxx>     bits 8-14
                 //      <0xxx:xxxx>     bits 0-7
-                *iter++ = 0x80 | _cast<uint8_t>((num >> 21) & 0x7F);
-                *iter++ = 0x80 | _cast<uint8_t>((num >> 14) & 0x7F);
-                *iter++ = 0x80 | _cast<uint8_t>((num >> 7) & 0x7F);
-                *iter++ = _cast<uint8_t>((num & 0x7F));
+                *iter++ = 0x80 | static_cast<uint8_t>((num >> 21) & 0x7F);
+                *iter++ = 0x80 | static_cast<uint8_t>((num >> 14) & 0x7F);
+                *iter++ = 0x80 | static_cast<uint8_t>((num >> 7) & 0x7F);
+                *iter++ = static_cast<uint8_t>((num & 0x7F));
             } else {
                 // 5 byte sequence
                 //      <1000:xxxx>     bits 29-32
@@ -89,11 +89,11 @@ struct CompApi<Type::UINT32> {
                 //      <1xxx:xxxx>     bits 15-21
                 //      <1xxx:xxxx>     bits 8-14
                 //      <0xxx:xxxx>     bits 0-7
-                *iter++ = 0x80 | _cast<uint8_t>((num >> 28) & 0x7F);
-                *iter++ = 0x80 | _cast<uint8_t>((num >> 21) & 0x7F);
-                *iter++ = 0x80 | _cast<uint8_t>((num >> 14) & 0x7F);
-                *iter++ = 0x80 | _cast<uint8_t>((num >> 7) & 0x7F);
-                *iter++ = _cast<uint8_t>(num & 0x7F);
+                *iter++ = 0x80 | static_cast<uint8_t>((num >> 28) & 0x7F);
+                *iter++ = 0x80 | static_cast<uint8_t>((num >> 21) & 0x7F);
+                *iter++ = 0x80 | static_cast<uint8_t>((num >> 14) & 0x7F);
+                *iter++ = 0x80 | static_cast<uint8_t>((num >> 7) & 0x7F);
+                *iter++ = static_cast<uint8_t>(num & 0x7F);
             }
         }
 

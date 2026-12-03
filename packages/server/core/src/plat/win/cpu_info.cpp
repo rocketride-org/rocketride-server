@@ -34,7 +34,7 @@ std::array<uint32_t, 4> CpuInfo::cpuid(int leaf) noexcept {
 
     std::array<uint32_t, 4> res = {};
     for (size_t i = {}; i < ids.size(); ++i) {
-        res[i] = _cast<uint32_t>(ids[i]);
+        res[i] = static_cast<uint32_t>(ids[i]);
     }
     return res;
 }
@@ -44,7 +44,7 @@ uint32_t CpuInfo::cpuidMax() noexcept {
     // the highest valid function ID
     std::array<int, 4> ids;
     __cpuid(ids.data(), 0);
-    return _cast<uint32_t>(ids[0]);
+    return static_cast<uint32_t>(ids[0]);
 }
 
 uint32_t CpuInfo::cpuidExMax() noexcept {
@@ -52,7 +52,7 @@ uint32_t CpuInfo::cpuidExMax() noexcept {
     // number of the highest valid extended ID
     std::array<int, 4> ids;
     __cpuid(ids.data(), 0x80000000);
-    return _cast<uint32_t>(ids[0]);
+    return static_cast<uint32_t>(ids[0]);
 }
 
 }  // namespace rocketride::plat

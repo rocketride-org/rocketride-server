@@ -281,7 +281,7 @@ TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((unsigned short)proxy->port());
-    REQUIRE(::connect(client.socket, _reCast<sockaddr *>(&address),
+    REQUIRE(::connect(client.socket, reinterpret_cast<sockaddr *>(&address),
                       sizeof(address)) == 0);
     // Host names the stand-in, as R310's guard requires
     const Text request =
@@ -344,7 +344,7 @@ StandInRaw standInRaw(int port, const Text &request) {
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((unsigned short)port);
-    bool sent = ::connect(socket, _reCast<sockaddr *>(&address),
+    bool sent = ::connect(socket, reinterpret_cast<sockaddr *>(&address),
                           sizeof(address)) == 0 &&
                 ::send(socket, request.data(), (int)request.size(), 0) ==
                     (int)request.size();

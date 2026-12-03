@@ -42,8 +42,8 @@ IPythonEndpointBase::IPythonEndpointBase(const FactoryArgs &args) noexcept
     // Determine the package to import from serviceDef.nodePath, if specified,
     // or from pipeType.logicalType - otherwise
     auto servicePath = serviceDef.nodePath
-                           ? _cast<TextView>(serviceDef.nodePath)
-                           : _cast<TextView>(pipeType.logicalType);
+                           ? static_cast<TextView>(serviceDef.nodePath)
+                           : static_cast<TextView>(pipeType.logicalType);
 
     // Load the <path>.IEndpoint submodule - file-per-class is the contract
     rocketride::python::LockPython lock;

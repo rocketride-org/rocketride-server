@@ -472,7 +472,7 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         // string view and to a const char *, so find() had two overloads to
         // choose from and the call was ambiguous. The line above it compiles
         // because a literal is already a const char *
-        REQUIRE(endpoint.ccode().message().find(_cast<TextView>(Tenant))
+        REQUIRE(endpoint.ccode().message().find(static_cast<TextView>(Tenant))
                 != Text::npos);
 
         // And nothing signed in with it
@@ -1555,7 +1555,7 @@ TEST_CASE(
     REQUIRE(scanned == Ec::ShortRead);
     INFO(scanned.message());
     const Text origin = _ts("127.0.0.1:", elsewhere.port());
-    REQUIRE(scanned.message().find(_cast<TextView>(origin)) != Text::npos);
+    REQUIRE(scanned.message().find(static_cast<TextView>(origin)) != Text::npos);
     REQUIRE(scanned.message().find("graph-token") == Text::npos);
 
     // And the Graph origin itself was asked with the token: the check above

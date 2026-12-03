@@ -27,7 +27,7 @@ namespace rocketride::index {
 // Do not continue matching multiword searches or gathering match context across
 // metadata boundaries
 inline bool isMultiwordBoundary(WordId value) noexcept {
-    switch (_cast<index::db::ReservedWordId>(value)) {
+    switch (static_cast<index::db::ReservedWordId>(value)) {
         case index::db::ReservedWordId::MetadataBlockStart:
             // Separates document text from metadata
         case index::db::ReservedWordId::MetadataValueEnd:

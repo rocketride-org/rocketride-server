@@ -118,7 +118,7 @@ public:
 
             // The tokenized word or break
             const Utf16View sequence{&m_buff[start],
-                                     _cast<size_t>(end - start)};
+                                     static_cast<size_t>(end - start)};
 
             // If we found a break, test whether it's whitespace or a symbol
             if (m_iter->getRuleStatus() == RuleSet::STATUS_NONE) {

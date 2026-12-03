@@ -109,19 +109,19 @@ public:
 
         for (decltype(dacl->AceCount) i = 0; i < dacl->AceCount; ++i) {
             PACE_HEADER header;
-            if (!::GetAce(dacl, i, _reCast<LPVOID *>(&header)))
+            if (!::GetAce(dacl, i, reinterpret_cast<LPVOID *>(&header)))
                 return APERRL(Permissions, ::GetLastError());
 
             switch (header->AceType) {
                 case ACCESS_ALLOWED_ACE_TYPE: {
-                    auto ace = _reCast<PACCESS_ALLOWED_ACE>(header);
+                    auto ace = reinterpret_cast<PACCESS_ALLOWED_ACE>(header);
                     if (Sid::supported(&ace->SidStart))
                         applyAllow(Sid::fromPtr(&ace->SidStart), ace->Mask);
                     break;
                 }
                 case ACCESS_DENIED_ACE_TYPE: {
                     // ACCESS_DENIED entries trump everything else
-                    auto ace = _reCast<PACCESS_DENIED_ACE>(header);
+                    auto ace = reinterpret_cast<PACCESS_DENIED_ACE>(header);
                     if (Sid::supported(&ace->SidStart))
                         applyDeny(Sid::fromPtr(&ace->SidStart), ace->Mask);
                     break;

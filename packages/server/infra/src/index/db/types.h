@@ -57,10 +57,10 @@ struct Stats {
     }
 
     auto __toJson(json::Value& val) const noexcept {
-        val["docCount"] = _cast<int64_t>(docCount);
-        val["docWords"] = _cast<int64_t>(docWords);
-        val["uniqueWords"] = _cast<int64_t>(uniqueWords);
-        val["totalWords"] = _cast<int64_t>(totalWords);
+        val["docCount"] = static_cast<int64_t>(docCount);
+        val["docWords"] = static_cast<int64_t>(docWords);
+        val["uniqueWords"] = static_cast<int64_t>(uniqueWords);
+        val["totalWords"] = static_cast<int64_t>(totalWords);
         val["stringsSize"] = _ts(stringsSize);
         val["physicalSize"] = _ts(physicalSize);
     }
@@ -162,7 +162,7 @@ inline WordId parseSymbol(TextView word) noexcept {
     // It must be exactly 1 bytes
     if (word.size() == 1) {
         // Convert that byte to a word id
-        auto wordId = _cast<WordId>(word[0]);
+        auto wordId = static_cast<WordId>(word[0]);
 
         // See if it is a symbol
         if (isSymbol(wordId)) return wordId;
@@ -208,10 +208,10 @@ inline constexpr bool isSpace(WordId wordId) noexcept {
 //-------------------------------------------------------------------------
 inline constexpr WordId normalizeSymbol(WordId wordId) noexcept {
     if (isSymbol(wordId)) {
-        if (string::isHorizontalSpace(_cast<char>(wordId)))
-            return _cast<WordId>(' ');
-        else if (string::isVerticalSpace(_cast<char>(wordId)))
-            return _cast<WordId>('\n');
+        if (string::isHorizontalSpace(static_cast<char>(wordId)))
+            return static_cast<WordId>(' ');
+        else if (string::isVerticalSpace(static_cast<char>(wordId)))
+            return static_cast<WordId>('\n');
     }
     return wordId;
 }
@@ -249,7 +249,7 @@ enum class ReservedWordId : WordId {
 ///		The word id to render
 //-------------------------------------------------------------------------
 inline Text renderSymbol(WordId wordId) {
-    if (isSymbol(wordId)) return Text{_reCast<const char*>(&wordId), 1};
+    if (isSymbol(wordId)) return Text{reinterpret_cast<const char*>(&wordId), 1};
     return {};
 }
 
@@ -275,7 +275,7 @@ constexpr TextView renderReservedWordId(ReservedWordId wordId) noexcept {
 //-------------------------------------------------------------------------
 constexpr TextView renderReservedWordId(WordId wordId) noexcept {
     if (isReservedWordId(wordId))
-        return renderReservedWordId(_cast<ReservedWordId>(wordId));
+        return renderReservedWordId(static_cast<ReservedWordId>(wordId));
     return {};
 }
 
@@ -346,7 +346,7 @@ public:
 
     // Useful when writing to iStream
     operator InputData() const noexcept {
-        return {_reCast<const uint8_t*>(m_wordIds.data()),
+        return {reinterpret_cast<const uint8_t*>(m_wordIds.data()),
                 m_wordIds.size() * sizeof(WordId)};
     }
 

@@ -54,7 +54,7 @@ public:
         // Start a new find operation
         ArrayName name;
         m_hFind.reset(
-            ::FindFirstVolumeW(&name.front(), _cast<DWORD>(name.size())));
+            ::FindFirstVolumeW(&name.front(), static_cast<DWORD>(name.size())));
         if (!m_hFind)
             return APERRT(::GetLastError(), "Failed to find a first volume");
 
@@ -74,7 +74,7 @@ public:
 
         ArrayName nextName;
         if (::FindNextVolumeW(m_hFind.get(), &nextName.front(),
-                              _cast<DWORD>(nextName.size()))) {
+                              static_cast<DWORD>(nextName.size()))) {
             name = &nextName.front();
             return {};
         }

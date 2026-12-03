@@ -233,7 +233,7 @@ ErrorOr<MntEntInfo> getMntEntInfo(const Path &path) noexcept {
     struct stat pathStat{};
     if (::stat(path.str(), &pathStat) != 0)
         return APERR(errno, "Failed to stat path", path);
-    auto result = getGlobalCacheMntEnt(_cast<uint64_t>(pathStat.st_dev));
+    auto result = getGlobalCacheMntEnt(static_cast<uint64_t>(pathStat.st_dev));
     if (result.hasCcode()) return result.check();
     return (*(result->infoIter)).second;
 }
@@ -242,7 +242,7 @@ ErrorOr<MntEntInfo> getMntEntInfo(const Path &path) noexcept {
 bool isOnRemovableDrive(const Path &path) noexcept {
     struct stat pathStat{};
     if (::stat(path.str(), &pathStat) != 0) return false;
-    auto result = getGlobalCacheMntEnt(_cast<uint64_t>(pathStat.st_dev));
+    auto result = getGlobalCacheMntEnt(static_cast<uint64_t>(pathStat.st_dev));
     if (result.hasCcode()) return false;
     return (*(result->infoIter)).second.removable;
 }

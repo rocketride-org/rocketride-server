@@ -119,12 +119,12 @@ inline Error requestError(
             return APERRLL(
                 Error, Ec::NoPermissions, location, desc,
                 _ts(": the storage account refused this request (HTTP ",
-                    _cast<int>(failure.StatusCode), named,
+                    static_cast<int>(failure.StatusCode), named,
                     "); check the connection's key and its permissions on "
                     "this container"));
         return APERRLL(Error, Ec::Exception, location, desc,
                        _ts(": the storage account answered HTTP ",
-                           _cast<int>(failure.StatusCode), named,
+                           static_cast<int>(failure.StatusCode), named,
                            " with no response body"));
     }
 
