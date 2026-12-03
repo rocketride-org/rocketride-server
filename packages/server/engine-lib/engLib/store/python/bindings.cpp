@@ -284,8 +284,15 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 ///		The filter instance itself serves every binding its slot takes, so
 ///		a call on it acts for whichever binding the slot serves NOW; this
 ///		lets one through only while the pipe still holds this binding: the
-///		same generation, and not yet put back. Shared by a handle and the
-///		method wrappers it hands out, which hold no reference back to it
+///		same generation, held, and not yet being put back. Shared by a
+///		handle and the handles it hands out (next, pipe).
+///
+///		A call counts itself in on the pipe BEFORE it checks (enter): either
+///		it sees putPipe() closing the pipe and is refused, or putPipe() sees
+///		it in flight and waits for it before the pipe can serve another
+///		binding, so a call another thread started during this binding never
+///		lands in the next. Every field read here is atomic: the check runs
+///		on whatever thread the node calls from
 ///----------------------------------------------------------------------------
 struct BoundState {
     IServiceFilterInstance *instance = nullptr;
@@ -296,13 +303,31 @@ struct BoundState {
     bool live() const noexcept {
         if (!instance) return false;
         const auto &pipe = instance->pipe;
-        return pipe && pipe->busy && pipe->generation == generation;
+        return pipe && pipe->busy.load() && !pipe->closing.load() &&
+               pipe->generation.load() == generation;
     }
 
-    /// Refuse a use once the binding has ended: loud, naming the node, and
-    /// logged once per instance (a worker retrying in a loop logs no more)
+    /// Count a call in on the pipe and check the binding; refused, it is
+    /// counted out again. Returns the pipe to count the call out of
+    IServiceFilterInstancePipe *enter() const {
+        auto *pipe =
+            instance && instance->pipe ? instance->pipe.get() : nullptr;
+        if (pipe) pipe->inflight.fetch_add(1);
+        if (!live()) {
+            if (pipe) pipe->inflight.fetch_sub(1);
+            fail();
+        }
+        return pipe;
+    }
+
+    /// Refuse a use once the binding has ended (see fail)
     void require() const {
-        if (live()) return;
+        if (!live()) fail();
+    }
+
+    /// The refusal: loud, naming the node, and logged once per instance (a
+    /// worker retrying in a loop logs no more)
+    [[noreturn]] void fail() const {
         const std::string node =
             instance ? std::string(instance->pipeType.id) : std::string("?");
         const std::string message =
@@ -343,18 +368,23 @@ py::object makeBoundInstance(IServiceFilterInstance *instance,
 
 //-----------------------------------------------------------------------------
 /// @details
-///		The filter instance a getPipe() parent names: a node's handle, while
-///		its binding lasts, or a pipe getPipe() returned (its holder's own)
+///		The request tree a getPipe() parent names, 0 for none: a node's
+///		handle's, while its binding lasts, or a pipe getPipe() returned (its
+///		holder's own). A handle's tree is read while the read is counted in
+///		on its pipe, so the binding cannot end and the slot serve another
+///		between the check and the read
 ///----------------------------------------------------------------------------
-static IServiceFilterInstance *parentInstance(const py::object &parent) {
-    if (parent.is_none()) return nullptr;
+static uint64_t parentTree(const py::object &parent) {
+    if (parent.is_none()) return 0;
     if (py::isinstance<BoundInstance>(parent)) {
         const auto &bound = parent.cast<const BoundInstance &>();
-        bound.state->require();
-        return bound.state->instance;
+        auto *pipe = bound.state->enter();
+        const uint64_t traceId = uint64_t(bound.state->instance->pipe->traceId);
+        if (pipe) pipe->inflight.fetch_sub(1);
+        return traceId;
     }
     if (py::isinstance<IServiceFilterInstance>(parent))
-        return parent.cast<IServiceFilterInstance *>();
+        return uint64_t(parent.cast<IServiceFilterInstance *>()->pipe->traceId);
     throw py::type_error(
         "getPipe: parent must be a node's instance (self.instance) or a pipe "
         "getPipe returned");
@@ -373,24 +403,47 @@ static IServiceFilterInstance *parentInstance(const py::object &parent) {
 
 /// A raw instance acts on itself
 struct RawAccess {
-    static IServiceFilterInstance &of(IServiceFilterInstance &self) {
-        return self;
-    }
+    /// One call on the instance: nothing to check or count
+    class Scope {
+    public:
+        explicit Scope(IServiceFilterInstance &self) noexcept : m_self(self) {}
+        IServiceFilterInstance &instance() const noexcept { return m_self; }
+
+    private:
+        IServiceFilterInstance &m_self;
+    };
 };
 
 /// A handle acts on its slot's filter instance while its binding lasts
 struct BoundAccess {
-    static IServiceFilterInstance &of(BoundInstance &self) {
-        self.state->require();
-        return *self.state->instance;
-    }
+    /// One call on the slot's filter instance: counted in on the pipe and
+    /// checked when it begins (refused if the binding ended), counted out
+    /// when it ends, however it ends
+    class Scope {
+    public:
+        explicit Scope(BoundInstance &self)
+            : m_state(*self.state), m_pipe(m_state.enter()) {}
+        ~Scope() {
+            if (m_pipe) m_pipe->inflight.fetch_sub(1);
+        }
+        Scope(const Scope &) = delete;
+        Scope &operator=(const Scope &) = delete;
+        IServiceFilterInstance &instance() const noexcept {
+            return *m_state.instance;
+        }
+
+    private:
+        const BoundState &m_state;
+        IServiceFilterInstancePipe *m_pipe;
+    };
 };
 
 /// A member function of the filter instance, called on what Self names
 template <typename Access, typename Self, typename R, typename... A>
 auto member(R (IServiceFilterInstance::*method)(A...)) {
     return [method](Self &self, A... args) -> R {
-        return (Access::of(self).*method)(std::forward<A>(args)...);
+        typename Access::Scope scope(self);
+        return (scope.instance().*method)(std::forward<A>(args)...);
     };
 }
 
@@ -398,7 +451,8 @@ auto member(R (IServiceFilterInstance::*method)(A...)) {
 template <typename Access, typename Self, typename R, typename... A>
 auto through(R (*function)(IServiceFilterInstance &, A...)) {
     return [function](Self &self, A... args) -> R {
-        return function(Access::of(self), std::forward<A>(args)...);
+        typename Access::Scope scope(self);
+        return function(scope.instance(), std::forward<A>(args)...);
     };
 }
 
@@ -1469,7 +1523,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
                py::object parentObject) -> IServiceFilterInstance & {
-                IServiceFilterInstance *parent = parentInstance(parentObject);
+                // The tree to join, read off the parent; 0 starts one
+                const uint64_t traceId = parentTree(parentObject);
 
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
@@ -1480,9 +1535,6 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                 "Unknown trace level - expected none, "
                                 "metadata, summary or full",
                                 *traceLevel);
-
-                // The tree to join, read off the parent's pipe; 0 starts one
-                uint64_t traceId = parent ? uint64_t(parent->pipe->traceId) : 0;
 
                 // Keep a refusal from the pipe gate to re-raise it as raised
                 std::optional<py::error_already_set> refusal;
@@ -1617,7 +1669,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     boundInstance
         .def_property_readonly("next",
                                [](BoundInstance &self) -> py::object {
-                                   auto &instance = BoundAccess::of(self);
+                                   BoundAccess::Scope scope(self);
+                                   auto &instance = scope.instance();
                                    if (!instance.pDown) return py::none();
                                    return makeBoundInstance(
                                        instance.pDown.get(),
@@ -1625,7 +1678,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                })
         .def_property_readonly("pipe",
                                [](BoundInstance &self) -> py::object {
-                                   auto &instance = BoundAccess::of(self);
+                                   BoundAccess::Scope scope(self);
+                                   auto &instance = scope.instance();
                                    if (!instance.pipe) return py::none();
                                    return makeBoundInstance(
                                        instance.pipe.get(),

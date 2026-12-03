@@ -139,6 +139,94 @@ loader.endLoad()
     assert len(logged) == 1 and 'response_1' in logged[0]
 
 
+CHAIN = {
+    'pipeline': {
+        'source': 'prompt_1',
+        'components': [
+            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
+            {
+                'id': 'test_crash_1',
+                'provider': 'test_crash',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'prompt_1'}],
+            },
+            {
+                'id': 'response_1',
+                'provider': 'response',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'test_crash_1'}],
+            },
+        ],
+    }
+}
+
+
+def test_a_call_in_flight_when_the_pipe_is_put_back_finishes_in_its_own_binding(tmp_path):
+    """
+    A worker's write still inside the next node when the call's pipe is put back: putPipe waits for it (R325).
+
+    The write passed the binding's check before the put, so it is let finish,
+    and it lands in the first binding's tree; the pipe serves the second
+    binding only after it. A write the worker starts after the put is refused.
+    """
+    lines = _server_lines(
+        tmp_path,
+        f"""
+import threading, time
+import nodes.response.IInstance as response
+import nodes.test_crash.IInstance as middle
+from rocketlib import getObject
+
+CHAIN = {CHAIN!r}
+inside = threading.Event()
+seen = []
+kept = {{}}
+
+def slow(self, text):
+    if text == 'late':
+        seen.append((text, self.instance.traceId))
+        inside.set()
+        time.sleep(1.0)
+
+def forward(self, text):
+    kept['instance'] = self.instance
+
+response.IInstance.writeText = slow
+middle.IInstance.writeText = forward
+loader = engLib.ILoader()
+loader.beginLoad(CHAIN)
+target = loader.target
+first = target.getPipe('none')
+first.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+first.writeText('go')
+first.close()
+first_trace = first.traceId
+
+worker = threading.Thread(target=lambda: kept['instance'].writeText('late'))
+worker.start()
+inside.wait(5)
+started = time.monotonic()
+target.putPipe(first)
+waited = time.monotonic() - started
+worker.join()
+case('after-put', lambda: kept['instance'].writeText('after'))
+second = target.getPipe('none')
+print(f'RESULT {{first_trace}} {{second.traceId}} {{waited:.2f}} {{seen!r}}', flush=True)
+target.putPipe(second)
+loader.endLoad()
+""",
+    )
+    first_trace, second_trace, waited, seen = next(line for line in lines if line.startswith('RESULT ')).split(' ', 4)[
+        1:
+    ]
+    # The write in flight finished in the first binding, and the put waited for it
+    assert eval(seen) == [('late', int(first_trace))]
+    assert float(waited) >= 0.5
+    assert int(second_trace) != int(first_trace)
+    # Started after the put, the write is refused
+    assert _case(lines, 'after-put') == 'refused RuntimeError'
+
+
 # ---------------------------------------------------------------------------
 # The handle carries the instance's API, member for member
 # ---------------------------------------------------------------------------
