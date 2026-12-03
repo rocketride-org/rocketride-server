@@ -107,6 +107,8 @@ def _install_stubs() -> None:
     sys.modules['ai.egress'] = types.ModuleType('ai.egress')
     mod_client = types.ModuleType('ai.egress.client')
     mod_client.http_client = Mock()
+    # No answer here is the proxy's refusal: test_crustdata_egress reads one with the real helper
+    mod_client.proxy_refusal = lambda response: None
     sys.modules['ai.egress.client'] = mod_client
 
 

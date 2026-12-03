@@ -54,6 +54,8 @@ class _Upstream:
 
     def __init__(self) -> None:
         self.requests: List[Dict[str, Any]] = []
+        # An answer in place of the call: (status, headers, JSON body)
+        self.answer: Any = None
 
     def __enter__(self) -> '_Upstream':
         upstream = self
@@ -72,8 +74,11 @@ class _Upstream:
                         'body': json.loads(raw) if raw else None,
                     }
                 )
-                data = json.dumps({'call_id': 'c1', 'completed': True}).encode()
-                self.send_response(200)
+                status, extra, body = upstream.answer or (200, {}, {'call_id': 'c1', 'completed': True})
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                for name, value in extra.items():
+                    self.send_header(name, value)
                 self.send_header('content-type', 'application/json')
                 self.send_header('content-length', str(len(data)))
                 self.end_headers()
@@ -202,6 +207,32 @@ def test_a_call_is_analyzed_with_its_questions_and_30_seconds(monkeypatch):
     _through_the_proxy(request, 'POST', '/calls/c1/analyze')
     assert request['body'] == {'goal': 'g', 'questions': [['q?', 'string']]}
     assert iglobal.timeouts == [_seconds(30)]
+
+
+def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason_and_never_its_address(monkeypatch):
+    # R344 L2: httpx's own text named the proxy's internal URL and left out its reason
+    with _Upstream() as upstream:
+        upstream.answer = (
+            403,
+            {'x-rr-proxy': 'refused'},
+            {'error': 'request_not_allowed', 'message': 'The bland credential does not allow this request'},
+        )
+        iglobal = _started(monkeypatch, upstream)
+        with pytest.raises(RuntimeError) as raised:
+            _client_mod.get_call(iglobal.client, 'c1')
+
+    assert str(raised.value) == (
+        'Bland AI request refused by the egress proxy: The bland credential does not allow this request'
+    )
+    assert '127.0.0.1' not in str(raised.value)
+
+
+def test_a_failure_by_bland_names_its_status_and_message(monkeypatch):
+    with _Upstream() as upstream:
+        upstream.answer = (400, {}, {'status': 'error', 'message': 'Invalid phone number'})
+        iglobal = _started(monkeypatch, upstream)
+        with pytest.raises(RuntimeError, match=r'^Bland AI request failed \(HTTP 400\): Invalid phone number$'):
+            _client_mod.make_call(iglobal.client, phone_number='+1555', task='t')
 
 
 # =============================================================================

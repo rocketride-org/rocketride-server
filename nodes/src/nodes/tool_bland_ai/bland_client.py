@@ -38,6 +38,8 @@ import time
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
+from ai.egress.client import proxy_refusal
+
 #: The seconds each request may take, as before the proxy: placing or analysing a call, and reading one.
 _POST_TIMEOUT_SEC = 30
 _GET_TIMEOUT_SEC = 15
@@ -46,6 +48,37 @@ _GET_TIMEOUT_SEC = 15
 def _call_path(call_id: str) -> str:
     """The path of one call under the connection's URL, its id escaped as a single segment."""
     return f'/calls/{quote(call_id, safe="")}'
+
+
+def _checked(resp: Any) -> Dict[str, Any]:
+    """
+    A 2xx answer's body; any other fails naming Bland AI and why, never the egress proxy's address (R344 L2).
+
+    httpx's own error names the request's URL, the proxy's internal address,
+    and leaves out the proxy's reason. The failure here is the proxy's own
+    refusal in its words, else Bland AI's status and the message its body carries.
+
+    Args:
+        resp: The answer, its body read.
+
+    Returns:
+        The body, parsed.
+
+    Raises:
+        RuntimeError: Not a 2xx answer.
+    """
+    if resp.is_success:
+        return resp.json()
+    refused = proxy_refusal(resp)
+    if refused:
+        raise RuntimeError(f'Bland AI request refused by the egress proxy: {refused}')
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    message = body.get('message') or body.get('error') if isinstance(body, dict) else None
+    detail = f': {" ".join(message.split())[:300]}' if isinstance(message, str) and message.strip() else ''
+    raise RuntimeError(f'Bland AI request failed (HTTP {resp.status_code}){detail}')
 
 
 def make_call(
@@ -87,15 +120,13 @@ def make_call(
         payload['request_data'] = request_data
 
     resp = client.post('/calls', json=payload, timeout=_POST_TIMEOUT_SEC)
-    resp.raise_for_status()
-    return resp.json()
+    return _checked(resp)
 
 
 def get_call(client: Any, call_id: str) -> Dict[str, Any]:
     """Get full details for a call including transcript, recording, and analysis."""
     resp = client.get(_call_path(call_id), timeout=_GET_TIMEOUT_SEC)
-    resp.raise_for_status()
-    return resp.json()
+    return _checked(resp)
 
 
 def get_call_when_complete(
@@ -136,5 +167,4 @@ def analyze_call(
         json={'goal': goal, 'questions': questions},
         timeout=_POST_TIMEOUT_SEC,
     )
-    resp.raise_for_status()
-    return resp.json()
+    return _checked(resp)

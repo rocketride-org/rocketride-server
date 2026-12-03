@@ -45,6 +45,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from ai.egress.client import proxy_refusal
+
 #: Each request's timeout: 300 s to read, 10 s to connect. firecrawl-py sent none at all
 #: (requests.post(timeout=None): the node built the client without one); this bounds it.
 REQUEST_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
@@ -174,8 +176,20 @@ def _error(response: httpx.Response, action: str) -> FirecrawlError:
     Returns:
         The error, to raise.
     """
-    # Step 1: the message, the details and the code from the JSON body, or a note on a body that is not JSON
+    # Step 1: the egress proxy's own refusal, in its words, never worded as
+    # Firecrawl's (a 403 from the proxy read "Website Not Supported", R344 L2);
+    # its status stays, so a 502 or 504 from the proxy is retried as before
     status, code = response.status_code, None
+    refused = proxy_refusal(response)
+    if refused:
+        return FirecrawlError(
+            f'Firecrawl request refused by the egress proxy: {refused}',
+            status,
+            None,
+            _retry_after(response.headers.get('Retry-After')),
+        )
+
+    # Step 2: the message, the details and the code from the JSON body, or a note on a body that is not JSON
     try:
         body = response.json()
         message, details, code = body.get('error', _NO_ERROR), body.get('details', _NO_DETAILS), body.get('code')
@@ -186,7 +200,7 @@ def _error(response: httpx.Response, action: str) -> FirecrawlError:
         else:
             message, details = f'Server returned empty response with status {status}', 'No additional details available'
 
-    # Step 2: the wording for the code or the status
+    # Step 3: the wording for the code or the status
     if code in _TARGET_CODES:
         text = f'Failed to {action}. {message}' + (f' - {details}' if details != _NO_DETAILS else '')
     elif (status, code) in _PLAIN_CODES or status == 410:
