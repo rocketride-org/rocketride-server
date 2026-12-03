@@ -49,7 +49,7 @@ inline void removeColors(Str &str) noexcept {
 // modes which by default will include decoration as a template argument.
 template <typename Prefix, size_t MaxFields, typename... Args>
 inline void writeEx(const FormatOptions &fmtOptions, Location location,
-                    Opt<Ref<const Prefix>> prefix,
+                    std::optional<std::reference_wrapper<const Prefix>> prefix,
                     const string::FormatStr<MaxFields> &fmt,
                     Args &&...args) noexcept {
     if (!initialized()) return;
@@ -68,7 +68,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
                      std::forward<Args>(args)...);
 
     // Walk the formatted message once and figure out a few things
-    Opt<size_t> hasInPlace, hasNewLines, hasColors;
+    std::optional<size_t> hasInPlace, hasNewLines, hasColors;
     for (auto i = 0; i < message.size(); i++) {
         auto &chr = message[i];
         if (!hasInPlace && chr == '\r')
@@ -134,7 +134,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
             TextView messageView = message;
 
             auto first = true;
-            Opt<Text> headerPrefix;
+            std::optional<Text> headerPrefix;
             auto lines = messageView.template split<std::vector<Text>>('\n');
             if (lines.empty()) {
                 write("\n");

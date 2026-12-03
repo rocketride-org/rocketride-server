@@ -418,7 +418,7 @@ inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
     auto start = cursor;
 
     auto locate = [&str](auto delim, auto start,
-                         bool skipRedundant) noexcept -> Pair<size_t, size_t> {
+                         bool skipRedundant) noexcept -> std::pair<size_t, size_t> {
         // Locate the first non escaped delimiter
         _forever() {
             // Sanity check
@@ -491,7 +491,7 @@ inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
 template <template <typename ChrT> typename TraitsT = Case>
 inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
                                  char firstDelim,
-                                 Opt<char> secondDelim = {}) noexcept {
+                                 std::optional<char> secondDelim = {}) noexcept {
     auto second = secondDelim.value_or(firstDelim);
     return extractNext<TraitsT>(cursor, _str, firstDelim, {&second, 1});
 }

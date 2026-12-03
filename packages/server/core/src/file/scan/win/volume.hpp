@@ -42,7 +42,7 @@ public:
 
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
-    using ArrayName = Array<WCHAR, MAX_PATH + 1>;
+    using ArrayName = std::array<WCHAR, MAX_PATH + 1>;
 
     _const auto LogLevel = LevelT;
 
@@ -86,7 +86,7 @@ public:
     void close() noexcept { m_hFind.reset(); }
 
 private:
-    Opt<ArrayName> m_firstVol;
+    std::optional<ArrayName> m_firstVol;
     wil::unique_hfindvolume m_hFind;
 };
 

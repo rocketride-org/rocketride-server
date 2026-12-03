@@ -117,7 +117,7 @@ class ZipNet : public stream::zipbase::ZipBase<Level> {
 public:
     using Parent = stream::zipbase::ZipBase<Level>;
     using Parent::Parent;
-    using ConnPtr = SharedPtr<net::rpc::Connection>;
+    using ConnPtr = std::shared_ptr<net::rpc::Connection>;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -385,7 +385,7 @@ private:
     /// @details
     ///		Shared connection ptr that we write the zip it
     //-------------------------------------------------------------
-    SharedPtr<net::rpc::Connection> m_conn{};
+    std::shared_ptr<net::rpc::Connection> m_conn{};
 
     //-------------------------------------------------------------
     /// @details

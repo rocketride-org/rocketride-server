@@ -34,7 +34,7 @@ std::condition_variable IPythonGlobalBase::s_registryIdle;
 std::set<IPythonGlobalBase *> IPythonGlobalBase::s_registry;
 int IPythonGlobalBase::s_sweepsInside = 0;
 std::condition_variable IPythonGlobalBase::s_sweepEnded;
-Opt<async::Thread> IPythonGlobalBase::s_sweeper;
+std::optional<async::Thread> IPythonGlobalBase::s_sweeper;
 std::atomic<uint64_t> IPythonGlobalBase::s_lastIncarnation{0};
 
 //-------------------------------------------------------------------------
@@ -261,7 +261,7 @@ IPythonGlobalBase::~IPythonGlobalBase() noexcept {
     // Leave the registry once no sweep holds us (a sweep that snapshotted
     // us may still be in our sweepIdle); take the thread with us when we
     // were the last
-    Opt<async::Thread> retire;
+    std::optional<async::Thread> retire;
     _block() {
         std::unique_lock<std::mutex> guard(s_registryLock);
 
@@ -300,7 +300,7 @@ IPythonGlobalBase::~IPythonGlobalBase() noexcept {
 ///		stack built without a pipeline (a filter stack named by type)
 ///		uses the stack position
 //-------------------------------------------------------------------------
-Opt<size_t> IPythonGlobalBase::stackIndex() noexcept {
+std::optional<size_t> IPythonGlobalBase::stackIndex() noexcept {
     // Step 1: the pipeline's component order, when there is one
     auto &components = endpoint->config.pipeline.components();
     if (components.isArray()) {

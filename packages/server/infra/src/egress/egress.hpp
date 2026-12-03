@@ -223,11 +223,11 @@ ROCKETRIDE_CORE_API Text operatorCertificates() noexcept;
 /// engine has no roots file (Windows), the server's CA alone never
 /// replaces the system store: a bundle is made only when the connection
 /// names a CA, as before, and then carries the server's CA beside it
-ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
+ROCKETRIDE_CORE_API ErrorOr<std::optional<TrustBundle>> connectionTrust(
     const json::Value &fields, TextView operatorPem) noexcept;
 
 /// connectionTrust() with the operator's CA (operatorCertificates())
-ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
+ROCKETRIDE_CORE_API ErrorOr<std::optional<TrustBundle>> connectionTrust(
     const json::Value &fields) noexcept;
 
 /// The task JSON for a log line: every secret under `egress`, every value

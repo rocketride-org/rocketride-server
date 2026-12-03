@@ -39,7 +39,7 @@ public:
 
     _const auto HasResize = Traits::HasResize;
 
-    Output(BackingT &backing, Opt<file::Path> path = {}) noexcept
+    Output(BackingT &backing, std::optional<file::Path> path = {}) noexcept
         : m_backing(backing), m_path(_mv(path)) {}
 
     void setOffset(uint64_t offset) const noexcept(false) {
@@ -83,9 +83,9 @@ public:
     decltype(auto) operator*() noexcept { return m_backing.get(); }
 
 private:
-    Ref<BackingT> m_backing;
+    std::reference_wrapper<BackingT> m_backing;
     mutable uint64_t m_offset = {};
-    Opt<file::Path> m_path;
+    std::optional<file::Path> m_path;
 };
 
 }  // namespace rocketride::memory::adapter

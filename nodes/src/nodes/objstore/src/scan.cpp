@@ -39,7 +39,7 @@ namespace rocketride::store::filter::objstore::base {
 ///    @returns
 ///        Error or shared_ptr to the client
 //---------------------------------------------------------------------
-ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseEndpoint::getScanClient() noexcept {
+ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseEndpoint::getScanClient() noexcept {
     auto guard = m_scanClientLock.acquire();
     if (!m_scanClient) {
         auto client = IBaseInstance::getClient(config);

@@ -43,7 +43,7 @@ static MyObj &myObj() noexcept {
 TEST_CASE("async::Tls") {
     SECTION("Basic") {
         auto thread = Thread{_location, "MyThread"};
-        Atomic<bool> verified = {false};
+        std::atomic<bool> verified = {false};
         REQUIRE(myObj().getStuff() == 5);
         auto callback = [&]() noexcept {
             ASSERTD(myObj().getStuff() == 5);

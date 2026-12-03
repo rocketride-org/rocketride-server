@@ -24,7 +24,7 @@
 #pragma once
 
 namespace rocketride::glob {
-Opt<plat::Type> parseAndRemoveOsQualifier(Text &pattern) noexcept;
+std::optional<plat::Type> parseAndRemoveOsQualifier(Text &pattern) noexcept;
 ROCKETRIDE_CORE_API Error createPathMatcher(Text path, uint32_t flags, Glob &matcher,
                         bool caseAware = plat::PathCaseMode) noexcept;
 ROCKETRIDE_CORE_API bool containsWildcard(const Text &pattern) noexcept;

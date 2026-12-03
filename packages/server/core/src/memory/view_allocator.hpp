@@ -63,7 +63,7 @@ public:
 
     auto rehydrate() const noexcept { return m_rehydrate || m_readOnly; }
 
-    InputData data(Opt<size_t> size = {}) const noexcept {
+    InputData data(std::optional<size_t> size = {}) const noexcept {
         return m_data.slice(size.value_or(used()));
     }
 

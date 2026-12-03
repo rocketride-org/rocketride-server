@@ -523,7 +523,7 @@ Text operatorCertificates() noexcept {
 ///	@param[in]	operatorPem
 ///		The server's outbound CA, as PEM text; empty for none
 //-------------------------------------------------------------------------
-ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields,
+ErrorOr<std::optional<TrustBundle>> connectionTrust(const json::Value &fields,
                                           TextView operatorPem) noexcept {
     // A CONNECTION'S CA IS ALWAYS PARSED NOW. It used to be ignored beside
     // the off switch - the switch was the stronger instruction, so a
@@ -534,11 +534,11 @@ ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields,
     const Text ca = fields.isObject()
                         ? fields.lookup<Text>("caCertificate", "")
                         : Text{};
-    if (ca.empty() && operatorPem.empty()) return Opt<TrustBundle>{};
+    if (ca.empty() && operatorPem.empty()) return std::optional<TrustBundle>{};
     if (ca.empty()) {
         // The server's CA alone: only beside roots this engine can read
         file::Path roots;
-        if (!engineRootsFile(roots)) return Opt<TrustBundle>{};
+        if (!engineRootsFile(roots)) return std::optional<TrustBundle>{};
     }
     auto bundle = TrustBundle::make(ca, operatorPem);
     // THE REFUSAL IS PASSED ON AS IT IS, and it already names the field it
@@ -550,10 +550,10 @@ ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields,
     // and takes the NEW message, chaining the old one, so message() would
     // have carried the field and lost what is wrong with the text
     if (!bundle) return bundle.ccode();
-    return Opt<TrustBundle>{_mv(*bundle)};
+    return std::optional<TrustBundle>{_mv(*bundle)};
 }
 
-ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields) noexcept {
+ErrorOr<std::optional<TrustBundle>> connectionTrust(const json::Value &fields) noexcept {
     return connectionTrust(fields, operatorCertificates());
 }
 

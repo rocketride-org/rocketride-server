@@ -77,7 +77,7 @@ public:
     }
 
 private:
-    Opt<UnderlyingType> m_uuid;
+    std::optional<UnderlyingType> m_uuid;
 };
 
 }  // namespace rocketride

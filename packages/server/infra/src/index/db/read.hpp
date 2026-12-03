@@ -136,14 +136,14 @@ public:
                       m_db);
     }
 
-    Opt<DocHash> lookupDocHash(DocId docId) const noexcept {
+    std::optional<DocHash> lookupDocHash(DocId docId) const noexcept {
         return _visit(overloaded{[&](const detail::Local &db) noexcept {
                                      return db.lookupDocHash(docId);
                                  },
                                  [&](const detail::Remote &db) noexcept {
                                      return db.lookupDocHash(docId);
                                  },
-                                 [&](std::monostate) noexcept -> Opt<DocHash> {
+                                 [&](std::monostate) noexcept -> std::optional<DocHash> {
                                      dev::fatality(_location,
                                                    "Word DB not opened");
                                  }},
@@ -441,6 +441,6 @@ public:
 
 private:
     // We either construct a local db, or a remote one, based on the open params
-    Variant<std::monostate, detail::Local, detail::Remote> m_db;
+    std::variant<std::monostate, detail::Local, detail::Remote> m_db;
 };
 }  // namespace rocketride::index::db

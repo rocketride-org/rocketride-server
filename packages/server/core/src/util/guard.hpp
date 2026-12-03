@@ -85,7 +85,7 @@ public:
     void cancel() noexcept { m_post = {}; }
 
 protected:
-    Function<void()> m_post;
+    std::function<void()> m_post;
 };
 
 // Concrete specialization suitable for member variables, etc.

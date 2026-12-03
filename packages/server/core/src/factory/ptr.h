@@ -33,7 +33,7 @@ ErrorOr<Ptr<T>> makePtr(Location location, Args &&...args) noexcept;
 
 template <typename T, typename C = T>
 ErrorOr<Ptr<C>> makePtrSetup(Location location,
-                             const Function<Error(T &)> &setup) noexcept;
+                             const std::function<Error(T &)> &setup) noexcept;
 
 template <typename T, typename C, typename... Args>
 ErrorOr<Ptr<C>> makePtrCast(Location location, Args &&...args) noexcept;

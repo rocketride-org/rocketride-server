@@ -436,7 +436,7 @@ private:
     //-----------------------------------------------------------------
     static ErrorOr<Azure::Storage::Blobs::BlobClientOptions> clientOptions(
         const json::Value &fields,
-        const Opt<egress::TrustBundle> &trust) noexcept;
+        const std::optional<egress::TrustBundle> &trust) noexcept;
 
     //-----------------------------------------------------------------
     /// Update client and return path info

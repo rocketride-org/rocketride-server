@@ -27,7 +27,7 @@
 namespace rocketride::plat {
 
 inline Text hostName() noexcept {
-    Array<WCHAR, MAX_COMPUTERNAME_LENGTH + 1> name;
+    std::array<WCHAR, MAX_COMPUTERNAME_LENGTH + 1> name;
 
     auto size = _cast<DWORD>(name.size());
     ASSERTD(::GetComputerNameW(&name.front(), &size));
@@ -177,8 +177,8 @@ inline ErrorOr<DiskUtilization> diskUtilization(
     // Disk utilization is queried per path, but it's easier to query the OS for
     // everything in one pass, so cache the values
     static async::MutexLock mutex;
-    static Opt<DiskUtilization> cached;
-    static Atomic<time::PreciseStamp> cacheLastUpdated = {};
+    static std::optional<DiskUtilization> cached;
+    static std::atomic<time::PreciseStamp> cacheLastUpdated = {};
     _const auto cacheUpdateInterval = 5s;
 
     // Lock the mutex
@@ -549,7 +549,7 @@ inline ErrorOr<ProcessorIdentifier> processorIdentifier() noexcept {
     // Split the CPU info from the vendor, which is delimited by a ,
     // Text::slice returns a pair of std::string_view; coerce into TextViews for
     // ease of use
-    Pair<TextView, TextView> piComps = pi.slice(',');
+    std::pair<TextView, TextView> piComps = pi.slice(',');
     if (!piComps.first || !piComps.second)
         return APERR(
             Ec::InvalidSyntax,

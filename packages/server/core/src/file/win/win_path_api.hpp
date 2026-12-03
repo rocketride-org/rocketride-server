@@ -141,7 +141,7 @@ struct WinPathApi {
     // Removes a child from the comp list, windows always
     // leaves one component
     template <typename CompListT>
-    static Pair<size_t, CompListT> parent(size_t length,
+    static std::pair<size_t, CompListT> parent(size_t length,
                                           CompListT comps) noexcept {
         if (!comps.empty()) {
             length -= comps.back().size();
@@ -151,7 +151,7 @@ struct WinPathApi {
     }
 
     // Determine the path type and its prefix
-    static Pair<PathType, ViewType> classify(ViewType path) noexcept {
+    static std::pair<PathType, ViewType> classify(ViewType path) noexcept {
         // Extract the prefix if set
         ViewType prefix;
         auto type = PathType::INVALID;

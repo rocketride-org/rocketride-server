@@ -102,10 +102,10 @@ public:
         return {};
     }
 
-    Opt<DocHash> lookupDocHash(DocId docId) const noexcept {
+    std::optional<DocHash> lookupDocHash(DocId docId) const noexcept {
         if (auto iter = m_docIdIndex->find(docId); iter != m_docIdIndex->end())
             return iter->second;
-        return NullOpt;
+        return std::nullopt;
     }
 
     bool hasDocId(DocId docId) const noexcept {
@@ -442,40 +442,40 @@ private:
         return {&m_wordStrings->operator[](addr.offset), addr.size};
     }
 
-    Opt<memory::ViewAllocatorArena> m_hdrData;
-    Opt<Ref<tag::WordIndex>> m_hdr;
+    std::optional<memory::ViewAllocatorArena> m_hdrData;
+    std::optional<std::reference_wrapper<tag::WordIndex>> m_hdr;
 
-    Opt<memory::ViewAllocatorArena> m_docWordIdListsData;
-    Opt<WordIds<memory::ViewAllocator<WordId>>> m_docWordIdLists;
+    std::optional<memory::ViewAllocatorArena> m_docWordIdListsData;
+    std::optional<WordIds<memory::ViewAllocator<WordId>>> m_docWordIdLists;
 
-    Opt<memory::ViewAllocatorArena> m_docWordIdListIndexData;
-    Opt<FlatDocWordIdListIndex<>> m_docWordIdListIndex;
+    std::optional<memory::ViewAllocatorArena> m_docWordIdListIndexData;
+    std::optional<FlatDocWordIdListIndex<>> m_docWordIdListIndex;
 
-    Opt<memory::ViewAllocatorArena> m_wordDocIdSetsData;
-    Opt<DocIds<memory::ViewAllocator<DocId>>> m_wordDocIdSets;
+    std::optional<memory::ViewAllocatorArena> m_wordDocIdSetsData;
+    std::optional<DocIds<memory::ViewAllocator<DocId>>> m_wordDocIdSets;
 
-    Opt<memory::ViewAllocatorArena> m_wordDocIdSetIndexData;
-    Opt<FlatWordDocIdSetIndex<>> m_wordDocIdSetIndex;
+    std::optional<memory::ViewAllocatorArena> m_wordDocIdSetIndexData;
+    std::optional<FlatWordDocIdSetIndex<>> m_wordDocIdSetIndex;
 
-    Opt<memory::ViewAllocatorArena> m_wordStringsData;
-    Opt<WordStrings<memory::ViewAllocator<char>>> m_wordStrings;
+    std::optional<memory::ViewAllocatorArena> m_wordStringsData;
+    std::optional<WordStrings<memory::ViewAllocator<char>>> m_wordStrings;
 
-    Opt<memory::ViewAllocatorArena> m_docHashIndexData;
-    Opt<FlatDocHashIndex<>> m_docHashIndex;
+    std::optional<memory::ViewAllocatorArena> m_docHashIndexData;
+    std::optional<FlatDocHashIndex<>> m_docHashIndex;
 
-    Opt<memory::ViewAllocatorArena> m_docIdIndexData;
-    Opt<FlatDocIdIndex<>> m_docIdIndex;
+    std::optional<memory::ViewAllocatorArena> m_docIdIndexData;
+    std::optional<FlatDocIdIndex<>> m_docIdIndex;
 
-    Opt<memory::ViewAllocatorArena> m_wordIdIndexData;
-    Opt<FlatWordIdIndex<>> m_wordIdIndex;
+    std::optional<memory::ViewAllocatorArena> m_wordIdIndexData;
+    std::optional<FlatWordIdIndex<>> m_wordIdIndex;
 
 #ifdef KEEP_CASE_INDEX
-    Opt<memory::ViewAllocatorArena> m_wordCaseIndexData;
-    Opt<FlatWordCaseIndex<>> m_wordCaseIndex;
+    std::optional<memory::ViewAllocatorArena> m_wordCaseIndexData;
+    std::optional<FlatWordCaseIndex<>> m_wordCaseIndex;
 #endif
 
-    Opt<memory::ViewAllocatorArena> m_wordNoCaseIndexData;
-    Opt<FlatWordNoCaseIndex<>> m_wordNoCaseIndex;
+    std::optional<memory::ViewAllocatorArena> m_wordNoCaseIndexData;
+    std::optional<FlatWordNoCaseIndex<>> m_wordNoCaseIndex;
 
     file::FileStream m_stream;
     mutable DocMetadataIndex m_docMetadataWordIds;

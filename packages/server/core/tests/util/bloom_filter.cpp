@@ -26,9 +26,9 @@
 namespace rocketride::util {
 
 template <typename T>
-Array<uint64_t, 2> hash(const T &item) noexcept {
+std::array<uint64_t, 2> hash(const T &item) noexcept {
     auto data = memory::viewCast(item);
-    Array<uint64_t, 2> hashValue;
+    std::array<uint64_t, 2> hashValue;
     MurmurHash3_x64_128(data, _nc<int>(data.size()), 0, hashValue.data());
     return hashValue;
 }

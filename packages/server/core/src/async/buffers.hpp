@@ -96,8 +96,8 @@ public:
         // cursor the final capped size of the cursor is established with an
         // optional position to be parked at (used during encryption to hide the
         // iv)
-        auto resetCursor(Opt<size_t> size = {},
-                         Opt<size_t> offset = {}) noexcept {
+        auto resetCursor(std::optional<size_t> size = {},
+                         std::optional<size_t> offset = {}) noexcept {
             // Take a slice of the actual data at teh given offset, capped with
             // the given size
             cursor =
@@ -198,7 +198,7 @@ public:
 
     // Writer push/pop, both use m_writerCurrent to cache
     Error writerPush(Buffer &&buff, bool force = false,
-                     Opt<size_t> offset = {}) noexcept {
+                     std::optional<size_t> offset = {}) noexcept {
         auto guard = lock();
 
         ASSERTD(!m_writerCurrent);
@@ -271,7 +271,7 @@ private:
     // Current buffer is when a writerPush is called and the buffer
     // isn't fully consumed, on the next readerPop we'll return it
     // or when a flush is called we will put it on the used queue
-    Opt<Buffer> m_readerCurrent, m_writerCurrent;
+    std::optional<Buffer> m_readerCurrent, m_writerCurrent;
 
     // Two queues representing free buffers, that is buffers available
     // to be populated with data, and used buffers, that is buffers

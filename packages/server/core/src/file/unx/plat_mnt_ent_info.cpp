@@ -29,14 +29,14 @@ using namespace rocketride::file;
 namespace rocketride::file {
 
 // forward declarations
-SharedPtr<MntEntInfoCache> refreshMounting() noexcept;
+std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept;
 
 }  // namespace rocketride::file
 
 namespace {
 
 // Mapping of file system as defined by *nix to enumeration
-_const std::array<Pair<rocketride::file::FsType, TextView>, 52> g_fsExtLookupNames = {
+_const std::array<std::pair<rocketride::file::FsType, TextView>, 52> g_fsExtLookupNames = {
     {{FsType::Auto, "auto"},
      {FsType::Adfs, "adfs"},
      {FsType::Affs, "affs"},
@@ -103,7 +103,7 @@ struct MountHolder final {
 ErrorOr<MntEntInfoHolder> getGlobalCacheMntEnt(uint64_t deviceId) noexcept {
     static MountHolder singleton;
 
-    SharedPtr<MntEntInfoCache> current;
+    std::shared_ptr<MntEntInfoCache> current;
 
     _using(auto guard = singleton.m_lock.lock()) {
         current = singleton.m_cache;
@@ -140,7 +140,7 @@ ErrorOr<MntEntInfoHolder> getGlobalCacheMntEnt(uint64_t deviceId) noexcept {
 namespace rocketride::file {
 
 // Return if a file system type is by its nature removable.
-Opt<bool> isRemovable(FsType type) noexcept {
+std::optional<bool> isRemovable(FsType type) noexcept {
     switch (type) {
         case FsType::Auto:
         case FsType::Autofs:
@@ -201,7 +201,7 @@ Opt<bool> isRemovable(FsType type) noexcept {
 }
 
 // Given a list of file system types, returns if the file system is removable
-Opt<bool> isRemovable(const std::vector<FsType> &types) noexcept {
+std::optional<bool> isRemovable(const std::vector<FsType> &types) noexcept {
     for (auto &type : types) {
         auto result = isRemovable(type);
         if (result) return result;

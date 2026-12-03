@@ -192,7 +192,7 @@ public:
     //-----------------------------------------------------------------
     ///		Our global data
     //-----------------------------------------------------------------
-    SharedPtr<IFilterGlobal> global;
+    std::shared_ptr<IFilterGlobal> global;
 
     //-----------------------------------------------------------------
     // Binding identity - set by IServiceEndpoint::getPipe() each time

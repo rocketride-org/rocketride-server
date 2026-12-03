@@ -53,10 +53,10 @@ public:
     }
 
     // Read the next scanned item, if we have an entry type
-    // defined it will return a Pair<StrType, EntryType>, otherwise
+    // defined it will return a std::pair<StrType, EntryType>, otherwise
     // just a StrType (both wrapped in an ErrorOr)
     auto next() noexcept -> ErrorOr<
-        std::conditional_t<HasEntry, Pair<StrType, EntryType>, StrType>> {
+        std::conditional_t<HasEntry, std::pair<StrType, EntryType>, StrType>> {
         if constexpr (HasEntry) {
             StrType name{m_path.get_allocator()};
             EntryType entry;
