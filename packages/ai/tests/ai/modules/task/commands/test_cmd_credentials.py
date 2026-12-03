@@ -1920,6 +1920,62 @@ async def test_s3_keeps_its_own_region_field_whatever_it_holds(keyring):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'endpoint, said',
+    [
+        # A bucket's own virtual host on AWS: its name in the path would be a key prefix in that bucket
+        ('https://my-bucket.s3.us-east-1.amazonaws.com', "a bucket's own host"),
+        # A path of the endpoint's own, in front of every bucket the rules judge
+        ('http://minio.lan:9000/tenant', 'holds a path'),
+    ],
+)
+async def test_an_s3_endpoint_its_requests_could_not_be_judged_under_is_refused_when_saved(keyring, endpoint, said):
+    # R344 O5: the proxy's own origin check, run as the connection is saved, never left to the first run's 400
+    fields = {'endpoint': endpoint, 'region': 'us-east-1', 'accessKeyId': 'AKIA0'}
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(), 'create', **_create_args(type='s3', fields=fields, secretFields={'secretAccessKey': APIKEY})
+        )
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields.endpoint')
+    assert said in str(refused.value)
+    assert keyring.created == []
+    _no_secret(str(refused.value))
+
+    # The same refused on an update
+    keyring.add('own-s3', ORG, 'user', USER, provider='s3')
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own-s3', fields=fields)
+    assert refused.value.field == 'fields.endpoint'
+
+
+@pytest.mark.asyncio
+async def test_an_azure_blob_endpoint_is_its_service_root_or_an_emulators_account_path(keyring):
+    secret = {'accountKey': 'a2V5'}
+    for name, endpoint in (
+        ('cloud', 'https://acct.blob.core.windows.net'),
+        ('azurite', 'http://127.0.0.1:10000/acct'),
+    ):
+        fields = {'endpoint': endpoint, 'account': 'acct'}
+        await _call(_conn(), 'create', **_create_args(type='azure_blob', name=name, fields=fields, secretFields=secret))
+    assert [created['fields']['endpoint'] for created in keyring.created] == [
+        'https://acct.blob.core.windows.net',
+        'http://127.0.0.1:10000/acct',
+    ]
+
+    # Another account's path on an emulator, or a container in front of every request's
+    for endpoint in ('http://127.0.0.1:10000/other', 'https://acct.blob.core.windows.net/photos'):
+        with pytest.raises(TaskError) as refused:
+            await _call(
+                _conn(),
+                'create',
+                **_create_args(
+                    type='azure_blob', name='bad', fields={'endpoint': endpoint, 'account': 'acct'}, secretFields=secret
+                ),
+            )
+        assert refused.value.field == 'fields.endpoint', endpoint
+
+
+@pytest.mark.asyncio
 async def test_a_keyring_no_one_can_manage_refuses_management_and_serves_choosing(keyring):
     read_only = _Keyring()
     read_only.rows = dict(keyring.rows)

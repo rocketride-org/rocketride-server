@@ -153,6 +153,7 @@ from ai.egress.keyring import (
 from ai.egress.login.lane import rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
+from ai.egress.signers import SigningError
 from rocketlib import warning
 
 from ..address import validate_segment
@@ -764,7 +765,51 @@ def _check_declared(
         )
     except ConnectionFieldError as error:
         raise _refuse(f'fields.{error.field}', str(error)) from None
-    return {name: fields[name] if name in unchanged else normalized[name] for name in fields}
+    result = {name: fields[name] if name in unchanged else normalized[name] for name in fields}
+
+    # A signing type's endpoint its requests could not be judged under (a path of its own, an AWS
+    # bucket's virtual host) is refused here, as the form saves it, by the same check the proxy runs
+    # at every request: never left to the first run's 400 (R344 O5)
+    problem = _signed_origin_problem(ctype, {**held, **result})
+    if problem is not None:
+        raise _refuse(f'fields.{ctype.origin_field}', problem)
+    return result
+
+
+def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[str]:
+    """
+    Why a signing type's endpoint is one its signer refuses, or None.
+
+    The signer's ``check_origin`` reads the endpoint and the ``sign``
+    placement's values; only the values written from non-secret fields are
+    rendered here (an account name, never a key), which is all an origin
+    check reads.
+
+    Args:
+        ctype: The credential type, as served.
+        fields: The connection's non-secret fields as they will be held.
+
+    Returns:
+        The signer's sentence, or None when the type does not sign, names no
+        endpoint field, or the endpoint is one its signer takes.
+    """
+    signing = getattr(ctype, 'signing', None)
+    origin_field = getattr(ctype, 'origin_field', None)
+    if signing is None or not origin_field:
+        return None
+    origin = fields.get(origin_field)
+    if not isinstance(origin, str) or not origin.strip():
+        return None
+    values: Dict[str, str] = {}
+    for name, template in signing.values:
+        given = [fields.get(field) for field in template.names]
+        if all(isinstance(value, str) for value in given):
+            values[name] = ''.join(part for pair in zip(template.literals, [*given, '']) for part in pair)
+    try:
+        signing.signer.check_origin(origin.strip(), values)
+    except SigningError as error:
+        return str(error)
+    return None
 
 
 async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
