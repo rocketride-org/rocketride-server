@@ -31,8 +31,12 @@
 // is carried into the connection; a record whose connection was deleted
 // needs a connection; the temp pipeline's node has its connection chosen
 // under the key and node id its run reads, a revival of a deleted record is
-// refused, and a changed connection stops the live control first; the
-// banner shows whenever any record still holds a password.
+// refused, and a changed connection stops the live control first; a start
+// never reaches a control of another connection (its project id names the
+// connection) and restarts once one running the record's previous settings;
+// a record naming no connection starts nothing; a retired record and
+// connection pair is forgotten in the keyring once the list without it is
+// written; the banner shows whenever any record still holds a password.
 // =============================================================================
 
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -47,7 +51,7 @@ import type { SqlKeyring } from '../src/connect/keyring';
 import {
 	deleteSavedConnection, getSavedConnection, getSavedConnections, loadSavedConnections, replaceSavedConnectionIfUnchanged, resetSavedConnections, upsertSavedConnection,
 } from '../src/connect/savedConnections';
-import { releaseDirectEndpoint, resolveEndpoint, revivalFor } from '../src/connect/resolver';
+import { endpointForConnection, releaseDirectEndpoint, resolveEndpoint, revivalFor } from '../src/connect/resolver';
 
 // =============================================================================
 // FIXTURES
@@ -186,10 +190,13 @@ function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[]
 
 /**
  * A client whose user store holds `stored` and records the bytes of every
- * write that landed; while `store.failing` is set, every write fails.
+ * write that landed; while `store.failing` is set, every write fails. Its
+ * keyring calls (a retired pair's choice cleared, its pipeline validated)
+ * are recorded in `forgets` in the order made.
  */
-function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClient; writes: string[]; store: { failing: boolean } } {
+function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClient; writes: string[]; store: { failing: boolean }; forgets: Array<[string, unknown]> } {
 	const writes: string[] = [];
+	const forgets: Array<[string, unknown]> = [];
 	const store = { failing: false };
 	const client = {
 		fsMkdir: async () => undefined,
@@ -198,8 +205,18 @@ function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClie
 			if (store.failing) throw new Error('the store is unavailable');
 			writes.push(JSON.stringify(value));
 		},
+		credentials: {
+			choose: async (agentKey: string, nodeId: string, changes: unknown) => {
+				forgets.push(['choose', { agentKey, nodeId, changes }]);
+				return { teams: {} };
+			},
+		},
+		validate: async (options: unknown) => {
+			forgets.push(['validate', options]);
+			return { errors: [], warnings: [] };
+		},
 	} as unknown as RocketRideClient;
-	return { client, writes, store };
+	return { client, writes, store, forgets };
 }
 
 /** Every console.log line while a test runs, as text. */
@@ -625,8 +642,12 @@ describe('needs a connection', () => {
 // =============================================================================
 
 describe('the temp pipeline\'s connection choice', () => {
-	/** A client that records `choose`, `use` and `terminate` in the order they are made; each start answers a new control id. */
-	function recordingClient(): { client: RocketRideClient; calls: Array<[string, unknown]> } {
+	/**
+	 * A client that records `choose`, `use` and `terminate` in the order they
+	 * are made; each start answers a new control id, and the n-th start's
+	 * `ignored` is `ignored[n]` (none past the list).
+	 */
+	function recordingClient(ignored: string[][] = []): { client: RocketRideClient; calls: Array<[string, unknown]> } {
 		const calls: Array<[string, unknown]> = [];
 		let started = 0;
 		const client = {
@@ -638,12 +659,15 @@ describe('the temp pipeline\'s connection choice', () => {
 			},
 			use: async (spec: unknown) => {
 				calls.push(['use', spec]);
-				return { token: `ctl-${++started}` };
+				return { token: `ctl-${started + 1}`, ignored: ignored[started++] ?? [] };
 			},
 			terminate: async (address: string) => { calls.push(['terminate', address]); },
 		} as unknown as RocketRideClient;
 		return { client, calls };
 	}
+
+	/** The project id a recorded `use` call started under. */
+	const projectOf = (call: [string, unknown] | undefined): string => (call![1] as { pipeline: { project_id: string } }).pipeline.project_id;
 
 	it('refuses a revival once the record is deleted or no longer direct, never starting from the copy it was opened with', async () => {
 		const conn: DirectConnection = { id: 'c11', name: 'Gone', mode: 'direct', provider: 'db_postgres', config: { database: 'g' }, connectionId: 'conn-k1' };
@@ -675,15 +699,61 @@ describe('the temp pipeline\'s connection choice', () => {
 
 		// The record now names another connection: the live control is stopped before the new choice and start
 		await upsertSavedConnection({ ...conn, connectionId: 'conn-k2' });
-		await resolveEndpoint(client, getSavedConnection(conn.id)!);
+		const moved = await resolveEndpoint(client, getSavedConnection(conn.id)!);
 		assert.deepEqual(calls.slice(4).map(([name]) => name), ['terminate', 'choose', 'use']);
 		assert.equal(calls[4]![1], 'ctl-2');
 		assert.deepEqual((calls[5]![1] as { changes: unknown }).changes, [{ level: { kind: 'user' }, connectionId: 'conn-k2' }]);
+
+		// Under a project id of its own, which no control of the old connection
+		// answers on; the documents and history stay keyed by the record
+		assert.equal(projectOf(calls[1]), 'sqlconn-c12-conn-k1');
+		assert.equal(projectOf(calls[6]), 'sqlconn-c12-conn-k2');
+		assert.equal(moved.key, endpoint.key);
 
 		// A revival with the connection unchanged stops nothing
 		await revivalFor(endpoint.key)!();
 		assert.deepEqual(calls.slice(7).map(([name]) => name), ['choose', 'use']);
 		for (let held = 0; held < 3; held++) await releaseDirectEndpoint(client, endpoint.key);
+	});
+
+	it('never attaches to a control started under another connection, whatever realm started it', async () => {
+		// A fresh realm (a reload, another document) knows no live control:
+		// the record's connection is still in its project id, so a control a
+		// stop that failed left behind under the old one is never answered
+		const conn: DirectConnection = { id: 'c14', name: 'Fresh', mode: 'direct', provider: 'db_postgres', config: { database: 'f' }, connectionId: 'conn-k1' };
+		const first = recordingClient();
+		const endpoint = await resolveEndpoint(first.client, conn);
+		await releaseDirectEndpoint(first.client, endpoint.key);
+
+		const second = recordingClient();
+		await resolveEndpoint(second.client, { ...conn, connectionId: 'conn-k2' });
+		assert.deepEqual(second.calls.map(([name]) => name), ['choose', 'use']);
+		assert.notEqual(projectOf(second.calls[1]), projectOf(first.calls[1]));
+		assert.equal((second.calls[0]![1] as { agentKey: string }).agentKey, `dev:${projectOf(second.calls[1])}`);
+		await releaseDirectEndpoint(second.client, endpoint.key);
+	});
+
+	it('restarts once a control of the connection that runs the record\'s previous settings', async () => {
+		const conn: DirectConnection = { id: 'c15', name: 'Edited', mode: 'direct', provider: 'db_postgres', config: { database: 'new' }, connectionId: 'conn-k1' };
+		const { client, calls } = recordingClient([['pipeline']]);
+		const endpoint = await resolveEndpoint(client, conn);
+
+		// The attached control is stopped, and the second start answers with the record's own settings
+		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'terminate', 'use']);
+		assert.equal(calls[2]![1], 'ctl-1');
+		assert.equal(endpoint.address, 'ctl-2');
+		await releaseDirectEndpoint(client, endpoint.key);
+	});
+
+	it('refuses a start that attaches to the previous settings again, running nothing against them', async () => {
+		const conn: DirectConnection = { id: 'c16', name: 'Stuck', mode: 'direct', provider: 'db_postgres', config: { database: 'new' }, connectionId: 'conn-k1' };
+		const { client, calls } = recordingClient([['pipeline'], ['env']]);
+		await assert.rejects(resolveEndpoint(client, conn), /Stuck is still running with its previous settings and could not be restarted with the new ones: close every query tab using it and open it again/);
+
+		// One restart, never a second, and no endpoint holds the control
+		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'terminate', 'use']);
+		assert.equal(endpointForConnection(conn).address, '');
+		assert.equal(revivalFor(endpointForConnection(conn).key), undefined);
 	});
 
 	it('chooses the record\'s connection under dev:<project id> for <provider>_1, before the pipeline starts', async () => {
@@ -697,7 +767,7 @@ describe('the temp pipeline\'s connection choice', () => {
 
 		// The key is the dev key of the very project id the pipeline starts
 		// under, and the node is the database component it starts
-		assert.equal(choose.agentKey, 'dev:sqlconn-c9');
+		assert.equal(choose.agentKey, 'dev:sqlconn-c9-conn-k1');
 		assert.equal(choose.agentKey, `dev:${spec.pipeline.project_id}`);
 		assert.equal(choose.nodeId, 'db_postgres_1');
 		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'db_postgres')!.id);
@@ -707,10 +777,84 @@ describe('the temp pipeline\'s connection choice', () => {
 		assert.deepEqual(spec.pipeline.components[1]!.config, { database: 'shop' });
 	});
 
-	it('chooses nothing for a record naming no connection: the server refuses the run', async () => {
+	it('refuses a record naming no connection before any control starts, choosing nothing', async () => {
 		const { client, calls } = recordingClient();
-		await resolveEndpoint(client, { id: 'c10', name: 'Old', mode: 'direct', provider: 'db_mysql', config: { database: 'x' } });
-		assert.deepEqual(calls.map(([name]) => name), ['use']);
+		await assert.rejects(
+			resolveEndpoint(client, { id: 'c10', name: 'Old', mode: 'direct', provider: 'db_mysql', config: { database: 'x' } }),
+			/Old names no connection: choose one for it, then open it again/,
+		);
+		assert.deepEqual(calls, []);
+	});
+});
+
+// =============================================================================
+// A RETIRED PAIR IS FORGOTTEN
+// =============================================================================
+
+describe('a retired record and connection pair', () => {
+	/** Wait for the work queued behind a landed write (the forget runs after it). */
+	const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+	/** The pipeline a recorded `validate` call validated. */
+	type Validated = { pipeline: { project_id: string; components: Array<{ id: string; provider: string }> }; source: string };
+
+	it('leaves the keyring when the record moves to another connection: its choice cleared, its listing removed', async () => {
+		const conn: DirectConnection = { id: 'c20', name: 'Moving', mode: 'direct', provider: 'db_postgres', config: { database: 'm' }, connectionId: 'conn-k1' };
+		const { client, forgets } = fakeStoreClient([conn]);
+		await loadSavedConnections(client);
+
+		await upsertSavedConnection({ ...conn, connectionId: 'conn-k2' });
+		await settle();
+
+		// The old pair's choice is cleared at the person's own level, for the node it was made for
+		assert.deepEqual(forgets.map(([name]) => name), ['choose', 'validate']);
+		assert.deepEqual(forgets[0]![1], { agentKey: 'dev:sqlconn-c20-conn-k1', nodeId: 'db_postgres_1', changes: [{ level: { kind: 'user' }, connectionId: null }] });
+
+		// Its pipeline is validated with no credentialed node, under the same
+		// key, so the requirements the Agent Connections listing shows go
+		const validated = forgets[1]![1] as Validated;
+		assert.equal(validated.pipeline.project_id, 'sqlconn-c20-conn-k1');
+		assert.deepEqual(validated.pipeline.components.map((c) => c.provider), ['tools']);
+		assert.equal(validated.source, 'tools_1');
+	});
+
+	it('leaves the keyring when the record is deleted, and stays when only its settings change', async () => {
+		const conn: DirectConnection = { id: 'c21', name: 'Kept', mode: 'direct', provider: 'db_mysql', config: { database: 'a' }, connectionId: 'conn-k3' };
+		const { client, forgets } = fakeStoreClient([conn]);
+		await loadSavedConnections(client);
+
+		// The same connection with another database: the pair still serves the record
+		await upsertSavedConnection({ ...conn, config: { database: 'b' } });
+		await settle();
+		assert.equal(forgets.length, 0);
+
+		deleteSavedConnection(conn.id);
+		await settle();
+		assert.deepEqual(forgets.map(([name]) => name), ['choose', 'validate']);
+		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'dev:sqlconn-c21-conn-k3');
+		assert.equal((forgets[1]![1] as Validated).pipeline.project_id, 'sqlconn-c21-conn-k3');
+	});
+
+	it('forgets nothing when the write retiring it failed, and survives a keyring that refuses', async () => {
+		const held: DirectConnection = { id: 'c22', name: 'Held', mode: 'direct', provider: 'db_mysql', config: {}, connectionId: 'conn-k4' };
+		const other: DirectConnection = { id: 'c23', name: 'Other', mode: 'direct', provider: 'db_mysql', config: {}, connectionId: 'conn-k6' };
+		const { client, forgets, store } = fakeStoreClient([held, other]);
+		await loadSavedConnections(client);
+
+		// A write that failed: the old pair still serves the stored record
+		store.failing = true;
+		await assert.rejects(upsertSavedConnection({ ...held, connectionId: 'conn-k5' }));
+		await settle();
+		assert.equal(forgets.length, 0);
+
+		// A refused clear is logged, and the listing is still removed
+		store.failing = false;
+		(client as unknown as { credentials: { choose: () => Promise<never> } }).credentials.choose = async () => { throw new Error('keyring down'); };
+		deleteSavedConnection(other.id);
+		await settle();
+		assert.deepEqual(forgets.map(([name]) => name), ['validate']);
+		assert.equal((forgets[0]![1] as Validated).pipeline.project_id, 'sqlconn-c23-conn-k6');
+		assert.ok(logged.some((line) => line.includes('could not clear the connection choice of a retired temp pipeline')));
 	});
 });
 
