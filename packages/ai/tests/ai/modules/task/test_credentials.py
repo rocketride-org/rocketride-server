@@ -1366,7 +1366,7 @@ async def test_a_pipeline_that_writes_the_credential_key_is_refused(catalog, eng
 
 @pytest.mark.asyncio
 async def test_without_an_egress_proxy_a_node_with_a_credential_cannot_start(catalog, engines, stores, keyring):
-    with pytest.raises(ValueError, match='runs no egress proxy'):
+    with pytest.raises(ValueError, match="this server's egress proxy is turned off"):
         await _start(_server(), _stored())
 
     # A pipeline with no credential starts as it always did

@@ -119,6 +119,18 @@ if TYPE_CHECKING:
 #: The ``services.json`` top-level block a node declares its credential in.
 CREDENTIALS_BLOCK = 'credentials'
 
+#: Why a node that needs a credential cannot run, as a code: the server's
+#: egress proxy is turned off by its operator (``egress.enabled`` false), the
+#: only way a server runs without one (R344 L11: a proxy that is enabled and
+#: cannot start stops the boot, ``task_server.EgressStartError``). Validate's
+#: per-node credentials answer carries it as the reason.
+EGRESS_OFF = 'egress_off'
+
+#: The same, in words: what the refusal of such a node says after its id and type.
+EGRESS_OFF_MESSAGE = (
+    "this server's egress proxy is turned off (egress.enabled is false); nodes that need a credential cannot run here"
+)
+
 #: A credential type, a fixed scope name and a map's scope name: short names,
 #: the label's scope rule (``ai.egress.label``), since they travel in it.
 SHORT_NAME = re.compile(r'[a-z0-9_]{1,64}')
@@ -1505,7 +1517,7 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         # Step 4: the value it will carry, computed before any row is read,
         # so a node the proxy cannot serve is refused first
         if value_of is None:
-            raise ValueError(f'Node "{node_id}" needs a {decl.type} credential, and this server runs no egress proxy')
+            raise ValueError(f'Node "{node_id}" needs a {decl.type} credential: {EGRESS_OFF_MESSAGE}')
         try:
             value = value_of(control.control_id, node_id, decl.type, scopes.names)
         except ValueError as exc:

@@ -221,6 +221,25 @@ def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, A
     raise ValueError(f'Pipeline source component "{source}" not found in components list')
 
 
+class EgressStartError(RuntimeError):
+    """
+    The egress proxy is enabled (the default) and cannot start, so the server does not boot (R344 L11).
+
+    The message names the setting that is malformed or the error that
+    stopped it. ``eaas`` turns it into the boot's own refusal.
+    """
+
+    def __init__(self, cause: str) -> None:
+        """
+        Args:
+            cause: What stopped it: a setting and what it must be, or an error's kind and text.
+        """
+        super().__init__(
+            f'The egress proxy cannot start: {cause}. Fix it, or set "egress": {{"enabled": false}} to run '
+            'without it (then no node that needs a credential can run on this server)'
+        )
+
+
 @dataclass
 class _StartGate:
     """
@@ -3624,9 +3643,18 @@ class TaskServer(DAPBase):
         Configured by the optional ``egress`` section of the server config
         (``{"enabled": bool, "host": str, "ports": {...}, "allow_private":
         bool}``): on by default, bound to 127.0.0.1, every listener on a port
-        the system picks. A proxy that cannot start is logged with its error
-        and the server runs without it, as with ``enabled`` false: its
-        engines get no egress block in their task files.
+        the system picks. Enabled and not startable (a malformed setting, a
+        port in use, any error building or starting it), it raises
+        :class:`EgressStartError` and the server does not boot (R344 L11): a
+        server running on without it would refuse every node that needs a
+        credential, with the cause only in its log. Only ``enabled`` false
+        runs the server without it: its engines get no egress block in their
+        task files, and a credentialed node is refused naming the setting
+        (``task_credentials.EGRESS_OFF``).
+
+        Raises:
+            EgressStartError: The proxy is enabled and cannot start; the
+                message names the setting or the error.
 
         ``allow_private`` is whether a connection may reach loopback and the
         private ranges (a local model server, a Qdrant on the LAN). Unset,
@@ -3639,22 +3667,28 @@ class TaskServer(DAPBase):
         services) as CIDR blocks, refused on every lane even where private
         addresses are allowed (R98 item 32). The hosted server must name
         them, and says so when it does not; a value that is not a list of
-        CIDR blocks starts no proxy.
+        CIDR blocks stops the boot.
         """
-        # Step 1: the operator's settings; turned off, there is nothing to start
-        settings = self._config.get('egress') or {}
+        # Step 1: the operator's settings; turned off, there is nothing to
+        # start. Enabled (the default) and not startable, the server does not
+        # boot (R344 L11): a half-working server would refuse every node that
+        # needs a credential, with the cause only in its log
+        settings = self._config.get('egress')
+        if settings is None:
+            settings = {}
         if not isinstance(settings, dict):
-            warning(f'The egress proxy did not start: the "egress" setting must be an object, not {settings!r}')
-            return
-        if not settings.get('enabled', True):
+            raise EgressStartError(f'the "egress" setting must be an object, not {type(settings).__name__}')
+        enabled = settings.get('enabled', True)
+        if not isinstance(enabled, bool):
+            raise EgressStartError('the "egress.enabled" setting must be true or false')
+        if not enabled:
             debug('The egress proxy is turned off by the server config')
             return
         allow_private = settings.get('allow_private')
         if allow_private is None:
             allow_private = not _is_saas_engine()
         elif not isinstance(allow_private, bool):
-            warning('The egress proxy did not start: the "egress.allow_private" setting must be true or false')
-            return
+            raise EgressStartError('the "egress.allow_private" setting must be true or false')
         # The cluster's own ranges (its pods and services), refused on every
         # lane even where private addresses are allowed (R98 item 32). The
         # hosted server must name them; checked as CIDR blocks when the service is built
@@ -3664,8 +3698,7 @@ class TaskServer(DAPBase):
         if refused_ranges is None:
             refused_ranges = []
         if not isinstance(refused_ranges, list):
-            warning('The egress proxy did not start: the "egress.refused_ranges" setting must be a list of CIDR blocks')
-            return
+            raise EgressStartError('the "egress.refused_ranges" setting must be a list of CIDR blocks')
         if _is_saas_engine() and not refused_ranges:
             warning(
                 'The egress proxy runs on the hosted server without "egress.refused_ranges": '
@@ -3697,8 +3730,9 @@ class TaskServer(DAPBase):
             )
             service.start()
         except Exception as e:
-            warning(f'The egress proxy did not start, so engines run without it: {e!r}')
-            return
+            # A port in use, a library missing, a range that is no CIDR block:
+            # by its kind and text (a server setting, never a secret)
+            raise EgressStartError(f'{type(e).__name__}: {e}') from e
 
         # Step 3: set only once it runs: task_file_block and register_engine
         # assume a started service
