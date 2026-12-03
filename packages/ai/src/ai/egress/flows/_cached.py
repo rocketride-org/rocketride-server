@@ -381,7 +381,13 @@ class CachedTokenFlow(TokenFlow):
             self._rows.move_to_end(row_id)
         keys.add(key)
         while len(self._rows) > self._capacity:
-            self._rows.popitem(last=False)
+            # A row no longer filed could not be forgotten later: what it kept
+            # goes now. Another row sharing a key mints once more
+            _, evicted = self._rows.popitem(last=False)
+            for old in evicted:
+                self._tokens.pop(old, None)
+                self._refused.pop(old, None)
+            self._forget_keys(evicted)
 
     # ---------------------------------------------------------------------------------------
     # The kept tokens

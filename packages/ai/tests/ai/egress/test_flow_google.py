@@ -394,10 +394,33 @@ def test_the_rows_table_of_a_google_flow_is_bounded_at_its_capacity():
     for row in ('A', 'B', 'C'):
         asyncio.run(ask(row))
     assert list(flow._rows) == ['B', 'C']
-    # Row A was dropped from the table: forgetting it now finds nothing, and the shared token stays
+    # Row A left the table, and what it kept went with it (a later forget of A
+    # could not find it): C, sharing its key file, minted once more
+    assert len(endpoint.forms) == 2
     flow.forget_row('A')
     asyncio.run(ask('C'))
-    assert len(endpoint.forms) == 1
+    assert len(endpoint.forms) == 2
+
+
+def test_a_row_forgotten_after_its_mint_was_accepted_keeps_no_loaded_key():
+    # CodeRabbit on #3692: the forget lands after the request's mint was
+    # accepted, before its worker loads the key; the key is not kept
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    real = flow._exchange
+
+    async def forgotten_first(*args):
+        flow.forget_row('A')
+        return await real(*args)
+
+    flow._exchange = forgotten_first
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(flow._keys) == 0 and len(flow._tokens) == 0
 
 
 def test_a_key_file_held_as_a_plain_field_mints_nothing():

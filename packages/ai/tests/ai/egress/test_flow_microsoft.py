@@ -455,6 +455,23 @@ async def test_the_rows_table_is_bounded_at_the_flows_capacity_the_oldest_row_dr
     assert list(small._rows) == ['B', 'D']
 
 
+async def test_a_row_leaving_the_rows_table_takes_its_token_with_it(clock, endpoint):
+    # CodeRabbit on #3692: a row no longer in the table could not be forgotten
+    # later, so its token goes as it leaves; a row still in it keeps its own
+    small = MicrosoftClientCredentials(clock=clock, capacity=2)
+    other = 'secret-y-0123456789'  # gitleaks:allow (a fixture)
+    await small.fields(rowed('A'), endpoint.client)
+    await small.fields(rowed('B', other), endpoint.client)
+    await small.fields(rowed('C', other), endpoint.client)
+    assert list(small._rows) == ['B', 'C'] and len(endpoint.requests) == 2
+    # A's token went with A; B's and C's shared one stays
+    assert len(small._tokens) == 1
+    await small.fields(rowed('C', other), endpoint.client)
+    assert len(endpoint.requests) == 2
+    await small.fields(rowed('A'), endpoint.client)
+    assert len(endpoint.requests) == 3
+
+
 # ==== One mint at a time ===============================================================
 
 
