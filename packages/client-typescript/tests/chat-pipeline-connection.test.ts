@@ -42,7 +42,7 @@ const DUMMY = 'sk-test-dummy'; // gitleaks:allow
 const VARIABLES = ['ROCKETRIDE_OPENAI_KEY', 'ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_GEMINI_KEY', 'ROCKETRIDE_OLLAMA_HOST'];
 
 /** A client whose `credentials` records what it was asked. */
-function makeClient(): { client: RocketRideClient; calls: unknown[][] } {
+function makeClient(refuseChoose = false): { client: RocketRideClient; calls: unknown[][] } {
 	const calls: unknown[][] = [];
 	const credentials = {
 		create: async (params: Record<string, unknown>) => {
@@ -51,6 +51,7 @@ function makeClient(): { client: RocketRideClient; calls: unknown[][] } {
 		},
 		choose: async (agentKey: string, nodeId: string, changes: unknown) => {
 			calls.push(['choose', agentKey, nodeId, changes]);
+			if (refuseChoose) throw new Error('That level is not yours to choose for');
 			return { teams: {} };
 		},
 		delete: async (credentialId: string) => {
@@ -91,6 +92,14 @@ describe('the chat pipeline LLM connection', () => {
 		expect(calls[1]).toEqual(['choose', 'dev:ts-chat-1234', node, [{ level: { kind: 'user' }, connectionId: 'cred-1' }]]);
 
 		await disconnect();
+		expect(calls[2]).toEqual(['delete', 'cred-1']);
+	});
+
+	it('removes a connection that could not be chosen, and rethrows', async () => {
+		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
+		const { client, calls } = makeClient(true);
+		await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to choose');
+		expect(calls.map((call) => call[0])).toEqual(['create', 'choose', 'delete']);
 		expect(calls[2]).toEqual(['delete', 'cred-1']);
 	});
 

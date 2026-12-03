@@ -45,8 +45,9 @@ DUMMY = 'sk-test-dummy'  # gitleaks:allow
 class _Credentials:
     """Records what ``client.credentials`` was asked."""
 
-    def __init__(self) -> None:
+    def __init__(self, refuse_choose: bool = False) -> None:
         self.calls = []
+        self.refuse_choose = refuse_choose
 
     async def create(self, **params):
         self.calls.append(('create', params))
@@ -54,6 +55,8 @@ class _Credentials:
 
     async def choose(self, agent_key, node_id, changes):
         self.calls.append(('choose', agent_key, node_id, changes))
+        if self.refuse_choose:
+            raise RuntimeError('That level is not yours to choose for')
         return {}
 
     async def delete(self, credential_id):
@@ -61,8 +64,8 @@ class _Credentials:
 
 
 class _Client:
-    def __init__(self) -> None:
-        self.credentials = _Credentials()
+    def __init__(self, refuse_choose: bool = False) -> None:
+        self.credentials = _Credentials(refuse_choose)
 
 
 @pytest.fixture
@@ -117,3 +120,13 @@ def test_ollama_needs_no_connection(only):
     assert asyncio.run(connect_chat_llm(client, 'py-chat-1234')) is None
     asyncio.run(disconnect_chat_llm(client, None))
     assert client.credentials.calls == []
+
+
+def test_a_connection_that_could_not_be_chosen_is_removed(only):
+    """A connection made but never chosen (choose failed) goes, and the failure reaches the test."""
+    only('ROCKETRIDE_OPENAI_KEY')
+    client = _Client(refuse_choose=True)
+    with pytest.raises(RuntimeError, match='not yours to choose'):
+        asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
+    assert [call[0] for call in client.credentials.calls] == ['create', 'choose', 'delete']
+    assert client.credentials.calls[-1] == ('delete', 'cred-1')

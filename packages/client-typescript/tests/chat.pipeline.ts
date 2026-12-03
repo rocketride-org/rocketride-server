@@ -154,12 +154,19 @@ export async function connectChatLLM(client: RocketRideClient, projectId: string
 		name: `chat-test-${randomUUID().slice(0, 12)}`,
 		secretFields: { apikey: connection.apikey },
 	});
-	await client.credentials.choose(`dev:${projectId}`, component.id, [{ level: { kind: 'user' }, connectionId: created.id }]);
-	return async () => {
+	const remove = async () => {
 		try {
 			await client.credentials.delete(created.id);
 		} catch {
 			// Ignore cleanup errors
 		}
 	};
+	try {
+		await client.credentials.choose(`dev:${projectId}`, component.id, [{ level: { kind: 'user' }, connectionId: created.id }]);
+	} catch (err) {
+		// The connection was made but never chosen: it goes, so a failed setup leaves nothing behind
+		await remove();
+		throw err;
+	}
+	return remove;
 }

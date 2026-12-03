@@ -164,11 +164,16 @@ async def connect_chat_llm(client: Any, project_id: str) -> Optional[str]:
         name=f'chat-test-{uuid.uuid4().hex[:12]}',
         secret_fields={'apikey': key},
     )
-    await client.credentials.choose(
-        f'dev:{project_id}',
-        component['id'],
-        [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
-    )
+    try:
+        await client.credentials.choose(
+            f'dev:{project_id}',
+            component['id'],
+            [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
+        )
+    except BaseException:
+        # The connection was made but never chosen: it goes, so a failed setup leaves nothing behind
+        await disconnect_chat_llm(client, created['id'])
+        raise
     return created['id']
 
 
