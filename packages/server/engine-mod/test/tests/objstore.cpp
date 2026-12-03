@@ -46,7 +46,7 @@
 // verification gets its request through.
 //
 // A stat calls an object deleted only on the store's own 404 in a bucket
-// that exists, asked once per bucket per run (HeadBucket): a missing bucket,
+// that exists, asked after every such 404 (HeadBucket): a missing bucket,
 // a refusal, an authorization failure, a 5xx or no response is an error.
 // And a refused call never leaves the pipe without a client for the next one.
 //-----------------------------------------------------------------------------
@@ -900,8 +900,8 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     REQUIRE(result.value() == false);
 
     // The store's own 404 in a bucket that exists: deleted. A HeadObject's
-    // 404 has no body, so the node asks whether the bucket exists, once per
-    // run however many objects it stats there
+    // 404 has no body, so the node asks whether the bucket exists after
+    // each one, never trusting an earlier answer
     proxy.reply(storeReply(404, {"docs"}));
     for (const auto &name : {"docs/a.txt", "docs/b.txt", "docs/c/d.txt"}) {
         auto gone = objectEntry(name);
@@ -909,10 +909,19 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
         REQUIRE_NO_ERROR(result);
         REQUIRE(result.value() == true);
     }
-    REQUIRE(headBuckets(proxy, "docs") == 1);
+    REQUIRE(headBuckets(proxy, "docs") == 3);
+
+    // The bucket is deleted mid-run: the next bare 404 in it is an error,
+    // although the bucket answered 200 a moment ago
+    proxy.reply(storeReply(404, {}));
+    auto afterDelete = objectEntry("docs/e.txt");
+    result = (*pipe)->stat(afterDelete);
+    REQUIRE(result.hasCcode());
+    REQUIRE(result.ccode().message().find("'docs' was not found") !=
+            Text::npos);
 
     // The same bare 404 in a bucket that is gone (HeadBucket 404): an
-    // error, never every object in it deleted. Asked once, remembered
+    // error, never every object in it deleted, asked for each object
     proxy.clear();
     for (const auto &name : {"photos/a.txt", "photos/b.txt"}) {
         auto inMissing = objectEntry(name);
@@ -921,7 +930,7 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
         REQUIRE(result.ccode().message().find("'photos' was not found") !=
                 Text::npos);
     }
-    REQUIRE(headBuckets(proxy, "photos") == 1);
+    REQUIRE(headBuckets(proxy, "photos") == 2);
 
     // Anything else is an error, never a deletion: the proxy's refusals
     // (its 404 and 400 too), an authorization failure, the store's 5xx
@@ -937,6 +946,13 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
         result = (*pipe)->stat(entry);
         REQUIRE(result.hasCcode());
     }
+
+    // The bucket's own HeadBucket fails (a 5xx): an error, not a deletion
+    proxy.reply([](const test::StandInRequest &request) {
+        return statusReply(isHeadBucket(request) ? 503 : 404);
+    });
+    result = (*pipe)->stat(entry);
+    REQUIRE(result.hasCcode());
     (*endpoint)->putPipe(*pipe);
 
     // No response at all: an error too

@@ -89,13 +89,22 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
 
     // Step 4: a HeadObject's 404 has no body, so a missing object and a
     // missing bucket answer alike: deleted only in a bucket that exists
-    auto exists = endpoint.bucketExists(m_streamClient, bucket);
-    if (exists.hasCcode()) return exists.ccode();
-    if (!exists.value())
+    // now. Asked after every such 404 (HeadBucket, which the s3 type's
+    // rules allow on a listed bucket), never taken from earlier in the
+    // run: a bucket deleted since would mark every object in it deleted.
+    // Asked after the HeadObject, so a bucket gone between the two is an
+    // error too
+    auto bucketResp = m_streamClient->HeadBucket(
+        Aws::S3::Model::HeadBucketRequest().WithBucket(bucket));
+    if (bucketResp.IsSuccess()) return true;
+
+    const auto &bucketError = bucketResp.GetError();
+    if (!refusedByProxy(bucketError) &&
+        bucketError.GetResponseCode() == Aws::Http::HttpResponseCode::NOT_FOUND)
         return APERR(Ec::NotFound,
                      _ts("The bucket '", bucket,
                          "' was not found: its objects are not marked "
                          "deleted"));
-    return true;
+    return errorFromS3Error(m_streamClient, _location, bucketError, bucket);
 }
 }  // namespace engine::store::filter::baseObjectStore

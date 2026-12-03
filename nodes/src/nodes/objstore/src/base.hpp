@@ -445,22 +445,6 @@ public:
 
     //-----------------------------------------------------------------
     ///  @details
-    ///    Whether a bucket exists, asked of the store once per run
-    ///    (HeadBucket) and remembered: true on 200, false on 404, an
-    ///    error on anything else, which is not remembered
-    //-----------------------------------------------------------------
-    ErrorOr<bool> bucketExists(SharedPtr<Aws::S3::S3Client> client,
-                               const Text &bucket) noexcept;
-
-    //-----------------------------------------------------------------
-    ///  @details
-    ///    Remember that a bucket answered a request of this run (a
-    ///    listing), so it exists and no HeadBucket is needed
-    //-----------------------------------------------------------------
-    void bucketAnswered(const Text &bucket) noexcept;
-
-    //-----------------------------------------------------------------
-    ///  @details
     ///    Parsed configuration: the buckets the node reaches
     //-----------------------------------------------------------------
     AWSConfig m_storeConfig;
@@ -483,13 +467,6 @@ private:
     //-----------------------------------------------------------------
     SharedPtr<Aws::S3::S3Client> m_scanClient;
     mutable async::MutexLock m_scanClientLock;
-
-    //-----------------------------------------------------------------
-    ///  @details
-    ///    Each bucket's existence, as this run learned it
-    //-----------------------------------------------------------------
-    std::map<Text, bool> m_bucketExists;
-    mutable async::MutexLock m_bucketExistsLock;
 };
 
 //-------------------------------------------------------------------------
