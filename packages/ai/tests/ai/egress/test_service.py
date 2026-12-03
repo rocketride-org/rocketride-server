@@ -283,6 +283,49 @@ def test_by_default_a_connection_cannot_aim_the_proxy_at_its_own_machine(upstrea
         service.stop()
 
 
+def test_the_clusters_own_ranges_are_refused_where_private_addresses_are_allowed(upstream, monkeypatch):
+    # R98 item 32: the hosted server names its pod and service ranges, and no
+    # lane reaches them, though private addresses are allowed
+    given = []
+    real = service_module.default_checker
+    monkeypatch.setattr(
+        service_module, 'default_checker', lambda refused: given.append(tuple(refused)) or real(refused)
+    )
+    held = {('e1', CONTROL_ID)}
+    service = EgressService(
+        holds=lambda engine, control: (engine, control) in held,
+        accounts=_Store(upstream['origin'], {'work'}),
+        types=TYPES,
+        allow_private=True,
+        extra_refused=['127.0.0.0/8'],
+        workers=1,
+    )
+    service.start()
+    try:
+        hits = upstream['state']['hits']
+        with _engine_client(service, service.register_engine('e1')) as client:
+            response = client.get('/echo/x')
+        assert response.status_code == 403
+        assert response.json()['error'] == 'destination_refused'
+        assert upstream['state']['hits'] == hits
+        # the CONNECT listener's check and the login lane are given the same ranges
+        assert given == [('127.0.0.0/8',)]
+        assert service._lane._extra_refused == ('127.0.0.0/8',)
+    finally:
+        service.stop()
+
+
+@pytest.mark.parametrize('ranges', [['10.0.0.5/8'], ['not-a-range'], [8], '10.0.0.0/8'])
+def test_a_refused_range_that_is_not_a_cidr_block_stops_the_service_being_built(ranges):
+    with pytest.raises(ValueError, match='CIDR block'):
+        EgressService(holds=lambda engine, control: False, extra_refused=ranges)
+
+
+def test_refused_ranges_are_kept_in_their_canonical_form():
+    service = EgressService(holds=lambda engine, control: False, extra_refused=[' 10.0.0.0/8', 'FD00::/8'])
+    assert service._extra_refused == ('10.0.0.0/8', 'fd00::/8')
+
+
 def test_with_no_account_store_every_label_is_refused(upstream):
     service = EgressService(holds=lambda engine, control: True, types=TYPES, allow_private=True, workers=1)
     service.start()
@@ -500,16 +543,16 @@ def test_revoking_an_engine_and_forgetting_a_control_cut_their_open_database_ses
         service._lane.track('e1', CONTROL_ID, *mine)
         service._lane.track('e2', '=control/other', *theirs)
 
+        # a revocation is in effect when it returns; a forget is queued (R98 item 30)
         service.revoke_engine('e1')
         assert all(w.transport.aborted for w in mine) and not theirs[0].transport.aborted
         service.forget_control('=control/other')
-        assert theirs[0].transport.aborted and service._lane.open_sessions() == 0
+        assert _eventually(lambda: theirs[0].transport.aborted and service._lane.open_sessions() == 0)
     finally:
         service.stop()
 
 
-@pytest.mark.parametrize('kind', ['engine', 'control'])
-def test_a_revocation_whose_caller_times_out_still_cuts_the_sessions_when_the_loop_runs_it(monkeypatch, kind):
+def test_a_revocation_whose_caller_times_out_still_cuts_the_sessions_when_the_loop_runs_it(monkeypatch):
     # The proxy's loop is busy past the caller's wait: the call times out, but
     # the work it queued drops the cache AND cuts the session when it runs
     service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
@@ -519,26 +562,60 @@ def test_a_revocation_whose_caller_times_out_still_cuts_the_sessions_when_the_lo
         session = _Writer()
         service._lane.track('e1', CONTROL_ID, session)
         forgotten = []
-        if kind == 'engine':
-            monkeypatch.setattr(service._identity, 'forget_engine', forgotten.append)
-        else:
-            monkeypatch.setattr(service._identity, 'forget_control', forgotten.append)
+        monkeypatch.setattr(service._identity, 'forget_engine', forgotten.append)
         monkeypatch.setattr(service_module, '_CALL_WAIT', 0.05)
         service._core.call_soon(release.wait, 5)
 
         with pytest.raises(TimeoutError):
-            if kind == 'engine':
-                service.revoke_engine('e1')
-            else:
-                service.forget_control(CONTROL_ID)
+            service.revoke_engine('e1')
         assert not session.transport.aborted
 
         release.set()
         assert _eventually(lambda: session.transport.aborted)
-        assert forgotten == ['e1' if kind == 'engine' else CONTROL_ID]
+        assert forgotten == ['e1']
     finally:
         release.set()
         service.stop()
+
+
+def test_forgetting_a_control_returns_at_once_and_runs_before_anything_queued_after_it():
+    # R98 item 30: the server's loop never waits on a busy proxy to forget a
+    # control, and the order holds: the change runs, cache and sessions, ahead
+    # of anything that reaches the proxy's loop once forget_control has returned
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    release = threading.Event()
+    try:
+        session = _Writer()
+        service._lane.track('e1', CONTROL_ID, session)
+        service._identity._grants[('e1', 'label', 'postgres')] = (float('inf'), SimpleNamespace(control_id=CONTROL_ID))
+        service._core.call_soon(release.wait, 5)
+
+        started = time.monotonic()
+        service.forget_control(CONTROL_ID)
+        assert time.monotonic() - started < 1.0
+        assert not session.transport.aborted
+
+        # queued after the forget returned: by the time it runs, the forget has
+        seen = []
+        service._core.call_soon(lambda: seen.append((dict(service._identity._grants), session.transport.aborted)))
+        release.set()
+        assert _eventually(lambda: seen)
+        assert seen == [({}, True)]
+    finally:
+        release.set()
+        service.stop()
+
+
+def test_a_queued_change_that_fails_is_logged_by_its_type_alone(caplog):
+    # its caller has returned; the message could quote what the change held, so it is not logged
+    def failing(key):
+        raise RuntimeError(f'held {key} and sk-REAL')
+
+    with caplog.at_level('ERROR', logger='ai.egress.service'):
+        service_module._logged(failing, CONTROL_ID)
+    assert 'RuntimeError' in caplog.text
+    assert 'sk-REAL' not in caplog.text and CONTROL_ID not in caplog.text
 
 
 def _closed_by_peer(sock: socket.socket) -> bool:

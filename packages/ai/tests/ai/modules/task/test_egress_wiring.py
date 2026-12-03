@@ -423,6 +423,55 @@ async def test_an_allow_private_setting_that_is_no_boolean_starts_no_proxy(monke
     assert ts._egress is None
 
 
+@pytest.mark.parametrize(
+    ('config', 'ranges'),
+    [
+        ({}, []),
+        ({'egress': {'refused_ranges': ['10.0.0.0/8', 'fd00::/8']}}, ['10.0.0.0/8', 'fd00::/8']),
+        ({'egress': {'refused_ranges': None}}, []),
+    ],
+)
+async def test_the_operators_refused_ranges_reach_the_service(monkeypatch, config, ranges):
+    """R98 item 32: the cluster's pod and service ranges, from the operator's config, refused on every lane."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    assert built.call_args.kwargs['extra_refused'] == ranges
+    await ts.shutdown()
+
+
+@pytest.mark.parametrize('value', ['10.0.0.0/8', {'a': 1}, 8])
+async def test_refused_ranges_that_are_no_list_start_no_proxy(monkeypatch, value):
+    """A typo must not leave the cluster reachable without saying: the proxy does not start."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'refused_ranges': value}})
+
+    ts.start_egress()
+
+    built.assert_not_called()
+    assert ts._egress is None
+
+
+async def test_the_hosted_server_without_refused_ranges_says_so(monkeypatch):
+    """The proxy still starts, but the warning names the setting the hosted server must give."""
+    built = MagicMock()
+    said = []
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setattr('ai.modules.task.task_server._is_saas_engine', lambda: True)
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+    ts = _server(config={})
+
+    ts.start_egress()
+
+    built.assert_called_once()
+    assert any('egress.refused_ranges' in line for line in said)
+    await ts.shutdown()
+
+
 async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(monkeypatch):
     """The listeners could not bind: the error is logged, the server goes on, and its launches get no block."""
     built = MagicMock()

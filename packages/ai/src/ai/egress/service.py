@@ -52,13 +52,14 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
 import secrets
 import threading
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 import httpx
 
-from .connect import DefaultPolicy, connect_handler
+from .connect import DefaultPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .http_relay import Meter, create_http_app, create_upstream_client
@@ -156,6 +157,54 @@ def _terminator(protocol: str, lane: LoginLane) -> Any:
     return MySqlTerminator(lane, flavor=protocol)
 
 
+_log = logging.getLogger(__name__)
+
+
+def _refused_ranges(ranges: Iterable[str]) -> Tuple[str, ...]:
+    """
+    The cluster's own ranges, each checked as a CIDR block.
+
+    Args:
+        ranges: The ranges as configured (``10.0.0.0/8``, ``fd00::/8``).
+
+    Returns:
+        Each range in its canonical form.
+
+    Raises:
+        ValueError: A range is not text, or not a network: a block with host
+            bits set (``10.0.0.5/8``) is refused as the typo it likely is.
+    """
+    if isinstance(ranges, str):
+        raise ValueError('The refused ranges are a list of CIDR blocks, not one text')
+    checked = []
+    for block in ranges:
+        if not isinstance(block, str):
+            raise ValueError(f'A refused range is a CIDR block written as text, not {type(block).__name__}')
+        try:
+            checked.append(str(ipaddress.ip_network(block.strip(), strict=True)))
+        except ValueError:
+            raise ValueError(f'The refused range {block!r} is not a CIDR block (such as 10.0.0.0/8)') from None
+    return tuple(checked)
+
+
+def _logged(fn: Callable[..., None], *args: Any) -> None:
+    """
+    Run a queued cache change on the proxy's loop, logging a failure by its type alone.
+
+    Its caller has returned (``_on_proxy_loop(..., wait=False)``), so there is
+    no one to raise to; the type is logged, never the message, which could
+    quote what the change was holding.
+
+    Args:
+        fn: The change.
+        *args: Its arguments.
+    """
+    try:
+        fn(*args)
+    except Exception as error:  # noqa: BLE001 - logged; the loop runs on
+        _log.error('A queued egress cache change failed: %s', type(error).__name__)
+
+
 class EgressService:
     """The egress proxy as the server runs it: listeners, identity and engine tokens."""
 
@@ -171,6 +220,7 @@ class EgressService:
         meter: Optional[Meter] = None,
         allow_private: bool = False,
         hosted: bool = False,
+        extra_refused: Iterable[str] = (),
     ) -> None:
         """
         Args:
@@ -200,10 +250,16 @@ class EgressService:
             hosted: True on the hosted server: the login lane reaches a public
                 database over ``verify-full`` TLS only, whatever the connection's
                 ``sslmode`` says (R75).
+            extra_refused: The cluster's own ranges (its pods and services),
+                as CIDR blocks: refused as an upstream address on every lane
+                (the HTTP and WebSocket relays, the CONNECT listener and the
+                login lane) even where private addresses are allowed (R98
+                item 32). The hosted server passes them.
 
         Raises:
             ValueError: ``ports`` names a listener this service does not open,
-                or ``host`` is neither a loopback nor a wildcard address.
+                ``host`` is neither a loopback nor a wildcard address, or a
+                range in ``extra_refused`` is not a CIDR block.
         """
         # Step 1: only the listeners this service opens may be configured
         configured = dict(ports or {})
@@ -214,6 +270,9 @@ class EgressService:
         self._types = types if types is not None else credential_types()
         self._allow_private = allow_private
         self._hosted = hosted
+        # Checked here like the host: a range that does not parse is a proxy
+        # that does not start, never one that refuses less than it was told to
+        self._extra_refused = _refused_ranges(extra_refused)
         self._host = host
         # Checked here, so a bad setting is a proxy that does not start (the
         # server logs it), not one whose every engine request gets a 401
@@ -261,10 +320,12 @@ class EgressService:
                 # WebSocket relay (an upgrade needs HTTP/1.1). Each checks the
                 # address it connects to: a connection may name its own origin
                 async def make_clients() -> Tuple[httpx.AsyncClient, httpx.AsyncClient]:
-                    private = self._allow_private
+                    private, refused = self._allow_private, self._extra_refused
                     return (
-                        create_upstream_client(public_only=True, allow_private=private),
-                        create_upstream_client(http2=False, public_only=True, allow_private=private),
+                        create_upstream_client(public_only=True, allow_private=private, extra_refused=refused),
+                        create_upstream_client(
+                            http2=False, public_only=True, allow_private=private, extra_refused=refused
+                        ),
                     )
 
                 http_client, ws_client = core.call(make_clients(), _CALL_WAIT)
@@ -284,7 +345,9 @@ class EgressService:
 
                 # Step 4: the CONNECT listener for open egress, under the default
                 # policy until E8 wires each org's own
-                handler = connect_handler(identity=self._identity, policy=DefaultPolicy())
+                handler = connect_handler(
+                    identity=self._identity, policy=DefaultPolicy(), checker=default_checker(self._extra_refused)
+                )
                 connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
 
                 # Step 5: the login lane (E6): one listener per protocol a served
@@ -292,7 +355,11 @@ class EgressService:
                 # bound as 127.0.0.1, the address the login client dials for it:
                 # bound by name, IPv4 and IPv6 could each get a port of their own
                 lane = self._lane = LoginLane(
-                    self._identity, self._types, allow_private=self._allow_private, hosted=self._hosted
+                    self._identity,
+                    self._types,
+                    allow_private=self._allow_private,
+                    hosted=self._hosted,
+                    extra_refused=self._extra_refused,
                 )
                 login_host = '127.0.0.1' if self._host == 'localhost' else self._host
                 logins = {}
@@ -406,10 +473,23 @@ class EgressService:
         Its open database sessions on the login lane are cut too (E6): a
         released hold or a changed account must not keep a login it no longer has.
 
+        It queues the change on the proxy's loop and returns without waiting
+        (R98 item 30): every engine end and hold release calls it from the
+        server's loop, which must not wait on a busy proxy. The order still
+        holds. The change is queued before this returns, so the proxy's loop
+        runs it before anything that reaches it afterwards: a request sent
+        once this has returned is answered from the emptied cache. Only work
+        already under way on the loop can finish on the old state, the
+        one-iteration window the plan accepts. A released hold is refused at
+        once whatever the cache holds (``admits`` is asked on every request,
+        never cached); what the window can serve is a changed account's
+        previous grant. The cache's epoch advances inside the change, on the
+        loop, so a lookup in flight across it still keeps nothing.
+
         Args:
             control_id: The control's id (``=control/<hex>``).
         """
-        self._on_proxy_loop(self._withdraw, 'control', control_id)
+        self._on_proxy_loop(self._withdraw, 'control', control_id, wait=False)
 
     def _withdraw(self, kind: str, key: str) -> None:
         """
@@ -568,17 +648,24 @@ class EgressService:
 
     # ==== The proxy's thread ==========================================================
 
-    def _on_proxy_loop(self, fn: Callable[..., None], *args: Any) -> None:
+    def _on_proxy_loop(self, fn: Callable[..., None], *args: Any, wait: bool = True) -> None:
         """
-        Run a cache change where the cache is read, the proxy's loop, and wait until it is done.
+        Run a cache change where the cache is read, the proxy's loop: waiting until it is done, or queued.
 
         The cache is not safe to change from another thread while the loop
-        reads it, and the caller needs the change in effect when it returns
-        (a revoked engine is refused at once).
+        reads it. A caller that needs the change in effect when it returns (a
+        revoked engine is refused at once) waits; one for which a change
+        queued ahead of everything that follows is enough (:meth:`forget_control`)
+        does not.
 
         Args:
             fn: The change: a cache method, or :meth:`_withdraw`.
             *args: Its arguments.
+            wait: Wait for it (bounded by ``_CALL_WAIT``), or queue it and return.
+
+        Raises:
+            TimeoutError: Waiting, the loop did not run it within the bound; it
+                still runs when the loop gets to it.
         """
         # Step 1: already on the proxy's loop (a callback there): change it at
         # once; waiting on the loop from the loop itself would never return
@@ -597,6 +684,12 @@ class EgressService:
             core = self._core
             if core is None:
                 fn(*args)
+                return
+
+            # Step 3: queued, ahead of anything that reaches the loop after
+            # this returns; a failure is logged there, the caller has gone on
+            if not wait:
+                core.call_soon(_logged, fn, *args)
                 return
 
             async def change() -> None:

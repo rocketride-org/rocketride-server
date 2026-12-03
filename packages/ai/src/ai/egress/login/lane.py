@@ -337,6 +337,7 @@ class LoginLane:
         types: The credential types the proxy serves.
         allow_private: Whether a private upstream address is allowed (OSS: yes; hosted: no).
         hosted: True on the hosted server: a public upstream must be ``verify-full``.
+        extra_refused: The cluster's own ranges (pods, services), refused as well (R98 item 32).
         resolver: ``socket.getaddrinfo``'s shape, for tests.
         connect_timeout: Seconds to reach one upstream address.
     """
@@ -348,6 +349,7 @@ class LoginLane:
         *,
         allow_private: bool,
         hosted: bool,
+        extra_refused: Iterable[str] = (),
         resolver: Callable[..., Any] = socket.getaddrinfo,
         connect_timeout: float = CONNECT_TIMEOUT,
     ) -> None:
@@ -356,6 +358,7 @@ class LoginLane:
         self._types = types
         self._allow_private = allow_private
         self._hosted = hosted
+        self._extra_refused = tuple(extra_refused)
         self._resolver = resolver
         self._connect_timeout = connect_timeout
         self._by_engine: Dict[str, Set[asyncio.StreamWriter]] = {}
@@ -510,7 +513,12 @@ class LoginLane:
             addresses = await loop.run_in_executor(
                 None,
                 functools.partial(
-                    resolve_destination, host, port, resolver=self._resolver, allow_private=self._allow_private
+                    resolve_destination,
+                    host,
+                    port,
+                    resolver=self._resolver,
+                    allow_private=self._allow_private,
+                    extra_refused=self._extra_refused,
                 ),
             )
         except DestinationRefused as error:
