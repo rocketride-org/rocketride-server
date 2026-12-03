@@ -474,6 +474,35 @@ Entry objectEntry(TextView path) {
     return entry;
 }
 
+TEST_CASE("objstore: a key the proxy cannot send safely is named with why") {
+    // R261: the proxy refuses a key that climbs above its bucket, naming
+    // why; the node shows that sentence, and no blanket limit of its own
+    using namespace objstoreTest;
+    test::StandInProxy proxy{[](const test::StandInRequest &) {
+        return test::StandInReply{
+            403,
+            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
+            R"({"error": "object_name_refused", "message": "The object name climbs above its bucket with '..'; such a name cannot be sent safely: the s3 credential is not used for it"})"};
+    }};
+    REQUIRE(proxy);
+    installProxy(proxy.port());
+
+    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+
+    engine::store::Path path{"docs"};
+    auto ccode =
+        (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
+    REQUIRE(ccode);
+    REQUIRE(ccode.message().find("HTTP 403, The object name climbs above "
+                                 "its bucket with '..'") != Text::npos);
+    REQUIRE(ccode.message().find("is refused too") == Text::npos);
+    REQUIRE(proxy.requests().size() == 1);
+
+    egress::uninstall();
+}
+
 //-------------------------------------------------------------------------
 /// @details
 ///		A reply with a status and no body, the proxy's refusal marker on
@@ -669,8 +698,7 @@ TEST_CASE("objstore: a proxy refusal is named as the proxy's") {
     REQUIRE(ccode);
     REQUIRE(ccode.message().find("egress proxy refused") != Text::npos);
     REQUIRE(ccode.message().find("HTTP 403") != Text::npos);
-    REQUIRE(ccode.message().find("request_not_allowed: not granted") !=
-            Text::npos);
+    REQUIRE(ccode.message().find("HTTP 403, not granted") != Text::npos);
     REQUIRE(ccode.message().find("'docs'") != Text::npos);
 
     // A 403 is never retried
@@ -987,8 +1015,7 @@ TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
     // own words in the error
     auto ccode = (*pipe)->removeObject(entry);
     REQUIRE(ccode);
-    REQUIRE(ccode.message().find("request_not_allowed: not granted") !=
-            Text::npos);
+    REQUIRE(ccode.message().find("HTTP 403, not granted") != Text::npos);
 
     // The next call makes its client again rather than use none
     proxy.reply(s3Reply);

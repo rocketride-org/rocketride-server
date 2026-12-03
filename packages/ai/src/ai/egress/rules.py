@@ -29,7 +29,9 @@ object of up to five conditions, all of which must hold:
 
 - ``url``: a regular expression over the request's raw path, anchored at the
   path's start (it begins with ``^``, and is matched from the start whatever
-  alternatives it holds). ``$scopes`` in it stands for the node's granted
+  alternatives it holds). A deny rule also reads the path as a server may:
+  each escaped unreserved character decoded (``d%65lete`` is ``delete``,
+  R337), and on a type with object paths the path's :func:`worst_reading`. ``$scopes`` in it stands for the node's granted
   targets (its collections), each escaped, as one group: Qdrant's
   ``^/collections/($scopes)(/|$)``.
 - ``method``: one method or a list of them.
@@ -60,12 +62,17 @@ look-around, so a rule that uses them is refused when its type is read. Each
 rule is compiled once per set of targets, with ``$scopes`` already
 substituted, and kept.
 
-The path is matched exactly as the relay forwards it, raw. A path a server
-could read as something the rule did not see (an escaped ``/`` inside a
-segment, a dot segment that normalises away) is refused before any rule is
-tried: :func:`path_ambiguity`. It fails closed, so a store's object whose
-name holds an escaped ``/``, ``%`` or backslash, an empty segment or a dot segment
-(an S3 key, an Azure blob name) cannot be reached through the proxy (R261).
+The path is matched exactly as the relay forwards it, raw: the request line
+goes upstream byte for byte as the engine sent it. A path a server could read
+as something the rule did not see (an escaped ``/`` inside a segment, a dot
+segment that normalises away) is refused before any rule is tried:
+:func:`path_ambiguity`. A type whose provider takes an object's name as data
+after a scope (a bucket, a container) lists those paths in ``objectPaths``
+(R261): on them the scope is judged strictly and the name is forwarded
+untouched, whatever it holds (an escaped ``/``, ``%`` or backslash, empty or
+dot segments, spaces, UTF-8), refused only for an escaped NUL, a ``%`` that
+starts no escape, or a name that climbs above its bucket with ``..``
+(:func:`object_path_verdict`).
 
 A type with scopes may also list ``bodyTargets``: where a request's JSON body
 names a target (Qdrant's ``lookup_from``). Each entry holds a ``url`` (as a
@@ -125,6 +132,17 @@ _BAD_PERCENT = re.compile(r'%(?![0-9A-Fa-f]{2})')
 
 #: One escape in a path, its two hex digits captured.
 _ESCAPE = re.compile(r'%([0-9A-Fa-f]{2})')
+
+#: The unreserved characters (RFC 3986 section 2.3): one escaped means the
+#: same as itself, and a server decodes it (normalizes the path) before it
+#: routes, so a deny rule reads the path with them decoded as well (R337).
+_UNRESERVED = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~')
+
+#: A literal segment of an object path template (``objectPaths``).
+_LITERAL_SEGMENT = re.compile(r'[A-Za-z0-9._~-]+')
+
+#: The most templates a type's ``objectPaths`` lists.
+MAX_OBJECT_PATHS = 8
 
 #: Escapes a server may decode before routing, so the rule and the server
 #: would read different paths: ``/``, ``\``, ``%`` (decoded twice) and NUL.
@@ -632,8 +650,9 @@ def scopes_alternation(targets: Iterable[str]) -> Optional[str]:
     """
     What ``$scopes`` becomes for a set of targets: one non-capturing group of their escaped forms.
 
-    Each usable target is matched as it is and as a client escapes it in a
-    path segment, so ``my docs`` matches ``my%20docs`` too. The group keeps
+    Each usable target is matched as it is, as a client escapes it in a
+    path segment and escaped whole, so ``my docs`` matches ``my%20docs`` and
+    ``$root`` matches ``%24root`` too. The group keeps
     the alternation inside whatever the rule's author wrote around it.
 
     Args:
@@ -647,7 +666,9 @@ def scopes_alternation(targets: Iterable[str]) -> Optional[str]:
     for target in targets:
         if not usable_target(target):
             continue
-        for form in (target, quote(target, safe=PATH_SAFE)):
+        # As it is, as a client escapes it in a path segment, and escaped
+        # whole as Azure's SDK sends a container ($root as %24root)
+        for form in (target, quote(target, safe=PATH_SAFE), quote(target, safe='')):
             escaped = re2.escape(form)
             if escaped not in forms:
                 forms.append(escaped)
@@ -689,6 +710,260 @@ def path_ambiguity(path: str) -> Optional[str]:
         if unquote(segment) in ('.', '..'):
             return 'a dot segment'
     return None
+
+
+def normalized_path(path: str) -> str:
+    """
+    A raw path as a server reads it once normalized: each escaped unreserved character decoded.
+
+    ``/c/d%65lete`` is ``/c/delete`` to a server (RFC 3986 section 6.2.2.2),
+    so a deny rule naming ``delete`` reads that form too (R337). Every other
+    escape is kept as sent.
+
+    Args:
+        path: The raw path, from its first ``/``, without the query.
+
+    Returns:
+        The path with ``%41`` and the like decoded; the path itself when it holds none.
+    """
+    if '%' not in path:
+        return path
+
+    def decode(found: Any) -> str:
+        character = chr(int(found.group(1), 16))
+        return character if character in _UNRESERVED else found.group(0)
+
+    return _ESCAPE.sub(decode, path)
+
+
+def _resolved(path: str) -> str:
+    """
+    A path with its dot segments resolved (RFC 3986 section 5.2.4); an empty segment is kept.
+
+    Args:
+        path: A path from its first ``/``.
+
+    Returns:
+        ``/b/a/../c`` as ``/b/c``, ``/b/..`` as ``/``.
+    """
+    segments = path.split('/')[1:]
+    out: List[str] = []
+    for index, segment in enumerate(segments):
+        last = index == len(segments) - 1
+        if segment in ('.', '..'):
+            if segment == '..' and out:
+                out.pop()
+            if last:
+                out.append('')
+            continue
+        out.append(segment)
+    return '/' + '/'.join(out)
+
+
+def worst_reading(path: str) -> str:
+    """
+    A raw path as the most lenient router could read it: decoded until nothing changes, ``\\`` as ``/``, dots resolved.
+
+    The reading an object path's scope must survive (R261): whichever way a
+    store's router reads an object name (escapes decoded once or more, a
+    backslash as a separator, dot segments resolved), it cannot reach
+    another bucket. A deny rule reads it too, so an escape cannot dodge one.
+
+    Args:
+        path: The raw path, from its first ``/``, without the query.
+
+    Returns:
+        The reading; its characters are the bytes the escapes stood for, read as latin-1.
+    """
+    text = path
+    while True:
+        decoded = unquote(text, encoding='latin-1')
+        if decoded == text:
+            break
+        text = decoded
+    return _resolved(text.replace('\\', '/'))
+
+
+def _climbs(name: str) -> bool:
+    """
+    Whether an object's name, read as the most lenient router reads it, steps above its own root with ``..``.
+
+    Decoded until nothing changes, ``\\`` read as ``/``: ``../x``,
+    ``a/../../x`` and ``../b/x`` (out of the root and back in) climb;
+    ``a/../b`` and ``a//..`` do not (an empty segment is one a ``..`` takes).
+
+    Args:
+        name: The raw name after its scope (and the template's literals).
+
+    Returns:
+        True when a ``..`` would take the reading above the name's root.
+    """
+    text = name
+    while True:
+        decoded = unquote(text, encoding='latin-1')
+        if decoded == text:
+            break
+        text = decoded
+    depth = 0
+    for segment in text.replace('\\', '/').split('/'):
+        if segment == '..':
+            if depth == 0:
+                return True
+            depth -= 1
+        elif segment != '.':
+            depth += 1
+    return False
+
+
+@dataclass(frozen=True)
+class ObjectPath:
+    """
+    One path where a type's provider takes an object's name as data, after a scope (``objectPaths``, R261).
+
+    Attributes:
+        text: The template as written (``/storage/v1/b/{scope}/o/{object}``).
+        before: The literal segments before the scope.
+        after: The literal segments between the scope and the object's name.
+        rest: Whether the name is the rest of the path (``{object*}``, raw
+            ``/`` in it), not one segment (``{object}``).
+    """
+
+    text: str
+    before: Tuple[str, ...]
+    after: Tuple[str, ...]
+    rest: bool
+
+
+def parse_object_paths(raw: Any, where: str) -> Tuple[ObjectPath, ...]:
+    """
+    Read a type's ``objectPaths``: where an object's name follows a scope, as data.
+
+    Each template is a path of segments: exactly one ``{scope}`` (the
+    segment a rule's ``$scopes`` binds), the last ``{object}`` (one segment,
+    a ``/`` in the name escaped) or ``{object*}`` (the rest of the path), and
+    every other a literal of letters, digits, ``-``, ``.``, ``_`` or ``~``,
+    never ``.`` or ``..``. The same check as the engine's checkObjectPaths
+    (services.cpp), with the same refusals; a change to one is a change to both.
+
+    Args:
+        raw: The member as declared.
+        where: What a refusal names (``objectPaths``).
+
+    Returns:
+        The templates.
+
+    Raises:
+        RuleError: Anything else.
+    """
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_OBJECT_PATHS:
+        raise RuleError(f'{where}: it lists 1 to {MAX_OBJECT_PATHS} path templates')
+    paths: List[ObjectPath] = []
+    for text in raw:
+        if not isinstance(text, str) or not text.startswith('/'):
+            raise RuleError(f'{where}: each template starts with "/"')
+        segments = text[1:].split('/')
+        if segments.count('{scope}') != 1:
+            raise RuleError(f'{where}: "{text}" holds {{scope}} exactly once')
+        if segments[-1] not in ('{object}', '{object*}'):
+            raise RuleError(f'{where}: "{text}" ends with {{object}} or {{object*}}')
+        scope_at = segments.index('{scope}')
+        for segment in segments[:scope_at] + segments[scope_at + 1 : -1]:
+            if segment in ('.', '..') or not _LITERAL_SEGMENT.fullmatch(segment):
+                raise RuleError(
+                    f'{where}: "{text}" has the segment "{segment}", which is neither {{scope}}, {{object}} '
+                    'nor a literal of letters, digits, "-", ".", "_" or "~"'
+                )
+        paths.append(
+            ObjectPath(
+                text, tuple(segments[:scope_at]), tuple(segments[scope_at + 1 : -1]), segments[-1] == '{object*}'
+            )
+        )
+    return tuple(paths)
+
+
+@dataclass(frozen=True)
+class ObjectVerdict:
+    """
+    What :func:`object_path_verdict` found.
+
+    Attributes:
+        fits: Whether the path is one of the type's object paths; when not,
+            :func:`path_ambiguity` judges it whole.
+        refusal: Why it is refused, a sentence's start naming the reason;
+            None when it may go on.
+        reading: Its :func:`worst_reading`, which a deny rule reads as well.
+    """
+
+    fits: bool
+    refusal: Optional[str] = None
+    reading: str = ''
+
+
+def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict:
+    """
+    Judge a raw path against a type's object paths: the scope strict, the object's name forwarded as data.
+
+    The path fits a template when its literal segments are byte-equal to the
+    template's, the scope stands where the template's does, and a non-empty
+    name follows (one segment for ``{object}``). The scope segment, once
+    decoded, is a target :func:`usable_target` takes and holds no ``%``
+    (``%24root`` is ``$root``); nothing before it is escaped. The name is
+    refused only for an escaped NUL, a ``%`` that starts no escape, and a
+    climb: under :func:`worst_reading` the path must still start with the
+    same literal segments and scope, and no ``..`` in the name may step above
+    the name's own root (:func:`_climbs`: ``../x``, ``a/../../x``, ``../b/x``
+    and their escaped spellings climb; ``a/../b`` and ``a%2F..%2Fb`` do not).
+
+    Args:
+        path: The raw path, from its first ``/``, without the query.
+        paths: The type's object paths.
+
+    Returns:
+        The verdict.
+    """
+    segments = path.split('/')
+    for template in paths:
+        scope_at = 1 + len(template.before)
+        name_at = scope_at + 1 + len(template.after)
+        if len(segments) <= name_at:
+            continue
+        if tuple(segments[1:scope_at]) != template.before or tuple(segments[scope_at + 1 : name_at]) != template.after:
+            continue
+        if not template.rest and len(segments) != name_at + 1:
+            continue
+        name = '/'.join(segments[name_at:])
+        if not name:
+            continue
+        reading = worst_reading(path)
+
+        # The scope: one decoding is all a router can make of it
+        scope = segments[scope_at]
+        once = unquote(scope, encoding='latin-1')
+        if _BAD_PERCENT.search(scope) or '%' in once or not usable_target(once):
+            return ObjectVerdict(
+                True,
+                'The bucket segment is empty, a dot segment, or holds a "/", "\\", "%" or '
+                'control character once decoded',
+                reading,
+            )
+
+        # The name: forwarded as it was sent, refused only where no store or router can be trusted with it
+        if _BAD_PERCENT.search(name):
+            return ObjectVerdict(
+                True, 'The object name holds a "%" that starts no escape (a "%" is written %25)', reading
+            )
+        if '\x00' in reading:
+            return ObjectVerdict(
+                True, 'The object name holds an escaped NUL (%00), which no store takes in a name', reading
+            )
+        # The prefix as the reading holds it: the literals are bare, the scope decoded once (it holds no % after)
+        fixed = '/'.join([*segments[:scope_at], once, *segments[scope_at + 1 : name_at]]) + '/'
+        if not reading.startswith(fixed) or _climbs(name):
+            return ObjectVerdict(
+                True, "The object name climbs above its bucket with '..'; such a name cannot be sent safely", reading
+            )
+        return ObjectVerdict(True, None, reading)
+    return ObjectVerdict(False)
 
 
 # ==== Rules ===========================================================================
@@ -1068,31 +1343,41 @@ class Matcher:
         path: str,
         header_values: Callable[[str], Sequence[str]],
         query: Sequence[Tuple[str, str]] = (),
+        readings: Sequence[str] = (),
     ) -> bool:
         """
         Whether a request may go on.
 
         Args:
             method: The request's method (``GET`` for a WebSocket's connect).
-            path: Its raw path, checked by :func:`path_ambiguity` first.
+            path: Its raw path, checked by :func:`path_ambiguity` (or
+                :func:`object_path_verdict`) first.
             header_values: Every value the request carries for a header name.
             query: Its query parameters as sent upstream (:func:`query_pairs`).
+            readings: Other ways a server may read the path
+                (:func:`normalized_path`, :func:`worst_reading`), which a deny
+                rule reads as well.
 
         Returns:
             False when a deny rule matches; else, with an allow list, whether
             one of its rules matches; else whether the type has no scopes. A
-            deny rule is tried on the query as sent and with each name and
-            value :func:`trimmed`, as a server that trims them reads it, so
-            a trailing space cannot slip past one; an allow rule reads the
-            query as sent alone, so a trimmed spelling never widens what it
-            allows.
+            deny rule is tried on the path as sent and on each of its
+            ``readings``, and on the query as sent and with each name and
+            value :func:`trimmed`, as a server that normalizes or trims them
+            reads it, so neither an escape nor a trailing space can slip
+            past one; an allow rule reads the request as sent alone, so no
+            other spelling ever widens what it allows.
         """
+        paths = [path, *(reading for reading in dict.fromkeys(readings) if reading != path)]
         forms = [list(query)]
         read = [(trimmed(name), trimmed(value)) for name, value in query]
         if read != forms[0]:
             forms.append(read)
         if any(
-            rule.matches(method, path, header_values, every=False, query=pairs) for pairs in forms for rule in self.deny
+            rule.matches(method, form, header_values, every=False, query=pairs)
+            for form in paths
+            for pairs in forms
+            for rule in self.deny
         ):
             return False
         if self.allow is not None:

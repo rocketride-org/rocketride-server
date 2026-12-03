@@ -99,6 +99,8 @@ from .rules import (
     BodyTarget,
     RuleError,
     holds_control,
+    normalized_path,
+    object_path_verdict,
     path_ambiguity,
     query_pairs,
     usable_target,
@@ -312,9 +314,19 @@ Meter = Callable[[Grant, Traffic], None]
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=30.0)
 
 
+#: The header a refusal names its code and sentence in as well, for a client
+#: that reads no body (a HEAD's answer has none): ``<code>: <sentence>``.
+REFUSAL_HEADER = 'x-rr-proxy-error'
+
+
 def _error(status: int, code: str, message: str) -> JSONResponse:
     """
     The proxy's own refusal, never the upstream's.
+
+    Its code and sentence go in the JSON body and, for a client that reads
+    no body (a HEAD's answer has none: an SDK's stat), in
+    :data:`REFUSAL_HEADER` too, printable ASCII and 300 characters at most.
+    Neither ever names a value.
 
     Args:
         status: The HTTP status.
@@ -324,7 +336,12 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     Returns:
         The JSON response.
     """
-    return JSONResponse({'error': code, 'message': message}, status_code=status, headers={'x-rr-proxy': 'refused'})
+    reason = ''.join(c for c in f'{code}: {message}' if ' ' <= c <= '~')[:300]
+    return JSONResponse(
+        {'error': code, 'message': message},
+        status_code=status,
+        headers={'x-rr-proxy': 'refused', REFUSAL_HEADER: reason},
+    )
 
 
 def login_type_refusal(ctype: CredentialType) -> str:
@@ -458,9 +475,12 @@ def check_request(
     Raises:
         Refused: 400 ``bad_query`` for a query parameter whose decoded name
             or value holds a control character, on a type whose rules are
-            enforced (an unruled type's query goes on as sent); 403 ``request_not_allowed``
-            for an ambiguous path, or one the rules refuse. The message names
-            the type, never the path, a target, a parameter or a header's value.
+            enforced (an unruled type's query goes on as sent); 403
+            ``object_name_refused`` for an object path whose bucket segment
+            or name cannot be sent safely (``rules.object_path_verdict``,
+            each reason named); 403 ``request_not_allowed`` for an ambiguous
+            path, or one the rules refuse. The message names the type, never
+            the path, a target, a parameter or a header's value.
     """
     # Step 1: a type with no rule and no scopes lets every request through,
     # its query as sent: no rule runs, so nothing can be slipped past
@@ -479,18 +499,32 @@ def check_request(
             f'A query parameter holds a control character once decoded: the {ctype.name} credential is not used for it',
         )
 
-    # Step 3: a path a server could read as something no rule saw
-    reason = path_ambiguity(path)
-    if reason is not None:
-        raise Refused(
-            403,
-            'request_not_allowed',
-            f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
-        )
+    # Step 3: a path a server could read as something no rule saw. On one of
+    # the type's object paths (R261) the bucket is judged strictly and the
+    # object's name goes as data, refused only for a reason named; any other
+    # path is judged whole. Each way a server may read the path is one a deny
+    # rule reads too: its unreserved escapes decoded (R337), and on an object
+    # path the most lenient reading of all
+    readings = [normalized_path(path)]
+    verdict = object_path_verdict(path, ctype.object_paths) if ctype.object_paths else None
+    if verdict is not None and verdict.fits:
+        if verdict.refusal is not None:
+            raise Refused(
+                403, 'object_name_refused', f'{verdict.refusal}: the {ctype.name} credential is not used for it'
+            )
+        readings.append(verdict.reading)
+    else:
+        reason = path_ambiguity(path)
+        if reason is not None:
+            raise Refused(
+                403,
+                'request_not_allowed',
+                f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
+            )
 
     # Step 4: deny wins; an allow list must match; scopes with no allow list allow nothing
     try:
-        permitted = rules.matcher(targets).permits(method, path, header_values, pairs)
+        permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings)
     except RuleError:
         permitted = False
     if not permitted:
@@ -1169,7 +1203,7 @@ def create_http_app(
             except SigningError as error:
                 return _error(403, 'unsupported_credential', f'The {provider.name} connection cannot be used: {error}')
 
-        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL]:
+        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL, bytes]:
             """
             The request as it goes upstream on a grant, refused when the type's rules do not let it through.
 
@@ -1188,7 +1222,13 @@ def create_http_app(
                 granted: The grant whose fields the placements write.
 
             Returns:
-                (the rendered placements, the headers sent, the URL sent).
+                (the rendered placements, the headers sent, the URL sent, and
+                the request line's target: the origin's base path, the url
+                placement's prefix and the engine's path exactly as received,
+                then the query as the rules judged it). The target goes on
+                the wire as it is (httpcore's ``target`` extension): httpx
+                would resolve a dot segment and escape characters again,
+                sending a path no rule saw (R261).
 
             Raises:
                 Refused: As the placements or the rules refuse.
@@ -1199,6 +1239,10 @@ def create_http_app(
             url = httpx.URL(
                 f'{granted.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
             )
+            base = httpx.URL(granted.origin).raw_path.split(b'?', 1)[0].rstrip(b'/')
+            target = base + rendered.path_prefix.encode('ascii') + node_path.encode('latin-1')
+            if url.query:
+                target += b'?' + url.query
             judged = [('host', url.netloc.decode('ascii')), *headers]
             check_request(
                 provider,
@@ -1208,7 +1252,7 @@ def create_http_app(
                 header_values_in(judged),
                 url.query.decode('ascii'),
             )
-            return rendered, headers, url
+            return rendered, headers, url, target
 
         # A type that trades its secret for a token: its rules first, with a
         # stand-in where the minted fields go, so a request they refuse mints
@@ -1231,7 +1275,7 @@ def create_http_app(
 
         # Step 4: the request as it goes upstream, and what the type's rules allow
         try:
-            rendered, headers, url = prepare(grant)
+            rendered, headers, url, target = prepare(grant)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
 
@@ -1350,7 +1394,7 @@ def create_http_app(
         # final, so the signature covers exactly what is sent
         if signing is not None and signing.signer is not None:
             try:
-                headers = signing.signer.sign(request.method, url, headers, dict(rendered.signed))
+                headers = signing.signer.sign(request.method, url, headers, dict(rendered.signed), target=target)
             except SigningError as error:
                 return _error(400, 'unsigned_request', f'The {provider.name} request cannot be signed: {error}')
 
@@ -1359,7 +1403,10 @@ def create_http_app(
         # ASCII, failing on any byte above 0x7f. The connection's credential
         # is ASCII already (render_auth), so nothing here fails to encode
         wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
-        upstream = client.build_request(request.method, url, headers=wire, content=content)
+        # The request line as judged and signed, byte for byte (R261)
+        upstream = client.build_request(
+            request.method, url, headers=wire, content=content, extensions={'target': target}
+        )
 
         # Step 7: send; a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out

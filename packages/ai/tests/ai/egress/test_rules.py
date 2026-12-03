@@ -32,6 +32,11 @@ from pathlib import Path
 
 import pytest
 
+from ai.egress.credential_types import parse_type
+from ai.egress.http_relay import Refused, check_request
+
+from .types_fixture import bearer
+
 from ai.egress.rules import (
     ANY_MEMBER,
     BodyShapeError,
@@ -42,11 +47,15 @@ from ai.egress.rules import (
     parse_body_path,
     parse_body_target,
     parse_body_targets,
+    normalized_path,
+    object_path_verdict,
+    parse_object_paths,
     parse_rules,
     path_ambiguity,
     pattern_grammar,
     query_pairs,
     trimmed,
+    worst_reading,
     reversed_range,
     scopes_alternation,
     target_refusal,
@@ -681,6 +690,294 @@ def test_trimmed_takes_whitespace_zero_width_spaces_and_byte_order_marks_from_bo
     assert trimmed('\u200b\ufeff\u0085a\u3000\u200b') == 'a'
     assert trimmed('a\u200bb') == 'a\u200bb'
     assert trimmed('') == ''
+
+
+# ==== R337: a deny rule reads the path a server normalizes ============================
+
+
+def test_normalized_path_decodes_escaped_unreserved_characters_only():
+    assert normalized_path('/c/d%65lete%2Fx%20y%7e%2D%2e') == '/c/delete%2Fx%20y~-.'
+    assert normalized_path('/c/plain') == '/c/plain'
+
+
+@pytest.mark.parametrize('path', ['/c/x/d%65lete', '/c/x/%64%65%6C%65%74%65', '/c/%78/delete'])
+def test_a_deny_on_a_segment_cannot_be_dodged_by_an_escaped_letter(path):
+    # check_request hands the deny rules each reading of the path
+    ctype = parse_type('acme', bearer(allow=[{'url': '^/'}], deny=[{'url': '^/c/[^/]+/delete$'}]))
+    with pytest.raises(Refused):
+        check_request(ctype, (), GET, path, _headers())
+    check_request(ctype, (), GET, '/c/x/deleted', _headers())
+
+
+def test_a_deny_on_an_object_path_cannot_be_dodged_by_an_escape_a_dot_or_a_backslash():
+    # R261: on an object path a deny rule also reads the most lenient reading of all
+    ctype = parse_type(
+        'acme',
+        bearer(
+            'https://store.example.com',
+            names=('apikey',),
+            scoped=True,
+            allow=[{'url': '^/($scopes)/.'}],
+            deny=[{'url': '^/($scopes)/secret/'}],
+            objectPaths=['/{scope}/{object*}'],
+        ),
+    )
+    for path in (
+        '/b/secret%2Fx',
+        '/b/s%65cret/x',
+        '/b/x/../secret/y',
+        '/b/secret%5Cx',
+        '/b/secret%252Fx',
+        '/b/secret\\x',
+    ):
+        with pytest.raises(Refused):
+            check_request(ctype, ('b',), GET, path, _headers())
+    for path in ('/b/secrets/x', '/b/x/secret', '/b/secret'):
+        check_request(ctype, ('b',), GET, path, _headers())
+
+
+def test_an_allow_reads_the_path_as_sent_so_an_escape_never_widens_it():
+    rules = _rules(allow=[{'url': '^/c/a$'}])
+    assert _permits(rules, GET, '/c/a')
+    assert not _permits(rules, GET, '/c/%61')
+
+
+# ==== R261: object paths ================================================================
+
+
+def test_the_worst_reading_decodes_until_nothing_changes_reads_a_backslash_as_a_slash_and_resolves_dots():
+    assert worst_reading('/b/a%2F..%2Fc') == '/b/c'
+    assert worst_reading('/b/%252E%252E/x') == '/x'
+    assert worst_reading('/b/a%5C..%5C..%5Cx') == '/x'
+    assert worst_reading('/b/a\\..\\c') == '/b/c'
+    assert worst_reading('/b/a//c/.') == '/b/a//c/'
+    assert worst_reading('/b/..') == '/'
+
+
+#: Forms of ``objectPaths`` both parsers take. The engine's test "an objectPaths
+#: member is checked in the proxy's words" reads the same lists.
+OBJECT_PATHS_TAKEN = [
+    ['/{scope}/{object*}'],
+    ['/storage/v1/b/{scope}/o/{object}', '/download/storage/v1/b/{scope}/o/{object}'],
+    ['/a.b~c_d-e/{scope}/{object}'],
+    ['/{scope}/{object}'] * 8,
+]
+
+#: Forms both refuse, and the refusal each gets (after ``objectPaths: ``).
+OBJECT_PATHS_REFUSED = [
+    ([], 'it lists 1 to 8 path templates'),
+    ('/{scope}/{object*}', 'it lists 1 to 8 path templates'),
+    (['/{scope}/{object}'] * 9, 'it lists 1 to 8 path templates'),
+    ([7], 'each template starts with "/"'),
+    (['{scope}/{object}'], 'each template starts with "/"'),
+    (['/b/{object}'], '"/b/{object}" holds {scope} exactly once'),
+    (['/{scope}/{scope}/{object}'], '"/{scope}/{scope}/{object}" holds {scope} exactly once'),
+    (['/{scope}/o'], '"/{scope}/o" ends with {object} or {object*}'),
+    (['/{scope}'], '"/{scope}" ends with {object} or {object*}'),
+    (
+        ['/{object}/{scope}/{object}'],
+        '"/{object}/{scope}/{object}" has the segment "{object}", which is neither {scope}, {object} nor a '
+        'literal of letters, digits, "-", ".", "_" or "~"',
+    ),
+    (
+        ['/a/../{scope}/{object}'],
+        '"/a/../{scope}/{object}" has the segment "..", which is neither {scope}, {object} nor a '
+        'literal of letters, digits, "-", ".", "_" or "~"',
+    ),
+    (
+        ['/a b/{scope}/{object}'],
+        '"/a b/{scope}/{object}" has the segment "a b", which is neither {scope}, {object} nor a '
+        'literal of letters, digits, "-", ".", "_" or "~"',
+    ),
+    (
+        ['//{scope}/{object}'],
+        '"//{scope}/{object}" has the segment "", which is neither {scope}, {object} nor a '
+        'literal of letters, digits, "-", ".", "_" or "~"',
+    ),
+]
+
+
+@pytest.mark.parametrize('raw', OBJECT_PATHS_TAKEN)
+def test_an_object_paths_form_both_parsers_take_is_read(raw):
+    assert len(parse_object_paths(raw, 'objectPaths')) == len(raw)
+
+
+@pytest.mark.parametrize('raw, refusal', OBJECT_PATHS_REFUSED)
+def test_an_object_paths_form_both_parsers_refuse_is_refused_in_the_engines_words(raw, refusal):
+    with pytest.raises(RuleError) as refused:
+        parse_object_paths(raw, 'objectPaths')
+    assert str(refused.value) == f'objectPaths: {refusal}'
+
+
+#: S3's and Azure's object path, and Cloud Storage's two.
+REST = parse_object_paths(['/{scope}/{object*}'], 'objectPaths')
+GCS = parse_object_paths(['/storage/v1/b/{scope}/o/{object}', '/download/storage/v1/b/{scope}/o/{object}'], 'gcs')
+
+#: Names each store takes, as their SDKs escape them: each goes on untouched.
+REST_NAMES = [
+    'a%2Fb.txt',
+    'a%25b',
+    'a%5Cb',
+    'a\\b',
+    'a/./b',
+    'a/../b',
+    './x',
+    'a//b',
+    '/leading',
+    'a%20b+c',
+    'caf%C3%A9',
+    'a%7Eb',
+    'a%2F..%2Fb',
+    'a%5C..%5Cb',
+    'a/%2E%2E/b',
+    'trailing/.',
+    'a/..',
+    'a%0Ab',
+]
+GCS_NAMES = ['a%2Fb.txt', 'a%25b', 'a%5Cb', 'a%20b%2Bc', 'caf%C3%A9', 'a~b', 'a%2F..%2Fb', '%2E']
+
+
+@pytest.mark.parametrize('name', REST_NAMES)
+def test_an_object_name_s3_and_azure_take_goes_on_untouched(name):
+    verdict = object_path_verdict(f'/b/{name}', REST)
+    assert verdict.fits and verdict.refusal is None
+    assert verdict.reading.startswith('/b/')
+
+
+@pytest.mark.parametrize('root', ['/storage/v1/b/b/o/', '/download/storage/v1/b/b/o/'])
+@pytest.mark.parametrize('name', GCS_NAMES)
+def test_an_object_name_cloud_storage_takes_goes_on_untouched(root, name):
+    verdict = object_path_verdict(root + name, GCS)
+    assert verdict.fits and verdict.refusal is None
+
+
+CLIMB = "The object name climbs above its bucket with '..'; such a name cannot be sent safely"
+BUCKET = 'The bucket segment is empty, a dot segment, or holds a "/", "\\", "%" or control character once decoded'
+NUL = 'The object name holds an escaped NUL (%00), which no store takes in a name'
+BAD = 'The object name holds a "%" that starts no escape (a "%" is written %25)'
+
+
+@pytest.mark.parametrize(
+    'paths, path, refusal',
+    [
+        (REST, '/b/../x/k', CLIMB),
+        (REST, '/b/a/../../x/k', CLIMB),
+        (REST, '/b/%2E%2E/x/k', CLIMB),
+        (REST, '/b/..%2Fx', CLIMB),
+        (REST, '/b/..%5Cx', CLIMB),
+        (REST, '/b/..\\x', CLIMB),
+        (REST, '/b/%252E%252E/x', CLIMB),
+        (REST, '/b/..', CLIMB),
+        (REST, '/b/a/../..', CLIMB),
+        (REST, '/b%2Fx/k', BUCKET),
+        (REST, '/b%5C/k', BUCKET),
+        (REST, '/b%25/k', BUCKET),
+        (REST, '/./k', BUCKET),
+        (REST, '/../k', BUCKET),
+        (REST, '/%2E%2E/k', BUCKET),
+        (REST, '//k', BUCKET),
+        (REST, '/b%0A/k', BUCKET),
+        (REST, '/b%zz/k', BUCKET),
+        (REST, '/b/a%00b', NUL),
+        (REST, '/b/a%2500b', NUL),
+        (REST, '/b/a%zzb', BAD),
+        (REST, '/b/a%', BAD),
+        (GCS, '/storage/v1/b/b/o/..%2F..%2Fx%2Fo%2Fk', CLIMB),
+        (GCS, '/storage/v1/b/b/o/%2E%2E', CLIMB),
+        (GCS, '/download/storage/v1/b/b/o/..%2Facl', CLIMB),
+        (GCS, '/storage/v1/b/b%2Fo/o/k', BUCKET),
+        (GCS, '/storage/v1/b/b/o/a%00', NUL),
+    ],
+)
+def test_a_path_that_cannot_be_sent_safely_is_refused_naming_why(paths, path, refusal):
+    verdict = object_path_verdict(path, paths)
+    assert verdict.fits and verdict.refusal == refusal
+
+
+@pytest.mark.parametrize(
+    'paths, path',
+    [
+        # no name after the scope: a bucket's own request, judged whole by path_ambiguity
+        (REST, '/b'),
+        (REST, '/b/'),
+        (REST, '/'),
+        (GCS, '/storage/v1/b/b/o'),
+        (GCS, '/storage/v1/b/b'),
+        # a raw "/" in a one-segment name: no object path of Cloud Storage's
+        (GCS, '/storage/v1/b/b/o/a/b'),
+        # another literal: not the template
+        (GCS, '/storage/v1/b/b/x/k'),
+        (GCS, '/upload/storage/v1/b/b/o'),
+    ],
+)
+def test_a_path_that_is_no_object_path_is_left_to_path_ambiguity(paths, path):
+    assert not object_path_verdict(path, paths).fits
+
+
+# ==== R261 through the shipped types ===================================================
+
+
+def _shipped(name):
+    """A shipped type as the engine resolves it (the snapshot)."""
+    from .types_fixture import fixture_types
+
+    return fixture_types().get(name)
+
+
+@pytest.mark.parametrize(
+    'path, query',
+    [
+        ('/storage/v1/b/photos/o', 'projection=noAcl&prefix=a%2F&maxResults=100'),
+        ('/storage/v1/b/photos/o', 'pageToken=abc'),
+        ('/storage/v1/b/photos/o/a%2Fb.txt', 'projection=noAcl'),
+        ('/storage/v1/b/photos/o/a%25b%5Cc', ''),
+        ('/storage/v1/b/photos/o/caf%C3%A9%20%2B', 'generation=12'),
+        ('/download/storage/v1/b/photos/o/a%2Fb.txt', 'alt=media'),
+        ('/download/storage/v1/b/photos/o/a%2Fb.txt', 'alt=media&generation=12'),
+    ],
+)
+def test_google_storage_lists_reads_metadata_and_downloads_any_object_name_in_a_listed_bucket(path, query):
+    check_request(_shipped('google_storage'), ('photos',), GET, path, _headers(), query)
+
+
+@pytest.mark.parametrize(
+    'method, path, query, code',
+    [
+        # another bucket, or the bucket's own settings
+        (GET, '/storage/v1/b/other/o', '', 'request_not_allowed'),
+        (GET, '/storage/v1/b/photos', '', 'request_not_allowed'),
+        (GET, '/storage/v1/b/photos/iam', '', 'request_not_allowed'),
+        # nothing written
+        (DELETE, '/storage/v1/b/photos/o/a', '', 'request_not_allowed'),
+        (POST, '/upload/storage/v1/b/photos/o', 'uploadType=media&name=a', 'request_not_allowed'),
+        # media only with alt=media, and no query name off the list
+        (GET, '/download/storage/v1/b/photos/o/a', '', 'request_not_allowed'),
+        (GET, '/storage/v1/b/photos/o/a', 'fields=acl', 'request_not_allowed'),
+        # a name that climbs out of the bucket, or a bucket segment that is no bucket
+        (GET, '/storage/v1/b/photos/o/..%2F..%2Fother%2Fo%2Fk', '', 'object_name_refused'),
+        (GET, '/storage/v1/b/photos%2Fo/o/k', '', 'object_name_refused'),
+    ],
+)
+def test_google_storage_refuses_anything_else(method, path, query, code):
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('google_storage'), ('photos',), method, path, _headers(), query)
+    assert refused.value.code == code
+
+
+@pytest.mark.parametrize('name', ['s3', 'azure_blob'])
+@pytest.mark.parametrize('path', ['/photos//x', '/photos/./x', '/photos/../photos/x', '/photos/%2Fx', '/photos/a/../b'])
+def test_a_key_that_starts_with_a_slash_or_a_dot_now_passes_allow_0(name, path):
+    # Before R261 allow[0] was ^/($scopes)/[^/]: a key starting with "/" (an empty
+    # segment) was refused by it, and a dot segment by path_ambiguity; now ^/($scopes)/.
+    before = _rules(allow=[{'url': '^/($scopes)/[^/]'}], scoped=True)
+    if path.startswith('/photos//') or path.startswith('/photos/./') or path.startswith('/photos/../'):
+        assert not _permits(before, GET, path, targets=('photos',)) or path_ambiguity(path) is not None
+    if path == '/photos/../photos/x':
+        # it climbs out of the bucket and back: refused all the same
+        with pytest.raises(Refused):
+            check_request(_shipped(name), ('photos',), GET, path, _headers())
+        return
+    check_request(_shipped(name), ('photos',), GET, path, _headers())
 
 
 MICROSOFT = _shared_rules('microsoft')

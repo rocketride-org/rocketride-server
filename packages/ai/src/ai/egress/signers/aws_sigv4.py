@@ -430,7 +430,13 @@ class AwsSigV4(Signer):
         return header('x-amz-security-token') or None
 
     def sign(
-        self, method: str, url: httpx.URL, headers: List[Tuple[str, str]], values: Mapping[str, str]
+        self,
+        method: str,
+        url: httpx.URL,
+        headers: List[Tuple[str, str]],
+        values: Mapping[str, str],
+        *,
+        target: Optional[bytes] = None,
     ) -> List[Tuple[str, str]]:
         """
         The headers to send: these, less what the engine signed with, signed with the connection's key.
@@ -440,6 +446,9 @@ class AwsSigV4(Signer):
             url: The upstream URL exactly as it is sent.
             headers: The headers going upstream, Content-Length final.
             values: The ``sign`` placement's values, rendered.
+            target: The request line's target as it goes on the wire (the
+                relay sends it verbatim: httpx would resolve a dot segment and
+                escape characters again); None: the URL's own path and query.
 
         Returns:
             The engine's other headers, then ``x-amz-date``,
@@ -478,7 +487,7 @@ class AwsSigV4(Signer):
         # Step 4: the canonical request over the path and query as sent. A
         # header's value goes in as its bytes travel (the relay sends each as
         # latin-1), so the hash covers exactly what the provider receives
-        path, _, query = url.raw_path.decode('ascii').partition('?')
+        path, _, query = (url.raw_path if target is None else target).decode('ascii').partition('?')
         canonical = '\n'.join(
             (
                 method.upper(),
