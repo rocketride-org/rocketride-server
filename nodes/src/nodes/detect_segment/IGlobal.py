@@ -38,7 +38,6 @@ from depends import load_depends
 load_depends(__file__)
 
 from rocketlib import IGlobalBase, warning
-from ai.common.models.base import make_device_lock
 from ai.common.models.vision.segmentation import Segmenter
 
 
@@ -64,8 +63,9 @@ class IGlobal(IGlobalBase):
             revision=config.revision,
         )
 
-        # Local inference must serialize GPU access
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op
+        self.device_lock = self.segmenter.lock
 
     def endGlobal(self):
         """Disconnect the facade and release shared state on teardown."""

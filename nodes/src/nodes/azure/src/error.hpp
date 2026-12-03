@@ -23,7 +23,61 @@
 
 #pragma once
 
+#include <azure/core/exception.hpp>
+#include <azure/core/http/raw_response.hpp>
+
 namespace engine::store::filter::azure {
+
+//-------------------------------------------------------------------------
+/// @details
+///		The header the egress proxy marks its own refusals with
+///		(ai.egress.http_relay: x-rr-proxy: refused)
+//-------------------------------------------------------------------------
+_const auto ProxyRefusalHeader = "x-rr-proxy";
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a failed request is the storage account's own 404: the
+///		blob or container is not there. Only that reads as gone. A 404
+///		the proxy marks as its refusal, a 401, a 403, a 400, any other
+///		status and a transport failure (no response at all) say nothing
+///		about the blob: they are errors, never a deletion, or anything that
+///		syncs deletions would act on files that are still there
+///	@param[in]	failure
+///		The SDK's exception
+//-------------------------------------------------------------------------
+inline bool providerNotFound(
+    const Azure::Core::RequestFailedException &failure) noexcept {
+    if (failure.StatusCode != Azure::Core::Http::HttpStatusCode::NotFound)
+        return false;
+    if (!failure.RawResponse) return false;
+    const auto &headers = failure.RawResponse->GetHeaders();
+    return headers.find(ProxyRefusalHeader) == headers.end();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A failed request as this node's error: no permission for a 401 or
+///		403 (the proxy's refusal, or the account's), else the exception
+///	@param[in]	location
+///		Where it failed
+///	@param[in]	desc
+///		What was being done
+///	@param[in]	failure
+///		The SDK's exception
+//-------------------------------------------------------------------------
+inline Error requestError(
+    Location location, TextView desc,
+    const Azure::Core::RequestFailedException &failure) noexcept {
+    using Azure::Core::Http::HttpStatusCode;
+    const bool refused =
+        failure.StatusCode == HttpStatusCode::Unauthorized ||
+        failure.StatusCode == HttpStatusCode::Forbidden ||
+        (failure.RawResponse &&
+         failure.RawResponse->GetHeaders().count(ProxyRefusalHeader) != 0);
+    return APERRLL(Error, refused ? Ec::NoPermissions : Ec::Exception, location,
+                   desc, failure.what());
+}
 
 //// Bridge the azure namespace
 template <typename Call, typename... Args>

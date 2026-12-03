@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -31,6 +32,12 @@ pytestmark = pytest.mark.skipif(
 
 
 def _pipeline(provider: str) -> dict:
+    """A pipeline of its own: a run under the same identity would reuse the last test's dormant control (R240).
+
+    A crash after RUNNING leaves its control dormant, and the next ``use()``
+    of the same spec restarts that crashed engine under its key instead of
+    starting the run the test is about.
+    """
     return {
         'components': [
             {
@@ -47,7 +54,7 @@ def _pipeline(provider: str) -> dict:
             },
         ],
         'source': 'webhook_1',
-        'project_id': '6f1c2b9e-3d4a-4c8e-9b7f-2a5d8e1f0c43',
+        'project_id': str(uuid.uuid4()),
     }
 
 
@@ -136,7 +143,13 @@ async def _run(server, text: Optional[str], restart: bool = False):
 
     client = await _connect(server['uri'], on_event)
     try:
-        token = (await client.use(pipeline=_pipeline(server['provider'])))['token']
+        # Its own run on its own engine, never an earlier test's control. use()
+        # answers once the run confirmed running, so the text below always
+        # reaches a running task (R240)
+        pipeline = _pipeline(server['provider'])
+        started = await client.use(pipeline=pipeline)
+        assert started['converged'] == 'started', started
+        token = started['token']
         await client.add_monitor({'token': token}, ['output'])
         ended = [TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value]
         deadline = time.monotonic() + 120
@@ -144,7 +157,6 @@ async def _run(server, text: Optional[str], restart: bool = False):
         if text is None:
             await _until_running(client, token)
             if restart:
-                pipeline = _pipeline(server['provider'])
                 await client.restart(
                     project_id=pipeline['project_id'], source=pipeline['source'], pipeline=pipeline, token=token
                 )

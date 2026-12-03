@@ -40,16 +40,26 @@ class IGlobal(IGlobalBase):
     # Common methods
     # ----------------------------------
     def beginGlobal(self):
-        """Build the OpenAI embedding client from the resolved config.
+        """Build the OpenAI embedding client on the node's connection at the egress proxy.
 
-        The API key is a required leaf, so it is set by the time this runs; the
-        key arrives through the node config (a ${ROCKETRIDE_EMBEDDING_OPENAI_APIKEY}
-        reference resolved per control). The model is each call's: the wrapper
-        keeps one embedder per model a call asks for.
+        The node holds no key: its service declares an ``openai`` credential, so
+        the server resolves the connection its caller's levels chose, and the
+        embedder reaches OpenAI through the egress proxy, which writes the
+        connection's key into each request. The model is each call's: the
+        wrapper keeps one embedder per model a call asks for.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         bag = self.IEndpoint.endpoint.bag
-        self.embedding = OpenAIEmbeddingWrapper(self.config.node.provider, self.config, bag)
+
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        self.embedding = OpenAIEmbeddingWrapper(self.config.node.provider, self.config, bag, credential)
 
     def endGlobal(self):
-        # Destroy the embedding module
-        self.embedding = None
+        """Close the embedder's clients and let it go."""
+        embedding, self.embedding = self.embedding, None
+        if embedding is not None:
+            embedding.close()

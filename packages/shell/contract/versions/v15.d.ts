@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T18:29:34.911Z
-// Source commit: e589b994b03b1f0a5c946f97ef7d2b83d31a5a93
+// Generated:     2026-12-03T16:30:19.745Z
+// Source commit: 6de448eb9cbbaeb03fbbfda8f345bbad8bb653ec
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -131,6 +131,23 @@ export interface MissingCredential {
     /** For a connection that does not allow enough: that connection's id. */
     credentialId?: string;
 }
+/**
+ * The Settings section of the Agent Connections group's landing: where a
+ * `TASK_AUTH_REQUIRED` refusal sends a person when it names no agent. The
+ * server's `CONNECTIONS_LANDING_SECTION`, the same value, so the section an
+ * `authUrl` names is the one the Settings page lists.
+ */
+export declare const CONNECTIONS_LANDING_SECTION = "agent-connections:agents";
+/**
+ * The Settings section of an agent's Agent Connections page: where a
+ * `TASK_AUTH_REQUIRED` refusal sends a person for its `pipelineKey`. The key
+ * is escaped as `encodeURIComponent` escapes it, as the server writes it into
+ * `authUrl`.
+ *
+ * @param pipelineKey - The agent's key (a refusal's `pipelineKey`).
+ * @returns The section id, such as `agent-connections:agent:dev%3AdocBrain`.
+ */
+export declare function agentConnectionsSection(pipelineKey: string): string;
 /**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
  *
@@ -1730,6 +1747,12 @@ export interface CredentialRecord extends CredentialSummary {
     canEdit: boolean;
     /** How many node choices (any level's, in any agent) name it; `list` answers it. */
     usedBy?: number;
+    /**
+     * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
+     * A credential saved with an address of its own before its type had a fixed one has it. It is
+     * still listed, and may still be changed or deleted.
+     */
+    problem?: string;
 }
 /** Which of the person's credentials a list answers: each filter is optional. */
 export interface CredentialListFilter {
@@ -2101,6 +2124,30 @@ export interface PipelineConfig {
  * it, and so does a DataPipe for its own transaction.
  */
 export type PipelineTraceLevel = "none" | "metadata" | "summary" | "full";
+/**
+ * An app's OWN pipe, named by reference: `use({ app })`, `submit({ app })`
+ * and `validate({ app })` take it in place of a pipeline.
+ *
+ * The server loads the pipe itself, from a version of the app it serves
+ * the caller, and runs it only when it is one of the `.pipe` files that
+ * version shipped, unchanged since deploy. The run is then verifiably the
+ * app's: its connections are the ones your organization chose for the app
+ * (agent key `app:<appId>/<project_id>`), and a body-sent run never shares
+ * its control. A version deployed before apps recorded their pipes is
+ * refused until it is redeployed.
+ *
+ * In an app on the shell, pass only `pipe`: the client the app gets from
+ * `useShellConnection()` or `useClient()` fills `appId` and `version` (the
+ * version the shell loaded). Anywhere else, pass all three.
+ */
+export interface AppPipeRef {
+    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell). */
+    appId?: string;
+    /** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
+    pipe: string;
+    /** The registry version of the app the caller is served (filled by the app's client on the shell). */
+    version?: number;
+}
 /**
  * What `submit()` returns: the pipe `close` body plus the resolution stamps.
  *
@@ -7028,10 +7075,17 @@ export declare class RocketRideClient extends DAPClient {
      * 2. `source` field inside the pipeline config
      * 3. Implied source: the single component whose config.mode is 'Source'
      *
-     * @param options.pipeline - Pipeline configuration to validate
+     * An app's own pipe validates by reference too (`app` in place of
+     * `pipeline`, as on {@link use}): the server loads it from the app's
+     * version exactly as a run does, and checks its connections, and records
+     * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+     *
+     * @param options.pipeline - Pipeline configuration to validate (XOR with app)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
      * @param options.source - Optional override for the source component ID
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component
+     * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
      *         a pipeline that fails validation resolves, with its problems in `errors`
      *
@@ -7050,7 +7104,8 @@ export declare class RocketRideClient extends DAPClient {
      * them empty, never absent.
      */
     validate(options: {
-        pipeline: PipelineConfig | Record<string, unknown>;
+        pipeline?: PipelineConfig | Record<string, unknown>;
+        app?: AppPipeRef;
         source?: string;
     }): Promise<ValidationResult>;
     /**
@@ -7115,6 +7170,22 @@ export declare class RocketRideClient extends DAPClient {
      * it. A control started for an app is that app's alone: the same spec
      * without `appId`, or with another one, is another control.
      *
+     * In an app on the shell the id is added for you: the client an app gets
+     * from `useShellConnection()` or `useClient()` stamps the app's registry
+     * name on a spec `use()` or `submit()` that sets no `appId` (a call's own
+     * `appId` wins). A client from `getClient()`, and any client outside the
+     * shell, adds nothing, so pass it yourself there.
+     *
+     * An app runs its OWN pipe by reference with `app` in place of
+     * `pipeline`/`filepath`: `use({ app: { appId, pipe: 'pipelines/summarize.pipe', version } })`.
+     * The server loads the pipe from that version of the app, which must be
+     * one it serves you, and runs it only when it is one of the `.pipe` files
+     * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
+     * the connections your organization chose for the app, and a body-sent
+     * run of the same app never shares its control. In an app on the shell
+     * pass only `pipe`: the app's client fills `appId` and the version the
+     * shell loaded. No `token` or `appId` option goes with `app`.
+     *
      * @param options - Pipeline execution options
      * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
      * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
@@ -7125,10 +7196,11 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.args - Command line arguments to pass to pipeline
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
-     * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, `useWorkspace().activeAppId`). Omit it outside an app
+     * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, `{ pipe }`; the app's client fills the rest)
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
-     * @throws Error if neither pipeline nor filepath is provided
+     * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
      * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
      *
      * @example
@@ -7162,6 +7234,8 @@ export declare class RocketRideClient extends DAPClient {
         env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
+        /** An app's own pipe, by reference, in place of `pipeline`/`filepath`: the server loads it from a version of the app it serves you. */
+        app?: AppPipeRef;
     }): Promise<Record<string, unknown> & {
         token: string;
     }>;
@@ -7186,6 +7260,11 @@ export declare class RocketRideClient extends DAPClient {
      * run for, exactly as on `use()`: attribution only, the server runs the
      * spec in the app's namespace and stamps the usage with it; a named
      * pipeline's usage is attributed to its own publication, whoever calls it.
+     * In an app on the shell, the app's client adds the app's `appId` to a
+     * spec call that sets none, as on `use()`. An `app` (an app's own pipe,
+     * by reference, as on `use()`) is a spec call the server loads from the
+     * app's version: on the shell pass `{ pipe }` and the app's client fills
+     * `appId` and `version`.
      * Data up to `SUBMIT_INLINE_MAX` bytes
      * travels inline in the one request; larger data, and every call with
      * `onSSE`, streams through a pipe on the control the server answered with.
@@ -7205,8 +7284,9 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell `{ pipe }`)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-     * @throws Error when not exactly one of name/pipeline/filepath is given, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
+     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
      *
      * @example
      * ```typescript
@@ -7231,6 +7311,8 @@ export declare class RocketRideClient extends DAPClient {
         pipelineTraceLevel?: PipelineTraceLevel;
         /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
         appId?: string;
+        /** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
+        app?: AppPipeRef;
     }): Promise<SUBMIT_RESULT>;
     /**
      * Terminate a running pipeline.
@@ -8457,6 +8539,12 @@ interface ShellConnectionState {
      * bus-mirrored realm until the first identity mirror lands (a client
      * seeded from nothing would confidently report "logged out" over a live
      * session).
+     *
+     * Inside an app it is the app's view of that client: `use()` and a spec
+     * `submit()` that set no `appId` carry the app's registry name
+     * (`developerId.slug`), so the run is the app's (see appClient.tsx).
+     * First-party apps, a `local.*` dev preview and the shell's own screens
+     * get the client unchanged.
      */
     client: RocketRideClient | null;
     /** `true` when the WebSocket is authenticated and connected. */
@@ -11190,7 +11278,9 @@ export declare function useOptionalWorkspace(): IWorkspaceContext | null;
  * ```
  *
  * The returned client is guaranteed to be connected when non-null.
- * Re-renders when connection state changes.
+ * Re-renders when connection state changes. Inside an app it is the app's
+ * view of the client, exactly as `useShellConnection().client` is: spec runs
+ * that set no `appId` carry the app's.
  *
  * @returns The connected RocketRideClient, or null.
  *
@@ -11493,6 +11583,11 @@ export declare function useFixedPopupPosition(triggerRef: React$1.RefObject<HTML
  * Convenience wrapper for call sites that need the client outside of a
  * React component. Prefer `ConnectionManager.getInstance().getClient()` for
  * new code.
+ *
+ * This is the shared client itself, not an app's view of it: it sees no React
+ * scope, so a `use()` or spec `submit()` made through it carries no `appId`.
+ * An app running its own pipeline takes the client from `useShellConnection()`
+ * or `useClient()`, which stamp the app's id, or passes `appId` itself.
  */
 export declare function getClient(): RocketRideClient | null;
 /** A topic subscriber. `undefined` delivers a retraction. */
@@ -16711,6 +16806,17 @@ export interface ChatInputFieldProps {
  * @returns The composer element.
  */
 export declare const ChatInputField: React$1.FC<ChatInputFieldProps>;
+/**
+ * Whether a published document's image may load: only from our own artifact
+ * store (a same-origin `/apps/…` or `/pipelines/…` path, the document's own
+ * relative images once resolved against its base) or inlined as a
+ * `data:image`. A remote image would tell its host who opened the document,
+ * so it shows as its alt text instead.
+ *
+ * @param src - The image's source, as resolved.
+ * @returns True when the image may load.
+ */
+export declare function readmeImageAllowed(src: string | undefined): boolean;
 interface MarkdownRendererProps {
     content: string;
     /**
@@ -16718,6 +16824,27 @@ interface MarkdownRendererProps {
      * relative image sources and links resolve against its directory.
      */
     baseUrl?: string;
+    /**
+     * Content from a source the host does not control (model output, tool or
+     * pipeline data). Raw HTML shows as text, images show only their alt text
+     * so nothing is fetched, and html blocks show as code. Charts still draw:
+     * a chartjs block is JSON on a canvas and cannot fetch. Links still render
+     * and need a click: http(s), mailto and same-origin artifact paths.
+     */
+    untrusted?: boolean;
+    /**
+     * For a host that styles its own text (a canvas note with its own colors
+     * and sizes): the text takes its color and size from the container, and
+     * a code block keeps its typeface but not its size.
+     */
+    inheritText?: boolean;
+    /**
+     * A document a third party published (a store listing's README): its HTML
+     * renders sanitized, but an image loads only from our artifact store or as
+     * an inline data:image (any other shows its alt text), and html blocks show
+     * as code. Charts still draw. `untrusted`, when also set, wins.
+     */
+    readme?: boolean;
 }
 export declare const MarkdownRenderer: React$1.FC<MarkdownRendererProps>;
 interface UseChatMessagesReturn {
@@ -17392,6 +17519,371 @@ interface ServedEntry {
  * @returns True for a subscription app whose status is one the server does not serve.
  */
 export declare function awaitsSubscription(entry: ServedEntry | undefined): boolean;
+interface ICredentialsDecl {
+    /** The credential type: a provider of the egress catalog (`qdrant`, `google`). */
+    type: string;
+    /**
+     * The credential's own fields. The engine resolves them like a node's
+     * `properties` (each leaf with its `path`); an entry still a bare
+     * definition name was not resolved, and can be skipped but not rendered.
+     */
+    properties: Array<ServiceProperty | string>;
+}
+/**
+ * Reads the `credentials` block of a full service definition. A malformed
+ * block reads as none: the server refuses such a service when it loads, and
+ * the form never guesses at a shape.
+ *
+ * @param service - The full service definition (any object), or undefined.
+ * @returns The block, or undefined when the service declares no credential.
+ */
+export declare function credentialsDeclOf(service: unknown): ICredentialsDecl | undefined;
+/**
+ * The node's schema without the credential's fields. They belong to the
+ * credential, typed only in the Add form and kept in the keyring, so they
+ * neither render nor validate among the node's own properties. A group left
+ * with nothing is dropped; a kept selector loses the fields in its branches.
+ *
+ * @param schema - The node's resolved schema, with its `credentials` block.
+ * @returns The schema the node's own form renders (the same object when nothing is stripped).
+ */
+export declare function withoutCredentialFields(schema: INodeSchema): INodeSchema;
+/** A node's stored configuration: a tree addressed by leaf `path`. */
+export type IConfigTree = Record<string, unknown>;
+interface ISelectorBranch {
+    /** Display label of the branch. */
+    title?: string;
+    /** The branch's resolved properties (each leaf carries its own `path`). */
+    properties?: ServiceProperty[];
+}
+/** The resolved schema of one service as the form consumes it. */
+export interface INodeSchema {
+    /** The resolved property tree, every leaf with a `path`. */
+    properties: ServiceProperty[];
+    /** The `param`-flagged leaves, self-contained (plan §5.1). */
+    params?: ServiceParamDescriptor[];
+    /**
+     * The node's `credentials` block, when its service declares one: the form
+     * keeps the connection's own fields out of the node's properties (they
+     * are typed in Settings › Agent Connections).
+     */
+    credentials?: ICredentialsDecl;
+}
+/**
+ * Collects every declared name in the schema that contains a dot (group,
+ * branch or leaf names such as "gpt-5.2"), so paths can be segmented the way
+ * the server walks the stored tree: one key per declared name.
+ *
+ * @param properties - The resolved property list.
+ * @returns The dotted names; empty for the common schema.
+ */
+export declare function dottedNames(properties: ServiceProperty[] | undefined): ReadonlySet<string>;
+/**
+ * Reads the stored value at `path`.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @returns The stored value, or undefined when the key is absent (= default).
+ */
+export declare function getAtPath(config: IConfigTree | undefined, path: string, dotted?: ReadonlySet<string>): unknown;
+/**
+ * Writes ONE key, returning a new tree (the input is never mutated). The
+ * intermediate groups are created as needed; sibling keys are preserved,
+ * which is exactly what lets a switched-away branch's block survive.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @param value - The value to store.
+ * @returns The new tree.
+ */
+export declare function setAtPath(config: IConfigTree | undefined, path: string, value: unknown, dotted?: ReadonlySet<string>): IConfigTree;
+/**
+ * Removes ONE key, returning a new tree. Groups left empty by the removal are
+ * dropped too, so a fully reset block leaves no `{}` behind in the file.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @returns The new tree.
+ */
+export declare function deleteAtPath(config: IConfigTree | undefined, path: string, dotted?: ReadonlySet<string>): IConfigTree;
+/**
+ * The branches of a selector, in declaration order.
+ *
+ * @param property - A selector property.
+ * @returns `[value, branch]` pairs.
+ */
+export declare function selectorBranches(property: ServiceProperty): Array<[
+    string,
+    ISelectorBranch
+]>;
+/**
+ * Whether a property is flagged (`secret`, `hidden`, `readonly`, `required`).
+ *
+ * @param property - The resolved property.
+ * @param flag - The flag name.
+ * @returns True when the flag is set to true.
+ */
+export declare function isFlagged(property: Record<string, unknown>, flag: string): boolean;
+interface ILeafEntry {
+    /** The leaf's dotted path. */
+    path: string;
+    /** The resolved descriptor. */
+    property: ServiceProperty;
+    /** `[selectorPath, branchValue]` pairs that must hold for the leaf to be reachable. */
+    under: Array<[
+        string,
+        string
+    ]>;
+}
+/**
+ * Flattens a resolved property tree into its leaves — every leaf anywhere,
+ * including every branch of every selector — each with the chain of selector
+ * choices that makes it reachable. The stored value of a selector is itself a
+ * leaf. Array items are NOT leaves (an array is one leaf, plan P25).
+ *
+ * @param properties - The resolved properties.
+ * @returns The leaves, in document order.
+ */
+export declare function flattenLeaves(properties: ServiceProperty[] | undefined): ILeafEntry[];
+/**
+ * The effective value of a leaf: the stored value, else its default. A
+ * `constant` always resolves to its default (the resolver ignores a stored
+ * value for it).
+ *
+ * @param config - The config tree.
+ * @param leaf - The leaf descriptor (with `path`).
+ * @returns The effective value.
+ */
+export declare function effectiveValue(config: IConfigTree | undefined, leaf: ServiceProperty, dotted?: ReadonlySet<string>): unknown;
+/**
+ * Whether a leaf is reachable under the current selector values: every
+ * selector on its chain must hold the branch that contains it.
+ *
+ * @param config - The config tree.
+ * @param entry - The leaf entry.
+ * @param byPath - Leaf lookup by path (for the selectors' own defaults).
+ * @returns True when reachable.
+ */
+export declare function isReachable(config: IConfigTree | undefined, entry: ILeafEntry, byPath: Map<string, ILeafEntry>, dotted?: ReadonlySet<string>): boolean;
+/**
+ * Whether a service exposes a user-configurable form: at least one leaf that
+ * is neither hidden nor a constant, anywhere in the tree.
+ *
+ * @param schema - The service's resolved schema (may be a summary without properties).
+ * @returns True when the config panel has something to render.
+ */
+export declare function hasConfigurableSchema(schema: Partial<INodeSchema> | undefined): boolean;
+/**
+ * The root-level `constant` markers of a schema as `{path: default}`. The
+ * server's implied-source rule (`pipeline.py`: the component whose
+ * `config.mode == 'Source'`) and the editor's source lists read this marker
+ * from the stored config, so a new node materializes exactly these — the one
+ * exception to "defaults are never written" (plan §5.6.2), confined here.
+ *
+ * @param schema - The service's resolved schema.
+ * @returns The constant markers.
+ */
+export declare function constantMarkers(schema: Partial<INodeSchema> | undefined): IConfigTree;
+/** One validation problem, anchored to a leaf path where there is one. */
+export interface IConfigProblem {
+    /** The leaf path (empty for a problem with no single leaf, e.g. an unknown key's parent). */
+    path: string;
+    /** The human-readable message, in the server's wording. */
+    message: string;
+    /** The stored key has no place in the schema at all — the shape a
+     *  pre-format-switch config (plan B20) shows up in, which the editor
+     *  hands to the server's converter (§5.6.8) rather than the author. */
+    unknownKey?: true;
+}
+/**
+ * Validates a node's stored config against its resolved schema — the rules of
+ * `rocketlib.resolveConfig`, minus the flatten (the form never needs the view).
+ *
+ * Step 0: a declared credential's fields are the credential's, typed in its
+ * Add form and kept in the keyring, so they are not the node's to validate.
+ * Step 1: every stored key must have a place in the schema (a leaf or a
+ * group/branch prefix); root `name` and `secureParameters` are tolerated.
+ * Step 2: a reachable selector must hold a declared branch.
+ * Step 3: every reachable leaf validates against its descriptor. A secret
+ * whose value is held encrypted by the engine satisfies its requirement.
+ *
+ * @param schema - The service's resolved schema (or the full service definition).
+ * @param config - The node's stored config.
+ * @returns The problems, empty when the config is valid.
+ */
+export declare function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined): IConfigProblem[];
+/**
+ * The config a save asks the server to validate: the stored config without
+ * the values {@link isStaleCredentialValue} passes over, which the server's
+ * resolver would refuse as unknown keys. The node keeps them for automatic
+ * conversion; only the check leaves them out.
+ *
+ * @param schema - The node's resolved schema (or the full service definition).
+ * @param config - The node's config.
+ * @returns The config without them (the same object when it holds none).
+ */
+export declare function withoutStaleCredentialValues(schema: Partial<INodeSchema> | undefined, config: IConfigTree): IConfigTree;
+/** Imperative handle — the container's Save button drives the submit. */
+export interface INodeConfigFormHandle {
+    /**
+     * Validates; on success calls `onSubmit`, else `onError`. Returns whether it
+     * passed. A value left under a credential's field does not fail it (see
+     * `isStaleCredentialValue`); `onSubmit` gets the config with it kept.
+     */
+    submit(): boolean;
+}
+/** The expose-chip contract the container (owner of the `parameters` map) provides. */
+export interface INodeConfigExposure {
+    /** The canvas node id — targets in the map are `nodeId.path`. */
+    nodeId: string;
+    /** The node's display title (dialog subtitle). */
+    nodeTitle: string;
+    /** The pipeline's current `parameters` map (public name → `nodeId.path`). */
+    parameters: Record<string, string>;
+    /** Exposes (or renames) a property under `name`. */
+    onExpose: (path: string, name: string) => void;
+    /** Removes a property's exposure. */
+    onUnexpose: (path: string) => void;
+    /** Renders a target for the collision message ("Depth Estimation · max_edge"). */
+    describeTarget: (target: string) => string;
+}
+interface INodeConfigFormProps {
+    /** The service's resolved schema (`properties` with paths, `params`, a `credentials` block). */
+    schema: INodeSchema;
+    /** The node's stored config — the container owns it. */
+    config: IConfigTree;
+    /** Fired with the new config on every edit. */
+    onChange: (config: IConfigTree) => void;
+    /** Fired with the config when a submit passes validation. */
+    onSubmit: (config: IConfigTree) => void;
+    /** Fired with the problems on a failed submit. Optional. */
+    onError?: (problems: IConfigProblem[]) => void;
+    /** Env-var names for the `${}` autocomplete (and the hint line). Optional. */
+    envKeys?: string[];
+    /** Disables every field (e.g. while the container saves). Optional. */
+    disabled?: boolean;
+    /** The node's logical type (OAuth scope lookup). Optional. */
+    provider?: string;
+    /** The canvas node id (OAuth state round-trips, element ids). Optional. */
+    nodeId?: string;
+    /** The node's display name (sent on the OAuth redirect). Optional. */
+    nodeName?: string;
+    /** Expose-chip support; absent → no chips (hosts without a parameters map). Optional. */
+    exposure?: INodeConfigExposure;
+}
+/**
+ * Renders the node configuration form.
+ *
+ * @param props - {@link INodeConfigFormProps}.
+ * @returns The form element.
+ */
+export declare const NodeConfigForm: import("react").ForwardRefExoticComponent<INodeConfigFormProps & import("react").RefAttributes<INodeConfigFormHandle>>;
+/** What the OAuth login widgets need from their host. */
+export interface IOAuthEnv {
+    /** The engine's OAuth2 root URL ('' = OAuth unavailable here). */
+    oauth2RootUrl: string;
+    /** The return URL the provider redirects back to. */
+    oauthReturnUrl: string;
+    /** Opens an external browser/window for the consent flow. */
+    onOpenExternal?: (url: string) => void;
+    /** Opens a plain link (providers whose flow is informational). */
+    onOpenLink?: (url: string) => void;
+}
+/** The provider a hosting surface wraps around the form when it supports
+ *  OAuth flows (the canvas config panel does; plain hosts skip it). */
+export declare const OAuthEnvProvider: import("react").Provider<IOAuthEnv>;
+/**
+ * The `.pipe` schema version stamped into validate payloads built from a
+ * single configured component. Must match the server's IServices::VERSION
+ * (engine-lib).
+ */
+export declare const PIPELINE_SCHEMA_VERSION = 1;
+/**
+ * Extracts the human-readable problem from a validate-pipeline response —
+ * shared so every NodeConfigForm container reports identical messages.
+ *
+ * @param resp - The response from `handleValidatePipeline` / the validate call.
+ * @returns The problem string, or null when the response is clean.
+ */
+export declare function validationProblemFromResponse(resp: unknown): string | null;
+/** A public name: `[A-Za-z0-9_]+` (plan §5.4 item 1). */
+export declare const PUBLIC_NAME_PATTERN: RegExp;
+/**
+ * The live collision check: the name must be well-formed and not used by a
+ * DIFFERENT target in the map.
+ *
+ * @param name - The candidate public name.
+ * @param target - This property's `nodeId.path` target.
+ * @param parameters - The pipeline's `parameters` map.
+ * @param describeTarget - Renders a target for the message.
+ * @returns The problem text, or null when the name is free.
+ */
+export declare function publicNameProblem(name: string, target: string, parameters: Record<string, string>, describeTarget: (target: string) => string): string | null;
+interface IExposeState {
+    /** The public name the property is exposed under, or undefined when not exposed. */
+    publicName?: string;
+    /** Opens the naming popup. */
+    onClick: () => void;
+}
+interface IPropertyFieldProps {
+    /** The control's element id (label `htmlFor`). */
+    id: string;
+    /** Display title. */
+    title: string;
+    /** Description (HTML allowed; sanitized). */
+    description?: string;
+    /** Required marker. */
+    required?: boolean;
+    /** Whether the shown value is the node's default (nothing stored). */
+    ghost?: boolean;
+    /** Reset-to-default handler; shown only while a value is stored and a default exists. */
+    onReset?: () => void;
+    /** Inline validation message. */
+    error?: string | null;
+    /** Expose chip (only for `param` properties). */
+    expose?: IExposeState;
+    /** The control. */
+    children: React$1.ReactNode;
+}
+/**
+ * Renders the field frame around a widget.
+ *
+ * @param props - {@link IPropertyFieldProps}.
+ * @returns The field element.
+ */
+export function PropertyField({ id, title, description, required, ghost, onReset, error, expose, children }: IPropertyFieldProps): React$1.ReactElement;
+interface IEnumWidgetProps {
+    /** The control's element id. */
+    id: string;
+    /** `[value, label]` options in declaration order. */
+    options: Array<[
+        unknown,
+        string
+    ]>;
+    /** The effective value. */
+    value: unknown;
+    /** Whether the value is the ghost default. */
+    ghost?: boolean;
+    /** Stores the chosen value. */
+    onChange: (value: unknown) => void;
+    /** Disabled state. */
+    disabled?: boolean;
+    /** Invalid state (error border). */
+    invalid?: boolean;
+    /** Ids of the message / help elements the control is described by. */
+    describedBy?: string;
+    /** Required state, announced on the control. */
+    required?: boolean;
+    /** Accessible name when no visible label targets the control (array items). */
+    label?: string;
+}
+/**
+ * Renders the select.
+ *
+ * @param props - {@link IEnumWidgetProps}.
+ * @returns The control.
+ */
+export function EnumWidget({ id, options, value, ghost, onChange, disabled, invalid, describedBy, required, label }: IEnumWidgetProps): React$1.ReactElement;
 /**
  * Formatting utilities for the Server Monitor module.
  */
@@ -18392,6 +18884,30 @@ export declare const shellApi: {
     readonly formatCategory: typeof formatCategory;
     readonly useOptionalWorkspace: typeof useOptionalWorkspace;
     readonly awaitsSubscription: typeof awaitsSubscription;
+    readonly NodeConfigForm: import("react").ForwardRefExoticComponent<INodeConfigFormProps & import("react").RefAttributes<INodeConfigFormHandle>>;
+    readonly OAuthEnvProvider: import("react").Provider<IOAuthEnv>;
+    readonly PropertyField: typeof PropertyField;
+    readonly EnumWidget: typeof EnumWidget;
+    readonly getAtPath: typeof getAtPath;
+    readonly setAtPath: typeof setAtPath;
+    readonly deleteAtPath: typeof deleteAtPath;
+    readonly dottedNames: typeof dottedNames;
+    readonly flattenLeaves: typeof flattenLeaves;
+    readonly effectiveValue: typeof effectiveValue;
+    readonly hasConfigurableSchema: typeof hasConfigurableSchema;
+    readonly constantMarkers: typeof constantMarkers;
+    readonly isFlagged: typeof isFlagged;
+    readonly selectorBranches: typeof selectorBranches;
+    readonly isReachable: typeof isReachable;
+    readonly validateConfig: typeof validateConfig;
+    readonly withoutStaleCredentialValues: typeof withoutStaleCredentialValues;
+    readonly credentialsDeclOf: typeof credentialsDeclOf;
+    readonly withoutCredentialFields: typeof withoutCredentialFields;
+    readonly PIPELINE_SCHEMA_VERSION: number;
+    readonly validationProblemFromResponse: typeof validationProblemFromResponse;
+    readonly PUBLIC_NAME_PATTERN: RegExp;
+    readonly publicNameProblem: typeof publicNameProblem;
+    readonly readmeImageAllowed: typeof readmeImageAllowed;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;

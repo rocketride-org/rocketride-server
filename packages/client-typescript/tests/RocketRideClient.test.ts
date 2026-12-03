@@ -28,7 +28,7 @@ import * as ClientExceptions from '../src/client/exceptions';
 import type { LoginAttemptCancellationReason } from '../src/client/exceptions';
 import { describe, it, expect, beforeEach, afterEach, beforeAll, jest } from '@jest/globals';
 import { getEchoPipeline } from './echo.pipeline';
-import { getChatPipeline } from './chat.pipeline';
+import { connectChatLLM, getChatPipeline } from './chat.pipeline';
 import { withTimeoutGuard } from './timeoutGuard';
 // Skip chat tests when no LLM API key is available (must match env vars used by chat.pipeline.ts)
 const hasLLMKey = !!(process.env.ROCKETRIDE_OPENAI_KEY || process.env.ROCKETRIDE_ANTHROPIC_KEY || process.env.ROCKETRIDE_GEMINI_KEY || process.env.ROCKETRIDE_OLLAMA_HOST);
@@ -491,13 +491,18 @@ describe('RocketRideClient Integration Tests', () => {
 
 	describeIfLLM('Chat Operations', () => {
 		let chatToken: string;
+		let disconnectLLM: (() => Promise<void>) | undefined;
 
 		beforeEach(async () => {
 			await client.connect();
 
+			// The LLM node runs on a keyring connection made from the env key,
+			// chosen under the run's key (the token override is its project id)
+			const token = privateToken('ts-chat');
+			disconnectLLM = await connectChatLLM(client, token);
 			const result = await client.use({
 				pipeline: getChatPipeline(),
-				token: privateToken('ts-chat'),
+				token,
 			});
 
 			chatToken = result.token;
@@ -511,6 +516,8 @@ describe('RocketRideClient Integration Tests', () => {
 					// Ignore cleanup errors
 				}
 			}
+			await disconnectLLM?.();
+			disconnectLLM = undefined;
 		});
 
 		it(
@@ -1242,6 +1249,7 @@ describe('RocketRideClient Integration Tests', () => {
 
 	describe('End-to-End Workflow', () => {
 		let pipelineToken: string | undefined;
+		let disconnectLLM: (() => Promise<void>) | undefined;
 
 		beforeEach(async () => {
 			await client.connect();
@@ -1253,6 +1261,9 @@ describe('RocketRideClient Integration Tests', () => {
 			if (pipelineToken) {
 				await ensureCleanPipeline(client, pipelineToken);
 			}
+			// And the LLM connection a chat test made
+			await disconnectLLM?.();
+			disconnectLLM = undefined;
 		});
 
 		it(
@@ -1398,9 +1409,11 @@ Line 3: random data ${Math.random().toString(36).substring(2)}`;
 		itIfLLM(
 			'should handle chat workflow with multiple interactions',
 			async () => {
+				const chatToken = privateToken('ts-chat');
+				disconnectLLM = await connectChatLLM(client, chatToken);
 				const result = await client.use({
 					pipeline: getChatPipeline(),
-					token: privateToken('ts-chat'),
+					token: chatToken,
 				});
 				const token = result.token;
 				pipelineToken = token;

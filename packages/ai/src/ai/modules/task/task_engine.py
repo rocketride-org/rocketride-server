@@ -83,6 +83,7 @@ from ai.constants import (
     CONST_CHANNEL_DIAL_WINDOW,
     CONST_CHANNEL_MAX_INFLIGHT,
     CONST_CHANNEL_REDIAL_DELAY,
+    CONST_FRAME_REFUSAL_REPORT_SECONDS,
 )
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
@@ -108,7 +109,15 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
-from .engine_key import IndexMap, index_map_of, pipeline_stack, shape_spec, stack_order
+from .engine_key import (
+    IndexMap,
+    index_map_of,
+    key_control,
+    pipeline_stack,
+    shape_spec,
+    stack_order,
+    written_config_digest,
+)
 from .interfaces import source_kind
 from .pipeline import references_env, resolve_pipeline_env, substituted_env
 from .types import LAUNCH_TYPE, EngineState, TaskError
@@ -288,15 +297,15 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'MEDIA_TOOLKIT_FFMPEG',
         # Bare names individual node READMEs document as engine-host fallbacks
         # for their API keys (directly, or through the vendor SDK's own
-        # default). New nodes should read ROCKETRIDE_* instead.
+        # default). New nodes should read ROCKETRIDE_* instead. EXA_API_KEY
+        # and CRUSTDATA_API_KEY no longer pass: no node reads them, and the
+        # Exa and Crustdata keys are Agent Connections connections' (R290).
         'OPENAI_API_KEY',
         'ELEVENLABS_API_KEY',
         'RIME_API_KEY',
         'NOTION_API_KEY',
-        'EXA_API_KEY',
         'MEM0_API_KEY',
         'COGNEE_API_KEY',
-        'CRUSTDATA_API_KEY',
         'HYDRA_DB_API_KEY',
         'HYDRA_DB_BASE_URL',
         'HOTDATA_API_KEY',
@@ -398,6 +407,14 @@ def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
     return allowed
 
 
+# Set in every task subprocess's environment: python-dotenv (1.2+) then loads
+# no .env file. A library that calls load_dotenv() at import (pymilvus does)
+# would otherwise add a .env's names to the child's allowlisted environment:
+# one in its working directory, or the engine's own beside engine.exe, which
+# load_dotenv() reaches walking up from the library's directory.
+CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
+
+
 # Deployment secret the engine derives the parameter token key from. Like the
 # other deployment keys it is not in the subprocess allowlist above.
 CONST_PARAM_TOKEN_SECRET_ENV = 'RR_PARAM_TOKEN_SECRET'
@@ -436,6 +453,45 @@ CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 # What the credit gate answers a binding that names no caller on a shared
 # engine: the engine has no owner, so nobody would pay for the work
 CONST_NO_PAYING_UNIT = 'This pipe was opened for no caller; a shared engine opens pipes for its callers only'
+
+# What a self-driven start answers when a component's config carries secure
+# parameters: its task file would carry their values (decrypted, with the
+# deployment secret set), so it is refused before any file is written (R286
+# is the proper fix)
+CONST_SELF_DRIVEN_SECURE_PARAMETERS = (
+    'Refusing to run: secure parameters (secureParameters) on scan and listener sources are not supported yet'
+)
+
+# The config key a component's secure parameters sit under (rocketlib.config.ENGINE_OWNED_KEYS)
+CONST_SECURE_PARAMETERS_KEY = 'secureParameters'
+
+
+def secure_parameter_nodes(pipeline: Any) -> List[str]:
+    """
+    The ids of the components whose config carries secure parameters, in spec order.
+
+    Read from a spec as stored (a control's ``pipeline``, which is never
+    decrypted, so the block is there whether or not the deployment secret is
+    set) or from any copy of it. A self-driven source's spec with one is
+    refused, at admission (``TaskServer._build_spec``) and by the task-file
+    writer (``TaskEngine._self_driven_configs``), until R286.
+
+    Args:
+        pipeline: A spec, or anything else (which carries none).
+
+    Returns:
+        The component ids, empty when none carries the block.
+    """
+    if not isinstance(pipeline, dict):
+        return []
+    return [
+        str(component.get('id') or '')
+        for component in pipeline.get('components', []) or []
+        if isinstance(component, dict)
+        and isinstance(component.get('config'), dict)
+        and CONST_SECURE_PARAMETERS_KEY in component['config']
+    ]
+
 
 # The label a shared engine carries where a private one carries its starting
 # control's address (the DAP name, the task file's name, its metrics): a
@@ -1208,6 +1264,13 @@ class TaskEngine(DAPBase):
         # control restarted with others never joins it. None otherwise
         self.started_env: Optional[Dict[str, str]] = None
 
+        # The digest of the configs a self-driven engine's task file carries
+        # (``engine_key.written_config_digest``, set when the start writes
+        # them): its own work runs on exactly those, so a control restarted
+        # with another configuration never stays on it nor joins it (R284).
+        # None until a start writes them, and on every other engine
+        self.started_config: Optional[str] = None
+
         # Holds: the key of every control that holds this engine, with
         # whether that hold lets the engine age. A hold ENTITLES its control
         # to the engine but does not keep it running (plan 7.2): the engine
@@ -1217,6 +1280,12 @@ class TaskEngine(DAPBase):
         # the engine from aging at all; its own ttl, the run window, still
         # ends it
         self._holds: Dict[str, bool] = {}
+
+        # Refused output lines, per kind (_refuse_frame): when the last report
+        # went out, how many were refused since, the last one's description,
+        # and the task due to report them when the window ends. The teardown
+        # cancels those tasks, so a run that ended reports nothing more
+        self._refusal_reports: Dict[str, Dict[str, Any]] = {}
 
         # Bindings: the server-minted correlationId of every binding EaaS has
         # sent this engine and not yet ended, with its control's key and the
@@ -1306,6 +1375,10 @@ class TaskEngine(DAPBase):
 
         # Resource metrics tracking
         self._task_metrics: Optional[TaskMetrics] = None
+        # What each control was charged on the last run, read once its final
+        # report was through: shown after the metrics go, until the next
+        # launch replaces them (R234)
+        self._final_control_tokens: Dict[str, Dict[str, Any]] = {}
 
         # System identification
         self._hostname = socket.gethostname()
@@ -1486,9 +1559,10 @@ class TaskEngine(DAPBase):
         'this server has no RocketRide cloud database (no database broker is configured). '
         'The rocketride_sql, rocketride_vector and rocketride_graph nodes need a server with a '
         'RocketRide cloud database (RocketRide Cloud, or a self-hosted engine with a database '
-        'broker); on this server use a node with its own connection settings instead '
-        '(db_postgres for SQL, PostgreSQL (pgvector) with provider postgres for vectors, '
-        'graph_neo4j for graphs)'
+        'broker); on this server use a node that reaches a database of your own instead '
+        '(db_postgres for SQL or PostgreSQL (pgvector) with provider postgres for vectors, '
+        'each logging in with a postgres connection chosen in Settings > Agent Connections; '
+        'graph_neo4j, with its own connection settings, for graphs)'
     )
     _CLOUD_DB_CONFIG_ERROR_REASON = (
         'this RocketRide Cloud server is missing required database broker configuration. '
@@ -1596,6 +1670,11 @@ class TaskEngine(DAPBase):
         """
         subprocess_env = filter_subprocess_env(os.environ)
 
+        # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
+        # its environment is the allowlist and what is added below, whatever
+        # the parent's value or an operator's opt-in says
+        subprocess_env[CONST_DOTENV_DISABLED_ENV] = '1'
+
         subprocess_env.pop('ROCKETRIDE_DB_DSNS', None)
         subprocess_env.pop('ROCKETRIDE_DB_DSN', None)
         subprocess_env.pop('ROCKETRIDE_DB_RESOLVE_ERROR', None)
@@ -1699,12 +1778,19 @@ class TaskEngine(DAPBase):
         stripped (``engine_key.shape_spec``), so no project, name, parameters
         map, environment or author text of whoever started it is written.
 
+        The one exception is a self-driven source's engine (a ``scan`` or a
+        ``listener``, ``self_driven``): no open ever reaches its own work, so
+        its file carries its ONE holding control's config, credential
+        included (``_self_driven_configs``, which refuses an engine it
+        cannot name exactly one such control for).
+
         Args:
             pipeline: The pipeline dict as the engine runs it: ``${ROCKETRIDE_*}``
                       placeholders KEPT (plan 6.2). Must not be stored.
             env: The engine's default environment, the referenced
                  ``ROCKETRIDE_*`` values of a private engine's owner (empty on
-                 a shared engine): what a binding without a caller reads.
+                 a shared engine), written beside the spec; a self-driven
+                 engine's configs are filled with these values.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
             egress: This launch's egress block (``TaskServer.egress_admit``):
@@ -1714,6 +1800,12 @@ class TaskEngine(DAPBase):
 
         Returns:
             Complete subprocess task configuration
+
+        Raises:
+            RuntimeError: A self-driven source's engine that cannot name
+                exactly one holding control whose spec it runs.
+            CallerConfigError: A value of its control's config does not fit
+                its typed leaf.
         """
         data_path = data_path or CONST_TASK_DATA_PATH
 
@@ -1727,6 +1819,19 @@ class TaskEngine(DAPBase):
         if stack is not None:
             debug(f'Engine "{self.engine_key}" shape {stack.get("hash")}')
 
+        # The configs written: none where every binding's open carries its
+        # control's (C.22); a self-driven source's own work gets no open, so
+        # its one control's, by component id
+        configs = self._self_driven_configs(pipeline, env) if self.self_driven else None
+
+        def _written(component: Any) -> Any:
+            """One component as the file carries it: its shape, and its config only on a self-driven engine."""
+            if not isinstance(component, dict):
+                return component
+            if configs is None:
+                return {**component, 'config': {}}
+            return {**component, 'config': configs[str(component.get('id') or '')]}
+
         config = {
             'keystore': 'kvsfile://data/keystore.json',
             'pipeline': {
@@ -1738,12 +1843,9 @@ class TaskEngine(DAPBase):
                 # The shape: provider and wiring per component, in STACK
                 # ORDER (engine_key.stack_order, the one rule every control's
                 # config follows, so the engine's index i is the same component
-                # for every holder); the configs themselves never enter the
-                # task file
-                'components': [
-                    {**component, 'config': {}} if isinstance(component, dict) else component
-                    for component in stack_order(pipeline.get('components', []), stack)
-                ],
+                # for every holder); the configs themselves enter the task
+                # file only for a self-driven source's engine (above)
+                'components': [_written(component) for component in stack_order(pipeline.get('components', []), stack)],
                 # The public-name map of the pipeline's per-call params
                 # (plan 5.2). Not part of the engine key: specs differing only
                 # here run on one engine.
@@ -1752,8 +1854,10 @@ class TaskEngine(DAPBase):
             'threadCount': self._threads,
             # The engine's DEFAULT environment (plan 6.2): a private engine's
             # owner values for the names the spec references; empty on a
-            # shared engine, whose every value rides its control's open. Read
-            # by bindings without a caller; never part of the engine key.
+            # shared engine, whose every value rides its control's open. The
+            # engine fills no placeholder from it: the server fills every
+            # config it sends (an open's, a self-driven engine's here). Never
+            # part of the engine key.
             'env': {} if self.shared else dict(env or {}),
             # The engine DEFAULT level, for work outside any binding; the
             # per-binding level rides getPipe() (plan 7.4)
@@ -1779,6 +1883,120 @@ class TaskEngine(DAPBase):
         if egress is not None:
             task['egress'] = egress
         return task
+
+    def _self_driven_configs(self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]]) -> Dict[str, Any]:
+        """
+        The config of every component of a self-driven source's engine, by id: its ONE holding control's.
+
+        A ``scan`` or ``listener`` source drives itself: its endpoint is built
+        from the task file (``Pipeline.cpp``), and the IGlobals its own work
+        runs on from each component's config there (the default slot,
+        ``IPythonGlobalBase::acquireSlot``); no open ever brings them one. So
+        the file carries what an open would have: the control's
+        ``caller_config``, its credential value included, its placeholders
+        filled with the values this start loaded, the file's own ``env``
+        (``started_env``: the values a self-driven engine runs its own work on).
+
+        That the engine is ONE control's is checked here, never assumed: its
+        key names one control (``hash~control:owner``, ``EngineContent.key``);
+        exactly one control holds it, that control (the start gate takes the
+        starter's hold before it starts the engine, ``_acquire_engine``); the
+        control is registered; and its spec has every component the engine
+        runs, each of the same provider. Anything else refuses the start,
+        logged: written with no config a scan finds nothing and a listener
+        runs unconfigured, and written with the config of a control the
+        engine is not alone to would run one control's values and credential
+        for another.
+
+        A config that carries secure parameters is refused first, before any
+        control is read: with the deployment secret set the server decrypts
+        them into the config (``resolve_parameter_tokens``), so the file would
+        carry their plain values (R286 is the proper fix).
+
+        The digest of what is returned, the configs as written, is kept on
+        the engine (``started_config``): a restart or a join with another
+        configuration moves off it (``TaskServer._self_driven_config_differs``).
+
+        Args:
+            pipeline: The spec the task file is written from.
+            env: The values this start loaded (the file's ``env``).
+
+        Returns:
+            ``{component id: config}``, an entry for every component of ``pipeline``.
+
+        Raises:
+            RuntimeError: Secure parameters in a component's config, or the
+                engine names no one holding control whose spec it runs.
+            CallerConfigError: A value does not fit its typed leaf.
+        """
+
+        def refuse(reason: str) -> RuntimeError:
+            """The refusal of this start, logged with the engine it names."""
+            self.debug_message(f'Self-driven engine "{self.engine_key}": {reason}; refusing to write its task file')
+            return RuntimeError(f"Refusing to run: the source's engine {reason}, so it has no configuration to run on")
+
+        # Step 0: no secure parameters, in the spec as stored (still
+        # encrypted) or as it is written from (decrypted, or kept encrypted
+        # without the deployment secret)
+        def refuse_secure(spec: Any) -> None:
+            """Refuse the start, logged, when ``spec`` carries secure parameters."""
+            if secure_parameter_nodes(spec):
+                self.debug_message(f'Self-driven engine "{self.engine_key}": secure parameters; refusing to run')
+                raise RuntimeError(CONST_SELF_DRIVEN_SECURE_PARAMETERS)
+
+        refuse_secure(self._pipeline)
+        refuse_secure(pipeline)
+
+        # Step 1: the one control its key names (a self-driven key always names one)
+        named = key_control(self.engine_key)
+        if not named:
+            raise refuse('names no control in its key')
+
+        # Step 2: exactly one hold, and it is that control's
+        holds = list(self._holds)
+        if len(holds) != 1:
+            raise refuse(f'is held by {len(holds)} controls, not one')
+        if holds[0].rpartition('/')[2] != named:
+            raise refuse('is held by a control its key does not name')
+
+        # Step 3: that control, registered
+        try:
+            control = self._server.control_by_key(holds[0])
+        except TaskError:
+            raise refuse('is held by a control that is not registered') from None
+
+        # Step 3a: the spec the control holds NOW, as stored. Its config is
+        # what is written, and a restart may have put another spec on it
+        # while this start awaited (the request that builds an engine raises
+        # no restart barrier): with the deployment secret set that config
+        # is decrypted and keeps no secureParameters key, but the stored
+        # spec always does
+        refuse_secure(control.pipeline)
+
+        # Step 4: its config, for every component this engine runs, of the
+        # same provider in the control's spec
+        configs = control.caller_config_by_id(dict(env or {}))
+        refuse_secure({'components': [{'id': key, 'config': value} for key, value in configs.items()]})
+        providers = {
+            str(component.get('id') or ''): component.get('provider')
+            for component in (control.pipeline or {}).get('components', []) or []
+            if isinstance(component, dict)
+        }
+        missing = sorted(
+            str(component.get('id') or '')
+            for component in pipeline.get('components', [])
+            if isinstance(component, dict)
+            and (
+                str(component.get('id') or '') not in configs
+                or providers.get(str(component.get('id') or '')) != component.get('provider')
+            )
+        )
+        if missing:
+            raise refuse(f"runs components its control's spec does not have as they are ({', '.join(missing)})")
+
+        # Step 5: what its own work runs on, kept for a restart or a join to compare with (R284)
+        self.started_config = written_config_digest(configs)
+        return configs
 
     def _task_file_bytes(
         self,
@@ -2415,6 +2633,13 @@ class TaskEngine(DAPBase):
         stop_reason = self._stop_reason
         end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
 
+        # Refused output lines still waiting for their window's summary: a run
+        # that ended reports nothing more, and leaves no task behind. Only
+        # after what the run was and why it ended are read above: this can
+        # wait on a summary in flight, and a stop asked for meanwhile must not
+        # be taken for the reason a run that already ended ended
+        await self._cancel_refusal_reports()
+
         # Update status to stopping
         self._status.status = 'Stopping'
         self._status.state = TASK_STATE.STOPPING.value
@@ -2499,14 +2724,18 @@ class TaskEngine(DAPBase):
 
         # Stop metrics tracking (final metrics and tokens already in status)
         try:
-            if self._task_metrics:
+            metrics = self._task_metrics
+            if metrics:
                 try:
-                    await self._task_metrics.stop_monitoring()
+                    await metrics.stop_monitoring()
                     self.debug_message('Metrics tracking stopped')
                 except Exception as e:
                     self.debug_message(f'Error stopping metrics tracking: {e}')
                 finally:
                     self._task_metrics = None
+                # Each control's share as the final report left it: a shared
+                # engine's holders keep seeing theirs once the metrics are gone
+                self._final_control_tokens = metrics.all_control_tokens()
         except Exception as e:
             self.debug_message(f'Error cleaning up metrics: {e}')
 
@@ -2740,6 +2969,57 @@ class TaskEngine(DAPBase):
             version=owner.version,
             app_id=owner.app_id,
         )
+
+    def _attribute_control(self, control_key: str) -> Optional[TraceUsage]:
+        """
+        Who pays for usage booked on a control that has no request on this engine yet (R90).
+
+        A listener's own loop calls its provider through the egress proxy
+        with no request open; that usage is the control's, paid by the same
+        attribution its requests' trees are claimed with (``cmd_data._claim``).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A fresh accumulator seeded with the control's attribution, or None
+            when no such control is registered.
+        """
+        try:
+            control = self._server.control_by_key(control_key)
+        except TaskError:
+            return None
+        team, version = control.publication()
+        return TraceUsage(
+            control_key=control.key,
+            billing=control.billing,
+            address=control.address,
+            rung=control.rung or '',
+            team=team,
+            version=version,
+            app_id=control.app_id,
+        )
+
+    def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
+        """
+        What one control was charged on this engine so far, in the status's token shape (R107).
+
+        Once the run ended, its metrics are gone: what the control was charged
+        on it, as the final report left it, until the next launch (R234).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A ``TASK_TOKENS`` body, or None when the run (running or last
+            ended) has no metrics or the control has nothing on it.
+        """
+        metrics = self._task_metrics
+        if metrics is not None:
+            return metrics.control_tokens(control_key)
+        final = self._final_control_tokens.get(control_key)
+        # A copy: the body is handed out and must not change what is kept
+        return {**final, 'custom': dict(final['custom'])} if final is not None else None
 
     def _on_metrics_updated(self) -> None:
         """
@@ -3224,6 +3504,117 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Ops event delivery failed: {e}')
 
+    async def _refuse_frame(self, frame: str, detail: str) -> None:
+        """
+        Report a line from the engine's output that was refused, at warning, on the server log and the ops stream.
+
+        Node code runs inside the engine process and can print any line. A
+        line claiming what only the engine itself may say is dropped; the
+        holders hear nothing of it and the platform hears of it, naming the
+        engine.
+
+        Node code can print refused lines as fast as it likes, so they are
+        reported at a bounded rate per kind: the first at once, then at most
+        one summary per CONST_FRAME_REFUSAL_REPORT_SECONDS carrying how many
+        were refused since the last report. A burst followed by silence still
+        gets its summary, once the window ends.
+
+        Args:
+            frame: What was refused (``exit``, ``traceId``), the ``frame`` field of the ops body.
+            detail: What the line was, for the message.
+        """
+        # Step 1: this kind's reporting state on this engine
+        now = time.monotonic()
+        reports = self._refusal_reports
+        state = reports.get(frame)
+
+        # Step 2: the first refusal of a quiet window is reported at once. A
+        # summary still writing keeps the state, however long its write takes:
+        # replacing it would leave that summary where no teardown finds it
+        writing = state is not None and state['timer'] is not None and not state['timer'].done()
+        if state is None or (
+            not writing and not state['pending'] and now - state['at'] >= CONST_FRAME_REFUSAL_REPORT_SECONDS
+        ):
+            reports[frame] = {'at': now, 'pending': 0, 'last': detail, 'timer': None}
+            await self._report_refusals(frame, detail, 1)
+            return
+
+        # Step 3: any other is counted, and one summary is due when the window
+        # ends. Not once the run is being torn down: its summaries are already
+        # cancelled, and the reader can still deliver lines while the teardown
+        # waits for the exit; a summary started then would outlive the run
+        state['pending'] += 1
+        state['last'] = detail
+        if self._is_terminating:
+            return
+        if state['timer'] is None or state['timer'].done():
+            delay = max(0.0, state['at'] + CONST_FRAME_REFUSAL_REPORT_SECONDS - now)
+            state['timer'] = asyncio.create_task(self._report_pending_refusals(frame, delay))
+
+    async def _report_pending_refusals(self, frame: str, delay: float) -> None:
+        """
+        Report, once the window ends, how many lines of one kind were refused since the last report.
+
+        The summary stays registered (the state's ``timer``) until its report
+        is written, so a teardown in the meantime still finds it, cancels it
+        and waits for it. Lines refused while it reports are counted and, once
+        it is done, due in the next window's summary.
+
+        Args:
+            frame: The kind of line.
+            delay: Seconds until the window ends.
+        """
+        await asyncio.sleep(delay)
+        state = self._refusal_reports.get(frame)
+        try:
+            if state and state['pending']:
+                count, detail = state['pending'], state['last']
+                state.update(pending=0, at=time.monotonic())
+                await self._report_refusals(frame, detail, count)
+        finally:
+            # This summary is done: unless a teardown cleared the state, it lets
+            # go of its place, and lines refused while it reported are due next
+            if (
+                state is not None
+                and self._refusal_reports.get(frame) is state
+                and state['timer'] is asyncio.current_task()
+            ):
+                state['timer'] = None
+                if state['pending']:
+                    delay = max(0.0, state['at'] + CONST_FRAME_REFUSAL_REPORT_SECONDS - time.monotonic())
+                    state['timer'] = asyncio.create_task(self._report_pending_refusals(frame, delay))
+
+    async def _cancel_refusal_reports(self) -> None:
+        """Cancel every summary still due for refused output lines, and wait for each task to end."""
+        timers = [state['timer'] for state in self._refusal_reports.values() if state.get('timer') is not None]
+        self._refusal_reports.clear()
+        for timer in timers:
+            timer.cancel()
+        for timer in timers:
+            # A summary that already failed (its ops write raising) is logged and let go:
+            # the teardown it runs in always completes
+            try:
+                await timer
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                self.debug_message(f'A refused-line summary failed before the teardown: {e}')
+
+    async def _report_refusals(self, frame: str, detail: str, count: int) -> None:
+        """
+        Write one refusal report: a warning on the server log and a ``frame_refused`` ops line naming the engine.
+
+        Args:
+            frame: The kind of line.
+            detail: What the last such line was, for the message.
+            count: How many lines this report covers.
+        """
+        text = f'Engine "{self.engine_key}" refused {detail}'
+        if count > 1:
+            text += f' ({count} lines of this kind refused since the last report)'
+        warning(text)
+        await self._emit_ops('frame_refused', {'level': 'warning', 'frame': frame, 'count': count, 'message': text})
+
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         """
         The status body the control ``key`` may see (its own counts on a shared engine, the availability always).
@@ -3239,7 +3630,8 @@ class TaskEngine(DAPBase):
             control = self._server.control_by_key(key)
         except Exception:
             return body
-        return control.project_status(body, self.shared)
+        # A shared engine's holder sees its own share of the tokens (R107)
+        return control.project_status(body, self.shared, tokens=self.control_tokens(key) if self.shared else None)
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -3482,9 +3874,30 @@ class TaskEngine(DAPBase):
         event_type = message.get('event', '')
         body = message.get('body', {})
 
+        # A trace id from the engine is its bare counter, an integer, which
+        # _forward_task_event prefixes with this engine's id, so it can name a
+        # request tree of this engine only. Any other value is refused: _route
+        # takes a string as a wire id, and a node could print one naming
+        # another engine's tree, to reach that tree's owner
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        if trace_id is not None and (not isinstance(trace_id, int) or isinstance(trace_id, bool)):
+            kind = type(trace_id).__name__
+            await self._refuse_frame('traceId', f'a {event_type} event whose traceId is a {kind}, not a bare counter')
+            return
+
         # Channel signals are for this Task alone: not forwarded, not activity
         if event_type == 'apaevt_channel':
             self._on_channel_signal(body.get('state'), body.get('id'))
+            return
+
+        # An exit line the process outlived (TransportStdio._exit_frame): a
+        # node printed it. Nothing ends and the holders hear nothing; the
+        # platform does. Refused before the activity below, so forged lines
+        # never keep a dev run from expiring
+        if event_type == 'apaevt_exit_ignored':
+            await self._refuse_frame(
+                'exit', f'an exit line on {body.get("channel")}: the process was still running after it'
+            )
             return
 
         # Pipeline events count as activity of a dev run's controls (read by
@@ -3848,13 +4261,14 @@ class TaskEngine(DAPBase):
 
         Returns:
             True when booked. False when this launch has no metrics (not started
-            yet, ended, or their start failed) or the metrics dropped it (no
-            request of the control on this launch yet), so nothing was booked.
+            yet, ended, or their start failed) or the metrics dropped it (the
+            control is not registered), so nothing was booked.
         """
         metrics = self._task_metrics
         if metrics is None:
             return False
-        # The metrics drop usage for a control with no request on this launch yet
+        # A control with no request on this launch yet is booked under its own
+        # attribution (_attribute_control): a listener's own-loop calls (R90)
         return metrics.add_control_usage(control_key, timers=timers, counters=counters)
 
     @property
@@ -3889,6 +4303,10 @@ class TaskEngine(DAPBase):
 
         # Step 2: a new hold is activity: it restarts the engine's inactivity timer
         self.note_activity(time.monotonic())
+
+        # Step 3: the metrics keep what the control used here while it holds the engine
+        if self._task_metrics is not None:
+            self._task_metrics.hold_control(control_key)
 
     def age_hold(self, control_key: str) -> None:
         """
@@ -3930,9 +4348,12 @@ class TaskEngine(DAPBase):
         held = control_key in self._holds
         self._holds.pop(control_key, None)
 
-        # Step 2: a hold that went is what the proxy's cache must not outlive
+        # Step 2: a hold that went is what the proxy's cache must not outlive,
+        # and what the metrics forget once everything it used is posted
         if held:
             self._server.egress_forget_control(control_key)
+            if self._task_metrics is not None:
+                self._task_metrics.release_control(control_key)
         return len(self._holds)
 
     def debug_task_message(self, title: str, reason: Optional[str] = None) -> None:
@@ -4106,9 +4527,15 @@ class TaskEngine(DAPBase):
         were attributed) is its owner's: the starting control's user, team
         and org, for the app that control's spec run was started for (the
         engine key holds the app, so every control here runs for it). A
-        SHARED engine has no owner: it reports no identity and
-        writes no remainder debit; its callers' cost rides the per-request
-        usage rows alone (plan 8.3; the remainder is plan 15 item 21, open).
+        SHARED engine has no owner: it reports no identity and writes no
+        remainder debit. Its callers' cost rides their usage rows (plan 8.3):
+        each request's own tree, and at every report each control's share of
+        the engine's CPU (its own child processes' CPU, then the rest by its
+        requests' thread CPU). The CPU of the ``getPipe`` call itself (the
+        credit gate, and on a fresh slot the node module's first import and
+        the native ``beginFilterInstance``) runs before the request's
+        stopwatch: it is in that rest, split by share, when another pipe is
+        out, and unmeasured when none is (R101).
 
         Returns:
             The keyword arguments naming the engine to its metrics.
@@ -4149,6 +4576,12 @@ class TaskEngine(DAPBase):
         # Validate not already started
         if self._status.state != TASK_STATE.NONE.value:
             raise RuntimeError('Task has already been started')
+
+        # The last run's shares (R234) go before anything of the new launch is
+        # shown: before the first STARTING status and before any await, so a
+        # new launch, or one that fails to start, never shows the previous
+        # launch's charges
+        self._final_control_tokens = {}
 
         # A restart reuses this Task: drop the previous run's launch so a
         # startup failure before the new one exists is not recorded with the
@@ -4224,10 +4657,15 @@ class TaskEngine(DAPBase):
             # rewrite any string, a node's provider included.
             access = db_access(resolved)
 
-            # What the engine RUNS keeps its placeholders (plan 6.2): each
-            # caller's values are applied at read from _caller.env, the
-            # default env beside the spec serves bindings without a caller.
-            # Parameter tokens the subprocess has no key for are decoded.
+            # What the engine RUNS keeps its placeholders (plan 6.2): the
+            # engine never fills one itself. The server fills each control's
+            # config with that control's values before it reaches the engine:
+            # on a binding's open (_caller.config, from caller_config), and,
+            # for a self-driven source, which gets no open for its own work,
+            # in the task file the writer fills with the values this start
+            # loaded (_self_driven_configs). The default env written beside
+            # the spec is not read to fill a config. Parameter tokens the
+            # subprocess has no key for are decoded.
             spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
 
             # The egress proxy's addresses and this launch's token (egress proxy
@@ -4350,7 +4788,9 @@ class TaskEngine(DAPBase):
             if self._terminated_called:
                 return
 
-            # Initialize metrics tracking (uses default sample_interval from constants)
+            # Initialize metrics tracking (uses default sample_interval from
+            # constants); the last run's shares were dropped at the top of
+            # start_task (R234)
             try:
                 # Fresh metrics per engine start. The per-trace accumulators
                 # (TaskMetrics.traces) attribute each request tree to its own
@@ -4361,6 +4801,8 @@ class TaskEngine(DAPBase):
                     task_status=self._status,
                     on_update_callback=self._on_metrics_updated,
                     attribute=self._attribute_trace,
+                    attribute_control=self._attribute_control,
+                    own_pipes=bool(self.self_driven),
                     ops=self._emit_ops,
                     **self._metrics_identity(),
                 )

@@ -64,7 +64,10 @@ from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_SPEC, KIND_TEAM, format_root
 from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address
 from ai.modules.task.task_control import RESOLVE_ATTACH
-from ai.modules.task.types import TaskError
+from ai.modules.task.types import SessionChanged, TaskError, require_session
+
+#: The refusal of a monitor change whose session was replaced while it awaited (R314)
+MONITOR_SESSION_CHANGED = 'The session changed while the monitor was set: set it again'
 
 
 # Only import for type checking to avoid circular import errors
@@ -432,6 +435,7 @@ class MonitorCommands(DAPConn):
         curr: EVENT_TYPE,
         project_id: str = None,
         source: str = None,
+        epoch: Optional[int] = None,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -464,12 +468,29 @@ class MonitorCommands(DAPConn):
                 status payload when control is None.
             source (str, optional): Source component identifier used alongside
                 project_id when control is None.
+            epoch (int, optional): The ``_session_epoch`` of the session that
+                set the subscription (``set_monitor``'s snapshot, R314). Each
+                catch-up is sent only while it is still the connection's
+                session, the TASK snapshot checked again once the lifecycle
+                lock's wait is behind; otherwise ``SessionChanged`` is raised
+                (never swallowed) and nothing more is sent. None checks
+                nothing.
+
+        Raises:
+            SessionChanged: ``epoch`` moved before a catch-up was sent.
         """
+
+        def still_the_session() -> None:
+            """Refuse once the session that set the subscription was replaced (R314)."""
+            if epoch is not None:
+                require_session(self, epoch, MONITOR_SESSION_CHANGED)
+
         # Figure out what was just turned on
         new = curr & ~prev  # Bits that are in curr but NOT in prev
 
         # If we just turned on summary
         if new & EVENT_TYPE.SUMMARY:
+            still_the_session()
             try:
                 if control:
                     # Task is running: send current status, under the same
@@ -479,7 +500,9 @@ class MonitorCommands(DAPConn):
                         await self.send_event(
                             event='apaevt_status_update',
                             id=control.id,
-                            body=control.project_status(control.task.get_status().model_dump(), control.task.shared),
+                            body=control.project_status(
+                                control.task.get_status().model_dump(), control.task.shared, control.own_tokens()
+                            ),
                         )
                 elif project_id is not None and source is not None:
                     # Task is not running: send empty state so client shows "not running"
@@ -502,13 +525,22 @@ class MonitorCommands(DAPConn):
         # (R222): an end that reached it first leaves that run out (its
         # control is told ended, run_ended), and a begin or end sent while it
         # is built follows it
+        if new & EVENT_TYPE.TASK:
+            # The summary's send awaited: the session that set the
+            # subscription is checked before its permission is read
+            still_the_session()
         if new & EVENT_TYPE.TASK and self._may_monitor():
             try:
                 async with self._task_order:
                     # A re-authentication while this waited judges it again:
-                    # the snapshot goes only to a session that may monitor
+                    # the snapshot goes only to the session that set the
+                    # subscription (R314: a replaced one is refused, its
+                    # subscription already cleared), and only if it may monitor
+                    still_the_session()
                     if self._may_monitor():
                         await self._send_running_snapshot()
+            except SessionChanged:
+                raise
             except Exception:
                 pass
 
@@ -641,6 +673,17 @@ class MonitorCommands(DAPConn):
         """
         control = None
 
+        # ONE snapshot of the session, with no await before it (R314): the
+        # permission checks, the subscription key's owner and the resolution
+        # are this session's. A second `auth` replaces _account_info, bumps
+        # _session_epoch and clears _monitors (TaskConn._end_session), so a
+        # subscription resolved for this session is refused once the session
+        # moved, before it is registered: never one session's key (its runs'
+        # events) on a connection that is the next one's
+        info = self._account_info
+        epoch = getattr(self, '_session_epoch', 0)
+        session_changed = MONITOR_SESSION_CHANGED
+
         # OPS is engine-level and reachable only through the wildcard, by an
         # operator (plan 7.5): a control-scoped subscription never carries it
         if token != '*' and type & EVENT_TYPE.OPS:
@@ -671,9 +714,7 @@ class MonitorCommands(DAPConn):
             # resolver, registered controls only (plan 3.2, 7.5; run-scoped
             # either way: a user-owned run is subscribable only by its owner;
             # a team-owned run by anyone with task.monitor on the run's team)
-            resolution = await self._server.resolve_target(
-                self._account_info, token, 'task.monitor', mode=RESOLVE_ATTACH
-            )
+            resolution = await self._server.resolve_target(info, token, 'task.monitor', mode=RESOLVE_ATTACH)
             control = resolution.control
 
             # Build the key from the resolved run's OWNER so subscribe and
@@ -693,13 +734,11 @@ class MonitorCommands(DAPConn):
             # except-Exception swallow would let through, leaving the
             # subscription registered under the foreign key. (OSS-safe: the
             # synthetic 'local' team grants monitor.)
-            if team_id and 'task.monitor' not in resolve_task_permissions(self._account_info, team_id):
+            if team_id and 'task.monitor' not in resolve_task_permissions(info, team_id):
                 raise PermissionError('Access denied: no permissions for this team')
             # The org's runs are watched by its admins (plan 8.3), in the active org only
-            organization = getattr(self._account_info, 'organization', None) or {}
-            if org_id and (
-                str(organization.get('id') or '') != org_id or not resolve_org_permissions(self._account_info)
-            ):
+            organization = getattr(info, 'organization', None) or {}
+            if org_id and (str(organization.get('id') or '') != org_id or not resolve_org_permissions(info)):
                 raise PermissionError("Access denied: the org's runs are watched by its admins")
 
             # run_kind, when supplied, must name a real continuum — but ONLY on
@@ -720,7 +759,7 @@ class MonitorCommands(DAPConn):
             # continuum) so an existing team subscription can never be
             # accidentally re-keyed into the dev continuum. The key is
             # derivable without the control so subscribe-before-launch works.
-            owner_id = team_id or org_id or self._account_info.userId
+            owner_id = team_id or org_id or info.userId
             key_kind = 'deploy' if (team_id or org_id) else (run_kind or 'dev')
             # A pinned run (a version other than its rung's published one,
             # plan 3.2) publishes under its own key; ``version`` subscribes it
@@ -751,9 +790,7 @@ class MonitorCommands(DAPConn):
                     target = format_root(KIND_ORG, org_id, True, address)
                 else:
                     target = format_root(KIND_ME if key_kind == 'deploy' else KIND_SPEC, rest=address)
-                resolution = await self._server.resolve_target(
-                    self._account_info, target, 'task.monitor', mode=RESOLVE_ATTACH
-                )
+                resolution = await self._server.resolve_target(info, target, 'task.monitor', mode=RESOLVE_ATTACH)
                 control = resolution.control
 
                 # The task is running, we can fill it in
@@ -776,6 +813,11 @@ class MonitorCommands(DAPConn):
             event_key = f'{event_key}.{pipe_id}'
             filter_name = f'{filter_name}.pipe{pipe_id}'
 
+        # The resolver's awaits are behind: a session replaced meanwhile
+        # already had its monitors cleared, and this key is the previous
+        # session's, so nothing is registered or removed
+        require_session(self, epoch, session_changed)
+
         try:
             if type == EVENT_TYPE.NONE:
                 # Unsubscribe: remove from monitor registry
@@ -796,7 +838,7 @@ class MonitorCommands(DAPConn):
                             'change': 'unsubscribed',
                         },
                     },
-                    user_id=self._account_info.userId,
+                    user_id=info.userId,
                 )
             else:
                 # Get the current type so we know what to update
@@ -820,11 +862,21 @@ class MonitorCommands(DAPConn):
                             'change': 'subscribed',
                         },
                     },
-                    user_id=self._account_info.userId,
+                    user_id=info.userId,
                 )
 
-                # Send updates for what was missed (or empty state if task not running)
-                await self._send_updates(control, prev, type, project_id=project_id, source=source)
+                # Send updates for what was missed (or empty state if task not
+                # running), to this session only: one replaced during the
+                # broadcast's await had the subscription cleared with it, and
+                # is sent nothing of the previous session's run
+                require_session(self, epoch, session_changed)
+                await self._send_updates(control, prev, type, project_id=project_id, source=source, epoch=epoch)
+
+            # The change is done (a removal stays removed), but its completion
+            # (the event id, the success reply) goes only to the session that
+            # asked: one replaced during the broadcast or the catch-up is
+            # refused (R314)
+            require_session(self, epoch, session_changed)
 
             # Return the event id to put into the response
             return event_id

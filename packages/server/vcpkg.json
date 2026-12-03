@@ -27,6 +27,7 @@
     },
     "catch2",
     "cpprestsdk",
+    "curl",
     "date",
     "fastpfor",
     "icu",

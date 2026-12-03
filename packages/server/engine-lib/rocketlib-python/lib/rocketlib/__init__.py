@@ -45,7 +45,7 @@ from .engine import monitorFailed
 from .engine import monitorMetrics
 from .engine import busyCpuMs
 from .engine import monitorOther
-from .engine import monitorSSE
+from .engine import monitorUser
 from .engine import monitorStatus
 from .engine import monitorDependencyDownload
 from .engine import outputEndpointParameters
@@ -169,7 +169,7 @@ __all__ = [
     'monitorMetrics',
     'busyCpuMs',
     'monitorOther',
-    'monitorSSE',
+    'monitorUser',
     'monitorStatus',
     'monitorDependencyDownload',
     'NO_CALLER',

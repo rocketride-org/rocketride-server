@@ -25,7 +25,7 @@
 A credential type's allow and deny rules: which requests the proxy sends on with its key.
 
 A type may list ``allow`` and ``deny`` rules (plan Appendix M.3.3), each an
-object of up to three conditions, all of which must hold:
+object of up to five conditions, all of which must hold:
 
 - ``url``: a regular expression over the request's raw path, anchored at the
   path's start (it begins with ``^``, and is matched from the start whatever
@@ -35,6 +35,17 @@ object of up to three conditions, all of which must hold:
 - ``method``: one method or a list of them.
 - ``header``: ``{name: regex}``, each anchored (``^``) and matched against
   every value the request carries for that header.
+- ``query``: ``{name: regex}``: a query parameter that must be there, each of
+  its values (decoded) matched as a header's are. Azure's container is a
+  container only with ``restype=container``: ``{"restype": "^container$"}``.
+- ``queryNames``: a regex every query parameter's name must match for an
+  allow rule (a request with no query matches), and one name is enough for
+  a deny rule. S3's bucket allows only a listing's parameters, so its
+  policy, ACL and the rest (each a query on the bucket) are not reached.
+
+A header's and a query parameter's name are read in lower case; an allow
+rule needs every value of one to match and a deny rule one, so a request
+cannot slip past by sending one twice.
 
 Deny wins. With an allow list a request must match one of its rules; a type
 that has scopes and no allow list allows nothing; a type with neither lets
@@ -50,7 +61,21 @@ substituted, and kept.
 The path is matched exactly as the relay forwards it, raw. A path a server
 could read as something the rule did not see (an escaped ``/`` inside a
 segment, a dot segment that normalises away) is refused before any rule is
-tried: :func:`path_ambiguity`.
+tried: :func:`path_ambiguity`. It fails closed, so a store's object whose
+name holds an escaped ``/``, ``%`` or backslash, an empty segment or a dot segment
+(an S3 key, an Azure blob name) cannot be reached through the proxy (R261).
+
+A type with scopes may also list ``bodyTargets``: where a request's JSON body
+names a target (Qdrant's ``lookup_from``). Each entry holds a ``url`` (as a
+rule's, without ``$scopes``), an optional ``method`` and its ``paths``: JSON
+pointers (RFC 6901) in which a segment ``*`` stands for every member of an
+object or element of an array, and ``name*`` for one or more levels of the
+member ``name``, each an object or a list of objects
+(``/prefetch*/lookup_from/collection``). For a request an entry matches, the
+relay reads the whole body; every value found at a path must be one of the
+grant's targets, and anything but an object (or ``null``) where a path reads
+one refuses the body, since a server reads an object written as an array of
+its fields too (:class:`BodyTarget`).
 """
 
 from __future__ import annotations
@@ -58,7 +83,7 @@ from __future__ import annotations
 import re
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote, unquote
 
 import re2
@@ -67,7 +92,10 @@ import re2
 SCOPES = '$scopes'
 
 #: The keys a rule may hold.
-RULE_KEYS = frozenset({'url', 'method', 'header'})
+RULE_KEYS = frozenset({'url', 'method', 'header', 'query', 'queryNames'})
+
+#: The keys a ``bodyTargets`` entry may hold.
+BODY_TARGET_KEYS = frozenset({'url', 'method', 'paths'})
 
 #: How many target sets one type keeps compiled rules for; the oldest goes first.
 _CACHE_SIZE = 256
@@ -87,6 +115,9 @@ _METHOD = re.compile(r'[A-Z]{1,20}')
 #: A header name, as the engine allows one: letters, digits, "-", "_" or ".".
 _HEADER_NAME = re.compile(r'[A-Za-z0-9._-]{1,128}')
 
+#: A query parameter's name, as the engine allows one in a rule: letters, digits, "-", "_", "." or "~".
+_PARAM_NAME = re.compile(r'[A-Za-z0-9._~-]{1,128}')
+
 #: A ``%`` that starts no escape.
 _BAD_PERCENT = re.compile(r'%(?![0-9A-Fa-f]{2})')
 
@@ -96,6 +127,18 @@ _ESCAPE = re.compile(r'%([0-9A-Fa-f]{2})')
 #: Escapes a server may decode before routing, so the rule and the server
 #: would read different paths: ``/``, ``\``, ``%`` (decoded twice) and NUL.
 _AMBIGUOUS_ESCAPES = frozenset({'2f', '5c', '25', '00'})
+
+#: An array index in a JSON pointer (RFC 6901): ``0`` or no leading zero.
+_ARRAY_INDEX = re.compile(r'0|[1-9][0-9]*')
+
+#: A ``~`` that is not one of a JSON pointer's two escapes (``~0``, ``~1``).
+_BAD_TILDE = re.compile(r'~(?![01])')
+
+#: The engine's limits on ``bodyTargets``, mirrored: entries in the list, paths
+#: in one entry, and characters in one path.
+_MAX_BODY_TARGETS = 32
+_MAX_BODY_PATHS = 16
+_MAX_BODY_PATH = 256
 
 
 class RuleError(ValueError):
@@ -122,6 +165,96 @@ def compile_pattern(pattern: str) -> Any:
         if isinstance(reason, bytes):
             reason = reason.decode('utf-8', 'replace')
         raise RuleError(f'not an expression RE2 runs in linear time ({reason})') from None
+
+
+#: The control escapes every std::regex and RE2 read alike in a class, and their code points.
+_CONTROL_ESCAPES = {'n': 0x0A, 'r': 0x0D, 't': 0x09, 'f': 0x0C, 'v': 0x0B}
+
+#: The hex digits of a ``\\x`` escape.
+_HEX_DIGITS = frozenset('0123456789abcdefABCDEF')
+
+
+def _class_member(pattern: str, at: int) -> Tuple[int, Optional[int]]:
+    """
+    Read one member of a character class: an escape or a character.
+
+    It has a value, its code point, when every std::regex and RE2 read it
+    alike: a character, an escaped character that is no letter or digit
+    (``\\]``, ``\\-``, ``\\/``), ``\\x`` and two hex digits, or ``\\n``,
+    ``\\r``, ``\\t``, ``\\f`` or ``\\v``. Any other escape (``\\d``, ``\\b``,
+    ``\\u0041``) has none, and a range it ends is left to the compile. A named
+    element (``[:alpha:]``, ``[.x.]``, ``[=x=]``) is one member with none, so
+    its ``]`` does not end the class and a range beside it is still checked
+    (``[[:alpha:]z-a]``). The same reading as the engine's classMember
+    (services.cpp); a change to one is a change to both.
+
+    Args:
+        pattern: The pattern.
+        at: Where the member starts, inside the class.
+
+    Returns:
+        Where the member ends, and its code point or None.
+    """
+    # A named element is one member with no value: its "]" does not end the class
+    if pattern[at] == '[' and pattern[at + 1 : at + 2] in (':', '.', '='):
+        end = pattern.find(pattern[at + 1] + ']', at + 2)
+        if end != -1:
+            return end + 2, None
+    if pattern[at] != '\\':
+        return at + 1, ord(pattern[at])
+    if at + 1 >= len(pattern):
+        return len(pattern), None
+    escaped = pattern[at + 1]
+    if escaped == 'x':
+        digits = pattern[at + 2 : at + 4]
+        if len(digits) == 2 and all(digit in _HEX_DIGITS for digit in digits):
+            return at + 4, int(digits, 16)
+        return at + 2, None
+    if escaped in _CONTROL_ESCAPES:
+        return at + 2, _CONTROL_ESCAPES[escaped]
+    if escaped.isascii() and (not escaped.isalnum() or escaped == '_'):
+        return at + 2, ord(escaped)
+    return at + 2, None
+
+
+def reversed_range(pattern: str) -> Optional[str]:
+    """
+    Find a character class's range whose start is above its end (``[z-a]``).
+
+    RE2 refuses one, as MSVC's std::regex does, but libc++'s accepts it (it
+    matches nothing), so both parsers refuse it themselves, in the same
+    words, rather than leave the answer to a library. A class ends at its
+    first unescaped ``]``, as the engine reads it, after an optional ``^``.
+    The same check as the engine's reversedRange (services.cpp); a change to
+    one is a change to both.
+
+    Args:
+        pattern: The pattern.
+
+    Returns:
+        The refusal (``"^/c/[z-a]" has a reversed range z-a in a class``), or None.
+    """
+    at = 0
+    while at < len(pattern):
+        if pattern[at] == '\\':
+            at += 2
+            continue
+        at += 1
+        if pattern[at - 1] != '[':
+            continue
+        if at < len(pattern) and pattern[at] == '^':
+            at += 1
+        while at < len(pattern) and pattern[at] != ']':
+            start = at
+            at, low = _class_member(pattern, at)
+            # A member with no value starts no range: its "-" is itself, and the next member may start one
+            if low is None or at + 1 >= len(pattern) or pattern[at] != '-' or pattern[at + 1] == ']':
+                continue
+            at, high = _class_member(pattern, at + 1)
+            if low is not None and high is not None and low > high:
+                return f'"{pattern}" has a reversed range {pattern[start:at]} in a class'
+        at += 1
+    return None
 
 
 def usable_target(target: Any) -> bool:
@@ -246,13 +379,27 @@ class CompiledRule:
         url: The path expression, or None when the rule has no ``url``.
         methods: The methods it names, uppercase; empty for any.
         headers: ``(lowercase name, expression)`` pairs.
+        query: ``(lowercase name, expression)`` pairs: query parameters that
+            must be present with a matching value.
+        query_names: The expression every query parameter's name must match,
+            or None when the rule has no ``queryNames``.
     """
 
     url: Any
     methods: FrozenSet[str]
     headers: Tuple[Tuple[str, Any], ...]
+    query: Tuple[Tuple[str, Any], ...] = ()
+    query_names: Any = None
 
-    def matches(self, method: str, path: str, header_values: Callable[[str], Sequence[str]], *, every: bool) -> bool:
+    def matches(
+        self,
+        method: str,
+        path: str,
+        header_values: Callable[[str], Sequence[str]],
+        *,
+        every: bool,
+        query: Sequence[Tuple[str, str]] = (),
+    ) -> bool:
         """
         Whether a request meets every condition of the rule.
 
@@ -260,9 +407,15 @@ class CompiledRule:
             method: The request's method.
             path: Its raw path.
             header_values: Every value the request carries for a header name.
-            every: For a header condition, whether every value must match
-                (an allow rule) or one is enough (a deny rule): either way a
-                request cannot slip past by sending a header twice.
+            every: For a header or query condition, whether every value must
+                match (an allow rule) or one is enough (a deny rule): either
+                way a request cannot slip past by sending a header or a query
+                parameter twice. For ``queryNames``, whether every
+                parameter's name must match (an allow rule: a request with a
+                parameter it does not name is not allowed by it) or one is
+                enough (a deny rule).
+            query: The request's query parameters as sent upstream, decoded,
+                each name lower case (:func:`query_pairs`).
 
         Returns:
             True when every condition holds.
@@ -281,6 +434,17 @@ class CompiledRule:
             hits = [pattern.match(value) is not None for value in values]
             if not (all(hits) if every else any(hits)):
                 return False
+        for name, pattern in self.query:
+            values = [value for param, value in query if param == name]
+            if not values:
+                return False
+            hits = [pattern.match(value) is not None for value in values]
+            if not (all(hits) if every else any(hits)):
+                return False
+        if self.query_names is not None:
+            hits = [self.query_names.match(param) is not None for param, _ in query]
+            if not (all(hits) if every else any(hits)):
+                return False
         return True
 
 
@@ -293,11 +457,17 @@ class Rule:
         url: The path expression, ``$scopes`` not yet substituted; None for any path.
         methods: The methods it names, uppercase; empty for any.
         headers: ``(lowercase name, expression)`` pairs.
+        query: ``(lowercase name, expression)`` pairs: query parameters that
+            must be present, each value matching.
+        query_names: The expression every query parameter's name must match
+            (``queryNames``); None for no such condition.
     """
 
     url: Optional[str] = None
     methods: FrozenSet[str] = frozenset()
     headers: Tuple[Tuple[str, str], ...] = ()
+    query: Tuple[Tuple[str, str], ...] = ()
+    query_names: Optional[str] = None
 
     def compile(self, alternation: Optional[str]) -> Optional[CompiledRule]:
         """
@@ -323,6 +493,8 @@ class Rule:
             compile_pattern(url) if url is not None else None,
             self.methods,
             tuple((name, compile_pattern(pattern)) for name, pattern in self.headers),
+            tuple((name, compile_pattern(pattern)) for name, pattern in self.query),
+            compile_pattern(self.query_names) if self.query_names is not None else None,
         )
 
 
@@ -338,12 +510,16 @@ def _anchored(pattern: Any, where: str) -> str:
         The expression.
 
     Raises:
-        RuleError: It is not text, does not start with ``^``, or RE2 refuses it.
+        RuleError: It is not text, does not start with ``^``, has a reversed
+            range in a class (:func:`reversed_range`), or RE2 refuses it.
     """
     if not isinstance(pattern, str) or not pattern:
         raise RuleError(f'{where} is a regular expression')
     if not pattern.startswith('^'):
         raise RuleError(f'{where} is anchored: it starts with "^"')
+    refusal = reversed_range(pattern)
+    if refusal:
+        raise RuleError(f'{where} {refusal}')
     try:
         # $scopes checked with one target in its place, as it will be compiled
         compile_pattern(pattern.replace(SCOPES, '(?:x)'))
@@ -357,7 +533,7 @@ def parse_rule(raw: Any, where: str) -> Rule:
     Read one rule as its type declares it.
 
     Args:
-        raw: ``{url?, method?, header?}``.
+        raw: ``{url?, method?, header?, query?, queryNames?}``.
         where: What a refusal names (``"allow rule 2"``).
 
     Returns:
@@ -373,7 +549,9 @@ def parse_rule(raw: Any, where: str) -> Rule:
         raise RuleError(f'{where} is an object')
     unknown = sorted(str(key) for key in raw if key not in RULE_KEYS)
     if unknown:
-        raise RuleError(f'{where} holds {", ".join(unknown)}; a rule holds only url, method and header')
+        raise RuleError(
+            f'{where} holds {", ".join(unknown)}; a rule holds only url, method, header, query and queryNames'
+        )
     if not raw:
         raise RuleError(f'{where} names no condition')
 
@@ -383,13 +561,7 @@ def parse_rule(raw: Any, where: str) -> Rule:
         url = _anchored(url, f"{where}'s url")
 
     # Step 3: the methods, one or a list
-    methods = raw.get('method')
-    if methods is None:
-        named: Tuple[str, ...] = ()
-    else:
-        named = (methods,) if isinstance(methods, str) else tuple(methods) if isinstance(methods, list) else ()
-        if not named or not all(isinstance(m, str) and _METHOD.fullmatch(m) for m in named):
-            raise RuleError(f"{where}'s method is a method or a list of methods")
+    methods = _methods(raw.get('method'), where)
 
     # Step 4: the header conditions; $scopes stands only in a path
     headers = raw.get('header')
@@ -403,7 +575,93 @@ def parse_rule(raw: Any, where: str) -> Rule:
             if isinstance(pattern, str) and SCOPES in pattern:
                 raise RuleError(f'{where}\'s header "{name}" names {SCOPES}, which stands only in a url')
             pairs.append((name.lower(), _anchored(pattern, f'{where}\'s header "{name}"')))
-    return Rule(url, frozenset(m.upper() for m in named), tuple(pairs))
+
+    # Step 5: the query conditions: parameters that must be there, and what
+    # every parameter's name may be; names are compared in lower case
+    params = raw.get('query')
+    query: List[Tuple[str, str]] = []
+    if params is not None:
+        if not isinstance(params, Mapping) or not params:
+            raise RuleError(f"{where}'s query is an object of parameter names and expressions")
+        for name, pattern in params.items():
+            if not isinstance(name, str) or not _PARAM_NAME.fullmatch(name):
+                raise RuleError(f"{where}'s query names {name!r}, which is not a parameter name")
+            if isinstance(pattern, str) and SCOPES in pattern:
+                raise RuleError(f'{where}\'s query "{name}" names {SCOPES}, which stands only in a url')
+            query.append((name.lower(), _anchored(pattern, f'{where}\'s query "{name}"')))
+    names = raw.get('queryNames')
+    if names is not None:
+        if isinstance(names, str) and SCOPES in names:
+            raise RuleError(f"{where}'s queryNames names {SCOPES}, which stands only in a url")
+        names = _anchored(names, f"{where}'s queryNames")
+    return Rule(url, methods, tuple(pairs), tuple(query), names)
+
+
+def query_pairs(query: str) -> List[Tuple[str, str]]:
+    """
+    A query's parameters as a rule reads them: each name decoded and lower case, each value decoded.
+
+    A segment with no ``=`` (``?uploads``) has an empty value; an empty
+    segment (``a=1&&b=2``) is no parameter. ``%`` escapes are decoded, ``+``
+    is left as it is (a server may read it as a space or as itself, and a
+    rule reads a name, never trusts a value's spelling).
+
+    Args:
+        query: The query as sent, without its ``?``.
+
+    Returns:
+        ``(name, value)`` pairs, in order.
+    """
+    pairs: List[Tuple[str, str]] = []
+    for segment in query.split('&'):
+        if not segment:
+            continue
+        name, _, value = segment.partition('=')
+        pairs.append((unquote(name).lower(), unquote(value)))
+    return pairs
+
+
+def holds_control(text: str) -> bool:
+    """
+    Whether text holds a control character: U+0000 to U+001F, or U+007F.
+
+    On a type whose rules are enforced, a decoded query parameter holding
+    one is refused before any rule is tried (``http_relay.check_request``);
+    an unruled type's query goes on as sent. A rule's ``$`` and ``.`` read
+    ``\\n`` and ``\\r`` differently on different regex engines, and on RE2
+    ``comp=legalhold%0A`` would slip past a ``^legalhold$`` deny that a
+    server trimming the value would still read as ``legalhold``. An
+    unruled type has no rule to slip past.
+
+    Args:
+        text: A decoded name or value.
+
+    Returns:
+        True when it holds one.
+    """
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
+
+
+def _methods(raw: Any, where: str) -> FrozenSet[str]:
+    """
+    A rule's or a body target's ``method``: one method or a list of them.
+
+    Args:
+        raw: The member as declared, or None when it is left out.
+        where: What a refusal names.
+
+    Returns:
+        The methods; empty for any.
+
+    Raises:
+        RuleError: Not a method (upper case letters) or a non-empty list of them.
+    """
+    if raw is None:
+        return frozenset()
+    named = (raw,) if isinstance(raw, str) else tuple(raw) if isinstance(raw, list) else ()
+    if not named or not all(isinstance(m, str) and _METHOD.fullmatch(m) for m in named):
+        raise RuleError(f"{where}'s method is a method or a list of methods")
+    return frozenset(named)
 
 
 def parse_rules(raw: Any, where: str, *, allow: bool) -> Tuple[Rule, ...]:
@@ -447,7 +705,13 @@ class Matcher:
     deny: Tuple[CompiledRule, ...]
     scoped: bool
 
-    def permits(self, method: str, path: str, header_values: Callable[[str], Sequence[str]]) -> bool:
+    def permits(
+        self,
+        method: str,
+        path: str,
+        header_values: Callable[[str], Sequence[str]],
+        query: Sequence[Tuple[str, str]] = (),
+    ) -> bool:
         """
         Whether a request may go on.
 
@@ -455,15 +719,16 @@ class Matcher:
             method: The request's method (``GET`` for a WebSocket's connect).
             path: Its raw path, checked by :func:`path_ambiguity` first.
             header_values: Every value the request carries for a header name.
+            query: Its query parameters as sent upstream (:func:`query_pairs`).
 
         Returns:
             False when a deny rule matches; else, with an allow list, whether
             one of its rules matches; else whether the type has no scopes.
         """
-        if any(rule.matches(method, path, header_values, every=False) for rule in self.deny):
+        if any(rule.matches(method, path, header_values, every=False, query=query) for rule in self.deny):
             return False
         if self.allow is not None:
-            return any(rule.matches(method, path, header_values, every=True) for rule in self.allow)
+            return any(rule.matches(method, path, header_values, every=True, query=query) for rule in self.allow)
         return not self.scoped
 
 
@@ -524,3 +789,345 @@ class RuleSet:
                 self._compiled.pop(next(iter(self._compiled)))
             self._compiled[key] = matcher
         return matcher
+
+
+# ==== Body targets ====================================================================
+
+
+class _Wildcard:
+    """A body path's wildcard segment: ``*``."""
+
+    def __init__(self, text: str) -> None:
+        """
+        Args:
+            text: The segment as written.
+        """
+        self.text = text
+
+    def __repr__(self) -> str:
+        """The segment as written."""
+        return self.text
+
+
+#: A body path's segment standing for every member of an object or element of an array.
+ANY_MEMBER = _Wildcard('*')
+
+
+@dataclass(frozen=True)
+class Repeat:
+    """
+    A body path's repeated member, ``name*``: one or more levels of the member ``name``.
+
+    Each level is an object, or an array of objects, and the rest of the path
+    is read in each one. Qdrant's prefetch is one: a query's ``prefetch``
+    holds a prefetch or a list of them, and each of those may hold its own.
+
+    Attributes:
+        name: The member's name, unescaped.
+    """
+
+    name: str
+
+    def __repr__(self) -> str:
+        """The segment as written."""
+        return f'{self.name}*'
+
+
+#: What a member lookup finds when there is nothing there.
+_MISSING = object()
+
+
+class BodyShapeError(ValueError):
+    """A body holding something other than what a body path walks through: refused, never read past."""
+
+
+def _member(node: Any, name: str, path: str) -> Any:
+    """
+    One member of an object, or one element of an array, by a JSON pointer's segment.
+
+    Args:
+        node: The value the segment is read in.
+        name: The segment: a member's name, or an array element's index.
+        path: The body path, which a refusal names.
+
+    Returns:
+        The value, or :data:`_MISSING`: no such member, or an index past the end.
+
+    Raises:
+        BodyShapeError: The value is neither an object nor (for an index) an
+            array. A server reads an object written as an array of its
+            fields too, so a member's name read in anything but an object
+            could let a target through unread.
+    """
+    if isinstance(node, dict):
+        return node.get(name, _MISSING)
+    if isinstance(node, list) and _ARRAY_INDEX.fullmatch(name):
+        index = int(name)
+        return node[index] if index < len(node) else _MISSING
+    raise BodyShapeError(f'{path} reads a member in something that is not an object')
+
+
+def _levels(value: Any, repeat: Repeat, path: str) -> Iterator[Dict[str, Any]]:
+    """
+    Every level of a repeated member, depth first: each level's object, then the levels under it.
+
+    Args:
+        value: The member's value in the object the repeat starts in.
+        repeat: The repeated member.
+        path: The body path, which a refusal names.
+
+    Yields:
+        Each level's object.
+
+    Raises:
+        BodyShapeError: A level that is not an object, an array of objects or ``null``.
+    """
+    pending: List[Iterator[Any]] = [iter((value,))]
+    while pending:
+        level = next(pending[-1], _MISSING)
+        if level is _MISSING:
+            pending.pop()
+            continue
+
+        # Step 1: the level's objects: itself, or each element of its array
+        if level is None:
+            continue
+        if isinstance(level, dict):
+            found: List[Any] = [level]
+        elif isinstance(level, list) and all(isinstance(item, dict) for item in level):
+            found = level
+        else:
+            raise BodyShapeError(f'{path} reads {repeat!r} levels, and one is not an object or a list of objects')
+
+        # Step 2: each object, then the level its own member holds
+        for item in found:
+            yield item
+            pending.append(iter((item.get(repeat.name),)))
+
+
+@dataclass(frozen=True)
+class BodyPath:
+    """
+    One path into a JSON body: a JSON pointer whose segments may be ``*`` or a repeated member, ``name*``.
+
+    Attributes:
+        text: The path as declared.
+        segments: Its segments, unescaped: a member's name, :data:`ANY_MEMBER` or a :class:`Repeat`.
+    """
+
+    text: str
+    segments: Tuple[Any, ...]
+
+    def values(self, document: Any) -> Iterator[Any]:
+        """
+        Every value at the path in a document.
+
+        The walk is definite: on the way to the last segment, every value must
+        be what the next segment reads, or the body is refused. A member's
+        name needs an object (an index, an array); ``*`` an object or an
+        array; a repeated member's levels objects, or arrays of objects. A
+        server reads an object written as an array of its fields too, so a
+        target written that way is refused, never let through unread. A JSON
+        ``null`` on the way, or a member that is not there, ends the branch:
+        nothing is named there. The walk keeps its own stack, so a document
+        nested as deep as the JSON parser allows walks as any other.
+
+        Args:
+            document: The parsed JSON body.
+
+        Yields:
+            Each value found, depth first.
+
+        Raises:
+            BodyShapeError: A value on the way that the next segment cannot be read in.
+        """
+        last = len(self.segments)
+        # Each frame: the values still to visit at one level, and the segment they are at
+        stack: List[Tuple[Iterator[Any], int]] = [(iter((document,)), 0)]
+        while stack:
+            nodes, index = stack[-1]
+            node = next(nodes, _MISSING)
+            if node is _MISSING:
+                stack.pop()
+                continue
+            if index == last:
+                yield node
+                continue
+            if node is None:
+                continue
+
+            segment = self.segments[index]
+            if segment is ANY_MEMBER:
+                if isinstance(node, dict):
+                    stack.append((iter(node.values()), index + 1))
+                elif isinstance(node, list):
+                    stack.append((iter(node), index + 1))
+                else:
+                    raise BodyShapeError(f'{self.text} reads every member of something that is not an object or a list')
+            elif isinstance(segment, Repeat):
+                if not isinstance(node, dict):
+                    raise BodyShapeError(f'{self.text} reads a member in something that is not an object')
+                stack.append((_levels(node.get(segment.name), segment, self.text), index + 1))
+            else:
+                child = _member(node, segment, self.text)
+                if child is not _MISSING:
+                    stack.append((iter((child,)), index + 1))
+
+
+def parse_body_path(raw: Any, where: str) -> BodyPath:
+    """
+    Read one body path.
+
+    Args:
+        raw: The path as declared: ``/lookup_from/collection``, ``/prefetch*/lookup_from/collection``.
+        where: What a refusal names.
+
+    Returns:
+        The path.
+
+    Raises:
+        RuleError: As the engine refuses one when it loads the type: not a
+            JSON pointer of :data:`_MAX_BODY_PATH` characters at most (text
+            starting with ``/``, ``~`` only as ``~0`` or ``~1``), an empty
+            segment (``/``, ``/a//b``, ``/a/``), ``**`` (no longer read: it
+            could not tell a server's array form of an object from data), a
+            ``*`` that is neither a whole segment nor after a member's name,
+            or a repeated member as its last segment (the levels, which no
+            target is).
+    """
+    if not isinstance(raw, str) or not raw.startswith('/'):
+        raise RuleError(f'{where} is a JSON pointer starting with "/", such as "/lookup_from/collection"')
+    if len(raw) > _MAX_BODY_PATH:
+        raise RuleError(f'{where} is longer than {_MAX_BODY_PATH} characters')
+    if _BAD_TILDE.search(raw):
+        raise RuleError(f'{where} holds a "~" that is not "~0" or "~1"')
+    segments: List[Any] = []
+    for part in raw[1:].split('/'):
+        if not part:
+            raise RuleError(f'{where} holds an empty segment')
+        if part == '**':
+            raise RuleError(
+                f'{where} uses "**": name the member a level repeats in instead, as "/prefetch*/lookup_from/collection"'
+            )
+        if part == '*':
+            segments.append(ANY_MEMBER)
+        elif part.endswith('*') and '*' not in part[:-1]:
+            segments.append(Repeat(part[:-1].replace('~1', '/').replace('~0', '~')))
+        elif '*' in part:
+            raise RuleError(
+                f'{where} holds a "*" that is neither a whole segment ("*") nor after a member\'s name ("name*")'
+            )
+        else:
+            segments.append(part.replace('~1', '/').replace('~0', '~'))
+    if isinstance(segments[-1], Repeat):
+        raise RuleError(f'{where} ends in a repeated member: it names the member a target is found in')
+    return BodyPath(raw, tuple(segments))
+
+
+@dataclass(frozen=True)
+class BodyTarget:
+    """
+    One ``bodyTargets`` entry: the requests whose JSON body names targets, and where.
+
+    Attributes:
+        url: The path expression, compiled, matched from the raw path's start as a rule's is.
+        methods: The methods it names, uppercase; empty for any.
+        paths: Where in the body a target is named.
+    """
+
+    url: Any
+    methods: FrozenSet[str]
+    paths: Tuple[BodyPath, ...]
+
+    def matches(self, method: str, path: str) -> bool:
+        """
+        Whether the entry applies to a request.
+
+        Args:
+            method: The request's method.
+            path: Its raw path, as the relay forwards it.
+
+        Returns:
+            True when the method is one it names (or it names none) and the url matches.
+        """
+        if self.methods and method.upper() not in self.methods:
+            return False
+        return self.url.match(path) is not None
+
+    def values(self, document: Any) -> Iterator[Any]:
+        """
+        Every value found at any of the entry's paths.
+
+        Args:
+            document: The parsed JSON body.
+
+        Yields:
+            Each value found.
+        """
+        for path in self.paths:
+            yield from path.values(document)
+
+
+def parse_body_target(raw: Any, where: str) -> BodyTarget:
+    """
+    Read one ``bodyTargets`` entry.
+
+    Args:
+        raw: ``{url, method?, paths}``.
+        where: What a refusal names (``"bodyTargets entry 2"``).
+
+    Returns:
+        The entry.
+
+    Raises:
+        RuleError: Not an object, a key it may not hold, a ``url`` that is not
+            an anchored expression RE2 runs (an allow rule's checks) or that
+            names ``$scopes`` (an entry applies whatever the grant), a
+            ``method`` that is not one, or ``paths`` that is not a non-empty
+            list of at most :data:`_MAX_BODY_PATHS` body paths.
+    """
+    # Step 1: an object of known keys
+    if not isinstance(raw, Mapping):
+        raise RuleError(f'{where} is an object')
+    unknown = sorted(str(key) for key in raw if key not in BODY_TARGET_KEYS)
+    if unknown:
+        raise RuleError(f'{where} holds {", ".join(unknown)}; an entry holds only url, method and paths')
+
+    # Step 2: the requests it applies to, matched as a rule matches them
+    url = raw.get('url')
+    if isinstance(url, str) and SCOPES in url:
+        raise RuleError(f"{where}'s url names {SCOPES}, which stands only in a rule")
+    url = _anchored(url, f"{where}'s url")
+    methods = _methods(raw.get('method'), where)
+
+    # Step 3: where in the body a target is named
+    paths = raw.get('paths')
+    if not isinstance(paths, list) or not paths:
+        raise RuleError(f"{where}'s paths list where in the body a target is named")
+    if len(paths) > _MAX_BODY_PATHS:
+        raise RuleError(f"{where}'s paths list more than {_MAX_BODY_PATHS} paths")
+    parsed = tuple(parse_body_path(path, f"{where}'s path {index + 1}") for index, path in enumerate(paths))
+    return BodyTarget(compile_pattern(url), methods, parsed)
+
+
+def parse_body_targets(raw: Any, where: str) -> Tuple[BodyTarget, ...]:
+    """
+    Read a type's ``bodyTargets`` list.
+
+    Args:
+        raw: The list as declared.
+        where: ``bodyTargets``, for a refusal.
+
+    Returns:
+        The entries, in order.
+
+    Raises:
+        RuleError: Not a non-empty list of at most :data:`_MAX_BODY_TARGETS`
+            entries (leave it out for a type whose bodies name no target), or
+            an entry that is not well formed.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise RuleError(f'{where} is a list of entries; leave it out when no body names a target')
+    if len(raw) > _MAX_BODY_TARGETS:
+        raise RuleError(f'{where} lists more than {_MAX_BODY_TARGETS} entries')
+    return tuple(parse_body_target(entry, f'{where} entry {index + 1}') for index, entry in enumerate(raw))

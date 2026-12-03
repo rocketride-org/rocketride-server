@@ -146,11 +146,6 @@ def _milvus(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     Returns:
         The store and its log.
     """
-    # The driver imports its local-vs-cloud helper through the nodes package
-    spec = importlib.util.spec_from_file_location('nodes.store_milvus.mode', _NODES / 'store_milvus' / 'mode.py')
-    mode = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mode)
-    monkeypatch.setitem(sys.modules, 'nodes.store_milvus.mode', mode)
     module = _load_driver(monkeypatch, 'store_milvus', 'milvus', ('pymilvus',))
     log = _Log()
     store = module.Store.__new__(module.Store)

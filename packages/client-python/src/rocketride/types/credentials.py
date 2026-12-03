@@ -98,6 +98,10 @@ class CredentialRecord(CredentialSummary):
             always, a team's as its team admin, the org's as an org admin.
         usedBy: How many node choices (any level's, in any agent) name it;
             ``list`` answers it.
+        problem: Why the proxy will not serve it as it was saved, in words a
+            person reads; absent when it serves it. A credential saved with
+            an address of its own before its type had a fixed one has it. It
+            is still listed, and may still be changed or deleted.
     """
 
     fields: dict[str, Any]
@@ -106,6 +110,7 @@ class CredentialRecord(CredentialSummary):
     updatedAt: Optional[str]
     canEdit: bool
     usedBy: NotRequired[int]
+    problem: NotRequired[str]
 
 
 class CredentialTestResult(TypedDict):
