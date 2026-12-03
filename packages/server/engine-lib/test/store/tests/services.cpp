@@ -1412,6 +1412,59 @@ TEST_CASE("store::Services::credentialTypes") {
              "has the type \"login\", not header, query, url, frame or sign"},
             {R"js({ "origin": { "host": "$url", "port": 443 } })js"_json,
              "has an origin that is neither"},
+            // "encoding": base64, on a header only
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "encoding": "hex" }] })js"_json,
+             "has an auth entry that has an \"encoding\" that is not \"base64\""},
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "encoding": true }] })js"_json,
+             "has an \"encoding\" that is not \"base64\""},
+            {R"js({ "auth": [{ "type": "query", "name": "k", "value": "$apikey", "encoding": "base64" }] })js"_json,
+             "of type query has the unknown member \"encoding\""},
+            {R"js({ "auth": [{ "type": "url", "value": "/bot$apikey", "encoding": "base64" }] })js"_json,
+             "of type url has the unknown member \"encoding\""},
+            // "transport" and "grpcServices": a gRPC type is metadata on fixed method paths
+            {R"js({ "transport": "websocket" })js"_json,
+             "has a \"transport\" that is not \"http\" or \"grpc\""},
+            {R"js({ "transport": 1 })js"_json,
+             "has a \"transport\" that is not \"http\" or \"grpc\""},
+            {R"js({ "grpcServices": ["pkg.Service"] })js"_json,
+             "has \"grpcServices\", which only a type whose transport is grpc has"},
+            {R"js({ "transport": "http", "grpcServices": ["pkg.Service"] })js"_json,
+             "which only a type whose transport is grpc has"},
+            {R"js({ "transport": "grpc" })js"_json,
+             "has the transport grpc and lists no \"grpcServices\""},
+            {R"js({ "transport": "grpc", "grpcServices": [] })js"_json,
+             "lists no \"grpcServices\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg..Service"] })js"_json,
+             "has a \"grpcServices\" entry that is not a gRPC service name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.1Service"] })js"_json,
+             "that is not a gRPC service name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg/Service"] })js"_json,
+             "that is not a gRPC service name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service", "pkg.Service"] })js"_json,
+             "names a service twice in \"grpcServices\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
+                    "auth": [{ "type": "query", "name": "k", "value": "$apikey" }] })js"_json,
+             "has the transport grpc, so it takes its credential in headers only"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "clientBase": "/v1" })js"_json,
+             "has the transport grpc, which has no \"clientBase\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "usage": "openai" })js"_json,
+             "has the transport grpc, which has no \"usage\" parser"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
+                    "bodyTargets": [{ "url": "^/c/", "method": "POST", "paths": ["/a"] }] })js"_json,
+             "has the transport grpc, which has no \"bodyTargets\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
+                    "deny": [{ "url": "^/pkg\\.Service/Drop$", "query": { "a": "^b$" } }] })js"_json,
+             "has the transport grpc, whose rules judge no query"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
+                    "deny": [{ "url": "^/pkg\\.Service/Drop$", "queryNames": "^a$" }] })js"_json,
+             "whose rules judge no query"},
+            // "unprefixed": a flag, on a type whose credential goes in headers only
+            {R"js({ "unprefixed": "yes" })js"_json,
+             "has an \"unprefixed\" that is not true or false"},
+            {R"js({ "unprefixed": true, "auth": [{ "type": "query", "name": "k", "value": "$apikey" }] })js"_json,
+             "is \"unprefixed\", so it takes its credential in headers only"},
+            {R"js({ "unprefixed": true, "auth": [{ "type": "url", "value": "/k$apikey" }] })js"_json,
+             "is \"unprefixed\", so it takes its credential in headers only"},
         };
         for (const auto &[change, expected] : broken) {
             auto type = ownType();
@@ -1473,6 +1526,30 @@ TEST_CASE("store::Services::credentialTypes") {
             { "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2, 6] } }
         ])js"_json;
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(framed)));
+
+        // A gRPC type: its key in metadata, base64 where the service reads it
+        // so, its rules on the method paths, its services listed
+        auto grpcType = ownType();
+        grpcType["transport"] = "grpc";
+        grpcType["grpcServices"] = R"js(["milvus.proto.milvus.MilvusService", "_x.Y_2"])js"_json;
+        grpcType["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "$apikey", "encoding": "base64" }
+        ])js"_json;
+        grpcType["allow"] = R"js([{ "url": "^/milvus\\.proto\\.milvus\\.MilvusService/(Search|Query)$" }])js"_json;
+        grpcType["deny"] = R"js([{ "header": { "x-mode": "^admin$" } }])js"_json;
+        auto grpcDef = resolveDefinition(credentialNode(grpcType));
+        REQUIRE_NO_ERROR(grpcDef);
+
+        // ... served unprefixed on the HTTP listener as well (weaviate-client's REST half)
+        auto bothLanes = grpcType;
+        bothLanes["unprefixed"] = true;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(bothLanes)));
+
+        // An HTTP type may say so, and may base64 a header too (Basic auth)
+        auto httpType = ownType();
+        httpType["transport"] = "http";
+        httpType["auth"] = R"js([{ "type": "header", "name": "authorization", "value": "user:$apikey", "encoding": "base64" }])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(httpType)));
 
         // The other usage parsers the proxy runs, which ask no stream
         for (const auto *kind : {"anthropic", "gemini"}) {

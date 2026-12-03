@@ -25,6 +25,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from ai.egress import credential_types as module
@@ -1796,3 +1798,134 @@ def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fi
     kept = len(asked)
     assert 'openai' in held and held.refusal('openai') is None and len(list(held)) == len(registry)
     assert len(asked) == kept
+
+
+# ==== gRPC types and base64 placements ===================================================
+
+
+def _grpc(**extra):
+    """A gRPC type: its key in metadata, its services listed."""
+    schema = kind([{'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64'}])
+    schema.update({'transport': 'grpc', 'grpcServices': ['milvus.proto.milvus.MilvusService'], **extra})
+    return schema
+
+
+def test_a_grpc_type_lists_its_services_and_writes_its_key_in_base64():
+    ctype = parse_type('milvusish', _grpc())
+    assert ctype.transport == 'grpc'
+    assert ctype.grpc_services == ('milvus.proto.milvus.MilvusService',)
+    placement = ctype.auth[0]
+    assert placement.encoding == 'base64'
+    assert placement.encode(placement.value.render({'apikey': 'key-1'}.get)) == 'a2V5LTE='
+
+
+def test_an_http_type_is_the_default_and_may_base64_a_header():
+    basic = kind([{'type': 'header', 'name': 'authorization', 'value': 'user:$apikey', 'encoding': 'base64'}])
+    ctype = parse_type('basic', basic)
+    assert (ctype.transport, ctype.grpc_services) == ('http', ())
+    assert parse_type('plain', bearer()).auth[0].encoding == ''
+
+
+@pytest.mark.parametrize(
+    'value, slot, found',
+    [
+        ('$apikey', base64.b64encode(b'lbl:tok').decode(), 'lbl:tok'),
+        ('$apikey', ' ' + base64.b64encode(b'lbl').decode() + ' ', 'lbl'),
+        ('$apikey', 'not base64!', None),
+        ('$apikey', base64.b64encode(b'\xff\xfe').decode(), None),  # not UTF-8
+        ('$apikey', None, None),
+        ('Bearer $apikey', base64.b64encode(b'Bearer lbl').decode(), 'lbl'),
+    ],
+)
+def test_a_base64_slot_is_read_decoded_and_strictly(value, slot, found):
+    entry = {'type': 'header', 'name': 'authorization', 'value': value, 'encoding': 'base64'}
+    ctype = parse_type('b64', kind([entry]))
+    assert ctype.auth[0].slot_text(slot) == found
+
+
+def test_a_plain_slot_is_read_as_before():
+    ctype = parse_type('plain', bearer())
+    assert ctype.auth[0].slot_text('Bearer lbl') == 'lbl'
+
+
+@pytest.mark.parametrize(
+    'change, match',
+    [
+        ({'transport': 'websocket'}, 'transport is http or grpc'),
+        ({'transport': 1}, 'transport is http or grpc'),
+        ({'transport': 'http'}, 'grpcServices is for a type whose transport is grpc'),
+        ({'grpcServices': None}, 'lists the gRPC services it serves'),
+        ({'grpcServices': []}, 'lists the gRPC services it serves'),
+        ({'grpcServices': 'pkg.Service'}, 'lists the gRPC services it serves'),
+        ({'grpcServices': ['pkg..Service']}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg.1Service']}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg/Service']}, 'not a gRPC service name'),
+        ({'grpcServices': [1]}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg.S', 'pkg.S']}, 'names a service twice'),
+        ({'auth': [{'type': 'query', 'name': 'k', 'value': '$apikey'}]}, 'headers only, not query'),
+        ({'auth': [{'type': 'url', 'value': '/k$apikey'}]}, 'headers only, not url'),
+        ({'clientBase': '/v1'}, 'has no clientBase'),
+        ({'usage': 'openai'}, 'has no usage parser'),
+        ({'deny': [{'url': r'^/pkg\.S/Drop$', 'query': {'a': '^b$'}}]}, 'judge no query'),
+        ({'deny': [{'url': r'^/pkg\.S/Drop$', 'queryNames': '^a$'}]}, 'judge no query'),
+    ],
+)
+def test_a_grpc_type_the_relay_cannot_serve_is_refused(change, match):
+    schema = _grpc()
+    for key, value in change.items():
+        if value is None:
+            schema.pop(key, None)
+        else:
+            schema[key] = value
+    _refused(schema, match=match)
+
+
+def test_a_grpc_type_with_body_targets_is_refused():
+    schema = _grpc(bodyTargets=[{'url': '^/c/', 'method': 'POST', 'paths': ['/a']}])
+    schema['properties'].append(field('scopes', 'array'))
+    _refused(schema, match='has no bodyTargets')
+
+
+@pytest.mark.parametrize(
+    'entry, match',
+    [
+        ({'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': 'hex'}, "encoding 'hex', not base64"),
+        ({'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': True}, 'encoding True, not base64'),
+        ({'type': 'query', 'name': 'k', 'value': '$apikey', 'encoding': 'base64'}, 'encoding, which a query placement'),
+        ({'type': 'url', 'value': '/bot$apikey', 'encoding': 'base64'}, 'encoding, which a url placement'),
+    ],
+)
+def test_an_encoding_off_a_header_or_not_base64_is_refused(entry, match):
+    _refused(kind([entry], 'https://gw.example', ('apikey',)), match=match)
+
+
+def test_a_left_out_optional_placement_is_never_encoded():
+    from ai.egress.http_relay import render_auth
+    from ai.egress.identity import Grant
+
+    entry = {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64', 'optional': True}
+    ctype = parse_type('opt64', kind([entry]))
+    control = '=control/' + '0' * 32
+    assert render_auth(ctype, Grant(control, 'n', 'opt64', 'https://o.example', {'apikey': ''})).headers == ()
+    held = Grant(control, 'n', 'opt64', 'https://o.example', {'apikey': 'k'})
+    assert render_auth(ctype, held).headers == (('authorization', 'aw=='),)
+
+
+def test_a_service_two_types_claim_leaves_both_out_naming_the_other():
+    table = CredentialTypes.from_mapping(
+        {'a': _grpc(), 'b': _grpc(), 'c': _grpc(grpcServices=['other.Service']), 'plain': bearer()}
+    )
+    assert 'a' not in table and 'b' not in table
+    assert "'b' also does" in table.refusal('a') and "'a' also does" in table.refusal('b')
+    assert table.for_grpc_service('milvus.proto.milvus.MilvusService') is None
+    assert table.for_grpc_service('other.Service').name == 'c'
+    assert table.for_grpc_service('plain') is None and 'plain' in table
+
+
+def test_the_engines_table_answers_for_a_grpc_service(monkeypatch):
+    schemas = {**fixture_schemas(), 'milvusish': _grpc()}
+    monkeypatch.setattr(module, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(module, '_built', None)
+    held = module.credential_types()
+    assert held.for_grpc_service('milvus.proto.milvus.MilvusService').name == 'milvusish'
+    assert held.for_grpc_service('grpc.health.v1.Health') is None

@@ -62,6 +62,7 @@ import httpx
 from .connect import DefaultPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
+from .grpc_relay import GrpcRelay
 from .http_relay import Meter, create_http_app, create_upstream_client
 from .identity import CachedIdentity
 from .label import Label
@@ -70,8 +71,9 @@ from .task_identity import AccountStore, Holds, TaskIdentity
 from .ws_relay import install_websocket_relay
 
 #: The listeners this service opens; a configured port is used as is, else the system picks one.
-#: A login-lane listener (postgres, mysql, mariadb) opens only when a served type speaks its protocol.
-LISTENERS = ('http', 'connect', *SERVED_PROTOCOLS)
+#: The gRPC listener (E4) opens only when a served type's transport is grpc, and
+#: a login-lane listener (postgres, mysql, mariadb) only when a served type speaks its protocol.
+LISTENERS = ('http', 'connect', 'grpc', *SERVED_PROTOCOLS)
 
 #: Seconds a grant or an engine's recognition is kept (plan §2: a decrypted key
 #: sits in memory for at most 60 s).
@@ -298,6 +300,7 @@ class EgressService:
         self._ports: Dict[str, int] = {}
         self._sweeper: Optional[asyncio.Task] = None
         self._lane: Optional[LoginLane] = None
+        self._grpc: Optional[GrpcRelay] = None
 
     # ==== Lifecycle ===================================================================
 
@@ -354,7 +357,23 @@ class EgressService:
                 )
                 connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
 
-                # Step 5: the login lane (E6): one listener per protocol a served
+                # Step 5: the gRPC listener (E4), when a served type speaks gRPC:
+                # HTTP/2 end to end, loopback peers only, the key in each
+                # stream's metadata; a token flow mints with the HTTP client
+                grpc_port: Dict[str, int] = {}
+                if any(ctype.transport == 'grpc' for ctype in self._types):
+                    relay = self._grpc = GrpcRelay(
+                        identity=self._identity,
+                        types=self._types,
+                        flow_client=http_client,
+                        meter=self._meter,
+                        allow_private=self._allow_private,
+                    )
+                    grpc_port['grpc'] = core.add_tcp_listener(
+                        'grpc', relay.handle, self._host, self._configured['grpc']
+                    ).port
+
+                # Step 6: the login lane (E6): one listener per protocol a served
                 # login type speaks, each with its terminator. `localhost` is
                 # bound as 127.0.0.1, the address the login client dials for it:
                 # bound by name, IPv4 and IPv6 could each get a port of their own
@@ -378,6 +397,7 @@ class EgressService:
             self._ports = {
                 'http': http.port,
                 'connect': connect.port,
+                **grpc_port,
                 **{protocol: listener.port for protocol, listener in logins.items()},
             }
 
@@ -395,7 +415,8 @@ class EgressService:
         """Close the clients, then stop the core; the caller holds the lifecycle lock."""
         # Step 1: nothing running
         core, clients, sweeper = self._core, self._clients, self._sweeper
-        self._core, self._clients, self._ports, self._sweeper, self._lane = None, (), {}, None, None
+        self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
+        self._lane, self._grpc = None, None
         if core is None:
             return
 
@@ -463,7 +484,7 @@ class EgressService:
             engine_id: The engine's id.
         """
         # The table first, then the cache, for the reason in register_engine;
-        # then the engine's open database sessions, cut on the proxy's loop
+        # then the engine's open database sessions and gRPC connections, cut on the proxy's loop
         self._tasks.revoke(engine_id)
         self._on_proxy_loop(self._withdraw, 'engine', engine_id)
 
@@ -472,10 +493,10 @@ class EgressService:
         Drop every cached grant of a control, so its next request asks again.
 
         The server calls it when the control releases its engine or its
-        accounts change.
-
-        Its open database sessions on the login lane are cut too (E6): a
-        released hold or a changed account must not keep a login it no longer has.
+        accounts change. Its open database sessions on the login lane are cut
+        too (E6), and its open gRPC streams reset (E4): a released hold or a
+        changed account must not keep a login or a stream on a key it no
+        longer has.
 
         It queues the change on the proxy's loop and returns without waiting
         (R98 item 30): every hold release and spec change calls it from the
@@ -508,11 +529,12 @@ class EgressService:
 
     def _withdraw(self, kind: str, key: str) -> None:
         """
-        Drop what the cache holds for one engine or control, then cut its login lane sessions, on the proxy's loop.
+        Drop what the cache holds for one engine or control, then cut its login lane sessions and gRPC streams, on the proxy's loop.
 
-        Both happen in this one call: a caller that times out waiting on the
-        loop leaves it queued, and when it runs it cuts the sessions as well,
-        so the cache is never emptied while an authenticated session relays on.
+        All of it happens in this one call: a caller that times out waiting on
+        the loop leaves it queued, and when it runs it cuts the sessions and
+        streams as well, so the cache is never emptied while an authenticated
+        session or stream relays on.
 
         Args:
             kind: ``engine`` or ``control``.
@@ -526,12 +548,19 @@ class EgressService:
 
         # Step 2: the open database sessions
         lane = self._lane
-        if lane is None:
-            return
-        if kind == 'engine':
-            lane.close_engine(key)
-        else:
-            lane.close_control(key)
+        if lane is not None:
+            if kind == 'engine':
+                lane.close_engine(key)
+            else:
+                lane.close_control(key)
+
+        # Step 3: the gRPC relay's connections of an engine, or a control's streams
+        relay = self._grpc
+        if relay is not None:
+            if kind == 'engine':
+                relay.close_engine(key)
+            else:
+                relay.close_control(key)
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """
@@ -581,7 +610,10 @@ class EgressService:
             loopback (under k8s it will be the CA bundle's path). For a login
             type (E6) instead ``{node, control, url: '', host, port, user,
             verify: None, scopes, protocol, type}``: ``host`` and ``port`` the
-            protocol's listener, ``user`` the login ``<type>/<label>``.
+            protocol's listener, ``user`` the login ``<type>/<label>``. For a
+            gRPC type (E4) ``url`` is ``http://<host>:<port>`` of the gRPC
+            listener, which ``host`` and ``port`` name too, and ``transport``
+            is ``grpc``.
 
         Raises:
             LabelError: The control id, the node id or a scope name cannot be
@@ -622,7 +654,26 @@ class EgressService:
                 'type': provider,
             }
 
-        # Step 3: where an engine of this runtime reaches the HTTP listener
+        # Step 3: a gRPC type (E4): its SDK dials the gRPC listener itself,
+        # cleartext HTTP/2 on loopback, and names its service in each call
+        if entry.transport == 'grpc':
+            port = ports.get('grpc')
+            if port is None:
+                raise ValueError(f'The egress proxy has no gRPC listener for the {provider!r} credential type')
+            authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+            return {
+                'node': node_id,
+                'control': control_id,
+                'url': f'http://{authority}',
+                'host': host,
+                'port': port,
+                'user': '',
+                'verify': None,
+                'scopes': list(scopes),
+                'transport': 'grpc',
+            }
+
+        # Step 4: where an engine of this runtime reaches the HTTP listener
         port = ports['http']
         authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
         return {

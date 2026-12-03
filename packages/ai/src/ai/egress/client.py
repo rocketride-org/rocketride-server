@@ -70,7 +70,20 @@ from .label import CREDENTIAL_HEADER, ENGINE_HEADER, Label, LabelError, parse_la
 RUNTIMES = ('spawn', 'docker', 'k8s')
 
 #: The listeners an engine may reach (plan §2).
-LISTENERS = ('http', 'doors', 'connect', 'postgres', 'mysql', 'mariadb', 'redis', 'bolt', 'mongo', 'clickhouse', 'iggy')
+LISTENERS = (
+    'http',
+    'doors',
+    'connect',
+    'grpc',
+    'postgres',
+    'mysql',
+    'mariadb',
+    'redis',
+    'bolt',
+    'mongo',
+    'clickhouse',
+    'iggy',
+)
 
 #: Where a placeholder for the label sits in an account URL whose secret is the URL itself.
 LABEL_PLACEHOLDER = '{label}'
