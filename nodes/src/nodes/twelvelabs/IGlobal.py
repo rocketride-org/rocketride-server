@@ -51,7 +51,9 @@ BASE_URL_ENV = 'TWELVELABS_BASE_URL'
 #: Why the node will not start while that variable is set: fixed, it names no value.
 BASE_URL_ENV_REFUSED = (
     "TWELVELABS_BASE_URL is set in the engine's environment: the TwelveLabs SDK would send this node's "
-    'requests there instead of through its connection. Unset it to run the node.'
+    'requests there instead of through its connection. Another TwelveLabs endpoint is now the Custom '
+    "endpoint of the node's TwelveLabs connection (Settings > Agent Connections): set that address there, "
+    'then unset TWELVELABS_BASE_URL.'
 )
 
 
