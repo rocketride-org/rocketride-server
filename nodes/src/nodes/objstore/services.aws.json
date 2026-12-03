@@ -167,11 +167,11 @@
 		"warn": [
 			{
 				"key": "parameters.region",
-				"message": "this pipe used the region {value}: choose an S3 connection whose endpoint is https://s3.{value}.amazonaws.com in Settings > Agent Connections"
+				"message": "this pipe used the region {value}: choose an S3 connection whose endpoint is the S3 endpoint of {value} (s3.{value}.amazonaws.com, or s3.{value}.amazonaws.com.cn in a China region) in Settings > Agent Connections"
 			},
 			{
 				"key": "region",
-				"message": "this pipe used the region {value}: choose an S3 connection whose endpoint is https://s3.{value}.amazonaws.com in Settings > Agent Connections"
+				"message": "this pipe used the region {value}: choose an S3 connection whose endpoint is the S3 endpoint of {value} (s3.{value}.amazonaws.com, or s3.{value}.amazonaws.com.cn in a China region) in Settings > Agent Connections"
 			}
 		],
 		// The buckets a pipe read were the first segments of its include paths: they are the node's scope now

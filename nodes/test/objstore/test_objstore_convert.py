@@ -111,17 +111,17 @@ def test_a_url_written_at_the_root_is_named_too():
 # -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('region', ['us-east-1', 'eu-west-2'])
+@pytest.mark.parametrize('region', ['us-east-1', 'eu-west-2', 'cn-north-1'])
 def test_an_aws_pipe_names_its_region(region):
     config = _saved('aws', {'accessKey': 'AKIA-ID', 'secretKey': 'aws-secret', 'region': region}, ['logs/*'])
     result, kept = _convert('aws', config)
 
     assert not result.errors, result.errors
-    assert any(
-        f'used the region {region}: choose an S3 connection whose endpoint is https://s3.{region}.amazonaws.com'
-        in message
-        for message in _messages(result.warnings)
-    )
+    # The endpoint named for the region's partition: a China region's is under .amazonaws.com.cn (R333)
+    (message,) = [m for m in _messages(result.warnings) if f'used the region {region}:' in m]
+    assert f'choose an S3 connection whose endpoint is the S3 endpoint of {region}' in message
+    assert f's3.{region}.amazonaws.com, or s3.{region}.amazonaws.com.cn in a China region' in message
+    assert 'https://s3.' not in message
     assert 'parameters' not in kept and 'aws-secret' not in str(kept)
     assert kept['buckets'] == ['logs']
 

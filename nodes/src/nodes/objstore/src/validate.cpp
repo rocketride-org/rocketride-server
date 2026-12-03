@@ -63,8 +63,60 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
         return {};
     };
 
+    // Amazon S3's own naming rules, for the aws service only: 3 to 63
+    // characters, dot-separated labels of lowercase letters, digits and
+    // hyphens, each label starting and ending with a letter or digit, and
+    // never an IP address. An S3-compatible store (objstore) keeps the
+    // looser check above: its names are the store's to rule on (R333)
+    const auto verifyAwsBucket = localfcn()->Error {
+        const auto letterOrDigit = localfcn(TextChr chr)->bool {
+            return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
+        };
+        for (const auto &bucket : m_storeConfig.buckets) {
+            if (bucket.size() < 3 || bucket.size() > 63)
+                return APERR(
+                    Ec::Error,
+                    "An Amazon S3 bucket name is 3 to 63 characters:", bucket);
+            // Checked whole, before the split: split drops an empty label
+            if (bucket.front() == '.' || bucket.back() == '.' ||
+                bucket.find("..") != Text::npos)
+                return APERR(Ec::Error,
+                             "An Amazon S3 bucket name cannot start or end "
+                             "with a period, or hold two in a row:",
+                             bucket);
+            auto labels = bucket.split('.');
+            bool numeric = labels.size() == 4;
+            for (const auto &label : labels) {
+                if (!letterOrDigit(label.front()) ||
+                    !letterOrDigit(label.back()))
+                    return APERR(Ec::Error,
+                                 "Each part of an Amazon S3 bucket name "
+                                 "starts and ends with a lowercase letter or "
+                                 "a number:",
+                                 bucket);
+                for (const auto chr : label) {
+                    if (!letterOrDigit(chr) && chr != '-')
+                        return APERR(Ec::Error,
+                                     "An Amazon S3 bucket name can only hold "
+                                     "lowercase a-z, numbers, hyphens and "
+                                     "periods:",
+                                     bucket);
+                    if (chr < '0' || chr > '9') numeric = false;
+                }
+            }
+            if (numeric)
+                return APERR(Ec::Error,
+                             "An Amazon S3 bucket name cannot be an IP "
+                             "address:",
+                             bucket);
+        }
+        return {};
+    };
+
     // Run the verifications
     if (auto ccode = verifyBucket()) return ccode;
+    if (m_type == "aws")
+        if (auto ccode = verifyAwsBucket()) return ccode;
 
     // Run the test if needed
     return Parent::validateConfig(syntaxOnly);

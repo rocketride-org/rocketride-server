@@ -85,6 +85,17 @@ started or published:
 - `buckets` is filled from the include paths' first segments, with a warning
   naming them.
 
+A bucket written as a pattern (an include path such as `logs-*/archive/*`, or
+one naming a variable) names no single bucket, so no connection could grant
+it: the conversion refuses the pipe and leaves it as it was saved. Replace the
+pattern with an include path per bucket (`logs-2024/archive/*`,
+`logs-2025/archive/*`), then list those buckets in `buckets` and in the node's
+S3 connection. A pattern after the bucket, in the key, stays as it is.
+
+A target writes into the bucket its store path names, and `buckets` must list
+it: the proxy grants the buckets the node's saved `buckets` names, so a store
+path outside them is refused when the node starts, before anything is sent.
+
 The node's key store and endpoint URL are keyed by its buckets now, not by the
 old URL and access key, so a converted node scans once in full.
 

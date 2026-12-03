@@ -146,16 +146,22 @@ struct AWSConfig {
                             "Connections"));
             }
         } else {
-            // Step 2: a target's bucket, from its store path
+            // Step 2: a target's bucket, from its store path, which buckets
+            // must list. The proxy grants the buckets the server reads from
+            // the node's saved buckets, never this list, so adding the store
+            // path's bucket here could not widen the grant: the first write
+            // would be refused. Named here instead, before anything is sent
+            // (R333)
             if (serviceConfig.storePath.empty())
                 return APERR(Ec::InvalidParam, "Missing required store path");
             Text bucket = Path{serviceConfig.storePath[0]}.gen();
-            if (awsConfig.buckets.empty())
-                awsConfig.buckets.push_back(bucket);
-            else if (!awsConfig.lists(bucket))
-                return APERR(Ec::InvalidParam,
-                             _ts("The store path is in the bucket '", bucket,
-                                 "', which is not in buckets"));
+            if (!awsConfig.lists(bucket))
+                return APERR(
+                    Ec::InvalidParam,
+                    _ts("The store path is in the bucket '", bucket,
+                        "', which is not in buckets: list it there, and in "
+                        "the node's S3 connection in Settings > Agent "
+                        "Connections"));
         }
 
         auto res =
