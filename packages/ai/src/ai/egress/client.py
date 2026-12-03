@@ -836,8 +836,20 @@ class EgressRequestsAuth:
 #: The header the egress proxy marks its own refusals with (``http_relay.refusal``): never on a provider's answer.
 REFUSED_HEADER = 'x-rr-proxy'
 
+#: The header a refusal carries its ``<code>: <sentence>`` in as well (``http_relay.REFUSAL_HEADER``), for an
+#: answer with no body: a HEAD's, an SDK's stat.
+REFUSAL_REASON_HEADER = 'x-rr-proxy-error'
+
 #: The longest refusal reason a node quotes.
 _REASON_MAX = 500
+
+
+def _folded(text: Any) -> Optional[str]:
+    """``text`` on one line and bounded, or None when it is no text or empty."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    text = ' '.join(text.split())
+    return text if len(text) <= _REASON_MAX else text[: _REASON_MAX - 1] + '…'
 
 
 def proxy_refusal(response: Any) -> Optional[str]:
@@ -845,19 +857,21 @@ def proxy_refusal(response: Any) -> Optional[str]:
     The egress proxy's own reason, when it (not the provider) refused a request; None otherwise.
 
     The proxy answers a request it will not send with ``{"error": code,
-    "message": sentence}`` and the header ``x-rr-proxy: refused``. The
-    sentence names the connection's type and what was refused, never a key,
-    a label or a value, so a node may show it to a person or an agent
-    (R344: the converted nodes showed ``HTTP 403`` and nothing more, or the
-    proxy's own address).
+    "message": sentence}``, the header ``x-rr-proxy: refused``, and the same
+    code and sentence in ``x-rr-proxy-error: <code>: <sentence>`` for an
+    answer with no body (a HEAD's). The sentence names the connection's type
+    and what was refused, never a key, a label or a value, so a node may
+    show it to a person or an agent (R344: the converted nodes showed
+    ``HTTP 403`` and nothing more, or the proxy's own address).
 
     Args:
         response: An ``httpx.Response`` (its body read), or anything without
             headers (then None).
 
     Returns:
-        The sentence (or the code when the body has none), or None when the
-        response is not the proxy's refusal.
+        The body's sentence; else the header's sentence (a HEAD's answer);
+        else the body's code; else a sentence naming the status. None when
+        the response is not the proxy's refusal.
     """
     headers = getattr(response, 'headers', None)
     if headers is None or headers.get(REFUSED_HEADER) != 'refused':
@@ -865,15 +879,25 @@ def proxy_refusal(response: Any) -> Optional[str]:
     status = getattr(response, 'status_code', 0)
     try:
         body = response.json()
-    except Exception:  # noqa: BLE001 - a body that is not JSON: the status says enough
+    except Exception:  # noqa: BLE001 - no body, or one that is not JSON: the header and the status say enough
         body = None
-    if isinstance(body, dict):
-        for key in ('message', 'error'):
-            text = body.get(key)
-            if isinstance(text, str) and text.strip():
-                text = ' '.join(text.split())
-                return text if len(text) <= _REASON_MAX else text[: _REASON_MAX - 1] + '…'
-    return f'the egress proxy refused the request (HTTP {status})'
+    body = body if isinstance(body, dict) else {}
+
+    # Step 1: the body's sentence
+    message = _folded(body.get('message'))
+    if message:
+        return message
+
+    # Step 2: the header's "<code>: <sentence>" (an answer with no body): its sentence, else its code
+    reason = headers.get(REFUSAL_REASON_HEADER)
+    if isinstance(reason, str) and reason.strip():
+        code, separator, sentence = reason.partition(': ')
+        header_reason = _folded(sentence) if separator else None
+        if header_reason or _folded(code):
+            return header_reason or _folded(code)
+
+    # Step 3: the body's code, else the status
+    return _folded(body.get('error')) or f'the egress proxy refused the request (HTTP {status})'
 
 
 def http_client(credential_: Credential, **kwargs: Any) -> httpx.Client:

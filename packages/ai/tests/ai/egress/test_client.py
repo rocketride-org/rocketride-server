@@ -536,6 +536,31 @@ def test_proxy_refusal_reads_the_proxys_sentence_and_nothing_from_a_provider():
     assert proxy_refusal(None) is None
 
 
+def test_proxy_refusal_reads_the_header_of_an_answer_with_no_body():
+    # A HEAD's answer has no body: the proxy carries "<code>: <sentence>" in x-rr-proxy-error too
+    head = httpx.Response(
+        403,
+        headers={
+            'x-rr-proxy': 'refused',
+            'x-rr-proxy-error': 'request_not_allowed: The s3 credential does not allow this request',
+        },
+        request=httpx.Request('HEAD', 'http://127.0.0.1:7480/h/s3/bucket/a.txt'),
+    )
+    assert proxy_refusal(head) == 'The s3 credential does not allow this request'
+    # a header with no sentence gives its code; the body's sentence wins over the header
+    code_only = httpx.Response(403, headers={'x-rr-proxy': 'refused', 'x-rr-proxy-error': 'request_not_allowed'})
+    assert proxy_refusal(code_only) == 'request_not_allowed'
+    both = httpx.Response(
+        403,
+        headers={'x-rr-proxy': 'refused', 'x-rr-proxy-error': 'x: header'},
+        json={'error': 'x', 'message': 'body'},
+    )
+    assert proxy_refusal(both) == 'body'
+    # no body and no header: the status
+    bare = httpx.Response(504, headers={'x-rr-proxy': 'refused'})
+    assert proxy_refusal(bare) == 'the egress proxy refused the request (HTTP 504)'
+
+
 def test_proxy_refusal_folds_and_bounds_the_sentence():
     long = 'word ' * 300
     text = proxy_refusal(httpx.Response(403, headers={'x-rr-proxy': 'refused'}, json={'message': 'a\nb  ' + long}))
