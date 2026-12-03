@@ -142,7 +142,9 @@ class VALIDATION_ERROR(TypedDict, total=False):
 #: ``no_connection_of_type`` (none of the type is open to them), ``disabled`` (the chosen one is
 #: disabled or was deleted), ``chosen_unusable`` (it moved level, changed type, or names an address
 #: its type no longer takes), ``no_keyring`` (the server keeps no connections), ``connection_mismatch`` (the
-#: chosen connection is for another account than the node's config names; with level and connection).
+#: chosen connection is for another account than the node's config names; with level and connection),
+#: ``lists_no_target`` (a per-call node's chosen connection lists no target of its own to choose from
+#: per call; with level and connection).
 #: Not looked up:
 #: ``no_project_id``, ``single_component``, ``signed_out``, ``keyring_silent``, ``session_changed``,
 #: ``scope_from_environment``, ``pipeline_key_too_long``, ``node_error`` (the node's own credential
@@ -154,6 +156,7 @@ CREDENTIAL_BINDING_REASON = Literal[
     'chosen_unusable',
     'no_keyring',
     'connection_mismatch',
+    'lists_no_target',
     'no_project_id',
     'single_component',
     'signed_out',
@@ -186,8 +189,10 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
     provider: str  # The node's provider
     type: str  # The credential type it needs
     status: Literal['bound', 'unbound', 'insufficient', 'unchecked']
-    level: Literal['user', 'team', 'org']  # Whose connection it is: bound, insufficient, connection_mismatch
-    connection: CREDENTIAL_CONNECTION  # The connection: bound, insufficient, connection_mismatch
+    level: Literal[
+        'user', 'team', 'org'
+    ]  # Whose connection it is: bound, insufficient, connection_mismatch, lists_no_target
+    connection: CREDENTIAL_CONNECTION  # The connection: bound, insufficient, connection_mismatch, lists_no_target
     missing: List[str]  # The scopes needed beyond the connection's: when insufficient
     reason: CREDENTIAL_BINDING_REASON  # Why: when unbound or unchecked
     message: str  # A sentence saying why: with reason

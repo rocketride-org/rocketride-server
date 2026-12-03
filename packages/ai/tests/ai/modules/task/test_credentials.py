@@ -2117,6 +2117,41 @@ async def test_no_connection_of_the_type_is_its_own_code(stores):
 
 
 @pytest.mark.asyncio
+async def test_a_per_call_node_is_bound_when_its_connection_lists_a_target_of_its_own(stores, keyring, monkeypatch):
+    # Proxy's per-call scopes (8a207b9907): the node has no targets, so never "insufficient" for them
+    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'docs'))
+
+    check = await _bindings([_node('store_1')])
+
+    assert check.errors == []
+    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': 'work'})]
+
+
+@pytest.mark.asyncio
+async def test_a_per_call_node_whose_connection_lists_no_target_is_unbound_by_its_own_code(
+    stores, keyring, monkeypatch
+):
+    # The start's own refusal (REASON_LISTS_NOTHING), with the connection that lists nothing
+    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read',))
+
+    check = await _bindings([_node('store_1')])
+
+    message = f'The pipeline needs a credential for "store_1" (qdrant: {REASON_LISTS_NOTHING})'
+    assert check.errors == [{'id': 'store_1', 'message': message}]
+    assert check.bindings == [
+        _entry(
+            status='unbound',
+            level='user',
+            connection={'id': 'row-1', 'name': 'work'},
+            reason='lists_no_target',
+            message=message,
+        )
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_connection_short_of_scopes_is_insufficient_naming_what_is_missing(stores, keyring):
     keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
 
@@ -2217,6 +2252,7 @@ async def test_every_reason_a_binding_carries_is_one_of_the_closed_set(stores, k
         'no_keyring',
         'disabled',
         'connection_mismatch',
+        'lists_no_target',
         *UNCHECKED_REASONS,
     }
 

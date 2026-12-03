@@ -175,6 +175,8 @@ REASON_CODES: Dict[str, str] = {
     REASON_NONE: 'no_connection_of_type',
     REASON_NO_KEYRING: 'no_keyring',
     REASON_NEEDS_ACCESS: 'needs_access',
+    # A per-call node's chosen connection lists no target beyond the node's names
+    REASON_LISTS_NOTHING: 'lists_no_target',
 }
 
 #: Why a validation did not look a node's connection up, by code, with its sentence (R344 group 4a).
@@ -1677,11 +1679,6 @@ async def check_credentials(
         if not current():
             return none_looked_up('session_changed')
         ctype = types.get(decl.type)
-        if ctype is not None and lists_no_target(ctype, account.scopes, scopes):
-            entry = CredentialMissing(node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE]).entry
-            found.append({'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(entry)}'})
-            continue
-        beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
         # The level is whose row it is, the level that chose it (each chooses only among its own)
         chosen = {'level': account.scope, 'connection': {'id': account.row_id, 'name': account.name}}
         # A connection other than the one the config names (``matches``, R344 A2): the start's
@@ -1691,6 +1688,20 @@ async def check_credentials(
             found.append({'id': node_id, 'message': mismatch})
             looked[node_id] = {'status': 'unbound', **chosen, 'reason': 'connection_mismatch', 'message': mismatch}
             continue
+        # A per-call node whose connection lists no target of its own: unbound for that
+        # reason (the start's refusal), never "insufficient", since it has no targets to miss
+        if ctype is not None and lists_no_target(ctype, account.scopes, scopes):
+            entry = CredentialMissing(node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE]).entry
+            message = f'The pipeline needs a credential for {missing_text(entry)}'
+            found.append({'id': node_id, 'message': message})
+            looked[node_id] = {
+                'status': 'unbound',
+                **chosen,
+                'reason': REASON_CODES[REASON_LISTS_NOTHING],
+                'message': message,
+            }
+            continue
+        beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
         if beyond:
             entry = CredentialMissing(node_id, decl.type, REASON_NEEDS_ACCESS, scopes=beyond).entry
             found.append(

@@ -187,6 +187,8 @@ import type { CredentialListFilter as Frozen_CredentialListFilter } from '../con
 import type { CredentialListFilter as Current_CredentialListFilter } from './client/index.js';
 import type { UpdateCredentialParams as Frozen_UpdateCredentialParams } from '../contract/versions/v2.0';
 import type { UpdateCredentialParams as Current_UpdateCredentialParams } from './client/index.js';
+import type { CredentialTargetResult as Frozen_CredentialTargetResult } from '../contract/versions/v2.0';
+import type { CredentialTargetResult as Current_CredentialTargetResult } from './client/index.js';
 import type { CredentialTestResult as Frozen_CredentialTestResult } from '../contract/versions/v2.0';
 import type { CredentialTestResult as Current_CredentialTestResult } from './client/index.js';
 import type { ConnectionsTeam as Frozen_ConnectionsTeam } from '../contract/versions/v2.0';
@@ -981,6 +983,12 @@ const _k_UpdateCredentialParams: { [K in _AllKeys<Frozen_UpdateCredentialParams>
 void _k_UpdateCredentialParams;
 const _b_UpdateCredentialParams: [_DroppedKeys<Frozen_UpdateCredentialParams, Current_UpdateCredentialParams>] extends [never] ? true : _DroppedKeys<Frozen_UpdateCredentialParams, Current_UpdateCredentialParams> = true;
 void _b_UpdateCredentialParams;
+const _t_CredentialTargetResult: Frozen_CredentialTargetResult = {} as Current_CredentialTargetResult;
+void _t_CredentialTargetResult;
+const _k_CredentialTargetResult: { [K in _AllKeys<Frozen_CredentialTargetResult>]-?: K } = {} as { [K in _AllKeys<Current_CredentialTargetResult>]-?: K };
+void _k_CredentialTargetResult;
+const _b_CredentialTargetResult: [_DroppedKeys<Frozen_CredentialTargetResult, Current_CredentialTargetResult>] extends [never] ? true : _DroppedKeys<Frozen_CredentialTargetResult, Current_CredentialTargetResult> = true;
+void _b_CredentialTargetResult;
 const _t_CredentialTestResult: Frozen_CredentialTestResult = {} as Current_CredentialTestResult;
 void _t_CredentialTestResult;
 const _k_CredentialTestResult: { [K in _AllKeys<Frozen_CredentialTestResult>]-?: K } = {} as { [K in _AllKeys<Current_CredentialTestResult>]-?: K };
