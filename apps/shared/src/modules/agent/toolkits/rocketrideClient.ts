@@ -170,10 +170,10 @@ function paramsOf(raw: unknown): unknown[] {
 /**
  * Reads a workspace pipeline named by `filepath` and passes it as `pipeline`,
  * so the user's unsaved edits are what runs. A `use`, `submit` or `restart`
- * given an inline pipeline is refused. For `deploy.add`, a pipe without a name or
+ * given an inline pipeline or an app's pipe is refused. For `deploy.add`, a pipe without a name or
  * project id is refused here, before the registry sees it.
  *
- * @throws When the file cannot be read, a run is given an inline pipeline, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
+ * @throws When the file cannot be read, a run is given an inline pipeline or an app's pipe, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
  */
 async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspaceFileSystem): Promise<unknown[]> {
 	if (!PIPELINE_METHODS.has(method) || !isJsonObject(params[0])) return params;
@@ -181,7 +181,9 @@ async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspa
 	let options: JsonObject = params[0];
 	const { filepath, ...rest } = options;
 	const inline = options.pipeline !== undefined && options.pipeline !== null;
-	if (inline && RUN_METHODS.has(method)) throw new Error(`${method} runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".`);
+	// step: an app's pipe by reference is no workspace file either, so the user can't read what would run
+	const byApp = options.app !== undefined && options.app !== null;
+	if ((inline || byApp) && RUN_METHODS.has(method)) throw new Error(`${method} runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "${byApp ? 'app' : 'pipeline'}".`);
 	if (typeof filepath === 'string' && !inline) {
 		const { pipeline } = await pipelineArg({ path: filepath }, vfs);
 		options = { ...rest, pipeline };

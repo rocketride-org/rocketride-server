@@ -1115,13 +1115,15 @@ test('with runStops on in Ask mode, terminate stops its own run with no card aft
 	assert.ok(runs.has(OTHER), 'the other run was never stopped');
 });
 
-test('use and restart take a pipeline only from a workspace file: an inline pipeline is refused, not asked, and never reaches the client', async () => {
-	const { client, calls } = scriptedClient({ use: { token: 'tk_run_0001', reused: true }, restart: undefined });
+test('use, submit and restart take a pipeline only from a workspace file: an inline pipeline or an app pipe is refused, not asked, and never reaches the client', async () => {
+	const { client, calls } = scriptedClient({ use: { token: 'tk_run_0001', reused: true }, restart: undefined, submit: undefined });
 	const asked = fakeAsk([]);
 	const tool = clientTool(client, asked.ask, fakeSettings('ask'), new MemoryWorkspace(CHAT_PIPE));
 
 	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 	await assert.rejects(tool.execute({ method: 'use', params: [{ pipeline: { components: [] } }] }), /"filepath"/);
+	await assert.rejects(tool.execute({ method: 'use', params: [{ app: { pipe: 'chat' } }] }), /in place of "app"/);
+	await assert.rejects(tool.execute({ method: 'submit', params: [{ app: { pipe: 'chat' }, data: 'hi' }] }), /in place of "app"/);
 	await assert.rejects(tool.execute({ method: 'restart', params: [{ token: 'tk_run_0001', projectId: 'p1', source: 'chat_1', pipeline: { components: [] } }] }), /"filepath"/);
 	assert.deepEqual(
 		calls.map(([method]) => method),
