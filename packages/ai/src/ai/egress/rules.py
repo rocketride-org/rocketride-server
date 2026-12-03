@@ -182,9 +182,11 @@ def _class_member(pattern: str, at: int) -> Tuple[int, Optional[int]]:
     alike: a character, an escaped character that is no letter or digit
     (``\\]``, ``\\-``, ``\\/``), ``\\x`` and two hex digits, or ``\\n``,
     ``\\r``, ``\\t``, ``\\f`` or ``\\v``. Any other escape (``\\d``, ``\\b``,
-    ``\\u0041``) has none, and a range it ends is left to the compile. The
-    same reading as the engine's classMember (services.cpp); a change to one
-    is a change to both.
+    ``\\u0041``) has none, and a range it ends is left to the compile. A named
+    element (``[:alpha:]``, ``[.x.]``, ``[=x=]``) is one member with none, so
+    its ``]`` does not end the class and a range beside it is still checked
+    (``[[:alpha:]z-a]``). The same reading as the engine's classMember
+    (services.cpp); a change to one is a change to both.
 
     Args:
         pattern: The pattern.
@@ -193,6 +195,11 @@ def _class_member(pattern: str, at: int) -> Tuple[int, Optional[int]]:
     Returns:
         Where the member ends, and its code point or None.
     """
+    # A named element is one member with no value: its "]" does not end the class
+    if pattern[at] == '[' and pattern[at + 1 : at + 2] in (':', '.', '='):
+        end = pattern.find(pattern[at + 1] + ']', at + 2)
+        if end != -1:
+            return end + 2, None
     if pattern[at] != '\\':
         return at + 1, ord(pattern[at])
     if at + 1 >= len(pattern):

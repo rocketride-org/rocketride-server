@@ -228,7 +228,10 @@ static std::pair<uint32_t, size_t> readUtf8(const std::string &text,
 ///		"\n", "\r", "\t", "\f" or "\v". Any other escape ("\d", "\b",
 ///		"\u0041") has none, and a range it ends is left to the compile.
 ///		The same reading as the proxy's _class_member (packages/ai/src/
-///		ai/egress/rules.py); a change to one is a change to both
+///		ai/egress/rules.py); a change to one is a change to both. A named
+///		element ("[:alpha:]", "[.x.]", "[=x=]") is one member with none,
+///		so its "]" does not end the class and a range beside it is still
+///		checked ("[[:alpha:]z-a]")
 ///	@param[in] pattern
 ///		The pattern
 ///	@param[in] at
@@ -241,6 +244,16 @@ static std::pair<uint32_t, size_t> readUtf8(const std::string &text,
 static size_t classMember(const std::string &pattern, size_t at,
                           std::optional<uint32_t> &value) noexcept {
     value.reset();
+
+    // A named element ("[:alpha:]", "[.x.]", "[=x=]") is one member with no
+    // value: its "]" does not end the class
+    if (pattern[at] == '[' && at + 1 < pattern.size() &&
+        (pattern[at + 1] == ':' || pattern[at + 1] == '.' ||
+         pattern[at + 1] == '=')) {
+        const char close[] = {pattern[at + 1], ']', '\0'};
+        const auto end = pattern.find(close, at + 2);
+        if (end != std::string::npos) return end + 2;
+    }
     if (pattern[at] != '\\') {
         const auto [code, length] = readUtf8(pattern, at);
         value = code;

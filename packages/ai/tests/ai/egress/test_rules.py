@@ -291,6 +291,8 @@ REVERSED_RANGES = [
     (r'^/c/[\n-\t]', r'\n-\t'),
     ('^/c/[é-z]', 'é-z'),
     (r'^/c/[a]/[z-a]', 'z-a'),
+    # A named element's "]" does not end the class
+    (r'^/c/[[:alpha:]z-a]', 'z-a'),
 ]
 
 #: Patterns that still load: an escaped "-" is no range, an escaped "]" starts one, "-" first or
@@ -308,6 +310,8 @@ CLASSES_THAT_LOAD = [
     r'^/c/[\x41-\x5a]',
     r'^/c/[a-a]',
     r'^/c/\[z-a\]',
+    r'^/c/[[:alpha:]a-z]',
+    r'^/c/[[:digit:]]',
 ]
 
 

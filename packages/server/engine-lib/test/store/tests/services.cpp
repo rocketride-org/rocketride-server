@@ -2520,6 +2520,8 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"(^/c/[\n-\t])", R"(\n-\t)"},
             {"^/c/[\xC3\xA9-z]", "\xC3\xA9-z"},
             {R"(^/c/[a]/[z-a])", "z-a"},
+            // A named element's "]" does not end the class
+            {R"(^/c/[[:alpha:]z-a])", "z-a"},
         };
         for (const auto &[pattern, range] : reversed) {
             INFO(pattern);
@@ -2553,7 +2555,8 @@ TEST_CASE("store::Services::credentialTypes") {
              {R"(^/c/[a\-z])", R"(^/c/[\]-a])", R"(^/c/[\]a])", R"(^/c/[-a])",
               R"(^/c/[a-])", R"(^/c/[a-z-0])", R"(^/c/[^/]+$)",
               R"(^/c/[\--/])", R"(^/c/[+--])", R"(^/c/[\x41-\x5a])",
-              R"(^/c/[a-a])", R"(^/c/\[z-a\])"}) {
+              R"(^/c/[a-a])", R"(^/c/\[z-a\])", R"(^/c/[[:alpha:]a-z])",
+              R"(^/c/[[:digit:]])"}) {
             json::Value rule{json::objectValue};
             rule["url"] = pattern;
             valid["allow"].append(rule);
