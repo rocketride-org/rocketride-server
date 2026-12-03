@@ -40,7 +40,7 @@ from urllib.parse import parse_qsl
 import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from ai.egress.flows import FLOWS, FlowError
 from ai.egress.flows._cached import REFUSED_FOR
@@ -138,6 +138,11 @@ def _flow(clock: Clock, name: str = 'google-service-account-datastore') -> Googl
 
 def _decode(part: str) -> dict:
     return json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))
+
+
+def _short_id(value: Any) -> Any:
+    """A parameter's test id: a key file is never printed whole (pytest names each case by its value)."""
+    return 'key-file' if isinstance(value, str) and len(value) > 60 else value
 
 
 def _check_hidden(text: str) -> None:
@@ -321,6 +326,7 @@ def test_an_answer_with_no_usable_token_is_token_unavailable(answer, code, caplo
         ),
         (key_file(private_key_id='has spaces'), 'has a private_key_id that is not a key ID'),
     ],
+    ids=_short_id,
 )
 def test_a_key_file_that_cannot_be_used_is_refused_at_save_naming_the_field_never_a_value(text, problem):
     message = key_problem(text)
@@ -348,6 +354,7 @@ def test_a_usable_key_file_passes_at_save_with_or_without_its_token_uri():
             'unsupported_credential',
         ),
     ],
+    ids=_short_id,
 )
 def test_a_key_file_that_cannot_be_used_is_refused_at_mint_and_nothing_is_sent(text, code, caplog):
     caplog.set_level(logging.DEBUG)
@@ -466,20 +473,158 @@ def _saving_types(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    'text', [key_file(token_uri='https://attacker.example/token'), key_file(type='authorized_user'), '{"not": "a key"}']
+    'text',
+    [key_file(token_uri='https://attacker.example/token'), key_file(type='authorized_user'), '{"not": "a key"}'],
+    ids=['foreign-token-uri', 'not-a-service-account', 'not-a-key-file'],
 )
 def test_saving_a_key_file_the_flow_cannot_use_is_a_field_error_naming_no_value(monkeypatch, text):
     from ai.modules.task.types import TaskError
 
     cmd_credentials = _saving_types(monkeypatch)
+    # the declared fields are fine: the flow's check is what refuses
+    cmd_credentials._check_declared('gfs', None, {'serviceAccountKey': text})
     with pytest.raises(TaskError) as refused:
-        cmd_credentials._check_declared('gfs', None, {'serviceAccountKey': text})
+        asyncio.run(cmd_credentials._check_flow_secret('gfs', {'serviceAccountKey': text}))
     assert 'serviceAccountKey' in str(refused.value)
     _check_hidden(str(refused.value))
 
 
 def test_saving_a_usable_key_file_passes(monkeypatch):
     cmd_credentials = _saving_types(monkeypatch)
-    cmd_credentials._check_declared('gfs', None, {'serviceAccountKey': key_file()})
-    # fields alone (a rename) are not the flow's to judge
-    cmd_credentials._check_declared('gfs', {}, None)
+    asyncio.run(cmd_credentials._check_flow_secret('gfs', {'serviceAccountKey': key_file()}))
+    # fields alone (a rename, no secret given) are not the flow's to judge
+    asyncio.run(cmd_credentials._check_flow_secret('gfs', None))
+
+
+def test_create_and_update_check_the_key_only_after_the_callers_right_to_save_it():
+    # A key is parsed for a caller who may save it, never before: in create the
+    # flow's check follows the permission checks; in update, the row lookup that
+    # checks the caller may change it
+    from pathlib import Path
+
+    from ai.modules.task.commands import cmd_credentials
+
+    source = Path(cmd_credentials.__file__).read_text(encoding='utf-8')
+    for handler, guard in (
+        ('_credentials_create', 'SESSION_CHANGED'),
+        ('_credentials_update', '_credentials_changeable('),
+    ):
+        start = source.index(f'async def {handler}(')
+        body = source[start : source.index('\n    async def ', start + 1)]
+        # the check is there, once, and after the guard
+        assert body.count('_check_flow_secret(') == 1
+        assert body.index(guard) < body.index('_check_flow_secret(')
+
+
+# ==== Key sizes and kinds, and the loop ==============================================================
+
+
+def _pem(key) -> str:
+    return key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode('ascii')
+
+
+@pytest.mark.parametrize(
+    'make',
+    [
+        lambda: _pem(rsa.generate_private_key(public_exponent=65537, key_size=1024)),
+        lambda: _pem(ec.generate_private_key(ec.SECP256R1())),
+        lambda: _PRIVATE.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b'a passphrase'),
+        ).decode('ascii'),
+    ],
+    ids=['rsa-1024', 'ec-p256', 'encrypted'],
+)
+def test_a_weak_non_rsa_or_encrypted_key_is_refused_at_save_and_at_mint(make, caplog):
+    caplog.set_level(logging.DEBUG)
+    pem = make()
+    message = key_problem(key_file(private_key=pem))
+    assert message is not None and '2048 to 4096 bits' in message
+    clock, endpoint = Clock(), Endpoint()
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await _flow(clock).fields(grant(key_file(private_key=pem)), client)
+
+    with pytest.raises(FlowError) as refused:
+        asyncio.run(ask())
+    assert (refused.value.status, refused.value.code) == (403, 'unsupported_credential')
+    # raised with nothing of the parser behind it
+    assert refused.value.__cause__ is None and refused.value.__context__ is None
+    assert endpoint.forms == []
+    _check_hidden(str(refused.value) + caplog.text)
+
+
+def test_a_pem_longer_than_a_4096_bit_keys_is_refused_before_it_is_parsed():
+    # the length alone refuses it, at once: no key is read, let alone checked
+    import time as _time
+
+    body = 'A' * 64
+    huge = (
+        '-----BEGIN PRIVATE KEY-----\n' + '\n'.join([body] * 120) + '\n-----END PRIVATE KEY-----\n'
+    )  # gitleaks:allow (not a key)
+    started = _time.perf_counter()
+    message = key_problem(key_file(private_key=huge))
+    assert _time.perf_counter() - started < 0.5
+    assert message is not None and '2048 to 4096 bits' in message
+
+
+def test_signing_runs_off_the_proxys_loop(monkeypatch):
+    # a slow signer (standing in for a large key) must not hold the loop the
+    # relay's other requests wait on: the loop keeps ticking while it signs
+    import time as _time
+
+    original = GoogleServiceAccount._assertion
+
+    def slow(self, *args, **kwargs):
+        _time.sleep(0.4)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GoogleServiceAccount, '_assertion', slow)
+    clock, endpoint = Clock(), Endpoint()
+
+    async def run():
+        ticks = 0
+        done = asyncio.Event()
+
+        async def ticker():
+            nonlocal ticks
+            while not done.is_set():
+                ticks += 1
+                await asyncio.sleep(0.01)
+
+        task = asyncio.create_task(ticker())
+        async with _client(endpoint) as client:
+            await _flow(clock).fields(grant(), client)
+        done.set()
+        await task
+        return ticks
+
+    assert asyncio.run(run()) >= 20
+
+
+def test_a_key_is_read_once_and_kept_for_later_mints(monkeypatch):
+    from ai.egress.flows import google as module
+
+    loads = []
+    original = module._load_signing_key
+
+    def counting(text):
+        loads.append(1)
+        return original(text)
+
+    monkeypatch.setattr(module, '_load_signing_key', counting)
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(grant(), client)
+
+    asyncio.run(ask())
+    clock.now += 3600  # the token expired: a new mint
+    asyncio.run(ask())
+    assert len(endpoint.forms) == 2 and len(loads) == 1

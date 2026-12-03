@@ -50,12 +50,22 @@ How a token is minted (the OAuth 2.0 JWT bearer grant, RFC 7523):
   key, never the key file.
 
 The signed assertion is a credential for an hour: it is never kept, logged
-or named. The relay judges a request with a stand-in before it asks this
-flow, so a request its rules refuse signs nothing and mints nothing. A
+or named. The relay judges a request against its type's allow and deny rules
+with a stand-in before it asks this flow, so a request those rules refuse
+signs nothing and mints nothing. (A body-target refusal comes after the
+mint, as for every token flow: the token never reaches the engine.) A
 refusal of the key (``invalid_grant``, ``invalid_client``,
-``unauthorized_client``) is ``401 auth_required``. A message names the
-connection's type and at most a field's name or Google's error code:
-nothing of the key, its address or the assertion.
+``unauthorized_client``) is ``401 auth_required``; Google answers
+``invalid_grant`` too when the proxy's clock is far off (``iat`` more than
+:data:`SKEW` seconds in Google's future, or the assertion already expired),
+which reads as a key to fix: keep the server's clock synchronised. A
+message names the connection's type and at most a field's name or Google's
+error code: nothing of the key, its address or the assertion.
+
+The key is read once per key (kept by a digest of its PEM) and signs on a
+worker thread, never on the proxy's loop. Its size is bounded before it is
+validated (:data:`KEY_BITS`, 2048 to 4096 bits): OpenSSL's check of a large
+RSA key takes seconds to tens of seconds.
 
 Domain-wide delegation (a ``sub`` claim naming a person, for the Google
 Workspace service mode) is not here: it needs a decision of its own.
@@ -63,10 +73,13 @@ Workspace service mode) is not here: it needs a decision of its own.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
+import threading
 import time
+from collections import OrderedDict
 from typing import Any, Callable, Mapping, Optional, Tuple
 
 import httpx
@@ -107,6 +120,15 @@ _KEY_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 
 #: The longest key file read.
 _MAX_KEY = 16 * 1024
+
+#: The longest private key PEM read: a 4096-bit PKCS #8 key is about 3.3 KB.
+_MAX_PEM = 4 * 1024
+
+#: The RSA key sizes taken: Google issues 2048-bit keys; up to 4096 is accepted.
+KEY_BITS = frozenset({2048, 3072, 4096})
+
+#: How many loaded keys are kept, so a key is parsed once, not at every mint.
+_LOADED_KEYS = 256
 
 #: The endpoint's error codes that refuse the key: a deleted or disabled key or
 #: account, a revoked grant. A person must fix them.
@@ -165,18 +187,46 @@ def _load_signing_key(private_key: str) -> Any:
         The key (``cryptography``'s ``RSAPrivateKey``).
 
     Raises:
-        ValueError: Not an unencrypted PEM RSA private key. The message is
-            fixed: it never carries the parser's own text.
+        ValueError: Not an unencrypted PEM RSA private key of
+            :data:`KEY_BITS` bits. The message is fixed: it never carries the
+            parser's own text, and it is raised outside the parser's error,
+            so it holds no reference to it (or to the frames the key was in).
+
+    The key's size is checked before the key is validated: OpenSSL's check of
+    an RSA key grows steeply with its size (seconds at 8192 bits, tens of
+    seconds at 16384), so the PEM's length is capped first, then the key is
+    read without that check and refused unless its size is one Google
+    issues, and only then read again with it.
     """
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
+    # Step 1: a PEM no longer than a 4096-bit key's
+    if len(private_key) > _MAX_PEM:
+        raise ValueError('not a key of the size Google issues')
+    data = private_key.encode('utf-8', 'surrogatepass')
+
+    # Step 2: its size, read without OpenSSL's slow check
+    bad = None
     try:
-        key = serialization.load_pem_private_key(private_key.encode('utf-8'), password=None)
-    except Exception:  # noqa: BLE001 - its text could quote the key: replaced
-        raise ValueError('not a PEM private key') from None
-    if not isinstance(key, rsa.RSAPrivateKey):
-        raise ValueError('not an RSA key')
+        quick = serialization.load_pem_private_key(data, password=None, unsafe_skip_rsa_key_validation=True)
+    except Exception:  # noqa: BLE001 - its text could quote the key: replaced, outside this block
+        bad = 'not a PEM private key'
+    if bad is None and not isinstance(quick, rsa.RSAPrivateKey):
+        bad = 'not an RSA key'
+    if bad is None and quick.key_size not in KEY_BITS:
+        bad = 'not a key of the size Google issues'
+    quick = None
+    if bad is not None:
+        raise ValueError(bad)
+
+    # Step 3: the key itself, checked in full now that its size is bounded
+    try:
+        key = serialization.load_pem_private_key(data, password=None)
+    except Exception:  # noqa: BLE001 - as above
+        bad = 'not a PEM private key'
+    if bad is not None:
+        raise ValueError(bad)
     return key
 
 
@@ -196,7 +246,7 @@ def key_problem(text: Any) -> Optional[str]:
     try:
         _load_signing_key(read[1])
     except ValueError:
-        return f'{KEY_FIELD} has a private key that is not an unencrypted RSA key'
+        return f'{KEY_FIELD} has a private key that is not an unencrypted RSA key of 2048 to 4096 bits'
     return None
 
 
@@ -250,6 +300,11 @@ class GoogleServiceAccount(CachedTokenFlow):
         self.name = name
         self.scope = SCOPES[name]
         self._wall = wall
+        # Keys already read, by a digest of their PEM: a key is parsed and
+        # checked once, not at every mint. Read and written from the worker
+        # threads that sign, so under a lock
+        self._keys: 'OrderedDict[str, Any]' = OrderedDict()
+        self._keys_lock = threading.Lock()
 
     def check(self, secrets: Mapping[str, Any]) -> Optional[str]:
         """
@@ -289,9 +344,38 @@ class GoogleServiceAccount(CachedTokenFlow):
         email, private_key, _ = read
         return (email, digest(private_key)), read
 
+    def _signing_key(self, private_key: str) -> Optional[Any]:
+        """
+        A key file's private key, read once and kept by a digest of its PEM.
+
+        Args:
+            private_key: The PEM text.
+
+        Returns:
+            The key, or None when it is no unencrypted RSA key of a size taken.
+        """
+        name = digest(private_key)
+        with self._keys_lock:
+            kept = self._keys.get(name)
+            if kept is not None:
+                self._keys.move_to_end(name)
+                return kept
+        try:
+            key = _load_signing_key(private_key)
+        except ValueError:
+            return None
+        with self._keys_lock:
+            self._keys[name] = key
+            while len(self._keys) > _LOADED_KEYS:
+                self._keys.popitem(last=False)
+        return key
+
     def _assertion(self, provider: str, email: str, private_key: str, key_id: Optional[str]) -> str:
         """
         The signed assertion for one mint: a credential for an hour, handed straight to the request.
+
+        Runs on a worker thread (:meth:`_exchange`): reading a key and signing
+        take CPU the proxy's loop must not wait on.
 
         Args:
             provider: The connection's type, which a refusal names.
@@ -304,16 +388,17 @@ class GoogleServiceAccount(CachedTokenFlow):
 
         Raises:
             FlowError: 403 ``unsupported_credential`` for a private key that
-                cannot sign.
+                cannot sign. Raised with no parser error as its cause or
+                context.
         """
-        try:
-            key = _load_signing_key(private_key)
-        except ValueError:
+        key = self._signing_key(private_key)
+        if key is None:
             raise FlowError(
                 403,
                 'unsupported_credential',
-                f"The {provider} connection's {KEY_FIELD} has a private key that is not an unencrypted RSA key",
-            ) from None
+                f"The {provider} connection's {KEY_FIELD} has a private key that is not an unencrypted RSA key "
+                'of 2048 to 4096 bits',
+            )
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding
 
@@ -344,10 +429,11 @@ class GoogleServiceAccount(CachedTokenFlow):
             Exception: Whatever sending or reading raised.
         """
         email, private_key, key_id = material
+        assertion = await asyncio.to_thread(self._assertion, provider, email, private_key, key_id)
         request = client.build_request(
             'POST',
             TOKEN_URI,
-            data={'grant_type': GRANT_TYPE, 'assertion': self._assertion(provider, email, private_key, key_id)},
+            data={'grant_type': GRANT_TYPE, 'assertion': assertion},
             headers={'accept': 'application/json'},
             timeout=httpx.Timeout(self._timeout),
         )

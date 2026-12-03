@@ -71,7 +71,6 @@ import httpx
 from ..identity import Grant
 from . import FlowError, TokenFlow
 
-_log = logging.getLogger(__name__)
 
 #: Seconds a whole mint may take: connecting, sending and reading the answer.
 MINT_TIMEOUT = 10.0
@@ -387,6 +386,8 @@ class CachedTokenFlow(TokenFlow):
                 but a token; as the exchange refuses to send.
         """
         issuer = self.issuer
+        # Under the flow's own module, as each flow logged before the cache was shared
+        log = logging.getLogger(type(self).__module__)
         unavailable = f"{issuer}'s token endpoint gave the {provider} connection no access token"
 
         # Step 1: the request and its answer, within the timeout as a whole.
@@ -401,7 +402,7 @@ class CachedTokenFlow(TokenFlow):
                 502, 'token_unavailable', f"{issuer}'s token endpoint did not answer the {provider} connection in time"
             ) from None
         except Exception as error:
-            _log.debug('No %s token: the token endpoint failed (%s)', provider, type(error).__name__)
+            log.debug('No %s token: the token endpoint failed (%s)', provider, type(error).__name__)
             raise FlowError(
                 502,
                 'token_unavailable',
@@ -414,7 +415,7 @@ class CachedTokenFlow(TokenFlow):
         except (ValueError, RecursionError):
             document = None
         if not isinstance(document, dict):
-            _log.debug('No %s token: the token endpoint answered %d without a JSON object', provider, status)
+            log.debug('No %s token: the token endpoint answered %d without a JSON object', provider, status)
             raise FlowError(502, 'token_unavailable', unavailable)
 
         # Step 3: a refusal of the connection's secret needs a person; any other
@@ -422,7 +423,7 @@ class CachedTokenFlow(TokenFlow):
         if status != 200:
             code = document.get('error')
             code = code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else ''
-            _log.debug('No %s token: the token endpoint answered %d %s', provider, status, code or '(no code)')
+            log.debug('No %s token: the token endpoint answered %d %s', provider, status, code or '(no code)')
             if status in (400, 401) and code in self.refusals:
                 raise FlowError(
                     401, 'auth_required', f"{issuer} refused the {provider} connection's {self.secret_noun} ({code})"
@@ -440,7 +441,7 @@ class CachedTokenFlow(TokenFlow):
             or token_type.lower() != 'bearer'
             or lifetime is None
         ):
-            _log.debug('No %s token: the token endpoint answered 200 without a usable token', provider)
+            log.debug('No %s token: the token endpoint answered 200 without a usable token', provider)
             raise FlowError(502, 'token_unavailable', unavailable)
         return token, lifetime
 
