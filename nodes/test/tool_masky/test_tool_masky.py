@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from ._stubs import NODE_DIR, make_depends, make_requests, scoped_stubs
+from ._stubs import NODE_DIR, make_depends, make_requests, rocketlib_package, scoped_stubs
 
 with scoped_stubs():
     from tool_masky import IGlobal as IGlobalMod  # noqa: E402
@@ -111,7 +111,7 @@ def stubs(monkeypatch):
     monkeypatch.setitem(sys.modules, 'depends', dep)
     monkeypatch.setitem(sys.modules, 'requests', req)
     # IGlobal.beginGlobal imports rocketlib lazily (for isCancelled).
-    monkeypatch.setitem(sys.modules, 'rocketlib', types.ModuleType('rocketlib'))
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib_package())
     return types.SimpleNamespace(depends=dep, requests=req)
 
 

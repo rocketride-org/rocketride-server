@@ -95,6 +95,8 @@ def test_the_client_is_built_on_the_connection_alone():
         'http_client': chat._http_client,
         'http_async_client': chat._http_async_client,
         'stream_usage': True,
+        # Explicitly none: an OPENAI_PROXY in the environment must not reach a model built on the clients
+        'openai_proxy': None,
     }
 
 
