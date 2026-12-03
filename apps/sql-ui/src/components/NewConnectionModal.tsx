@@ -54,7 +54,7 @@ import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {
 	DATABASE_CLASS_TYPE,
-	allowsWrite, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
+	allowsWrite, choiceAfterListing, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
 	newConnectionId, readConfigField, upsertSavedConnection, withoutLogin,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
@@ -407,22 +407,26 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		setListError('');
 		void (async () => {
 			let rows: CredentialRecord[] = [];
+			let listFailed = false;
 			try {
 				rows = await env.keyring().list(credentialType);
 			} catch (err) {
+				listFailed = true;
 				if (alive) setListError(err instanceof Error ? err.message : String(err));
 			}
 			if (!alive) return;
 			setOwnConnections(rows);
+			// A listing that failed says nothing about the named connection: the
+			// choice stays on it, with no "missing" warning, and no new one is
+			// made in its place unless the person picks "New connection"
+			const listing = listFailed ? null : rows;
 			// A named connection no longer listed was deleted, and one that
 			// does not allow write cannot serve the node: say which, and fall
 			// back to creating one
 			setChoice((current) => {
-				if (current === NEW_CONNECTION) return current;
-				const named = rows.find((row) => row.id === current);
-				if (named && allowsWrite(named)) return current;
-				setNamedUnusable(named ? 'read-only' : 'missing');
-				return NEW_CONNECTION;
+				const next = choiceAfterListing(current, listing, NEW_CONNECTION);
+				if (next.unusable) setNamedUnusable(next.unusable);
+				return next.choice;
 			});
 		})();
 		return () => { alive = false; };
@@ -506,6 +510,8 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 				connectionId = created.id;
 			} else {
 				const picked = writable?.find((row) => row.id === choice);
+				// A listing that failed cannot confirm the connection chosen: say so, rather than send the person to choose another
+				if (!picked && listError) throw new Error(`Could not read your connections, so the one chosen cannot be checked: ${listError}. Try again, or create a new one.`);
 				if (!picked) throw new Error('Choose a connection that allows write, or create a new one.');
 				if (!picked.scopes.includes(database)) await keyring.allow(picked.id, [...picked.scopes, database]);
 				connectionId = picked.id;
@@ -528,7 +534,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		} finally {
 			setSaving(false);
 		}
-	}, [provider, env, name, editing, commit, onClose, onSaved, providerTitle, service, credentialType, choice, login, writable]);
+	}, [provider, env, name, editing, commit, onClose, onSaved, providerTitle, service, credentialType, choice, login, writable, listError]);
 
 	/** Footer Save — routes to the active path. */
 	const handleSave = useCallback(() => {

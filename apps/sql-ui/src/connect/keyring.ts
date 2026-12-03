@@ -642,6 +642,25 @@ export function discardedMoveMessage(name: string, leftover?: string): string {
 }
 
 /**
+ * What the editor's connection choice becomes once the person's connections
+ * are listed: a named connection still listed and allowing write stays; one
+ * gone or read-only falls back to a new connection, saying which. A listing
+ * that failed (null) says nothing about the named connection, so the choice
+ * stays on it with no warning, and no new connection is made in its place.
+ *
+ * @param current - The choice before the listing: a connection id, or `newChoice`.
+ * @param rows - The person's connections of the type, or null when the listing failed.
+ * @param newChoice - The choice that means "a new connection".
+ * @returns The choice, and why a named connection cannot be used, when it cannot.
+ */
+export function choiceAfterListing(current: string, rows: readonly CredentialRecord[] | null, newChoice: string): { choice: string; unusable?: 'missing' | 'read-only' } {
+	if (current === newChoice || rows === null) return { choice: current };
+	const named = rows.find((row) => row.id === current);
+	if (named && allowsWrite(named)) return { choice: current };
+	return { choice: newChoice, unusable: named ? 'read-only' : 'missing' };
+}
+
+/**
  * Claims records for a move, so no record is in two moves at once: the
  * records holding a password that no move in flight holds, their ids added
  * to `inFlight`. "Move all" claims nothing while any move is in flight.

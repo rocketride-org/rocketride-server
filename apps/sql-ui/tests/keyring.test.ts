@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, claimMoves, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, choiceAfterListing, claimMoves, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -457,6 +457,19 @@ describe('moving saved passwords into connections', () => {
 		assert.equal(allowsWrite({ scopes: ['write', 'shop'] }), true);
 		assert.equal(allowsWrite({ scopes: ['read', 'shop'] }), false);
 		assert.equal(allowsWrite({ scopes: [] }), false);
+	});
+
+	it('keeps the named connection when the listing fails, so a save never makes a duplicate in its place', () => {
+		const writable = { id: 'conn-w', name: 'w', scopes: ['write', 'shop'] } as unknown as CredentialRecord;
+		const readOnly = { id: 'conn-r', name: 'r', scopes: ['read', 'shop'] } as unknown as CredentialRecord;
+		// The listing failed: the named choice stays, with no warning
+		assert.deepEqual(choiceAfterListing('conn-w', null, 'new'), { choice: 'conn-w' });
+		// Listed and writable: kept; gone or read-only: a new connection, saying which
+		assert.deepEqual(choiceAfterListing('conn-w', [writable, readOnly], 'new'), { choice: 'conn-w' });
+		assert.deepEqual(choiceAfterListing('conn-gone', [writable], 'new'), { choice: 'new', unusable: 'missing' });
+		assert.deepEqual(choiceAfterListing('conn-r', [writable, readOnly], 'new'), { choice: 'new', unusable: 'read-only' });
+		// A new connection chosen stays new
+		assert.deepEqual(choiceAfterListing('new', [], 'new'), { choice: 'new' });
 	});
 });
 
