@@ -61,11 +61,22 @@ A resolved type holds, as the engine hands it over:
 - ``bodyTargets``: for a type with scopes, the requests whose JSON body names
   a target, and the paths it is named at (``url``, ``method``, ``paths``):
   each value there must be one of the grant's targets (:mod:`ai.egress.rules`).
+- ``objectPaths``: for an HTTP type with scopes, the paths where its provider
+  takes an object's name as data after a scope (``/{scope}/{object*}``,
+  ``/storage/v1/b/{scope}/o/{object}``): the scope is judged strictly and
+  the name forwarded untouched (``rules.object_path_verdict``, R261).
+- ``tls``: ``{"ca": "$field", "verify": "$field"}``, the store's own TLS
+  (O7): a plain field holding a CA its certificate is checked against (beside
+  the usual roots), and, on a type whose requests are signed only, a plain
+  boolean field that turns the check off (the key never travels, only a
+  signature; any other type would hand its secret to whoever answers).
 - ``usage``: the named parser reading the provider's token counts;
   ``includeUsage``: whether the relay asks a stream to report them.
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
   value a node's config carries is a URL its SDK uses as it is.
-- ``authorize``, ``token``, ``refresh``: the named OAuth flows.
+- ``authorize``, ``token``, ``refresh``: the named OAuth flows. A ``token``
+  flow's fields are the type's, and those it reads as secrets (a client
+  secret, a key file) are declared ``secret: true``.
 - ``regions``: in place of ``origin``, the places a connection may pick its
   provider's API at, 1 to 16 of ``{id, label, origin}``: ``id`` a built-in's
   name (lowercase letters, digits, ``_`` or ``-``), unique among them;
@@ -126,13 +137,23 @@ from __future__ import annotations
 import base64
 import ipaddress
 import re
+import ssl
 import threading
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
-from .rules import SCOPES, BodyTarget, RuleError, RuleSet, parse_body_targets, parse_rules
+from .rules import (
+    SCOPES,
+    BodyTarget,
+    ObjectPath,
+    RuleError,
+    RuleSet,
+    parse_body_targets,
+    parse_object_paths,
+    parse_rules,
+)
 from .flows import FLOWS, TokenFlow
 from .signers import SIGNERS, Signer
 from .usage import USAGE_KINDS
@@ -169,6 +190,8 @@ SCHEMA_KEYS = frozenset(
         'grpcServices',
         'unprefixed',
         'grpcMetadata',
+        'objectPaths',
+        'tls',
     }
 )
 
@@ -247,6 +270,8 @@ _HTTP_ONLY_KEYS = frozenset(
         'grpcServices',
         'unprefixed',
         'grpcMetadata',
+        'objectPaths',
+        'tls',
     }
 )
 
@@ -612,6 +637,21 @@ class HostTemplate:
 
 
 @dataclass(frozen=True)
+class TlsFields:
+    """
+    The fields a type reads its store's own TLS from (``tls``, O7).
+
+    Attributes:
+        ca: The plain field holding a CA's PEM text, trusted beside the usual roots; ``''`` for none.
+        verify: The plain boolean field that turns certificate checks off
+            when false (a signing type's only); ``''`` for none.
+    """
+
+    ca: str = ''
+    verify: str = ''
+
+
+@dataclass(frozen=True)
 class CredentialType:
     """
     One credential type, as the proxy serves it.
@@ -622,6 +662,12 @@ class CredentialType:
         rules: Its allow and deny rules, and whether it has scopes.
         body_targets: The requests whose JSON body names a target, and where
             (``bodyTargets``); empty when no body does.
+        tls: The fields its store's own TLS is read from (``tls``); None
+            when it is checked against the usual roots alone.
+        object_paths: The paths where its provider takes an object's name
+            as data after a scope (``objectPaths``, R261): on them the
+            scope is judged strictly and the name forwarded untouched
+            (``rules.object_path_verdict``); empty when it takes none.
         origin: The fixed upstream origin, or ``''`` when a connection's field,
             a host template or a region gives it.
         origin_field: The field holding a connection's whole origin; ``''`` otherwise.
@@ -659,6 +705,8 @@ class CredentialType:
     auth: Tuple[Placement, ...]
     rules: RuleSet = field(default_factory=RuleSet)
     body_targets: Tuple[BodyTarget, ...] = ()
+    object_paths: Tuple[ObjectPath, ...] = ()
+    tls: Optional[TlsFields] = None
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -1033,6 +1081,121 @@ def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool, FrozenSet[str]
                 'where a connection lists what it allows'
             )
     return tuple(names), bool(scopes), frozenset(required)
+
+
+#: The refusal of a ``tls`` member that is not one or both of its two references.
+_TLS_FORM = 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'
+
+
+def _tls(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], placements: Tuple[Placement, ...]
+) -> Optional[TlsFields]:
+    """
+    A type's ``tls``: the plain fields its store's own TLS is read from (O7).
+
+    ``ca`` names a field holding a CA's PEM text, trusted beside the usual
+    roots; ``verify`` a boolean field that, false, turns the certificate
+    check off: only on a type whose requests are signed, since the key never
+    travels (only a signature), where any other type's secret would go to
+    whoever answers. Both are plain fields, listed and shown. The same check
+    as the engine's (services.cpp, checkTypeShape and checkTlsFields), in
+    the same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        fields: Its fields' short names.
+        placements: Its placements.
+
+    Returns:
+        The fields; None when the type has no ``tls``.
+
+    Raises:
+        CredentialTypeError: Another form, a field it does not have or a
+            secret one, ``verify`` on a type that does not sign, or a frame type.
+    """
+    # Absent is none; present, even null, is checked (the engine refuses "tls": null too)
+    if 'tls' not in schema:
+        return None
+    raw = schema['tls']
+    if not isinstance(raw, Mapping) or not raw or any(key not in ('ca', 'verify') for key in raw):
+        raise CredentialTypeError(f'{where} {_TLS_FORM}')
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} takes its credential in a frame, so it has no "tls"')
+    names: Dict[str, str] = {}
+    for key in ('ca', 'verify'):
+        if key not in raw:
+            continue
+        value = raw[key]
+        if not isinstance(value, str) or not value.startswith('$') or not value[1:]:
+            raise CredentialTypeError(f'{where} {_TLS_FORM}')
+        names[key] = value[1:]
+    if 'verify' in names and not any(p.kind == 'sign' for p in placements):
+        raise CredentialTypeError(
+            f'{where} has a "tls" verify, which only a type whose requests are signed may name: '
+            'any other would send its secret to whoever answers'
+        )
+    sealed: Set[str] = set()
+    _field_names(schema.get('properties'), [], where, secret=sealed)
+    for name in names.values():
+        if name not in fields:
+            raise CredentialTypeError(f'{where} reads ${name}, which is none of its fields')
+        if name in sealed:
+            raise CredentialTypeError(
+                f'{where} has a "tls" that reads ${name}, a field with "secret": true - '
+                'a CA and the verify switch are plain fields'
+            )
+    return TlsFields(names.get('ca', ''), names.get('verify', ''))
+
+
+def pem_problem(field: str, value: Any) -> Optional[str]:
+    """
+    What is wrong with a connection's CA certificate field, or None when it loads (O7).
+
+    The one check, made when a connection is saved (so the form refuses a bad
+    one) and again when the relay builds the connection's TLS context.
+
+    Args:
+        field: The field's name, which the sentence names.
+        value: The field's value.
+
+    Returns:
+        A sentence naming the field, never its value; None for PEM text of at
+        most 64 KB holding at least one certificate.
+    """
+    if not isinstance(value, str):
+        return f'{field} is the PEM text of one or more certificates'
+    if len(value) > 64 * 1024:
+        return f'{field} is over 64 KB'
+    try:
+        ssl.create_default_context().load_verify_locations(cadata=value)
+    except (ssl.SSLError, ValueError, TypeError):
+        return f'{field} is not the PEM text of a certificate'
+    return None
+
+
+def tls_field_problem(ctype: 'CredentialType', fields: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """
+    Why a connection's TLS fields cannot be used, as it is saved: the field and a sentence; None when they can.
+
+    Args:
+        ctype: The connection's type.
+        fields: The plain fields given.
+
+    Returns:
+        ``(field, sentence)`` for a CA that is not PEM or a verify switch
+        that is not true or false; None otherwise (or for a type with no ``tls``).
+    """
+    if ctype.tls is None:
+        return None
+    ca = fields.get(ctype.tls.ca) if ctype.tls.ca else None
+    if ca not in (None, ''):
+        problem = pem_problem(ctype.tls.ca, ca)
+        if problem:
+            return ctype.tls.ca, problem
+    if ctype.tls.verify and ctype.tls.verify in fields and not isinstance(fields[ctype.tls.verify], bool):
+        return ctype.tls.verify, f'{ctype.tls.verify} is true or false'
+    return None
 
 
 def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[str], what: str) -> str:
@@ -1428,8 +1591,15 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         allow = parse_rules(schema['allow'], 'allow', allow=True) if 'allow' in schema else None
         deny = parse_rules(schema.get('deny', []), 'deny', allow=False)
         body_targets = parse_body_targets(schema['bodyTargets'], 'bodyTargets') if 'bodyTargets' in schema else ()
+        object_paths = parse_object_paths(schema['objectPaths'], 'objectPaths') if 'objectPaths' in schema else ()
     except RuleError as error:
         raise CredentialTypeError(f'{where}: {error}') from None
+    if object_paths and not scoped:
+        raise CredentialTypeError(
+            f'{where}: objectPaths names where an object follows a scope, but the type has no {name}.scopes'
+        )
+    if object_paths and frames:
+        raise CredentialTypeError(f'{where}: a type that takes its credential in a frame has no objectPaths')
     if not scoped and any(rule.url and SCOPES in rule.url for rule in (*(allow or ()), *deny)):
         raise CredentialTypeError(f'{where}: a rule names {SCOPES}, but the type has no {name}.scopes')
     if not scoped and body_targets:
@@ -1465,6 +1635,16 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
             raise CredentialTypeError(
                 f'{where}: its {flow_name} token flow reads or mints {", ".join(undeclared)}, which is no field of the type'
             )
+        # A field the flow reads as a secret (a client secret, a key file) is
+        # declared secret: a plain one would be stored unsealed and listed (R318)
+        sealed: Set[str] = set()
+        _field_names(schema.get('properties'), [], where, secret=sealed)
+        plain = sorted(token_flow.secret - sealed)
+        if plain:
+            raise CredentialTypeError(
+                f'{where}: its {flow_name} token flow reads {", ".join(plain)} as a secret, which the type '
+                'declares as a plain field ("secret": true is missing)'
+            )
     for key in ('authorize', 'refresh'):
         _builtin(schema, key, where, OAUTH_FLOWS, 'OAuth flow')
 
@@ -1493,6 +1673,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
             raise CredentialTypeError(
                 f'{where}: an unprefixed type takes its credential in headers only, not {", ".join(kinds)}'
             )
+
+    # Step 8d: its store's own TLS (O7): a CA, and on a signing type the switch that turns the check off
+    tls = _tls(schema, where, fields, placements)
 
     # Step 9: what its rules judge is what the relay holds when it judges: a
     # request is judged before a token is minted (with a stand-in where the
@@ -1534,6 +1717,8 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         auth=placements,
         rules=RuleSet(allow, deny, scoped),
         body_targets=body_targets,
+        object_paths=object_paths,
+        tls=tls,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
@@ -1928,6 +2113,10 @@ def _transport(
         raise CredentialTypeError(f'{where}: a grpc type has no clientBase')
     if body_targets or 'bodyTargets' in schema:
         raise CredentialTypeError(f'{where}: a grpc type has no bodyTargets (its bodies are protobuf)')
+    if 'objectPaths' in schema:
+        raise CredentialTypeError(f'{where}: a grpc type has no objectPaths (its paths are fixed methods)')
+    if 'tls' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "tls"')
     if usage:
         raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
     if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):

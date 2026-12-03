@@ -108,9 +108,9 @@ PORTED = {
 #: The database login types (plan §18 R75): one per protocol the login lane serves.
 LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 
-#: The types added since: object stores signed at the proxy, Microsoft Graph through a token trade,
-#: and Milvus over the gRPC relay.
-ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus'}
+#: The types added since: object stores signed at the proxy, Microsoft Graph and Cloud Storage
+#: through a token trade, and Milvus over the gRPC relay.
+ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus', 'google_storage'}
 
 #: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
 API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
@@ -587,6 +587,76 @@ def test_a_token_flow_types_rules_on_other_headers_and_names_are_taken():
     assert parse_type('acme', schema).token_flow.name == 'microsoft-client-credentials'
 
 
+#: A Google service account type's fields, as a type naming that flow declares them.
+GOOGLE_FIELDS = ('serviceAccountKey', 'accessToken')
+
+
+@pytest.mark.parametrize(
+    'flow, origin, names, secret',
+    [
+        ('microsoft-client-credentials', 'https://graph.microsoft.com', FLOW_FIELDS, 'clientSecret'),
+        ('google-service-account-storage', 'https://storage.googleapis.com', GOOGLE_FIELDS, 'serviceAccountKey'),
+    ],
+)
+def test_a_token_flows_secret_field_declared_plain_is_refused_and_declared_secret_is_taken(flow, origin, names, secret):
+    # A plain field is stored unsealed and listed: the flow names the fields it
+    # reads as secrets, and a type declaring one of them plain is refused (R318)
+    schema = kind([MINTED], origin, names=names, token=flow)
+    assert parse_type('acme', schema).token_flow.name == flow
+    for prop in schema['properties']:
+        if prop['name'] == secret:
+            del prop['secret']
+    _refused(
+        schema, match=f'its {flow} token flow reads {secret} as a secret, which the type declares as a plain field'
+    )
+
+
+#: Forms of ``tls`` both parsers take on a plain type (url, apikey): a CA alone. The engine's test
+#: "a tls member is checked in the proxy's words" reads the same lists.
+TLS_TAKEN = [{'ca': '$url'}]
+
+#: Forms both refuse on that type, and the refusal each gets.
+TLS_REFUSED = [
+    ({'x': '$url'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ([], 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({'ca': 'url'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    ({'ca': '$'}, 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'),
+    (
+        {'verify': '$url'},
+        'has a "tls" verify, which only a type whose requests are signed may name: any other would send its '
+        'secret to whoever answers',
+    ),
+    ({'ca': '$nope'}, 'reads $nope, which is none of its fields'),
+    (
+        {'ca': '$apikey'},
+        'has a "tls" that reads $apikey, a field with "secret": true - a CA and the verify switch are plain fields',
+    ),
+]
+
+
+def test_a_tls_member_written_null_is_refused_as_the_engine_refuses_it():
+    assert 'has a "tls" that is not' in str(_refused({**bearer(), 'tls': None}))
+
+
+@pytest.mark.parametrize('tls', TLS_TAKEN)
+def test_a_tls_form_both_parsers_take_is_read(tls):
+    assert parse_type('acme', bearer(tls=tls)).tls is not None
+
+
+@pytest.mark.parametrize('tls, refusal', TLS_REFUSED)
+def test_a_tls_form_both_parsers_refuse_is_refused_in_the_engines_words(tls, refusal):
+    assert refusal in str(_refused(bearer(tls=tls)))
+
+
+def test_a_token_flows_other_required_fields_may_be_plain():
+    # Microsoft's tenantId and clientId are required and plain, as the shipped type declares them
+    schema = kind([MINTED], 'https://graph.microsoft.com', names=FLOW_FIELDS, token='microsoft-client-credentials')
+    plain = {prop['name'] for prop in schema['properties'] if not prop.get('secret')}
+    assert {'tenantId', 'clientId'} <= plain
+    assert parse_type('acme', schema).token_flow.name == 'microsoft-client-credentials'
+
+
 @pytest.mark.parametrize('key', ['authorize', 'token', 'refresh'])
 def test_a_type_that_needs_an_oauth_flow_is_refused_since_the_proxy_runs_none_yet(key):
     _refused({**bearer(), key: 'google'}, match=f'{key} names .google., which is no OAuth flow')
@@ -707,9 +777,10 @@ def test_fields_in_groups_and_selector_branches_are_the_types_fields_too():
         ({'allow': [{'path': '^/x'}]}, 'holds path'),
         ({'allow': [{'url': '/x'}]}, 'anchored'),
         ({'allow': [{'url': ''}]}, 'regular expression'),
-        ({'allow': [{'url': '^/(a)\\1'}]}, 'linear time'),
-        ({'allow': [{'url': '^/(?=a)'}]}, 'linear time'),
-        ({'allow': [{'url': '^/(unclosed'}]}, 'linear time'),
+        ({'allow': [{'url': '^/(a)\\1'}]}, 'uses a backreference'),
+        ({'allow': [{'url': '^/(?=a)'}]}, 'uses a \\(\\? form other than'),
+        ({'allow': [{'url': '^/(unclosed'}]}, 'leaves a group or a class open'),
+        ({'allow': [{'url': '^/(a{1000}){1000}'}]}, 'linear time'),
         ({'deny': [{'method': 'GE T'}]}, 'method'),
         ({'deny': [{'method': []}]}, 'method'),
         ({'deny': [{'method': 7}]}, 'method'),

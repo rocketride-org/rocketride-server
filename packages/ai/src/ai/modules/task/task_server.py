@@ -3860,7 +3860,8 @@ class TaskServer(DAPBase):
         Returns:
             ``(row, scope names, targets)``: the names are the short names
             the node's label may carry; the targets (its collections) never
-            travel in a label, and the proxy reads them for the type's rules.
+            travel in a label, and the proxy reads them for the type's rules;
+            None for a per-call node (every target its connection lists).
             None when no such control is registered or the node has no credential.
         """
         control = self._task_control.get(control_id)
@@ -3869,7 +3870,12 @@ class TaskServer(DAPBase):
         credential = control.credentials.get(node_id)
         if credential is None:
             return None
-        return credential.account, credential.scopes.names, credential.scopes.targets
+        # A per-call node's targets are None: every target its connection lists
+        return (
+            credential.account,
+            credential.scopes.names,
+            None if credential.scopes.per_call else credential.scopes.targets,
+        )
 
     def _credential_value_of(self) -> Optional[Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]]:
         """

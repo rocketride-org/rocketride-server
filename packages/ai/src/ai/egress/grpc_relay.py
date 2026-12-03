@@ -1335,7 +1335,8 @@ class _Stream:
         """
         A response's headers or trailers as the engine gets them.
 
-        Framing headers are dropped; a header holding a secret is dropped, and
+        Framing headers are dropped, and the proxy's own marks
+        (``x-rr-proxy*``), which only the proxy writes; a header holding a secret is dropped, and
         a ``grpc-message`` holding one is replaced. A response header a body
         cannot be read without that holds one withholds the response.
 
@@ -1352,6 +1353,9 @@ class _Stream:
         withheld = False
         for key, value in headers:
             if key in _RESPONSE_DROPPED or (key.startswith(b':') and key != b':status'):
+                continue
+            # The proxy's own marks (x-rr-proxy, x-rr-proxy-error) are never an upstream's
+            if key.lower().startswith(b'x-rr-proxy'):
                 continue
             if key == b':status':
                 if _HTTP_STATUS.fullmatch(value):

@@ -377,7 +377,23 @@ class EgressService:
                 # app behind the target guard (R310). Its own authorities are
                 # given once the listener is bound, since only then is its port
                 # known; until then every absolute-form target and Host is refused
-                app = create_http_app(identity=self._identity, types=self._types, client=http_client, meter=self._meter)
+                # A connection with its own CA, or the check off (O7), gets a client
+                # with the shared one's settings and its own TLS context
+                def tls_factory(verify: Any) -> httpx.AsyncClient:
+                    return create_upstream_client(
+                        public_only=True,
+                        allow_private=self._allow_private,
+                        extra_refused=self._extra_refused,
+                        verify=verify,
+                    )
+
+                app = create_http_app(
+                    identity=self._identity,
+                    types=self._types,
+                    client=http_client,
+                    meter=self._meter,
+                    tls_factory=tls_factory,
+                )
                 sockets = self._sockets = SocketCuts()
                 install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client, cuts=sockets)
                 guard = TargetGuard(app)
