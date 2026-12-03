@@ -29,10 +29,14 @@ import pytest
 
 from ai.egress import credential_types as module
 from ai.egress.credential_types import (
+    LOGIN_PROTOCOLS,
+    UNBUILT_PROTOCOLS,
     CredentialType,
     CredentialTypeError,
     CredentialTypes,
     FieldMissing,
+    LoginAuth,
+    LoginOrigin,
     Template,
     allowed_scopes,
     check_connection_origin,
@@ -42,7 +46,18 @@ from ai.egress.credential_types import (
     parse_type,
 )
 
-from .types_fixture import BEARER, bearer, field, fixture_schemas, fixture_types, kind
+from .types_fixture import (
+    BEARER,
+    LOGIN,
+    LOGIN_FIELDS,
+    bearer,
+    field,
+    fixture_schemas,
+    fixture_types,
+    kind,
+    login,
+    scopes_field,
+)
 
 
 def _refused(schema, name='acme', match=None):
@@ -79,13 +94,17 @@ PORTED = {
     'pipedrive',
 }
 
+#: The database login types (plan §18 R75): one per protocol the login lane serves.
+LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 
 #: The types added since: object stores signed at the proxy, and Microsoft Graph through a token trade.
 ADDED = {'s3', 'azure_blob', 'microsoft'}
 
 
-def test_the_engines_types_are_the_22_providers_the_proxy_served_before_and_those_added_since_and_all_parse():
-    assert {t.name for t in fixture_types()} == PORTED | ADDED
+def test_the_engines_types_are_the_22_providers_those_added_since_and_the_login_types_and_all_parse():
+    types = fixture_types()
+    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES
+    assert {t.name for t in types if t.protocol} == LOGIN_TYPES
 
 
 def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
@@ -120,8 +139,8 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
     ]
     assert compatible.fields == ('url', 'apikey')
     assert [t.name for t in types if any(p.optional for p in t.auth)] == ['openai_compatible']
-    # bytes only, as before, and the types added since
-    assert {t.name for t in types if not t.usage} == {
+    # bytes only, as before, and the types added since (a login type reads no request)
+    assert {t.name for t in types if not t.usage and not t.protocol} == {
         'cohere',
         'rime',
         'elevenlabs',
@@ -632,6 +651,360 @@ def test_body_targets_the_proxy_cannot_apply_are_refused(body_targets, match):
 def test_body_targets_of_a_type_without_scopes_are_refused():
     # with no scopes there is no target a body could name
     _refused(bearer(bodyTargets=BODY_TARGETS), match='bodyTargets .* no acme.scopes')
+
+
+def test_a_login_types_members_on_an_http_type_are_refused():
+    # its tiers, its login placement, its origin object: a type with no protocol is an HTTP one
+    _refused(
+        bearer(tiers={'read': {'user': '$url', 'password': '$apikey'}}), match='holds tiers, which only a login type'
+    )
+    _refused(kind(LOGIN, names=('url', 'user', 'password')), match="is of type .*, not 'login'")
+    _refused(bearer(origin={'host': '$url', 'port': 443}), match='origin is https')
+
+
+# ==== A login type ========================================================================
+
+
+@pytest.mark.parametrize('name', sorted(LOGIN_PROTOCOLS))
+def test_the_shared_login_types_log_in_as_their_user_or_their_read_only_one(name):
+    ctype = fixture_types().get(name)
+    assert ctype.protocol == name
+    # no HTTP placement and no HTTP origin: the login lane serves it
+    assert (ctype.auth, ctype.origin, ctype.origin_field, ctype.client_base, ctype.usage) == ((), '', '', '', '')
+    assert ctype.fields == (*LOGIN_FIELDS, 'scopes') and ctype.scoped
+    assert (ctype.login_origin.host.names, ctype.login_origin.port.names) == (('host',), ('port',))
+    assert (ctype.login.user.names, ctype.login.password.names) == (('user',), ('password',))
+    assert (ctype.read_tier.user.names, ctype.read_tier.password.names) == (('readUser',), ('readPassword',))
+    fields = {'host': 'db.example.com', 'port': '5432', 'readUser': 'reader'}
+    assert ctype.login_origin.host.render(fields.get) == 'db.example.com'
+    assert ctype.read_tier.user.render(fields.get) == 'reader'
+
+
+def test_the_shared_login_types_are_named_for_people():
+    types = fixture_types()
+    assert [types.get(name).label for name in ('postgres', 'mysql', 'mariadb')] == ['PostgreSQL', 'MySQL', 'MariaDB']
+    assert all(types.get(name).description for name in ('postgres', 'mysql', 'mariadb'))
+
+
+def test_an_http_type_has_no_login():
+    openai = fixture_types().get('openai')
+    assert (openai.protocol, openai.login_origin, openai.login, openai.read_tier) == (None, None, None, None)
+
+
+def test_a_login_type_is_read_whole():
+    ctype = parse_type('acme_db', login())
+    assert isinstance(ctype.login_origin, LoginOrigin) and isinstance(ctype.login, LoginAuth)
+    assert isinstance(ctype.read_tier, LoginAuth)
+    assert (ctype.protocol, ctype.label, ctype.fields[-1]) == ('postgres', 'Database', 'scopes')
+    with pytest.raises(AttributeError):
+        ctype.login_origin.host = Template.parse('elsewhere', 'host')
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        'db.example.com',
+        '10.0.0.5',
+        '::1',
+        '[::1]',
+        'db_1.internal',
+        'xn--bcher-kva.example',  # an internationalised name, in punycode
+        '::',
+        '2001:db8::5',
+        '[2001:DB8:0:0:0:0:0:5]',
+        '1:2:3:4:5:6:7::',
+        '::ffff:10.0.0.5',
+    ],
+)
+def test_a_login_types_host_port_and_user_may_be_literals(host):
+    ctype = parse_type('acme_db', login(origin={'host': host, 'port': 5432}, auth=[{**LOGIN[0], 'user': 'app'}]))
+    assert (ctype.login_origin.host.literals, ctype.login_origin.host.names) == ((host,), ())
+    assert ctype.login_origin.port.render({}.get) == '5432'
+    assert ctype.login.user.render({}.get) == 'app' and ctype.login.password.names == ('password',)
+
+
+@pytest.mark.parametrize('port', [1, 65535])
+def test_a_literal_port_is_a_number_from_1_to_65535(port):
+    assert parse_type('acme_db', login(origin={'host': '$host', 'port': port})).login_origin.port.text == str(port)
+
+
+def test_a_login_type_may_have_no_read_tier():
+    properties = [field(name) for name in ('host', 'port', 'user', 'password')] + [scopes_field()]
+    untiered = parse_type('acme_db', login(tiers=None, properties=properties))
+    assert untiered.read_tier is None and untiered.scoped
+
+
+@pytest.mark.parametrize(
+    'scopes',
+    [
+        scopes_field(),
+        field('scopes', 'array'),  # as Qdrant's collections
+        {**scopes_field(), 'item': {**scopes_field()['item'], 'enum': [['read', 'Read'], ['admin', 'Admin']]}},
+    ],
+)
+def test_a_login_types_scopes_field_is_not_restricted_since_it_lists_the_databases_too(scopes):
+    properties = [field(name) for name in LOGIN_FIELDS] + [scopes]
+    assert parse_type('acme_db', login(properties=properties)).scoped
+
+
+@pytest.mark.parametrize(
+    'scopes',
+    [
+        field('scopes'),  # text: a connection could list nothing
+        field('scopes', 'integer'),
+        {**scopes_field(), 'item': {**scopes_field()['item'], 'type': 'integer'}},
+        {**scopes_field(), 'item': 'scope'},
+        {**scopes_field(), 'item': {key: value for key, value in scopes_field()['item'].items() if key != 'type'}},
+    ],
+)
+def test_a_scopes_field_that_is_not_a_list_of_names_is_refused(scopes):
+    # the server saves a connection's scopes only as a list of names
+    properties = [field(name) for name in LOGIN_FIELDS] + [scopes]
+    _refused(login(properties=properties), name='acme_db', match='scopes field is a list of names')
+    _refused({**bearer(), 'properties': [field('url'), field('apikey'), scopes]}, match='scopes field is a list')
+
+
+@pytest.mark.parametrize('protocol', sorted(LOGIN_PROTOCOLS))
+def test_each_protocol_the_login_lane_serves_is_read(protocol):
+    assert parse_type('acme_db', login(protocol)).protocol == protocol
+
+
+@pytest.mark.parametrize('protocol', sorted(UNBUILT_PROTOCOLS))
+def test_a_protocol_the_engine_knows_and_the_proxy_has_no_terminator_for_is_refused_saying_which(protocol):
+    error = _refused(login(protocol), name='acme_db')
+    assert protocol in str(error) and 'does not have yet' in str(error)
+
+
+@pytest.mark.parametrize('protocol', ['oracle', 'Postgres', 5, None, ['postgres']])
+def test_a_protocol_no_one_knows_is_refused(protocol):
+    _refused({**login(), 'protocol': protocol}, name='acme_db', match='no login protocol')
+
+
+def test_without_a_protocol_its_tiers_are_an_http_types_which_takes_none():
+    _refused(login(protocol=None), name='acme_db', match='holds tiers, which only a login type')
+
+
+def test_what_every_type_shares_holds_for_a_login_type_too():
+    _refused({**login(), 'bogus': 1}, name='acme_db', match='holds bogus')
+    _refused(login(properties=[]), name='acme_db', match='properties')
+    _refused(login(label={'x': 1}), name='acme_db', match='label is text')
+    _refused({**login(), 'type': 'other'}, name='acme_db', match='names itself')
+
+
+@pytest.mark.parametrize(
+    'key, value',
+    [
+        ('allow', [{'url': '^/'}]),
+        ('deny', []),
+        ('bodyTargets', []),
+        ('clientBase', '/v1'),
+        ('usage', ''),
+        ('includeUsage', False),
+        ('authorize', 'google'),
+        ('token', 'google'),
+        ('refresh', 'google'),
+    ],
+)
+def test_a_login_type_takes_none_of_the_http_lanes_members(key, value):
+    _refused(login(**{key: value}), name='acme_db', match=f'holds {key}, which a login type does not take')
+
+
+@pytest.mark.parametrize(
+    'origin, match',
+    [
+        ('$host', 'origin is'),
+        ('postgres://db.example.com:5432', 'origin is'),
+        ({'host': '$host'}, 'names no port'),
+        ({'port': '$port'}, 'names no host'),
+        ({'host': '$host', 'port': '$port', 'database': 'x'}, 'holds database, which a login origin'),
+        ({'host': 'postgres://db.example.com', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db.example.com/x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'user@db.example.com', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db.example.com?x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db#x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db\\x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db\tx', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db\x7fx', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db-$host', 'port': '$port'}, "origin's host is one"),
+        ({'host': '$', 'port': '$port'}, "origin's host is one"),
+        ({'host': '', 'port': '$port'}, "origin's host is one"),
+        ({'host': 5, 'port': '$port'}, "origin's host is one"),
+        ({'host': '$nope', 'port': '$port'}, 'reads nope, which is no field'),
+        ({'host': '$host', 'port': 0}, "origin's port is one"),
+        ({'host': '$host', 'port': 65536}, "origin's port is one"),
+        ({'host': '$host', 'port': -1}, "origin's port is one"),
+        ({'host': '$host', 'port': '5432'}, "origin's port is one"),
+        ({'host': '$host', 'port': 5432.5}, "origin's port is one"),
+        ({'host': '$host', 'port': 5432.0}, "origin's port is one"),
+        ({'host': '$host', 'port': True}, "origin's port is one"),
+        ({'host': '$host', 'port': '$nope'}, 'reads nope, which is no field'),
+    ],
+)
+def test_a_login_origin_is_a_host_and_a_port_each_a_field_or_a_literal(origin, match):
+    _refused(login(origin=origin), name='acme_db', match=match)
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        # a host with a colon is read as an IPv6 address when the proxy logs in
+        'db.example.com:5432',
+        '10.0.0.5:5432',
+        '[::1]:5432',
+        ':1',
+        '1:2',
+        ':::',
+        '1::2::3',
+        '1:2:3:4:5:6:7:8:9',
+        '1:2:3:4:5:6:7',
+        '12345::1',
+        '::g',
+        '::ffff:10.0.0.256',
+        '::ffff:10.0.0.05',
+        '::ffff:10.0.0',
+        'fe80::1%eth0',
+        # brackets stand only around a whole IPv6 address
+        '[db.example.com]',
+        '[]',
+        '[',
+        '[::1',
+        '::1]',
+        'db[1]',
+        # ASCII only: an internationalised name is written in punycode, and
+        # a Unicode space or look-alike would load and never log in
+        'db name.example',
+        'db　name.example',
+        'db name.example',
+        'bücher.example',
+        'db．example.com',
+        '[::１]',
+        'аpple.example',
+    ],
+)
+def test_a_literal_host_is_a_host_name_or_an_ipv6_address(host):
+    _refused(login(origin={'host': host, 'port': 5432}), name='acme_db', match="origin's host is one")
+
+
+def test_a_login_type_has_an_origin():
+    _refused(login(origin=None), name='acme_db', match='origin is')
+
+
+#: A login placement with one member changed; None leaves it out.
+def _login_entry(**change):
+    entry = {**LOGIN[0], **change}
+    return [{key: value for key, value in entry.items() if value is not None}]
+
+
+@pytest.mark.parametrize(
+    'auth, match',
+    [
+        ([], 'auth is one login placement'),
+        ([LOGIN[0], LOGIN[0]], 'auth is one login placement'),
+        ('login', 'auth is one login placement'),
+        (['login'], 'auth entry 1 is an object'),
+        (
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $password'}],
+            "is of type login, .* not 'header'",
+        ),
+        ([{'type': ['login'], 'user': '$user', 'password': '$password'}], 'is of type login'),
+        (_login_entry(database='x'), 'holds database, which a login placement'),
+        (_login_entry(user=None), 'user is one'),
+        (_login_entry(user=''), 'user is one'),
+        (_login_entry(user='app_$user'), 'user is one'),
+        (_login_entry(user='$nope'), 'reads nope, which is no field'),
+        (_login_entry(password=None), 'password is one'),
+        (_login_entry(password='x$password'), 'password is one'),
+        (_login_entry(password='$nope'), 'reads nope, which is no field'),
+    ],
+)
+def test_a_login_types_auth_is_one_login_placement(auth, match):
+    _refused(login(auth=auth), name='acme_db', match=match)
+
+
+def test_a_login_type_has_its_auth():
+    _refused(login(auth=None), name='acme_db', match='auth is one login placement')
+
+
+def test_a_password_written_in_a_type_is_refused_and_never_repeated():
+    error = _refused(login(auth=_login_entry(password='hunter2')), name='acme_db', match='password is one')
+    assert 'hunter2' not in str(error)
+
+
+@pytest.mark.parametrize(
+    'tiers, match',
+    [
+        ({}, 'tiers is'),
+        ([], 'tiers is'),
+        ({'write': {'user': '$user', 'password': '$password'}}, 'tiers holds write; a login type has a read tier only'),
+        ({'read': '$readUser'}, 'the read tier is'),
+        ({'read': {'user': '$readUser', 'password': '$readPassword', 'database': 'x'}}, 'holds database, which a tier'),
+        ({'read': {'user': 'reader', 'password': '$readPassword'}}, 'each one'),
+        ({'read': {'user': '$readUser'}}, 'each one'),
+        ({'read': {'user': '$readUser', 'password': '$nope'}}, 'reads nope, which is no field'),
+    ],
+)
+def test_a_login_types_tiers_are_a_read_tier_of_two_fields(tiers, match):
+    _refused(login(tiers=tiers), name='acme_db', match=match)
+
+
+def _without_secret(name):
+    """The login type's fields, with ``name`` (None: none) saved in plain text, no ``secret: true``."""
+    properties = [field(each) for each in LOGIN_FIELDS] + [scopes_field()]
+    for prop in properties:
+        if prop['name'] == name:
+            del prop['secret']
+    return properties
+
+
+@pytest.mark.parametrize(
+    'plain, change, match',
+    [
+        ('password', {}, 'auth entry 1\'s password reads password, a field without "secret": true'),
+        ('readPassword', {}, 'the read tier\'s password reads readPassword, a field without "secret": true'),
+        # a field that is no password may be read as one only when it is secret
+        (None, {'auth': _login_entry(password='$user')}, 'password reads user, a field without'),
+        (None, {'tiers': {'read': {'user': '$readUser', 'password': '$host'}}}, 'password reads host, a field without'),
+    ],
+)
+def test_a_login_password_is_read_from_a_secret_field_only(plain, change, match):
+    # a field without secret: true is saved in plain text and listed with the connection
+    _refused(login(properties=_without_secret(plain), **change), name='acme_db', match=match)
+
+
+def test_a_login_password_in_a_secret_field_inside_a_group_is_read():
+    # the secret flag is found where the field is, as the engine expands it
+    group = {'name': 'login', 'properties': [{**field('password'), 'path': 'login.password'}]}
+    properties = [field(name) for name in LOGIN_FIELDS if name != 'password'] + [group, scopes_field()]
+    assert parse_type('acme_db', login(properties=properties)).login.password.names == ('password',)
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        [],
+        # in a group it is not the type's scopes: the engine and the proxy read it at the top only
+        [{'name': 'limits', 'properties': [{**scopes_field(), 'path': 'limits.scopes'}]}],
+    ],
+)
+def test_a_login_type_without_a_scopes_field_at_its_top_could_never_log_in_and_is_refused(extra):
+    properties = [field(name) for name in LOGIN_FIELDS] + extra
+    error = _refused(login(properties=properties), name='acme_db', match='has no acme_db.scopes')
+    assert 'could never log in' in str(error)
+
+
+def test_a_login_type_the_proxy_cannot_serve_is_left_out_with_its_reason_and_the_rest_load():
+    schemas = fixture_schemas()
+    schemas['redis_db'] = login('redis')
+    schemas['bad_db'] = login(auth=_login_entry(password='hunter2'))
+    table = CredentialTypes.from_mapping(schemas)
+    assert 'redis_db' not in table and 'does not have yet' in table.refusal('redis_db')
+    assert 'bad_db' not in table and 'password' in table.refusal('bad_db')
+    assert all(name in table for name in fixture_schemas())
+
+
+def test_a_login_connection_allows_its_tiers_and_its_databases():
+    assert allowed_scopes(fixture_types().get('postgres'), ['read', 'sales']) == {'read', 'sales'}
 
 
 # ==== Values ==============================================================================

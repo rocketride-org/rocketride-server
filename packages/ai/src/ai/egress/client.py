@@ -54,6 +54,8 @@ build their clients in ``beginGlobal`` (plan §5); ``self.server`` exposes
 
 from __future__ import annotations
 
+import ipaddress
+import os
 import ssl
 import threading
 from dataclasses import dataclass, field
@@ -63,13 +65,13 @@ from urllib.parse import quote, urljoin
 import httpx
 
 from .http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
-from .label import Label
+from .label import Label, LabelError, parse_label
 
 #: The engine runtimes (plan §1.5); the token is the password only under spawn.
 RUNTIMES = ('spawn', 'docker', 'k8s')
 
 #: The listeners an engine may reach (plan §2).
-LISTENERS = ('http', 'doors', 'connect', 'postgres', 'mysql', 'redis', 'bolt', 'mongo', 'clickhouse', 'iggy')
+LISTENERS = ('http', 'doors', 'connect', 'postgres', 'mysql', 'mariadb', 'redis', 'bolt', 'mongo', 'clickhouse', 'iggy')
 
 #: Where a placeholder for the label sits in an account URL whose secret is the URL itself.
 LABEL_PLACEHOLDER = '{label}'
@@ -263,6 +265,34 @@ def credential(endpoints: ProxyEndpoints, account_value: Mapping[str, Any], scop
     )
 
 
+def _login_for_scopes(login: str, scopes: Tuple[str, ...]) -> str:
+    """
+    A login type's resolved login (``<type>/<label>``) with the scopes asked for in its label.
+
+    The login lane reads the tier from the label's scopes, so a login asked
+    for ``read`` on a value resolved with ``write`` logs in as a read login.
+
+    Args:
+        login: The resolved login user, ``<type>/<label>``.
+        scopes: The scopes asked for.
+
+    Returns:
+        The login, its label's scopes the ones asked for.
+
+    Raises:
+        EgressConfigError: The resolved login is not ``<type>/<label>``.
+        LabelError: A scope asked for is not well formed.
+    """
+    name, slash, text = login.partition('/')
+    try:
+        resolved = parse_label(text)
+    except LabelError:
+        resolved = None
+    if not slash or not name or resolved is None:
+        raise EgressConfigError("The credential's resolved value names no <type>/<label> login")
+    return f'{name}/{Label(resolved.control, resolved.account, scopes)}'
+
+
 def db_url(
     endpoints: ProxyEndpoints,
     account_value: Mapping[str, Any],
@@ -284,17 +314,27 @@ def db_url(
         account_value: The credential's resolved value; its ``host`` and
             ``port`` are the proxy's listener for the account's protocol.
         database: The database to open.
-        scopes: The scopes asked for (``read``, ``write``, ``ddl``).
+        scopes: The scopes asked for (``read``, ``write``, ``ddl``). For a
+            login type they are the scopes of the login's label, so the lane
+            grants the tier asked for; none given keeps the resolved login.
         driver: The SQLAlchemy dialect and driver.
 
     Returns:
         The URL.
 
     Raises:
-        EgressConfigError: The value lacks a field.
+        EgressConfigError: The value lacks a field, or a login type's login
+            is not ``<type>/<label>``.
     """
-    # Step 1: the label as the user name; every character in it is URL-safe
-    label = _label(account_value, scopes)
+    # Step 1: the user name: a login type's value (one naming its protocol)
+    # carries the login lane's <type>/<label> (E6; its "/" escaped), its
+    # label's scopes the ones asked for when any are; any other value, the
+    # label, every character URL-safe
+    scopes = tuple(scopes)
+    login = account_value.get('user') if account_value.get('protocol') else None
+    if isinstance(login, str) and login and scopes:
+        login = _login_for_scopes(login, scopes)
+    label = quote(login, safe='') if isinstance(login, str) and login else _label(account_value, scopes)
     try:
         host, port = account_value['host'], int(account_value['port'])
     except (KeyError, TypeError, ValueError) as error:
@@ -326,6 +366,243 @@ def sqlalchemy_token_hook(endpoints: ProxyEndpoints) -> Optional[Callable[..., N
         cparams['password'] = token
 
     return hook
+
+
+#: The SQLAlchemy dialect and driver for each protocol the login lane serves (egress proxy E6a). Keyed by the
+#: protocol, the wire the proxy's listener speaks, which the dialect must match: the ``mariadb`` listener greets
+#: as MariaDB, and SQLAlchemy's ``mariadb`` dialect refuses a server that is not.
+LOGIN_DRIVERS = {'postgres': 'postgresql+psycopg2', 'mysql': 'mysql+pymysql', 'mariadb': 'mariadb+pymysql'}
+
+#: What a raw driver's ``connect`` is told by the login lane itself, never by the caller: where the listener is,
+#: who logs in, and the password (the engine's token under spawn). ``passwd`` is PyMySQL's old name for it;
+#: libpq's ``hostaddr`` (an address used instead of the host's), ``dsn`` and ``service`` (a pg_service.conf
+#: entry) could each send the token somewhere else, and ``unix_socket`` (PyMySQL) another way in
+_LOGIN_KEYS = frozenset(
+    {
+        'host',
+        'port',
+        'user',
+        'password',
+        'passwd',
+        'hostaddr',
+        'dsn',
+        'service',
+        'unix_socket',
+        # PyMySQL reads an option file only when told to, and one could name a unix_socket that wins over host
+        'read_default_file',
+        'read_default_group',
+    }
+)
+
+
+def _login_protocol(account_value: Mapping[str, Any], protocol: Optional[str] = None) -> str:
+    """
+    The protocol a database login's resolved value names, which the login lane serves.
+
+    Args:
+        account_value: The credential's resolved value.
+        protocol: The protocol the caller builds for, or None for the value's own.
+
+    Returns:
+        ``postgres``, ``mysql`` or ``mariadb``.
+
+    Raises:
+        EgressConfigError: The value is no database login, or one of another protocol than ``protocol``.
+    """
+    own = account_value.get('protocol')
+    if own not in LOGIN_DRIVERS:
+        raise EgressConfigError("The credential's resolved value is no database login the proxy serves")
+    if protocol is not None and protocol != own:
+        raise EgressConfigError(f"The credential's resolved value is a {own} login, not a {protocol} one")
+    return own
+
+
+def db_params(
+    endpoints: ProxyEndpoints,
+    account_value: Mapping[str, Any],
+    database: str,
+    *,
+    protocol: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    A raw driver's ``connect`` arguments for the proxy's login lane, with no password among them.
+
+    The listener and the login user (``<type>/<label>``) are the ones the
+    server resolved into the value. The hop to the proxy is loopback, so a
+    PostgreSQL client is told not to ask for TLS (``sslmode='disable'``); the
+    proxy's MySQL listeners never offer it. Under spawn the password is the
+    engine's token, which :func:`db_connect` and :func:`db_engine` add when
+    the connection opens, so nothing a node holds carries it.
+
+    Args:
+        endpoints: This engine's proxy.
+        account_value: The credential's resolved value for a login type:
+            ``host`` and ``port`` are the protocol's listener, ``user`` the login.
+        database: The database to open: the node's own field, which the
+            connection must allow.
+        protocol: The protocol the arguments are for; None for the value's own.
+
+    Returns:
+        ``{host, port, user, dbname, sslmode}`` for PostgreSQL (libpq's
+        names), ``{host, port, user, database}`` for MySQL and MariaDB.
+
+    Raises:
+        EgressConfigError: The value is no database login of that protocol,
+            lacks a usable listener or login, or the hop is TLS (k8s), which
+            the proxy's database listeners do not speak.
+    """
+    # Step 1: a login of a protocol the lane serves, on a plain hop
+    protocol = _login_protocol(account_value, protocol)
+    if endpoints.ca:
+        raise EgressConfigError("The proxy's database listeners are not reachable over the TLS hop of k8s")
+
+    # Step 2: the listener and the login the server resolved, checked
+    try:
+        host, port, user = account_value['host'], int(account_value['port']), account_value['user']
+    except (KeyError, TypeError, ValueError) as error:
+        raise EgressConfigError(f"The credential's resolved value has no usable listener: {error}") from None
+    if not isinstance(host, str) or not host or not isinstance(user, str) or not user:
+        raise EgressConfigError("The credential's resolved value names no listener host or login user")
+
+    # Step 3: the database under each driver's own name for it; no password, ever.
+    # For libpq, every parameter the engine's environment could otherwise set
+    # to change where it connects or how it logs in is given here, since an
+    # explicit one wins: PGHOSTADDR (hostaddr, the listener's own address),
+    # PGSSLMODE and PGGSSENCMODE (the hop is plain loopback), PGOPTIONS
+    # (startup options, none), PGPASSFILE (no password file is read; under
+    # spawn the token is the password)
+    if protocol == 'postgres':
+        params = {'host': host, 'port': port, 'user': user, 'dbname': database}
+        # The listener's address itself, so PGHOSTADDR cannot send the login
+        # elsewhere: an IP as given, and `localhost` (the name a loopback bind
+        # hands engines) as the loopback address the proxy listens on
+        if _is_ip(host):
+            params['hostaddr'] = host
+        elif host == 'localhost':
+            params['hostaddr'] = '127.0.0.1'
+        params.update(sslmode='disable', gssencmode='disable', options='', passfile=os.devnull)
+        return params
+    return {'host': host, 'port': port, 'user': user, 'database': database}
+
+
+def _is_ip(host: str) -> bool:
+    """True when a host is an IP address (libpq's hostaddr takes one), not a name."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def db_engine(
+    endpoints: ProxyEndpoints,
+    account_value: Mapping[str, Any],
+    database: str,
+    *,
+    driver: Optional[str] = None,
+    **create_engine_kwargs: Any,
+) -> Any:
+    """
+    A SQLAlchemy engine on the proxy's login lane, whose URL carries no password.
+
+    The URL is built from :func:`db_params`, so it names the login the
+    server resolved (``<type>/<label>``, escaped where the URL needs it).
+    Under spawn :func:`sqlalchemy_token_hook` is installed as the engine's
+    ``do_connect`` listener, so the engine's token is the password of each
+    connection as it opens and the node never holds it; under docker the
+    proxy knows the engine by its address and no password is sent.
+
+    Args:
+        endpoints: This engine's proxy.
+        account_value: The credential's resolved value for a login type.
+        database: The database to open.
+        driver: The SQLAlchemy dialect and driver; None picks the protocol's
+            (:data:`LOGIN_DRIVERS`).
+        **create_engine_kwargs: Further ``sqlalchemy.create_engine``
+            arguments (``poolclass``, ``connect_args`` ...).
+
+    Returns:
+        The engine.
+
+    Raises:
+        EgressConfigError: The value is no usable database login, or
+            ``connect_args`` names an argument the lane sets itself (the
+            listener, the login, the database or the password).
+    """
+    # Imported here: the server's own process imports this module, and only an engine's database nodes build engines
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.engine import URL
+
+    # Step 1: the login lane's arguments, and the dialect the listener's greeting fits
+    protocol = _login_protocol(account_value)
+    params = db_params(endpoints, account_value, database, protocol=protocol)
+
+    # SQLAlchemy merges connect_args over the URL's own parameters, so none may
+    # name what the lane sets itself, as with db_connect's arguments
+    clash = sorted(set(create_engine_kwargs.get('connect_args') or ()) & (set(params) | _LOGIN_KEYS))
+    if clash:
+        raise EgressConfigError(f'The login lane sets {", ".join(clash)} itself')
+
+    # Every libpq parameter db_params pins (sslmode, hostaddr, gssencmode, options, passfile) rides the URL's query
+    query = {
+        name: str(value) for name, value in params.items() if name not in ('host', 'port', 'user', 'dbname', 'database')
+    }
+    url = URL.create(
+        driver or LOGIN_DRIVERS[protocol],
+        username=params['user'],
+        host=params['host'],
+        port=params['port'],
+        database=database,
+        query=query,
+    )
+
+    # Step 2: the engine, and under spawn the hook that puts the token in as each connection opens
+    engine = create_engine(url, **create_engine_kwargs)
+    hook = sqlalchemy_token_hook(endpoints)
+    if hook is not None:
+        event.listen(engine, 'do_connect', hook)
+    return engine
+
+
+def db_connect(
+    endpoints: ProxyEndpoints,
+    account_value: Mapping[str, Any],
+    connect: Callable[..., Any],
+    database: str,
+    **kwargs: Any,
+) -> Any:
+    """
+    Open a raw driver connection on the proxy's login lane (``psycopg2.connect``, ``pymysql.connect``).
+
+    The driver gets :func:`db_params` and, under spawn, the engine's token as
+    the password, passed straight into ``connect`` and kept in no variable
+    the caller can read.
+
+    Args:
+        endpoints: This engine's proxy.
+        account_value: The credential's resolved value for a login type.
+        connect: The driver's connect function.
+        database: The database to open.
+        **kwargs: Further ``connect`` arguments (``connect_timeout`` ...).
+
+    Returns:
+        What ``connect`` returns: the driver's connection.
+
+    Raises:
+        EgressConfigError: The value is no usable database login, or
+            ``kwargs`` names an argument the lane sets itself (the listener,
+            the login, the database or the password).
+    """
+    # Step 1: the lane's own arguments, which no caller overrides
+    params = db_params(endpoints, account_value, database)
+    clash = sorted(set(kwargs) & (set(params) | _LOGIN_KEYS))
+    if clash:
+        raise EgressConfigError(f'The login lane sets {", ".join(clash)} itself')
+
+    # Step 2: under spawn the token is the password; under docker the proxy knows the engine by its address
+    if endpoints.runtime == 'spawn':
+        return connect(**params, **kwargs, password=endpoints.token)
+    return connect(**params, **kwargs)
 
 
 def _origin(url: Any) -> Optional[Tuple[str, str, int]]:
@@ -709,6 +986,58 @@ class NodeGateway:
             LabelError: A part of the label is not well formed.
         """
         return db_url(self._endpoints, _account_value(account), database, scopes, driver=driver)
+
+    def db_engine(
+        self,
+        account: Mapping[str, Any],
+        database: str,
+        *,
+        driver: Optional[str] = None,
+        **create_engine_kwargs: Any,
+    ) -> Any:
+        """
+        A SQLAlchemy engine on the proxy's login lane: no password in its URL, the token added as each connection opens.
+
+        Example, in ``beginGlobal``::
+
+            self.engine = self.server.db_engine('sales', poolclass=NullPool)
+
+        Args:
+            account: The credential's resolved value for a login type.
+            database: The database to open.
+            driver: The SQLAlchemy dialect and driver; None picks the protocol's.
+            **create_engine_kwargs: Further ``sqlalchemy.create_engine`` arguments.
+
+        Returns:
+            The engine.
+
+        Raises:
+            EgressConfigError: The value is not one, or no usable database login.
+        """
+        return db_engine(self._endpoints, _account_value(account), database, driver=driver, **create_engine_kwargs)
+
+    def db_connect(self, account: Mapping[str, Any], connect: Callable[..., Any], database: str, **kwargs: Any) -> Any:
+        """
+        A raw driver connection on the proxy's login lane, the token passed as the password under spawn.
+
+        Example::
+
+            conn = self.server.db_connect(psycopg2.connect, 'sales', connect_timeout=3)
+
+        Args:
+            account: The credential's resolved value for a login type.
+            connect: The driver's connect function (``psycopg2.connect``, ``pymysql.connect``).
+            database: The database to open.
+            **kwargs: Further ``connect`` arguments.
+
+        Returns:
+            The driver's connection.
+
+        Raises:
+            EgressConfigError: The value is not one, no usable database login,
+                or ``kwargs`` names an argument the lane sets itself.
+        """
+        return db_connect(self._endpoints, _account_value(account), connect, database, **kwargs)
 
     def http(
         self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any

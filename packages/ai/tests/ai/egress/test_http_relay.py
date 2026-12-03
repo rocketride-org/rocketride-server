@@ -57,7 +57,7 @@ from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.usage import MAX_JSON
 
-from .types_fixture import BEARER, bearer, fixture_schemas, kind, types_of
+from .types_fixture import BEARER, bearer, fixture_schemas, kind, login, types_of
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
@@ -97,6 +97,8 @@ GZIP_KEY = 'gzip'
 TYPES = CredentialTypes(
     types_of(
         openai=bearer(),
+        # a database login (E6): reached through its protocol's listener, never an HTTP path
+        postgres=login('postgres'),
         pipe=kind([{'type': 'query', 'name': 'api_token', 'value': '$apikey'}]),
         # a key that goes in the path, as Telegram takes it
         tele=kind([{'type': 'url', 'value': '/bot$token'}], names=('url', 'token')),
@@ -391,6 +393,7 @@ def test_a_query_slot_carries_the_label_in_and_the_key_out(stack):
     'path, headers, status, code',
     [
         ('/h/nobody/echo/x', _hooks(), 404, 'unknown_provider'),
+        ('/h/postgres/echo/x', _hooks(), 400, 'login_type'),
         ('/h/openai/echo/x', {'x-rr-engine': ENGINE_TOKEN}, 401, 'no_credential'),
         ('/h/openai/echo/x', _hooks(label='not-a-label'), 401, 'bad_credential'),
         ('/h/openai/echo/x', _hooks(token='stolen'), 401, 'unknown_engine'),

@@ -34,21 +34,25 @@ from __future__ import annotations
 
 import json
 import socket
+import struct
+import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import FastAPI, Request, WebSocket
 from httpx_ws import connect_ws
 
-from ai.egress.client import PLACEHOLDER_KEY, ProxyEndpoints, credential, http_client
+import ai.egress.service as service_module
+from ai.egress.client import PLACEHOLDER_KEY, ProxyEndpoints, credential, db_params, http_client
 from ai.egress.core import ProxyCore, ProxyCoreError
 from ai.egress.credential_types import CredentialTypes
 from ai.egress.identity import Grant
 from ai.egress.label import Label
 from ai.egress.service import EgressService
 
-from .types_fixture import bearer, types_of
+from .types_fixture import bearer, login, types_of
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -350,8 +354,14 @@ def test_a_configured_port_is_used_as_is():
 
 
 def test_a_port_for_a_listener_the_service_does_not_open_is_refused():
-    with pytest.raises(ValueError, match='postgres'):
-        EgressService(holds=lambda engine, control: False, ports={'postgres': 7481})
+    # redis is a login-lane protocol the proxy has no terminator for yet
+    with pytest.raises(ValueError, match='redis'):
+        EgressService(holds=lambda engine, control: False, ports={'redis': 7481})
+
+
+def test_a_login_lane_listener_takes_a_configured_port():
+    service = EgressService(holds=lambda engine, control: False, ports={'postgres': 0, 'mysql': 0, 'mariadb': 0})
+    assert service._configured['postgres'] == 0
 
 
 def test_the_task_file_block_round_trips(stack):
@@ -432,5 +442,164 @@ def test_a_value_for_a_declared_type_the_proxy_cannot_serve_says_why():
     try:
         with pytest.raises(ValueError, match='aws-sigv4'):
             service.credential_value(CONTROL_ID, 'store_1', 's3')
+    finally:
+        service.stop()
+
+
+# ==== The login lane (E6) =============================================================
+
+#: Two login types beside an HTTP one: their protocols' listeners open, mariadb's does not
+LOGIN_TYPES = types_of(openai=bearer(), postgres=login('postgres'), mysql=login('mysql'))
+
+
+def test_a_served_login_type_opens_its_protocols_listener_and_its_credential_names_it():
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    try:
+        ports = service.ports
+        assert {'http', 'connect', 'postgres', 'mysql'} <= set(ports) and 'mariadb' not in ports
+        label = Label.for_control(CONTROL_ID, 'db_node', ('write',))
+        assert service.credential_value(CONTROL_ID, 'db_node', 'postgres', ('write',)) == {
+            'node': 'db_node',
+            'control': CONTROL_ID,
+            'url': '',
+            'host': '127.0.0.1',
+            'port': ports['postgres'],
+            'user': f'postgres/{label}',
+            'verify': None,
+            'scopes': ['write'],
+            'protocol': 'postgres',
+            'type': 'postgres',
+        }
+        # The listener is the Postgres terminator: an SSLRequest is answered N (loopback is plain)
+        with socket.create_connection(('127.0.0.1', ports['postgres']), timeout=5) as sock:
+            sock.sendall(struct.pack('!II', 8, 80877103))
+            assert sock.recv(1) == b'N'
+        # And mysql's greets first, as a MySQL server
+        with socket.create_connection(('127.0.0.1', ports['mysql']), timeout=5) as sock:
+            assert b'8.0.40-rocketride-login' in sock.recv(256)
+    finally:
+        service.stop()
+
+
+class _Writer:
+    """A writer the lane tracks in its sets (hashed by identity), recording an abort."""
+
+    def __init__(self):
+        self.transport = SimpleNamespace(aborted=False, is_closing=lambda: False)
+        self.transport.abort = lambda: setattr(self.transport, 'aborted', True)
+
+
+def test_revoking_an_engine_and_forgetting_a_control_cut_their_open_database_sessions():
+    writer = _Writer
+
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    try:
+        mine, theirs = (writer(), writer()), (writer(),)
+        service._lane.track('e1', CONTROL_ID, *mine)
+        service._lane.track('e2', '=control/other', *theirs)
+
+        service.revoke_engine('e1')
+        assert all(w.transport.aborted for w in mine) and not theirs[0].transport.aborted
+        service.forget_control('=control/other')
+        assert theirs[0].transport.aborted and service._lane.open_sessions() == 0
+    finally:
+        service.stop()
+
+
+@pytest.mark.parametrize('kind', ['engine', 'control'])
+def test_a_revocation_whose_caller_times_out_still_cuts_the_sessions_when_the_loop_runs_it(monkeypatch, kind):
+    # The proxy's loop is busy past the caller's wait: the call times out, but
+    # the work it queued drops the cache AND cuts the session when it runs
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    release = threading.Event()
+    try:
+        session = _Writer()
+        service._lane.track('e1', CONTROL_ID, session)
+        forgotten = []
+        if kind == 'engine':
+            monkeypatch.setattr(service._identity, 'forget_engine', forgotten.append)
+        else:
+            monkeypatch.setattr(service._identity, 'forget_control', forgotten.append)
+        monkeypatch.setattr(service_module, '_CALL_WAIT', 0.05)
+        service._core.call_soon(release.wait, 5)
+
+        with pytest.raises(TimeoutError):
+            if kind == 'engine':
+                service.revoke_engine('e1')
+            else:
+                service.forget_control(CONTROL_ID)
+        assert not session.transport.aborted
+
+        release.set()
+        assert _eventually(lambda: session.transport.aborted)
+        assert forgotten == ['e1' if kind == 'engine' else CONTROL_ID]
+    finally:
+        release.set()
+        service.stop()
+
+
+def _closed_by_peer(sock: socket.socket) -> bool:
+    """Whether the other end closed the connection: EOF or a reset, read within 5 s, with nothing sent."""
+    sock.settimeout(5)
+    try:
+        while True:
+            data = sock.recv(4096)
+            if not data:
+                return True
+    except (ConnectionResetError, ConnectionAbortedError):
+        return True
+    except socket.timeout:
+        return False
+
+
+@pytest.mark.parametrize('protocol', ['postgres', 'mysql'])
+def test_stopping_closes_a_login_still_proving_its_engine(protocol):
+    # The node connected and sent no login: its handler waits on the lane
+    # until stop cancels it, and its socket closes then, well inside the
+    # lane's own pre-proof timeout (PRE_PROOF_TIMEOUT, 5 s)
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    try:
+        sock = socket.create_connection(('127.0.0.1', service.ports[protocol]), timeout=5)
+        if protocol == 'mysql':
+            assert b'rocketride-login' in sock.recv(256)
+        else:
+            sock.sendall(struct.pack('!II', 8, 80877103))
+            assert sock.recv(1) == b'N'
+        began = time.monotonic()
+        service.stop()
+        assert time.monotonic() - began < 2
+        with sock:
+            assert _closed_by_peer(sock)
+    finally:
+        service.stop()
+
+
+def test_a_localhost_service_binds_its_login_listeners_where_the_login_client_dials():
+    # Bound by name with port 0, IPv4 and IPv6 could each get a port of their
+    # own; the login client dials 127.0.0.1 for localhost (hostaddr), so that
+    # is where the published port must listen
+    service = EgressService(
+        holds=lambda engine, control: True, types=LOGIN_TYPES, host='localhost', allow_private=True, workers=1
+    )
+    service.start()
+    try:
+        endpoints = _endpoints(service, 'token')
+        value = service.credential_value(CONTROL_ID, 'db_node', 'postgres', ('write',))
+        params = db_params(endpoints, value, 'db')
+        assert (params['host'], params['hostaddr']) == ('localhost', '127.0.0.1')
+        with socket.create_connection((params['hostaddr'], params['port']), timeout=5) as sock:
+            sock.sendall(struct.pack('!II', 8, 80877103))
+            assert sock.recv(1) == b'N'
+        # A MySQL driver dials the name: whichever address answers is the listener
+        value = service.credential_value(CONTROL_ID, 'db_node', 'mysql', ('write',))
+        with socket.create_connection((value['host'], value['port']), timeout=5) as sock:
+            assert b'8.0.40-rocketride-login' in sock.recv(256)
+        assert {listener.host for listener in service._core.listeners if listener.name in ('postgres', 'mysql')} == {
+            '127.0.0.1'
+        }
     finally:
         service.stop()

@@ -361,11 +361,15 @@ def getCredentialTypes(custom: list = []) -> Dict[str, Dict]:
     definitions declare (seen by this call only). Each is a dict:
     ``type``, ``label``, ``description``, ``properties`` (the connection's
     fields, expanded as in a resolved schema: ``name``, ``path``, ``type``,
-    ``title``, ``secret`` ...), ``origin`` (a fixed URL or ``$field``),
-    ``auth`` (where the credential goes), and ``allow``, ``deny``,
-    ``usage``, ``includeUsage``, ``clientBase``, ``authorize``, ``token``
-    and ``refresh`` when the type has them. The engine is the one parser of
-    the types; a custom service that does not parse raises.
+    ``title``, ``secret`` ...), ``origin`` (a fixed URL or ``$field``; a
+    login type's ``{"host": ..., "port": ...}``), ``auth`` (where the
+    credential goes), and ``allow``, ``deny``, ``bodyTargets``, ``usage``,
+    ``includeUsage``, ``clientBase``, ``authorize``, ``token``, ``refresh``,
+    ``protocol`` and ``tiers`` when the type has them. A login type (one
+    with a ``protocol``, the database wire protocol the egress proxy's login
+    lane speaks) has ``protocol`` and, optionally, ``tiers`` (its read-only
+    user), and none of the HTTP lane's members. The engine is the one parser
+    of the types; a custom service that does not parse raises.
     """
     ...
 

@@ -194,6 +194,28 @@ class Identity(Protocol):
         """
         ...
 
+    async def engine_matching(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
+        """
+        Recognise the calling engine by a check of its stored token digest (the login lane's MySQL proof).
+
+        A ``caching_sha2_password`` scramble is made from SHA-256 of the
+        password, the digest the identity keeps, so the token itself is
+        never needed.
+
+        Args:
+            peer: The address the connection comes from.
+            check: Takes an engine's SHA-256 of its token; True when the login
+                was made from it. It compares in constant time.
+
+        Returns:
+            The one engine whose digest passes.
+
+        Raises:
+            IdentityError: 401 when the connection is not from this machine, or
+                no engine's digest passes, or more than one does.
+        """
+        ...
+
 
 class CachedIdentity:
     """
@@ -367,6 +389,24 @@ class CachedIdentity:
             IdentityError: As the inner identity raises it.
         """
         await self._inner.admits(engine, label)
+
+    async def engine_matching(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
+        """
+        Recognise an engine by a check of its stored digest, every time: never cached.
+
+        Each login brings its own nonce, so no answer could be reused.
+
+        Args:
+            peer: The connection's address.
+            check: Takes an engine's digest; True when the login was made from it.
+
+        Returns:
+            The engine.
+
+        Raises:
+            IdentityError: As the inner identity raises it.
+        """
+        return await self._inner.engine_matching(peer, check)
 
     def forget_control(self, control_id: str) -> None:
         """

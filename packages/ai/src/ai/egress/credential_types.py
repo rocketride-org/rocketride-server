@@ -42,8 +42,8 @@ A resolved type holds, as the engine hands it over:
 - ``type``: its name. ``label`` and ``description``: text for people.
 - ``properties``: the connection's fields, expanded as in a resolved schema
   (``name``, ``path``, ``type``, ``secret`` ...), in declaration order. A
-  field at ``scopes`` (``<type>.scopes``) makes the type one with scopes:
-  what a connection allows (empty allows nothing).
+  field at ``scopes`` (``<type>.scopes``, an array of text items) makes the
+  type one with scopes: what a connection allows (empty allows nothing).
 - ``origin``: a fixed ``https://host[:port]`` URL, or exactly ``$field``: the
   connection's field holding it. The node never chooses it.
 - ``auth``: where the credential goes, a list of placements. ``header``
@@ -66,10 +66,31 @@ A resolved type holds, as the engine hands it over:
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
   value a node's config carries is a URL its SDK uses as it is.
 - ``authorize``, ``token``, ``refresh``: the named OAuth flows.
+
+A login type (plan §18 R75) is one with a ``protocol``: the database wire
+protocol its connections speak (``postgres``, ``mysql``, ``mariadb``). The
+login lane (:mod:`ai.egress.login`) serves it, not the HTTP relays: a node's
+own driver logs in to the proxy, which logs in to the database and relays the
+bytes. It reads no request, so it takes none of the HTTP members above
+(``allow``, ``deny``, ``bodyTargets``, ``usage``, ``includeUsage``,
+``clientBase``, ``authorize``, ``token``, ``refresh``), and holds instead:
+
+- ``origin``: ``{"host": V, "port": V}``, each one ``$field`` or a literal
+  (a host name or an IPv6 address, in ASCII, with no scheme or port; a port
+  from 1 to 65535).
+- ``auth``: one ``login`` placement, ``{"type": "login", "user": V,
+  "password": "$field"}``; the user may be a literal name, the password never,
+  and the password's field is one with ``"secret": true``.
+- ``tiers`` (optional): ``{"read": {"user": "$field", "password": "$field"}}``,
+  the read-only user a connection that allows ``read`` and not ``write``
+  logs in as; its password's field is a secret one too.
+- A ``scopes`` field, required: a connection lists there ``read`` and/or
+  ``write`` (its tiers) and the databases it may log in to (its targets).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import threading
 from dataclasses import dataclass, field
@@ -106,6 +127,8 @@ SCHEMA_KEYS = frozenset(
         'authorize',
         'token',
         'refresh',
+        'protocol',
+        'tiers',
     }
 )
 
@@ -127,6 +150,27 @@ INCLUDE_USAGE_PARSER = 'openai'
 #: none yet (plan §15, E3), so a type that names one is refused, saying which.
 OAUTH_FLOWS: FrozenSet[str] = frozenset()
 
+
+#: The login protocols the proxy has a terminator for (:mod:`ai.egress.login`).
+LOGIN_PROTOCOLS: FrozenSet[str] = frozenset({'postgres', 'mysql', 'mariadb'})
+
+#: The login protocols the engine knows of that the proxy has no terminator
+#: for yet (plan §18 R75), so a type that speaks one is refused, saying which.
+UNBUILT_PROTOCOLS: FrozenSet[str] = frozenset({'clickhouse', 'redis', 'bolt', 'mongo', 'iggy'})
+
+#: The keys a login placement holds, and a tier.
+LOGIN_KEYS: FrozenSet[str] = frozenset({'type', 'user', 'password'})
+TIER_KEYS: FrozenSet[str] = frozenset({'user', 'password'})
+
+#: The members only an HTTP type takes: they read requests, which the login lane never sees.
+_HTTP_ONLY_KEYS = frozenset(
+    {'allow', 'deny', 'bodyTargets', 'clientBase', 'usage', 'includeUsage', 'authorize', 'token', 'refresh'}
+)
+
+#: What a login origin's literal host may not hold, besides a space or a
+#: control character: a scheme's "/", a path, a query, a fragment, user
+#: information, a backslash, or a "$" (which only a whole "$field" holds).
+_BAD_HOST = frozenset('$/?#@\\')
 
 #: Headers a placement may never write: the request's own framing, and the proxy's.
 _RESERVED_HEADERS = frozenset(
@@ -346,6 +390,34 @@ class Placement:
 _LABEL_SHAPED = re.compile(r'[0-9a-f]{32}~[A-Za-z0-9_-]{1,64}~[a-z0-9_.]*')
 
 
+@dataclass(frozen=True)
+class LoginOrigin:
+    """
+    Where a login type's connection logs in: its host and its port.
+
+    Attributes:
+        host: The host: one field (``$host``), or a literal name or address.
+        port: The port: one field (``$port``), or a literal number from 1 to 65535.
+    """
+
+    host: Template
+    port: Template
+
+
+@dataclass(frozen=True)
+class LoginAuth:
+    """
+    The database user a login type's connection logs in as, and its password.
+
+    Attributes:
+        user: The user: one field (``$user``) or, for the login placement, a literal name.
+        password: The password: one field (``$password``), never a literal.
+    """
+
+    user: Template
+    password: Template
+
+
 # ==== Types ===========================================================================
 
 
@@ -371,6 +443,14 @@ class CredentialType:
         token_flow: The token trade minting the fields its placements write
             for each request (``token``, :mod:`ai.egress.flows`); None when
             the keyring's fields are written as they are.
+        protocol: For a login type, the database wire protocol its connections
+            speak (``postgres``, ``mysql``, ``mariadb``); None for an HTTP type.
+            A login type has no placement in ``auth`` and its ``origin`` is ``''``.
+        login_origin: For a login type, the host and port it logs in to.
+        login: For a login type, the user and password it logs in as.
+        read_tier: For a login type, the read-only user and password a
+            connection that allows ``read`` and not ``write`` logs in as; None
+            when the type has no read tier.
     """
 
     name: str
@@ -386,6 +466,10 @@ class CredentialType:
     description: str = ''
     fields: Tuple[str, ...] = ()
     token_flow: Optional[TokenFlow] = None
+    protocol: Optional[str] = None
+    login_origin: Optional[LoginOrigin] = None
+    login: Optional[LoginAuth] = None
+    read_tier: Optional[LoginAuth] = None
 
     @property
     def scoped(self) -> bool:
@@ -510,7 +594,13 @@ def _text(schema: Mapping[str, Any], key: str, where: str) -> str:
     return value
 
 
-def _field_names(properties: Any, names: List[str], where: str, required: Optional[Set[str]] = None) -> None:
+def _field_names(
+    properties: Any,
+    names: List[str],
+    where: str,
+    required: Optional[Set[str]] = None,
+    secret: Optional[Set[str]] = None,
+) -> None:
     """
     Collect the short names of a type's expanded fields that hold a value, as the engine does.
 
@@ -523,6 +613,8 @@ def _field_names(properties: Any, names: List[str], where: str, required: Option
         where: What a refusal names.
         required: Where the short name of each field the type requires
             (``required: true``) is added as well; None collects none.
+        secret: Where the short name of each secret field (``secret: true``)
+            is added as well; None collects none.
 
     Raises:
         CredentialTypeError: A field that is not an object, or names nothing.
@@ -536,13 +628,15 @@ def _field_names(properties: Any, names: List[str], where: str, required: Option
             names.append(prop['name'])
             if required is not None and prop.get('required') is True:
                 required.add(prop['name'])
+            if secret is not None and prop.get('secret') is True:
+                secret.add(prop['name'])
         if isinstance(prop.get('properties'), list):
-            _field_names(prop['properties'], names, where, required)
+            _field_names(prop['properties'], names, where, required, secret)
         branches = prop.get('enum')
         if isinstance(branches, Mapping):
             for branch in branches.values():
                 if isinstance(branch, Mapping) and isinstance(branch.get('properties'), list):
-                    _field_names(branch['properties'], names, where, required)
+                    _field_names(branch['properties'], names, where, required, secret)
 
 
 def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool, FrozenSet[str]]:
@@ -560,15 +654,29 @@ def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool, FrozenSet[str]
         which no optional placement may name.
 
     Raises:
-        CredentialTypeError: Not a non-empty list of field objects.
+        CredentialTypeError: Not a non-empty list of field objects, or a
+            scopes field that is not a list of names.
     """
     if not isinstance(raw, list) or not raw:
         raise CredentialTypeError(f"{where}: properties lists the connection's fields")
     names: List[str] = []
     required: Set[str] = set()
     _field_names(raw, names, where, required)
-    scoped = any(isinstance(prop, Mapping) and prop.get('path') == 'scopes' for prop in raw)
-    return tuple(names), scoped, frozenset(required)
+    scopes = [prop for prop in raw if isinstance(prop, Mapping) and prop.get('path') == 'scopes']
+
+    # The scopes field holds what a connection allows, a list of names, as
+    # the server saves it (cmd_credentials._scope_list): a field of another
+    # shape would load, and no connection of the type could be saved
+    for prop in scopes:
+        item = prop.get('item')
+        if prop.get('type') != 'array' or (
+            'item' in prop and (not isinstance(item, Mapping) or item.get('type') != 'string')
+        ):
+            raise CredentialTypeError(
+                f'{where}: its scopes field is a list of names ("type": "array" of "string" items), '
+                'where a connection lists what it allows'
+            )
+    return tuple(names), bool(scopes), frozenset(required)
 
 
 def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[str], what: str) -> str:
@@ -738,6 +846,12 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     if schema.get('type', name) != name:
         raise CredentialTypeError(f'{where} names itself {schema.get("type")!r}')
 
+    # A login type, one with a protocol, is read on its own; a read tier is a login type's alone
+    if 'protocol' in schema:
+        return _parse_login_type(name, schema, where)
+    if 'tiers' in schema:
+        raise CredentialTypeError(f'{where} holds tiers, which only a login type (one with a protocol) takes')
+
     # Step 2: its fields; one at "scopes" makes it a type with scopes
     fields, scoped, required = _fields(schema.get('properties'), where)
 
@@ -868,6 +982,315 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         description=_text(schema, 'description', where),
         fields=fields,
         token_flow=token_flow,
+    )
+
+
+# ==== Reading a login type ============================================================
+
+
+def _field_ref(raw: Any, where: str, fields: Tuple[str, ...]) -> Optional[Template]:
+    """
+    A login type's value that is exactly one ``$field``, as a template reading it.
+
+    Args:
+        raw: The value as declared.
+        where: What a refusal names.
+        fields: The type's fields' short names: the only names it may read.
+
+    Returns:
+        The template; None when the value is not one ``$field`` (a literal, or not text).
+
+    Raises:
+        CredentialTypeError: It names a field the type does not have.
+    """
+    if not isinstance(raw, str) or not _ORIGIN_FIELD.fullmatch(raw):
+        return None
+    value = Template.parse(raw, where)
+    if value.names[0] not in fields:
+        raise CredentialTypeError(f'{where} reads {value.names[0]}, which is no field of the type')
+    return value
+
+
+def _is_literal_host(text: str) -> bool:
+    """
+    Whether a login origin's literal host is one the proxy can log in to: a host name or an IPv6 address.
+
+    It holds no ``/``, ``?``, ``#``, ``@``, ``\\``, ``$``, space or control
+    character, and nothing outside printable ASCII: an internationalised
+    name is written in punycode (``xn--...``), so no Unicode space or
+    look-alike character reaches the login, which would refuse it as
+    ``bad_origin``. The proxy reads a host holding a colon as an IPv6 address
+    (``task_identity``), so ``db.example.com:5432`` is no host; brackets
+    stand only around a whole IPv6 address (``[::1]``). An address with a
+    zone (``fe80::1%eth0``) is refused: a type never names one machine's
+    interface. The engine reads a literal host by the same rule
+    (``services.cpp``, ``checkLoginOrigin``).
+
+    Args:
+        text: The host as declared.
+
+    Returns:
+        Whether it is a host name or an IPv6 address, bracketed or not.
+    """
+    if not text or any(c in _BAD_HOST or ord(c) <= 0x20 or ord(c) >= 0x7F for c in text):
+        return False
+    bracketed = len(text) > 1 and text[0] == '[' and text[-1] == ']'
+    bare = text[1:-1] if bracketed else text
+    if '[' in bare or ']' in bare:
+        return False
+    if not bracketed and ':' not in bare:
+        return True
+    if '%' in bare:
+        return False
+    try:
+        ipaddress.IPv6Address(bare)
+    except ValueError:
+        return False
+    return True
+
+
+def _read_login_origin(raw: Any, where: str, fields: Tuple[str, ...]) -> LoginOrigin:
+    """
+    A login type's origin: exactly ``{"host": V, "port": V}``, each one ``$field`` or a literal.
+
+    A literal host is a host name or an IPv6 address, bracketed or not
+    (:func:`_is_literal_host`): no scheme, no port, and no ``/``, ``?``,
+    ``#``, ``@``, ``\\``, ``$``, space, control or non-ASCII character. A literal port is
+    a whole number from 1 to 65535 (a JSON number, not text).
+
+    Args:
+        raw: ``origin`` as declared.
+        where: What a refusal names.
+        fields: The type's fields' short names.
+
+    Returns:
+        The origin, each part a template; a literal one names no field.
+
+    Raises:
+        CredentialTypeError: Anything else.
+    """
+    # Step 1: an object of a host and a port, and nothing else
+    if not isinstance(raw, Mapping):
+        raise CredentialTypeError(f'{where}: origin is {{"host": ..., "port": ...}} for a login type, not {raw!r}')
+    unknown = sorted(str(key) for key in raw if key not in ('host', 'port'))
+    if unknown:
+        raise CredentialTypeError(f'{where}: origin holds {", ".join(unknown)}, which a login origin does not take')
+    missing = [key for key in ('host', 'port') if key not in raw]
+    if missing:
+        raise CredentialTypeError(f'{where}: origin names no {" and no ".join(missing)}')
+
+    # Step 2: the host, a field, a host name, or an IPv6 address
+    host = _field_ref(raw['host'], f"{where}: origin's host", fields)
+    if host is None:
+        text = raw['host']
+        if not isinstance(text, str) or not _is_literal_host(text):
+            raise CredentialTypeError(
+                f"{where}: origin's host is one $field, a host name, or an IPv6 address (bracketed or not), "
+                f'in ASCII with no scheme or port, not {text!r}'
+            )
+        host = Template.parse(text, f"{where}: origin's host")
+
+    # Step 3: the port, a field or a number from 1 to 65535 (bool is no number here)
+    port = _field_ref(raw['port'], f"{where}: origin's port", fields)
+    if port is None:
+        number = raw['port']
+        if type(number) is not int or not 1 <= number <= 65535:
+            raise CredentialTypeError(f"{where}: origin's port is one $field or a port from 1 to 65535, not {number!r}")
+        port = Template.parse(str(number), f"{where}: origin's port")
+    return LoginOrigin(host, port)
+
+
+def _secret_password(password: Template, where: str, secrets: FrozenSet[str]) -> Template:
+    """
+    A login password's field, refused unless it is a secret one.
+
+    A connection's secret fields are kept in the keyring; any other field is
+    saved in plain text and listed to everyone who sees the connection, so a
+    password read from one would be shown to them. The engine refuses the
+    same type (``services.cpp``, ``checkLoginSecrets``).
+
+    Args:
+        password: The password, one ``$field`` already checked against the type's fields.
+        where: What a refusal names.
+        secrets: The short names of the type's fields marked ``secret: true``.
+
+    Returns:
+        The password, as given.
+
+    Raises:
+        CredentialTypeError: Its field is not marked ``secret: true``.
+    """
+    name = password.names[0]
+    if name not in secrets:
+        raise CredentialTypeError(
+            f'{where} reads {name}, a field without "secret": true: a password is read from a secret field only'
+        )
+    return password
+
+
+def _read_login(raw: Any, where: str, fields: Tuple[str, ...], secrets: FrozenSet[str]) -> LoginAuth:
+    """
+    A login type's ``auth``: exactly one login placement, ``{"type": "login", "user": V, "password": "$field"}``.
+
+    Args:
+        raw: ``auth`` as declared.
+        where: What a refusal names.
+        fields: The type's fields' short names.
+        secrets: The short names of its fields marked ``secret: true``.
+
+    Returns:
+        The user (one ``$field`` or a literal name) and the password (one
+        secret ``$field``: a password is never written in a type).
+
+    Raises:
+        CredentialTypeError: Anything else: another placement, a second one,
+            a key a login placement does not take, a password read from a
+            field that is not secret.
+    """
+    # Step 1: one placement, a login one, holding only its keys; the kind is
+    # compared, never looked up, so a list there cannot raise TypeError
+    if not isinstance(raw, list) or len(raw) != 1:
+        raise CredentialTypeError(
+            f'{where}: auth is one login placement, [{{"type": "login", "user": ..., "password": ...}}]'
+        )
+    entry, where = raw[0], f'{where}: auth entry 1'
+    if not isinstance(entry, Mapping):
+        raise CredentialTypeError(f'{where} is an object')
+    kind = entry.get('type')
+    if kind != 'login':
+        raise CredentialTypeError(f'{where} is of type login, the one placement a login type takes, not {kind!r}')
+    unknown = sorted(str(key) for key in entry if key not in LOGIN_KEYS)
+    if unknown:
+        raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a login placement does not take')
+
+    # Step 2: the user, a field or a literal name
+    user = _field_ref(entry.get('user'), f"{where}'s user", fields)
+    if user is None:
+        text = entry.get('user')
+        if not isinstance(text, str) or not text or '$' in text:
+            raise CredentialTypeError(f'{where}\'s user is one $field or a literal name with no "$", not {text!r}')
+        user = Template.parse(text, f"{where}'s user")
+
+    # Step 3: the password, a secret field only; what it holds is never named here
+    password = _field_ref(entry.get('password'), f"{where}'s password", fields)
+    if password is None:
+        raise CredentialTypeError(f"{where}'s password is one $field: a password is never written in a type")
+    return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets))
+
+
+def _read_tiers(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], secrets: FrozenSet[str]
+) -> Optional[LoginAuth]:
+    """
+    A login type's read tier: ``tiers`` is ``{"read": {"user": "$field", "password": "$field"}}``.
+
+    Args:
+        schema: The type's schema.
+        where: What a refusal names.
+        fields: The type's fields' short names.
+        secrets: The short names of its fields marked ``secret: true``.
+
+    Returns:
+        The read-only user and password; None when the type has no ``tiers``.
+
+    Raises:
+        CredentialTypeError: A tier other than ``read``, an empty ``tiers``,
+            a tier whose user or password is not one ``$field``, or whose
+            password's field is not secret.
+    """
+    # Step 1: an object naming the read tier and no other
+    if 'tiers' not in schema:
+        return None
+    tiers = schema['tiers']
+    if not isinstance(tiers, Mapping) or not tiers:
+        raise CredentialTypeError(f'{where}: tiers is {{"read": {{"user": "$field", "password": "$field"}}}}')
+    unknown = sorted(str(key) for key in tiers if key != 'read')
+    if unknown:
+        raise CredentialTypeError(f'{where}: tiers holds {", ".join(unknown)}; a login type has a read tier only')
+
+    # Step 2: the read tier, a user and a password, each one field
+    read, where = tiers['read'], f'{where}: the read tier'
+    if not isinstance(read, Mapping):
+        raise CredentialTypeError(f'{where} is {{"user": "$field", "password": "$field"}}')
+    unknown = sorted(str(key) for key in read if key not in TIER_KEYS)
+    if unknown:
+        raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a tier does not take')
+    user = _field_ref(read.get('user'), f"{where}'s user", fields)
+    password = _field_ref(read.get('password'), f"{where}'s password", fields)
+    if user is None or password is None:
+        raise CredentialTypeError(f"{where}'s user and password are each one $field")
+    return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets))
+
+
+def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> CredentialType:
+    """
+    Read a login type's schema: one whose ``protocol`` names the database wire protocol its connections speak.
+
+    The login lane (:mod:`ai.egress.login`) serves it: a node's own driver
+    logs in to the proxy, which logs in to the database as the connection's
+    user (or, for a connection that allows ``read`` and not ``write``, its
+    read-only user) and relays the bytes. It reads no request, so it takes
+    none of an HTTP type's members.
+
+    Args:
+        name: The type's name, already checked.
+        schema: Its schema: an object of known keys that names itself.
+        where: What a refusal names.
+
+    Returns:
+        The type: no placement in ``auth``, ``origin`` ``''``, and its
+        protocol, login origin, login and read tier.
+
+    Raises:
+        CredentialTypeError: A schema the proxy cannot serve; the message names
+            the type and what is wrong, never a value of a connection.
+    """
+    # Step 1: a protocol the proxy has a terminator for; one the engine knows
+    # of and the proxy does not yet is refused, saying which
+    protocol = schema.get('protocol')
+    if isinstance(protocol, str) and protocol in UNBUILT_PROTOCOLS:
+        raise CredentialTypeError(
+            f'{where} speaks {protocol}, whose login lane the proxy does not have yet: this type cannot be used'
+        )
+    if not isinstance(protocol, str) or protocol not in LOGIN_PROTOCOLS:
+        raise CredentialTypeError(f'{where}: protocol names {protocol!r}, which is no login protocol the proxy knows')
+
+    # Step 2: none of an HTTP type's members, which read requests the login lane never sees
+    http = sorted(key for key in schema if key in _HTTP_ONLY_KEYS)
+    if http:
+        raise CredentialTypeError(f'{where} holds {", ".join(http)}, which a login type does not take')
+
+    # Step 3: its fields (the required ones matter only to an optional HTTP placement, which a login type has none of)
+    fields, scoped, _required = _fields(schema.get('properties'), where)
+    secret: Set[str] = set()
+    _field_names(schema['properties'], [], where, secret=secret)
+
+    # Step 4: where it logs in, as whom, and as whom to read only; each
+    # password is read from a secret field
+    login_origin = _read_login_origin(schema.get('origin'), where, fields)
+    login = _read_login(schema.get('auth'), where, fields, frozenset(secret))
+    read_tier = _read_tiers(schema, where, fields, frozenset(secret))
+
+    # Step 5: its scopes field, at the top of its fields: a connection lists
+    # there its tiers (read, write) and the databases it may log in to, so
+    # a type without one could never log in
+    if not scoped:
+        raise CredentialTypeError(
+            f'{where} has no {name}.scopes: a login connection lists there read and/or write and the '
+            'databases it may log in to, so without one it could never log in'
+        )
+
+    return CredentialType(
+        name=name,
+        auth=(),
+        rules=RuleSet(scoped=True),
+        label=_text(schema, 'label', where),
+        description=_text(schema, 'description', where),
+        fields=fields,
+        protocol=protocol,
+        login_origin=login_origin,
+        login=login,
+        read_tier=read_tier,
     )
 
 

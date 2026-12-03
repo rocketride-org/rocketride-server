@@ -309,6 +309,22 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({'error': code, 'message': message}, status_code=status, headers={'x-rr-proxy': 'refused'})
 
 
+def login_type_refusal(ctype: CredentialType) -> str:
+    """
+    Why a database login type is refused on an HTTP path (E6): the body of the 400 ``login_type``.
+
+    The WebSocket lane refuses one before it accepts, so the engine sees an
+    HTTP 403 with no body and never this sentence.
+
+    Args:
+        ctype: A login type (one with a ``protocol``).
+
+    Returns:
+        The sentence.
+    """
+    return f'The {ctype.name} connection is a database login: it is reached through the {ctype.protocol} listener'
+
+
 class Refused(Exception):
     """
     A request the relay refuses before anything is sent: an HTTP status, a stable code and a sentence naming nothing secret.
@@ -966,6 +982,9 @@ def create_http_app(
             if refusal is not None:
                 return _error(403, 'unsupported_credential_type', refusal)
             return _error(404, 'unknown_provider', f'The proxy knows no credential type named {provider_name!r}')
+        # A database login (E6) has no HTTP upstream: its driver logs in at its protocol's listener
+        if getattr(provider, 'protocol', None):
+            return _error(400, 'login_type', login_type_refusal(provider))
 
         # Step 2: the path, taken raw, so an escaped character (a %2F in an
         # object key) reaches the upstream as the engine sent it, and never

@@ -1390,6 +1390,32 @@ async def test_an_openai_compatible_connection_may_still_hold_a_key(keyring):
     assert secret_fields(created['secret']) == {'apikey': APIKEY}
 
 
+def _pem_root() -> str:
+    """A self-signed CA certificate, as PEM text."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Test Root CA')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode('ascii')
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'over',
@@ -1437,6 +1463,42 @@ async def test_an_update_with_empty_secret_fields_clears_an_optional_key_and_is_
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
     assert str(refused.value) == 'A qdrant connection needs apikey in secretFields'
     assert len(keyring.updated) == before and 'own' not in keyring.secrets
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'rootcert, refusal',
+    [
+        ('not a certificate', 'sslrootcert is not the PEM text of a certificate'),
+        ('-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n', 'sslrootcert is not the PEM text'),
+        ('café', 'sslrootcert is not the PEM text of a certificate'),
+        ('x' * (64 * 1024 + 1), 'sslrootcert is over 64 KB'),
+    ],
+    ids=['not pem', 'broken pem', 'not ascii', 'too large'],
+)
+async def test_a_database_connections_bad_root_certificate_is_refused_in_the_form(
+    keyring, monkeypatch, rootcert, refusal
+):
+    """E6 review: a root certificate that would not load is refused when the connection is saved, not at a login."""
+    from ....egress.types_fixture import login
+
+    schemas = {'postgres': {**login('postgres'), 'type': 'postgres'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslrootcert': rootcert, 'scopes': ['write']}
+
+    with pytest.raises(TaskError, match=refusal) as refused:
+        await _call(
+            _conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields={'password': APIKEY})
+        )
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert keyring.created == []
+
+    # A certificate that loads is kept as the connection's field
+    fields['sslrootcert'] = _pem_root()
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields={'password': APIKEY}))
+    assert keyring.created[0]['fields']['sslrootcert'] == fields['sslrootcert']
 
 
 @pytest.mark.asyncio

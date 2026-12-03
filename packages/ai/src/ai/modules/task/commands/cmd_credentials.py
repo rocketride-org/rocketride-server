@@ -134,6 +134,7 @@ from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.egress.credential_types import credential_types, load_credential_types
 from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
+from ai.egress.login.lane import rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
 
@@ -663,6 +664,14 @@ def _check_declared(
         missing = [name for name, required in declared.items() if required and given.get(name) in (None, '', [], {})]
         if missing:
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
+
+    # A database login's own root certificate (E6): PEM that loads, refused
+    # here so the form says so, not at the first login
+    rootcert = (fields or {}).get('sslrootcert')
+    if rootcert not in (None, ''):
+        problem = rootcert_problem(rootcert)
+        if problem is not None:
+            raise _refuse('fields', problem)
 
 
 def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[List[str]]]:

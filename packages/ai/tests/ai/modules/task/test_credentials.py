@@ -533,6 +533,38 @@ def test_names_a_types_scopes_field_takes_are_read():
     assert credential_decl(SERVICE, SCHEMA).rule.takes('My Collection')
 
 
+@pytest.mark.parametrize('database', ['read', 'write', ['sales', 'write']])
+def test_a_login_types_database_named_as_a_tier_is_refused(database):
+    """E6 D1: a login connection's tiers and databases share one scopes list, so a database named
+    read or write would grant that tier too: refused at the run and the validation alike.
+    """
+    decl = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    with pytest.raises(TaskError) as refused:
+        node_scopes(decl, {'database': database}, 'db_1')
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'db_1'
+    assert "read and write are the tier names; a database with that name can't be granted" in str(refused.value)
+
+
+def test_a_login_types_other_databases_and_a_tier_named_target_of_another_type_pass():
+    login = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    assert node_scopes(login, {'database': 'sales'}, 'db_1') == NodeScopes(('write',), ('sales',))
+    # Only a login type shares its list with tiers: a collection named write is a collection
+    other = CredentialDecl('qdrant', (ScopeField('collection'),), None, False)
+    assert node_scopes(other, {'collection': 'write'}, 'store_1').targets == ('write',)
+
+
+def test_a_login_types_database_is_the_one_its_login_opens_stripped_as_the_node_strips_it():
+    """Each database node strips its database field before login, so " sales " asks for sales,
+    and " write " is the tier-named database the lane refuses.
+    """
+    login = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    assert node_scopes(login, {'database': ' sales '}, 'db_1') == NodeScopes(('write',), ('sales',))
+    with pytest.raises(TaskError, match='tier names'):
+        node_scopes(login, {'database': ' write '}, 'db_1')
+    with pytest.raises(TaskError, match='not a name'):
+        node_scopes(login, {'database': '   '}, 'db_1')
+
+
 def test_a_target_a_types_scopes_field_cannot_hold_is_refused_naming_the_field_never_the_value():
     """V3: a collection a connection of the type could never allow, refused at the run and the validation alike."""
     decl = credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern='^[a-z_]+$'))
