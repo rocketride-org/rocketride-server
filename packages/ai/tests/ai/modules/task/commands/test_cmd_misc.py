@@ -546,18 +546,18 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
     branch_secret = 'kb-1'
     unselected_secret = 'ku-1'
     root_secret = 'kr-1'
-    # milvus: a store whose key is its own config, under its cloud branch (qdrant's is its connection's)
+    # chroma: a store whose key is its own config, under its cloud branch (qdrant's and milvus's are their connections')
     pipeline = {
         'source': 'q1',
         'components': [
             {
                 'id': 'q1',
-                'provider': 'milvus',
-                'config': {'profile': 'cloud', 'cloud': {'host': 'https://x.zillizcloud.com', 'apikey': branch_secret}},
+                'provider': 'chroma',
+                'config': {'profile': 'cloud', 'cloud': {'host': 'api.trychroma.com', 'apikey': branch_secret}},
             },
             {
                 'id': 'q2',
-                'provider': 'milvus',
+                'provider': 'chroma',
                 'config': {'profile': 'local', 'local': {'host': 'localhost'}, 'cloud': {'apikey': unselected_secret}},
             },
             {'id': 'd1', 'provider': 'tool_deepl', 'config': {'apikey': root_secret, 'targetLang': 'DE'}},
@@ -576,7 +576,7 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
     assert 'apikey' not in keyed['cloud'], 'the branch secret must leave its stored position'
     assert keyed['secureParameters']['secure'] == ['cloud.apikey'], 'registered and reported by its stored path'
     assert isinstance(keyed['secureParameters']['token'], str) and keyed['secureParameters']['token']
-    assert keyed['cloud']['host'] == 'https://x.zillizcloud.com', 'plain leaves stay where they are'
+    assert keyed['cloud']['host'] == 'api.trychroma.com', 'plain leaves stay where they are'
     assert 'apikey' not in unselected['cloud'], 'a secret under the unselected branch block is a stored secret too'
     assert unselected['secureParameters']['secure'] == ['cloud.apikey']
     assert 'apikey' not in deepl, 'the root secret must leave its stored position'

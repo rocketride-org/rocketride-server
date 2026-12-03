@@ -68,6 +68,7 @@ PORTED = (
     'discord_gateway',
     'qdrant',
     'pipedrive',
+    'milvus',
 )
 
 
@@ -254,6 +255,50 @@ def test_a_type_with_regions_carries_the_region_field_the_engine_adds():
         'enum': [['eu', 'Europe'], ['us', 'United States']],
         'default': 'eu',
     }
+
+def test_a_grpc_type_reaches_the_proxy_with_its_transport_services_and_encoding():
+    declared = _declared('types_grpc', 'types_grpc')
+    declared['credentials']['transport'] = 'grpc'
+    declared['credentials']['grpcServices'] = ['milvus.proto.milvus.MilvusService']
+    declared['credentials']['auth'] = [
+        {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64'}
+    ]
+    resolved = _types([declared])['types_grpc']
+    assert resolved['transport'] == 'grpc'
+    assert resolved['grpcServices'] == ['milvus.proto.milvus.MilvusService']
+    assert resolved['auth'][0]['encoding'] == 'base64'
+
+    # and the proxy serves it as the engine resolved it
+    from ai.egress.credential_types import parse_type
+
+    ctype = parse_type('types_grpc', resolved)
+    assert (ctype.transport, ctype.grpc_services, ctype.auth[0].encoding) == (
+        'grpc',
+        ('milvus.proto.milvus.MilvusService',),
+        'base64',
+    )
+
+
+@pytest.mark.parametrize(
+    'change, match',
+    [
+        ({'transport': 'grpc'}, 'lists no "grpcServices"'),
+        ({'grpcServices': ['pkg.S']}, 'only a type whose transport is grpc has'),
+        (
+            {
+                'transport': 'grpc',
+                'grpcServices': ['pkg.S'],
+                'auth': [{'type': 'query', 'name': 'k', 'value': '$apikey'}],
+            },
+            'takes its credential in headers only',
+        ),
+    ],
+)
+def test_a_grpc_type_the_relay_cannot_serve_is_refused_by_the_engine(change, match):
+    declared = _declared('types_badgrpc', 'types_badgrpc')
+    declared['credentials'].update(change)
+    with pytest.raises(Exception, match=match):
+        getCredentialTypes([declared])
 
 
 def test_a_custom_service_that_redeclares_a_shared_type_is_refused():

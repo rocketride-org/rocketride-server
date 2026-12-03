@@ -63,6 +63,7 @@ OAuth refresh and re-signing are added with E3 (plan §15).
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import json
 import logging
@@ -78,13 +79,13 @@ import anyio
 import httpcore
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from .credential_types import CredentialType, CredentialTypes, FieldMissing
 from .destination import DestinationRefused, Resolver, is_private, resolve_destination
 from .flows import FlowError
-from .identity import Grant, Identity, IdentityError
+from .identity import EngineRef, Grant, Identity, IdentityError
 
 # CREDENTIAL_HEADER and ENGINE_HEADER live beside the label (so the engine's
 # client names them without importing this module); this module still offers
@@ -221,6 +222,9 @@ class Traffic:
         path: The upstream path, without its query; a label-shaped part masked.
         started: When the relay took the request, in seconds since the epoch.
         duration: Seconds from then until the response ended.
+        grpc_status: For a gRPC stream (:mod:`ai.egress.grpc_relay`), the
+            ``grpc-status`` it ended with, the proxy's own when it ended it;
+            None for an HTTP request, or a stream that ended with none.
     """
 
     provider: str
@@ -236,6 +240,7 @@ class Traffic:
     path: str = ''
     started: float = 0.0
     duration: float = 0.0
+    grpc_status: Optional[int] = None
 
     def audit(self) -> str:
         """
@@ -264,6 +269,7 @@ class Traffic:
             ('origin', self.origin),
             ('path', self.path),
             ('status', self.status),
+            *((('grpc_status', self.grpc_status),) if self.grpc_status is not None else ()),
             ('bytes_out', self.bytes_out),
             ('bytes_in', self.bytes_in),
             ('duration_ms', round(self.duration * 1000)),
@@ -400,7 +406,7 @@ def label_and_path(
         return hooked, path
     for placement in ctype.auth:
         if placement.kind == 'header':
-            found = placement.value.label_in(header(placement.name))
+            found = placement.slot_text(header(placement.name))
         elif placement.kind == 'query':
             found = placement.value.label_in(query(placement.name))
         elif placement.kind == 'url':
@@ -625,7 +631,8 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
                         if name in placement.signer.required:
                             raise
             elif placement.kind == 'header':
-                value = placement.value.render(grant.value)
+                # base64 is ASCII, so an encoded value always passes the check below
+                value = placement.encode(placement.value.render(grant.value))
                 if _HEADER_UNSAFE.search(value):
                     raise Refused(
                         403, 'unsupported_credential', f'The {ctype.name} connection holds a value no header can carry'
@@ -678,12 +685,17 @@ class SecretTexts:
         return value.strip() in self.whole or any(token in self.whole for token in _HEADER_TOKENS.split(value))
 
 
-def secret_texts(grant: Grant) -> SecretTexts:
+def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> SecretTexts:
     """
-    The forms a connection's secrets travel in: as written, path-escaped and query-encoded.
+    The forms a connection's secrets travel in: as written, path-escaped, query-encoded and in base64.
+
+    With the type, a header placement that base64-encodes a value with text
+    around the secret (``"Bearer $apikey"``) adds the encoded rendered value
+    too: its base64 is not the base64 of the secret alone.
 
     Args:
         grant: The grant.
+        ctype: The connection's type, or None.
 
     Returns:
         Each secret field's value as written (and as a header's UTF-8 bytes
@@ -704,8 +716,22 @@ def secret_texts(grant: Grant) -> SecretTexts:
             value.encode('utf-8', 'surrogatepass').decode('latin-1'),
             quote(value, safe=PATH_SAFE, errors='surrogatepass'),
             quote_plus(value, errors='surrogatepass'),
+            # as a base64 placement writes a value that is the secret alone
+            base64.b64encode(value.encode('utf-8', 'surrogatepass')).decode('ascii'),
         }
         (anywhere if len(value) >= _LEAK_MIN else whole).update(forms)
+    # Each base64 header placement that reads a secret field, as it is written
+    for placement in ctype.auth if ctype is not None else ():
+        if placement.kind != 'header' or placement.encoding != 'base64' or placement.value is None:
+            continue
+        if not set(placement.value.names) & set(grant.secrets):
+            continue
+        try:
+            encoded = placement.encode(placement.value.render(grant.value))
+        except FieldMissing:
+            continue
+        if encoded:
+            (anywhere if len(encoded) >= _LEAK_MIN else whole).add(encoded)
     return SecretTexts(frozenset(anywhere), frozenset(whole))
 
 
@@ -852,7 +878,9 @@ def _effective_port(port: Optional[int], scheme: str) -> Optional[int]:
     return _DEFAULT_PORTS.get(scheme) if port is None else port
 
 
-def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, key_prefix: str = '') -> Optional[str]:
+def _rewrite_location(
+    value: str, origin: str, provider: str, proxy_base: str, key_prefix: str = '', route_prefix: Optional[str] = None
+) -> Optional[str]:
     """
     Point a redirect on the connection's own origin back through the proxy.
 
@@ -874,6 +902,9 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
         key_prefix: The url placement's path prefix with the key in it
             (``/bot<key>``): taken out of a path that starts with it, so the
             engine is pointed at the proxy's path, never at the key.
+        route_prefix: The proxy path the type is served under: ``/h/<type>``
+            when None; ``''`` for a type served unprefixed (E4), whose
+            redirects come back on the proxy's root.
 
     Returns:
         The ``Location`` to relay: as it came when it does not parse
@@ -892,6 +923,8 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
             if path[:1] not in ('', '/', '?', '#'):
                 return None
         return path
+
+    route = f'/h/{provider}' if route_prefix is None else route_prefix
 
     # Step 1: an absolute URL on the connection's own origin goes through the
     # proxy. A scheme-relative one (``//host/path``) is on the origin's scheme,
@@ -919,7 +952,7 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
         rest = keyless('/' + value[len(f'{lead}//{parts.netloc}') :].lstrip('/'))
         if rest is None:
             return None
-        return f'{proxy_base.rstrip("/")}/h/{provider}/{rest.lstrip("/")}'
+        return f'{proxy_base.rstrip("/")}{route}/{rest.lstrip("/")}'
 
     # Step 2: a path on the upstream's root is a path under the type's prefix.
     # The key's prefix itself (alone, or before a query or fragment) is the
@@ -930,7 +963,7 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
             return None
         if rest[:1] in ('', '?', '#'):
             rest = '/' + rest
-        return f'/h/{provider}{rest}'
+        return f'{route}{rest}'
 
     # Step 3: a relative path already resolves under the type's prefix
     return value
@@ -1017,6 +1050,10 @@ def create_http_app(
         # A database login (E6) has no HTTP upstream: its driver logs in at its protocol's listener
         if getattr(provider, 'protocol', None):
             return _error(400, 'login_type', login_type_refusal(provider))
+        # A gRPC type is served by the gRPC listener only: its rules judge
+        # gRPC method paths, never an HTTP request's
+        if provider.transport != 'http':
+            return _error(403, 'unsupported_credential_type', f'The {provider.name} credential is used over gRPC only')
 
         # Step 2: the path, taken raw, so an escaped character (a %2F in an
         # object key) reaches the upstream as the engine sent it, and never
@@ -1065,6 +1102,37 @@ def create_http_app(
             return _error(error.status, error.code, str(error))
         if grant.provider != provider.name:
             return _error(403, 'wrong_provider', f'Account {label.account!r} is not a {provider.name} account')
+
+        return await send(provider, request, node_path, engine, grant, started, clock)
+
+    async def send(
+        provider: CredentialType,
+        request: Request,
+        node_path: str,
+        engine: EngineRef,
+        grant: Grant,
+        started: float,
+        clock: float,
+        route_prefix: Optional[str] = None,
+    ) -> Response:
+        """
+        Send one request on to its type's upstream with the connection's credential, once its grant is known.
+
+        Args:
+            provider: The credential type.
+            request: The engine's request.
+            node_path: The path the type's rules and the upstream see, from its first ``/``, raw.
+            engine: The calling engine.
+            grant: The label's grant for that type.
+            started: When the relay took the request, in seconds since the epoch.
+            clock: ``time.perf_counter()`` then, for its duration.
+            route_prefix: The proxy path a redirect on the origin comes back under:
+                ``/h/<type>`` (the default), or ``''`` for the unprefixed route.
+
+        Returns:
+            The response, streamed.
+        """
+        signing = provider.signing
 
         # A type that signs: its connection's origin must be one its rules can
         # judge requests under (a service's root, never a bucket's own host)
@@ -1336,13 +1404,13 @@ def create_http_app(
             # header that still holds a secret (an upstream echoing its key)
             # never reaches the engine
             proxy_base = str(request.base_url)
-            leaks = secret_texts(grant)
+            leaks = secret_texts(grant, provider)
             raw: List[Tuple[bytes, bytes]] = []
             withheld = False
             for k, v in _response_headers(response.headers.raw):
                 if k == b'location':
                     location = _rewrite_location(
-                        v.decode('latin-1'), grant.origin, provider.name, proxy_base, rendered.path_prefix
+                        v.decode('latin-1'), grant.origin, provider.name, proxy_base, rendered.path_prefix, route_prefix
                     )
                     if location is None:
                         continue
@@ -1371,6 +1439,64 @@ def create_http_app(
             await release()
             raise
         return relayed
+
+    @app.api_route('/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+    async def relay_unprefixed(path: str, request: Request) -> Response:
+        """
+        Relay a request with no ``/h/<type>/`` prefix, for a type that opts in (``unprefixed``, E4).
+
+        The request names no type, so its label comes from the hooks'
+        ``x-rr-credential`` only and the engine's token from ``x-rr-engine``,
+        both required. The type is the one opted-in type the label's
+        connection is of: each is asked in turn, and a connection has exactly
+        one type, so at most one answers. Every other step is the prefixed
+        route's (:func:`send`), on the raw path.
+        """
+        # Step 0: /h/<type> with no slash is the prefixed route's root, which
+        # the router redirects to /h/<type>/ when nothing else matches; this
+        # catch-all matches first, so it gives the same redirect
+        if re.fullmatch(r'h/[^/]+', path):
+            return RedirectResponse(url=str(request.url.replace(path=request.url.path + '/')), status_code=307)
+
+        # Step 1: a type that opts in; with none, the route serves nothing
+        started, clock = time.time(), time.perf_counter()
+        # (an HTTP type only: a gRPC type's rules never judge an HTTP request's query)
+        candidates = [ctype for ctype in types if ctype.unprefixed and ctype.transport == 'http']
+        if not candidates:
+            return _error(404, 'unknown_provider', 'The proxy serves a credential under /h/<type>/ only')
+
+        # Step 2: the raw target, refused as the prefixed route refuses one
+        raw_path = (request.scope.get('raw_path') or b'').decode('latin-1')
+        raw_query = (request.scope.get('query_string') or b'').decode('latin-1')
+        if '#' in raw_path or '#' in raw_query or '?' in raw_path or not raw_path.startswith('/'):
+            return _error(400, 'bad_path', 'The request target holds a "?" or "#" in its path, or no path')
+
+        # Step 3: the hooks' label and the engine's token, both required
+        text, token = request.headers.get(CREDENTIAL_HEADER), request.headers.get(ENGINE_HEADER)
+        if not text:
+            return _error(401, 'no_credential', 'The request carries no credential label')
+        if not token:
+            return _error(401, 'unknown_engine', 'The request carries no engine token')
+        try:
+            label = parse_label(text)
+        except LabelError:
+            return _error(401, 'bad_credential', 'The request carries a malformed credential label')
+
+        # Step 4: the engine, then the one opted-in type the label's connection is of
+        try:
+            engine = await identity.engine_for(token, peer_of(request))
+        except IdentityError as error:
+            return _error(error.status, error.code, str(error))
+        for provider in candidates:
+            try:
+                grant = await identity.grant(engine, label, provider.name)
+            except IdentityError as error:
+                if error.code in ('no_account', 'wrong_provider'):
+                    continue
+                return _error(error.status, error.code, str(error))
+            if grant.provider == provider.name:
+                return await send(provider, request, raw_path, engine, grant, started, clock, route_prefix='')
+        return _error(403, 'no_account', f'Node {label.account!r} has no credential served without a type prefix')
 
     return app
 

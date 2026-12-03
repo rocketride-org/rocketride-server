@@ -43,6 +43,12 @@ azure-storage-blob
 psycopg2-binary==2.9.12
 pymysql>=1.2.0
 
+# A real gRPC client and server around the egress proxy's gRPC relay
+# (tests/ai/egress/test_grpc_relay.py): trailers, streaming, metadata and
+# status codes as grpcio writes and reads them. Test-only: the relay speaks
+# HTTP/2 itself with h2. The nodes that use gRPC install it through depends.
+grpcio
+
 # AI module dependencies — each sub-package declares its own deps and
 # installs them via depends() at import time. Listing them here pre-installs
 # them so test runs do not pay the depends() pip cost on first import.

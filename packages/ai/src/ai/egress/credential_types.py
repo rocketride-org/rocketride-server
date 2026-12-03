@@ -109,10 +109,21 @@ host template (the login lane resolves its origin itself), and holds instead:
   logs in as; its password's field is a secret one too.
 - A ``scopes`` field, required: a connection lists there ``read`` and/or
   ``write`` (its tiers) and the databases it may log in to (its targets).
+- ``transport``: ``http`` (the default) or ``grpc``. A ``grpc`` type is served
+  by the gRPC relay (:mod:`ai.egress.grpc_relay`), takes header placements
+  only (written as gRPC metadata) and lists ``grpcServices``, the gRPC
+  services whose streams it serves: the relay picks a stream's type by the
+  service its ``:path`` names, so no service may be claimed by two types.
+- ``unprefixed``: also served by the HTTP listener at a path with no
+  ``/h/<type>/`` prefix, hook headers only (an SDK that cannot add one);
+  header placements only.
+- A header placement's ``encoding``: ``base64`` writes the rendered value's
+  UTF-8 bytes in base64 (Milvus's ``authorization``).
 """
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import re
 import threading
@@ -154,6 +165,10 @@ SCHEMA_KEYS = frozenset(
         'tiers',
         'regions',
         'hostLabels',
+        'transport',
+        'grpcServices',
+        'unprefixed',
+        'grpcMetadata',
     }
 )
 
@@ -167,9 +182,27 @@ MAX_HOST_LABELS = 4
 #: The longest host name (RFC 1035): a template's labels and its suffix together.
 MAX_HOST = 253
 
+#: How a type's requests reach the proxy: ``http`` (the HTTP and WebSocket
+#: relays, the default) or ``grpc`` (the gRPC relay, HTTP/2 end to end).
+TRANSPORTS = ('http', 'grpc')
+
+#: How a header placement's value is written: as rendered (none), or the
+#: rendered text's UTF-8 bytes in base64 (Milvus's ``authorization``).
+ENCODINGS = ('base64',)
+
+#: A gRPC service's full name, as ``:path`` carries it: dotted identifiers
+#: (``milvus.proto.milvus.MilvusService``).
+_GRPC_SERVICE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*')
+
+#: The longest gRPC service name taken, as the engine takes it.
+_GRPC_SERVICE_MAX = 256
+
+#: Metadata a gRPC type may never let through from the engine: credential-shaped names.
+_CREDENTIAL_METADATA = frozenset({'authorization', 'x-api-key', 'api-key', 'proxy-authorization', 'cookie'})
+
 #: The keys each kind of placement holds.
 PLACEMENT_KEYS: Mapping[str, FrozenSet[str]] = {
-    'header': frozenset({'type', 'name', 'value', 'optional'}),
+    'header': frozenset({'type', 'name', 'value', 'optional', 'encoding'}),
     'query': frozenset({'type', 'name', 'value', 'optional'}),
     'url': frozenset({'type', 'value'}),
     'frame': frozenset({'type', 'pointer', 'when', 'value'}),
@@ -197,9 +230,24 @@ UNBUILT_PROTOCOLS: FrozenSet[str] = frozenset({'clickhouse', 'redis', 'bolt', 'm
 LOGIN_KEYS: FrozenSet[str] = frozenset({'type', 'user', 'password'})
 TIER_KEYS: FrozenSet[str] = frozenset({'user', 'password'})
 
-#: The members only an HTTP type takes: they read requests, which the login lane never sees.
+#: The members only an HTTP or gRPC type takes: they read requests, or pick
+#: the relay that serves them, which the login lane never sees.
 _HTTP_ONLY_KEYS = frozenset(
-    {'allow', 'deny', 'bodyTargets', 'clientBase', 'usage', 'includeUsage', 'authorize', 'token', 'refresh'}
+    {
+        'allow',
+        'deny',
+        'bodyTargets',
+        'clientBase',
+        'usage',
+        'includeUsage',
+        'authorize',
+        'token',
+        'refresh',
+        'transport',
+        'grpcServices',
+        'unprefixed',
+        'grpcMetadata',
+    }
 )
 
 #: What a login origin's literal host may not hold, besides a space or a
@@ -398,6 +446,9 @@ class Placement:
         optional: For ``header`` and ``query``, whether the placement is
             left out whole when a field its value names is missing or
             empty (:meth:`left_out`), rather than refused.
+        encoding: For ``header``, how the rendered value is written: ``''``
+            as it is, ``base64`` as its UTF-8 bytes in base64 (applied after
+            the :meth:`left_out` skip, so a left-out value is never encoded).
     """
 
     kind: str
@@ -408,6 +459,7 @@ class Placement:
     signer: Optional[Signer] = None
     values: Tuple[Tuple[str, Template], ...] = ()
     optional: bool = False
+    encoding: str = ''
 
     def left_out(self, value_of: Callable[[str], Optional[str]]) -> bool:
         """
@@ -423,6 +475,41 @@ class Placement:
             for a missing field.
         """
         return self.optional and self.value is not None and not all(value_of(name) for name in self.value.names)
+
+    def encode(self, text: str) -> str:
+        """
+        A rendered value as the slot carries it.
+
+        Args:
+            text: The value with its fields written in.
+
+        Returns:
+            The text itself, or its UTF-8 bytes in base64 for a ``base64`` placement.
+        """
+        if self.encoding == 'base64':
+            return base64.b64encode(text.encode('utf-8')).decode('ascii')
+        return text
+
+    def slot_text(self, text: Optional[str]) -> Optional[str]:
+        """
+        What a client with no hook wrote in this header slot, decoded as the placement encodes it.
+
+        Args:
+            text: The slot's value as the request carries it.
+
+        Returns:
+            The text where the key would go (:meth:`Template.label_in`), or
+            None when the slot is empty, does not decode as strict base64 of
+            UTF-8 text, or the value names more than one field.
+        """
+        if text is None or self.value is None:
+            return None
+        if self.encoding == 'base64':
+            try:
+                text = base64.b64decode(text.strip(), validate=True).decode('utf-8')
+            except (ValueError, UnicodeDecodeError):
+                return None
+        return self.value.label_in(text)
 
     def split_path(self, path: str) -> Optional[Tuple[str, str]]:
         """
@@ -559,6 +646,13 @@ class CredentialType:
             first its default; empty for a type with an origin.
         host_template: Its origin as a host template over a connection's
             field; None for any other origin.
+        transport: ``http`` or ``grpc``: the relay that serves it.
+        grpc_services: For ``grpc``, the gRPC services whose streams it serves.
+        grpc_metadata: For ``grpc``, the engine metadata names it lets through
+            beyond gRPC's own (``grpcMetadata``); every other name is dropped.
+        unprefixed: Whether the HTTP listener also serves it at a path with
+            no ``/h/<type>/`` prefix (an SDK that cannot add one: weaviate-client's
+            REST half), hook headers only, the engine's token required.
     """
 
     name: str
@@ -580,6 +674,10 @@ class CredentialType:
     read_tier: Optional[LoginAuth] = None
     regions: Tuple[Region, ...] = ()
     host_template: Optional[HostTemplate] = None
+    transport: str = 'http'
+    grpc_services: Tuple[str, ...] = ()
+    unprefixed: bool = False
+    grpc_metadata: Tuple[str, ...] = ()
 
     def region(self, region_id: Any) -> Optional[Region]:
         """
@@ -1058,13 +1156,18 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSe
             raise CredentialTypeError(f'{where} names its {kind}')
         if kind == 'query' and not _QUERY_NAME.fullmatch(name):
             raise CredentialTypeError(f'{where} names {name!r}, which is not a query parameter name')
+        encoding = ''
         if kind == 'header':
             if not _HEADER_NAME.fullmatch(name):
                 raise CredentialTypeError(f'{where} names {name!r}, which is not a header name')
             if name.lower() in _RESERVED_HEADERS:
                 raise CredentialTypeError(f'{where} names {name!r}, a header the proxy writes itself')
             name = name.lower()
-        return Placement(kind, value, name=name, optional=optional)
+            # Given, it names an encoding: an empty one is refused, as the engine refuses it
+            encoding = raw.get('encoding', '')
+            if 'encoding' in raw and encoding not in ENCODINGS:
+                raise CredentialTypeError(f'{where} has the encoding {encoding!r}, not {", ".join(ENCODINGS)}')
+        return Placement(kind, value, name=name, optional=optional, encoding=encoding)
     if kind == 'url':
         if not value.text.startswith('/') or any(c in value.text for c in '?#'):
             raise CredentialTypeError(f'{where}\'s value is a path prefix starting with "/", such as "/bot$token"')
@@ -1365,6 +1468,32 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     for key in ('authorize', 'refresh'):
         _builtin(schema, key, where, OAUTH_FLOWS, 'OAuth flow')
 
+    # Step 8b: its transport. A gRPC type's credential is gRPC metadata, so
+    # header placements only; its requests are protobuf streams to fixed
+    # method paths, so no client base, no body targets, no usage tap and no
+    # query; and the services it lists are how the gRPC relay picks it
+    transport, grpc_services, grpc_metadata = _transport(
+        schema, where, placements, allow, deny, client_base, body_targets, usage
+    )
+    # No regions or host template on a gRPC type yet (R269 beside E4): the
+    # relay's origin rules were built for one fixed or field origin
+    if transport == 'grpc' and (regions or host_template is not None):
+        raise CredentialTypeError(f'{where}: a grpc type takes no regions or host template (yet)')
+
+    # Step 8c: served unprefixed on the HTTP listener as well. Such a request
+    # names no type, so its label comes from the hooks' header only: a type
+    # whose key goes in a query or the path (where a label could sit in a
+    # request no hook built), in a frame or a signature, is not served so
+    unprefixed = schema.get('unprefixed', False)
+    if not isinstance(unprefixed, bool):
+        raise CredentialTypeError(f'{where}: unprefixed is true or false')
+    if unprefixed:
+        kinds = sorted({p.kind for p in placements if p.kind != 'header'})
+        if kinds:
+            raise CredentialTypeError(
+                f'{where}: an unprefixed type takes its credential in headers only, not {", ".join(kinds)}'
+            )
+
     # Step 9: what its rules judge is what the relay holds when it judges: a
     # request is judged before a token is minted (with a stand-in where the
     # minted fields go, so a refused request mints nothing) and before it is
@@ -1416,6 +1545,10 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         token_flow=token_flow,
         regions=regions,
         host_template=host_template,
+        transport=transport,
+        grpc_services=grpc_services,
+        grpc_metadata=grpc_metadata,
+        unprefixed=unprefixed,
     )
 
 
@@ -1738,6 +1871,101 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
     )
 
 
+def _transport(
+    schema: Mapping[str, Any],
+    where: str,
+    placements: Tuple[Placement, ...],
+    allow: Any,
+    deny: Any,
+    client_base: str,
+    body_targets: Tuple[BodyTarget, ...],
+    usage: str,
+) -> Tuple[str, Tuple[str, ...], Tuple[str, ...]]:
+    """
+    Read a type's ``transport`` and, for ``grpc``, its ``grpcServices`` and ``grpcMetadata``.
+
+    Args:
+        schema: The type's schema.
+        where: What a refusal names.
+        placements: Its placements, read.
+        allow: Its allow rules, read (None when it has none).
+        deny: Its deny rules, read.
+        client_base: Its client base, read.
+        body_targets: Its body targets, read.
+        usage: Its usage parser's name, read.
+
+    Returns:
+        ``(transport, the gRPC services it serves, the engine metadata it lets through)``.
+
+    Raises:
+        CredentialTypeError: A transport the proxy has no relay for; a
+            ``grpcServices`` or ``grpcMetadata`` on an HTTP type; a gRPC type
+            with a non-header placement, a client base, body targets (an
+            empty list included), a usage parser, a rule on the query, no
+            well-formed services, metadata names that are not header names,
+            or that name a credential, a slot or a header the proxy writes;
+            or one that is also unprefixed.
+    """
+    # Step 1: the transport, HTTP unless it says otherwise
+    transport = schema.get('transport', 'http')
+    if not isinstance(transport, str) or transport not in TRANSPORTS:
+        raise CredentialTypeError(f'{where}: transport is {" or ".join(TRANSPORTS)}, not {transport!r}')
+    if transport == 'http':
+        for key in ('grpcServices', 'grpcMetadata'):
+            if key in schema:
+                raise CredentialTypeError(f'{where}: {key} is for a type whose transport is grpc')
+        return transport, (), ()
+
+    # Step 2: what a gRPC stream can carry: metadata, and nothing of HTTP's.
+    # Never served unprefixed too: that route is HTTP's, and would carry a
+    # query a gRPC type's rules never judge
+    kinds = sorted({p.kind for p in placements if p.kind != 'header'})
+    if kinds:
+        raise CredentialTypeError(f'{where}: a grpc type takes its credential in headers only, not {", ".join(kinds)}')
+    if schema.get('unprefixed') is True:
+        raise CredentialTypeError(f'{where}: a grpc type is not served unprefixed (that route is HTTP)')
+    if client_base:
+        raise CredentialTypeError(f'{where}: a grpc type has no clientBase')
+    if body_targets or 'bodyTargets' in schema:
+        raise CredentialTypeError(f'{where}: a grpc type has no bodyTargets (its bodies are protobuf)')
+    if usage:
+        raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
+    if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):
+        raise CredentialTypeError(f"{where}: a grpc type's rules judge no query (a gRPC request has none)")
+
+    # Step 3: the services it serves, each a full name, none twice
+    services = schema.get('grpcServices')
+    if not isinstance(services, list) or not services:
+        raise CredentialTypeError(f'{where}: a grpc type lists the gRPC services it serves in grpcServices')
+    for service in services:
+        if not isinstance(service, str) or len(service) > _GRPC_SERVICE_MAX or not _GRPC_SERVICE.fullmatch(service):
+            raise CredentialTypeError(
+                f'{where}: grpcServices holds {service!r}, which is not a gRPC service name '
+                '(dotted identifiers, such as "milvus.proto.milvus.MilvusService")'
+            )
+    if len(set(services)) != len(services):
+        raise CredentialTypeError(f'{where}: grpcServices names a service twice')
+
+    # Step 4: the engine metadata it lets through beyond gRPC's own: header
+    # names, none a credential, one of its slots or one the proxy writes
+    metadata = schema.get('grpcMetadata', [])
+    if not isinstance(metadata, list):
+        raise CredentialTypeError(f'{where}: grpcMetadata lists the metadata names the proxy lets through')
+    slots = {p.name for p in placements if p.kind == 'header'}
+    names = []
+    for entry in metadata:
+        if not isinstance(entry, str) or not _HEADER_NAME.fullmatch(entry) or entry != entry.lower():
+            raise CredentialTypeError(f'{where}: grpcMetadata holds {entry!r}, which is not a lower-case header name')
+        if entry in _RESERVED_HEADERS or entry in _CREDENTIAL_METADATA or entry in slots:
+            raise CredentialTypeError(
+                f'{where}: grpcMetadata names {entry!r}, a credential, one of its slots or a header the proxy writes'
+            )
+        names.append(entry)
+    if len(set(names)) != len(names):
+        raise CredentialTypeError(f'{where}: grpcMetadata names a header twice')
+    return transport, tuple(services), tuple(names)
+
+
 class CredentialTypes:
     """The proxy's table of credential types by name, and why each declared type it cannot serve is left out."""
 
@@ -1756,6 +1984,37 @@ class CredentialTypes:
                 raise CredentialTypeError(f'Credential type {ctype.name!r} is declared twice')
             self._types[ctype.name] = ctype
         self._refused: Dict[str, str] = dict(refused or {})
+
+        # The gRPC relay picks a stream's type by its service: a service two
+        # types claim would make that choice ambiguous, so every type that
+        # claims it is left out, each with the reason (none is preferred)
+        claims: Dict[str, List[str]] = {}
+        for ctype in self._types.values():
+            for service in ctype.grpc_services:
+                claims.setdefault(service, []).append(ctype.name)
+        for service, names in claims.items():
+            if len(names) > 1:
+                for name in names:
+                    self._types.pop(name, None)
+                    self._refused[name] = (
+                        f'Credential type {name!r} claims the gRPC service {service!r}, '
+                        f'as {" and ".join(repr(n) for n in names if n != name)} also does'
+                    )
+        self._by_service: Dict[str, CredentialType] = {
+            service: ctype for ctype in self._types.values() for service in ctype.grpc_services
+        }
+
+    def for_grpc_service(self, service: str) -> Optional[CredentialType]:
+        """
+        The one gRPC type that serves a service, or None when no type served here does.
+
+        Args:
+            service: The service's full name, from a stream's ``:path``.
+
+        Returns:
+            The type, or None.
+        """
+        return self._by_service.get(service)
 
     @classmethod
     def from_mapping(cls, raw: Any, *, strict: bool = False) -> 'CredentialTypes':
@@ -1933,6 +2192,18 @@ class _EngineTypes(CredentialTypes):
             The reason.
         """
         return _engine_table().refusal(name)
+
+    def for_grpc_service(self, service: str) -> Optional[CredentialType]:
+        """
+        The one gRPC type in the engine's table that serves a service, or None.
+
+        Args:
+            service: The service's full name.
+
+        Returns:
+            The type, or None.
+        """
+        return _engine_table().for_grpc_service(service)
 
     def __contains__(self, name: object) -> bool:
         """Whether the engine's table serves the type."""

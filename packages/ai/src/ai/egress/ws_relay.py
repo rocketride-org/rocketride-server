@@ -238,6 +238,10 @@ def install_websocket_relay(
         if getattr(provider, 'protocol', None):
             await websocket.close(code=POLICY_VIOLATION, reason='login_type')
             return
+        # A gRPC type is served by the gRPC listener only
+        if provider.transport != 'http':
+            await websocket.close(code=POLICY_VIOLATION, reason='unsupported_credential_type')
+            return
 
         # Step 2: the path, taken raw as the HTTP lane takes it, and never the
         # decoded one: that would turn a %2F into a segment break, and a %3F

@@ -25,6 +25,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from ai.egress import credential_types as module
@@ -106,8 +108,9 @@ PORTED = {
 #: The database login types (plan §18 R75): one per protocol the login lane serves.
 LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
 
-#: The types added since: object stores signed at the proxy, and Microsoft Graph through a token trade.
-ADDED = {'s3', 'azure_blob', 'microsoft'}
+#: The types added since: object stores signed at the proxy, Microsoft Graph through a token trade,
+#: and Milvus over the gRPC relay.
+ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus'}
 
 #: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
 API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
@@ -151,7 +154,21 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         ('header', 'authorization', 'Bearer $apikey', True)
     ]
     assert compatible.fields == ('url', 'apikey')
-    assert [t.name for t in types if any(p.optional for p in t.auth)] == ['openai_compatible']
+    # ... and a Milvus may take none either
+    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == ['milvus', 'openai_compatible']
+    # Milvus is served over gRPC: its key base64 in the authorization metadata,
+    # the one service it lists, its allow list held to the calls store_milvus makes
+    milvus = types.get('milvus')
+    assert (milvus.transport, milvus.grpc_services, milvus.origin_field) == (
+        'grpc',
+        ('milvus.proto.milvus.MilvusService',),
+        'url',
+    )
+    assert [(p.kind, p.name, p.value.text, p.encoding, p.optional) for p in milvus.auth] == [
+        ('header', 'authorization', '$apikey', 'base64', True)
+    ]
+    assert types.for_grpc_service('milvus.proto.milvus.MilvusService') is milvus
+    assert milvus.rules.allow is not None and milvus.rules.deny == ()
     # bytes only, as before, and the types added since (a login type reads no request)
     assert {t.name for t in types if not t.usage and not t.protocol} == {
         'cohere',
@@ -906,6 +923,13 @@ def test_what_every_type_shares_holds_for_a_login_type_too():
         ('authorize', 'google'),
         ('token', 'google'),
         ('refresh', 'google'),
+        # nor any member that picks the relay serving a type (E4): the login
+        # lane serves it whatever they say, so they are refused, not ignored
+        ('transport', 'grpc'),
+        ('transport', 'http'),
+        ('grpcServices', ['pkg.Service']),
+        ('unprefixed', True),
+        ('grpcMetadata', ['x-custom']),
     ],
 )
 def test_a_login_type_takes_none_of_the_http_lanes_members(key, value):
@@ -1796,3 +1820,184 @@ def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fi
     kept = len(asked)
     assert 'openai' in held and held.refusal('openai') is None and len(list(held)) == len(registry)
     assert len(asked) == kept
+
+
+# ==== gRPC types and base64 placements ===================================================
+
+
+def _grpc(**extra):
+    """A gRPC type: its key in metadata, its services listed."""
+    schema = kind([{'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64'}])
+    schema.update({'transport': 'grpc', 'grpcServices': ['milvus.proto.milvus.MilvusService'], **extra})
+    return schema
+
+
+def test_a_grpc_type_lists_its_services_and_writes_its_key_in_base64():
+    ctype = parse_type('milvusish', _grpc())
+    assert ctype.transport == 'grpc'
+    assert ctype.grpc_services == ('milvus.proto.milvus.MilvusService',)
+    placement = ctype.auth[0]
+    assert placement.encoding == 'base64'
+    assert placement.encode(placement.value.render({'apikey': 'key-1'}.get)) == 'a2V5LTE='
+
+
+def test_an_http_type_is_the_default_and_may_base64_a_header():
+    basic = kind([{'type': 'header', 'name': 'authorization', 'value': 'user:$apikey', 'encoding': 'base64'}])
+    ctype = parse_type('basic', basic)
+    assert (ctype.transport, ctype.grpc_services) == ('http', ())
+    assert parse_type('plain', bearer()).auth[0].encoding == ''
+
+
+@pytest.mark.parametrize(
+    'value, slot, found',
+    [
+        ('$apikey', base64.b64encode(b'lbl:tok').decode(), 'lbl:tok'),
+        ('$apikey', ' ' + base64.b64encode(b'lbl').decode() + ' ', 'lbl'),
+        ('$apikey', 'not base64!', None),
+        ('$apikey', base64.b64encode(b'\xff\xfe').decode(), None),  # not UTF-8
+        ('$apikey', None, None),
+        ('Bearer $apikey', base64.b64encode(b'Bearer lbl').decode(), 'lbl'),
+    ],
+)
+def test_a_base64_slot_is_read_decoded_and_strictly(value, slot, found):
+    entry = {'type': 'header', 'name': 'authorization', 'value': value, 'encoding': 'base64'}
+    ctype = parse_type('b64', kind([entry]))
+    assert ctype.auth[0].slot_text(slot) == found
+
+
+def test_a_plain_slot_is_read_as_before():
+    ctype = parse_type('plain', bearer())
+    assert ctype.auth[0].slot_text('Bearer lbl') == 'lbl'
+
+
+@pytest.mark.parametrize(
+    'change, match',
+    [
+        ({'transport': 'websocket'}, 'transport is http or grpc'),
+        ({'transport': 1}, 'transport is http or grpc'),
+        ({'transport': 'http'}, 'grpcServices is for a type whose transport is grpc'),
+        ({'grpcServices': None}, 'lists the gRPC services it serves'),
+        ({'grpcServices': []}, 'lists the gRPC services it serves'),
+        ({'grpcServices': 'pkg.Service'}, 'lists the gRPC services it serves'),
+        ({'grpcServices': ['pkg..Service']}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg.1Service']}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg/Service']}, 'not a gRPC service name'),
+        ({'grpcServices': [1]}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg.S', 'pkg.S']}, 'names a service twice'),
+        ({'auth': [{'type': 'query', 'name': 'k', 'value': '$apikey'}]}, 'headers only, not query'),
+        ({'auth': [{'type': 'url', 'value': '/k$apikey'}]}, 'headers only, not url'),
+        ({'clientBase': '/v1'}, 'has no clientBase'),
+        ({'usage': 'openai'}, 'has no usage parser'),
+        ({'deny': [{'url': r'^/pkg\.S/Drop$', 'query': {'a': '^b$'}}]}, 'judge no query'),
+        ({'deny': [{'url': r'^/pkg\.S/Drop$', 'queryNames': '^a$'}]}, 'judge no query'),
+        # never served unprefixed too: that route is HTTP's
+        ({'unprefixed': True}, 'not served unprefixed'),
+        # an empty bodyTargets list too (the list check meets it first): a gRPC type has none at all
+        ({'bodyTargets': []}, 'bodyTargets'),
+        ({'grpcServices': ['a' * 257]}, 'not a gRPC service name'),
+        # the engine metadata it lets through: lower-case header names, never a credential or slot
+        ({'grpcMetadata': 'dbname'}, 'grpcMetadata lists the metadata names'),
+        ({'grpcMetadata': ['DbName']}, 'not a lower-case header name'),
+        ({'grpcMetadata': ['bad name']}, 'not a lower-case header name'),
+        ({'grpcMetadata': [1]}, 'not a lower-case header name'),
+        ({'grpcMetadata': ['authorization']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['x-rr-engine']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['cookie']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['x-a', 'x-a']}, 'names a header twice'),
+    ],
+)
+def test_a_grpc_type_the_relay_cannot_serve_is_refused(change, match):
+    schema = _grpc()
+    for key, value in change.items():
+        if value is None:
+            schema.pop(key, None)
+        else:
+            schema[key] = value
+    _refused(schema, match=match)
+
+
+def test_a_grpc_type_lists_the_engine_metadata_it_lets_through_and_an_http_type_none():
+    ctype = parse_type('milvusish', _grpc(grpcMetadata=['dbname', 'x-trace']))
+    assert ctype.grpc_metadata == ('dbname', 'x-trace')
+    assert parse_type('milvusish', _grpc()).grpc_metadata == ()
+    _refused(bearer(grpcMetadata=['x-trace']), match='grpcMetadata is for a type whose transport is grpc')
+    # a gRPC type's own slot is never let through as the engine sent it
+    # ... in whatever case the slot is written (the engine compares the same way)
+    for written in ('x-key', 'X-Key'):
+        slot = kind([{'type': 'header', 'name': written, 'value': '$apikey'}])
+        slot.update({'transport': 'grpc', 'grpcServices': ['pkg.S'], 'grpcMetadata': ['x-key']})
+        _refused(slot, match='one of its slots')
+
+
+def test_an_encoding_given_empty_is_refused_as_the_engine_refuses_it():
+    _refused(
+        kind([{'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': ''}], 'https://gw.example', ('apikey',)),
+        match="encoding '', not base64",
+    )
+
+
+def test_a_grpc_type_with_body_targets_is_refused():
+    schema = _grpc(bodyTargets=[{'url': '^/c/', 'method': 'POST', 'paths': ['/a']}])
+    schema['properties'].append(field('scopes', 'array'))
+    _refused(schema, match='has no bodyTargets')
+
+
+@pytest.mark.parametrize(
+    'entry, match',
+    [
+        ({'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': 'hex'}, "encoding 'hex', not base64"),
+        ({'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': True}, 'encoding True, not base64'),
+        ({'type': 'query', 'name': 'k', 'value': '$apikey', 'encoding': 'base64'}, 'encoding, which a query placement'),
+        ({'type': 'url', 'value': '/bot$apikey', 'encoding': 'base64'}, 'encoding, which a url placement'),
+    ],
+)
+def test_an_encoding_off_a_header_or_not_base64_is_refused(entry, match):
+    _refused(kind([entry], 'https://gw.example', ('apikey',)), match=match)
+
+
+def test_a_left_out_optional_placement_is_never_encoded():
+    from ai.egress.http_relay import render_auth
+    from ai.egress.identity import Grant
+
+    entry = {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64', 'optional': True}
+    ctype = parse_type('opt64', kind([entry]))
+    control = '=control/' + '0' * 32
+    assert render_auth(ctype, Grant(control, 'n', 'opt64', 'https://o.example', {'apikey': ''})).headers == ()
+    held = Grant(control, 'n', 'opt64', 'https://o.example', {'apikey': 'k'})
+    assert render_auth(ctype, held).headers == (('authorization', 'aw=='),)
+
+
+def test_a_service_two_types_claim_leaves_both_out_naming_the_other():
+    table = CredentialTypes.from_mapping(
+        {'a': _grpc(), 'b': _grpc(), 'c': _grpc(grpcServices=['other.Service']), 'plain': bearer()}
+    )
+    assert 'a' not in table and 'b' not in table
+    assert "'b' also does" in table.refusal('a') and "'a' also does" in table.refusal('b')
+    assert table.for_grpc_service('milvus.proto.milvus.MilvusService') is None
+    assert table.for_grpc_service('other.Service').name == 'c'
+    assert table.for_grpc_service('plain') is None and 'plain' in table
+
+
+def test_the_engines_table_answers_for_a_grpc_service(monkeypatch):
+    # a service of its own: the shipped milvus type claims MilvusService, and a
+    # second claim would leave both out (test_a_service_two_types_claim_...)
+    schemas = {**fixture_schemas(), 'echoish': _grpc(grpcServices=['test.echo.EchoService'])}
+    monkeypatch.setattr(module, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(module, '_built', None)
+    held = module.credential_types()
+    assert held.for_grpc_service('test.echo.EchoService').name == 'echoish'
+    assert held.for_grpc_service('milvus.proto.milvus.MilvusService').name == 'milvus'
+    assert held.for_grpc_service('grpc.health.v1.Health') is None
+
+
+@pytest.mark.parametrize('make', [regional, templated], ids=['regions', 'a host template'])
+def test_a_grpc_type_takes_no_regions_or_host_template_yet(make):
+    # R269 beside E4: the relay's origin rules were built for one fixed or field
+    # origin, so the combination is refused at load, as the engine refuses it
+    schema = make()
+    schema['auth'] = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+    schema.update({'transport': 'grpc', 'grpcServices': ['pkg.S']})
+    _refused(schema, match='a grpc type takes no regions or host template')
+    # the same type on HTTP loads
+    schema.pop('transport'), schema.pop('grpcServices')
+    parse_type('acme', schema)

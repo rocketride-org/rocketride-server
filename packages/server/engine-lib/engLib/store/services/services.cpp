@@ -110,11 +110,12 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 18> TypeKeys{
-    "label",      "description", "properties",  "origin",   "auth",
-    "allow",      "deny",        "bodyTargets", "usage",    "includeUsage",
-    "clientBase", "authorize",   "token",       "refresh",  "protocol",
-    "tiers",      "regions",     "hostLabels"};
+static constexpr std::array<const char *, 22> TypeKeys{
+    "label",      "description",  "properties",   "origin",     "auth",
+    "allow",      "deny",         "bodyTargets",  "usage",      "includeUsage",
+    "clientBase", "authorize",    "token",        "refresh",    "protocol",
+    "tiers",      "regions",      "hostLabels",   "transport",  "grpcServices",
+    "unprefixed", "grpcMetadata"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -701,7 +702,7 @@ static Text checkRegionsAndTemplate(const json::Value &decl) {
 /// @details
 ///		Reads one "auth" entry: where the proxy puts the credential.
 ///			{"type": "header", "name": <header>, "value": <template>,
-///			 "optional": <bool>}
+///			 "optional": <bool>, "encoding": "base64"}
 ///			{"type": "query", "name": <parameter>, "value": <template>,
 ///			 "optional": <bool>}
 ///			{"type": "url", "value": <template>}
@@ -724,7 +725,9 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
 
     // The members each placement takes
     std::vector<std::string> members;
-    if (type == "header" || type == "query")
+    if (type == "header")
+        members = {"type", "name", "value", "optional", "encoding"};
+    else if (type == "query")
         members = {"type", "name", "value", "optional"};
     else if (type == "url")
         members = {"type", "value"};
@@ -761,6 +764,11 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
     if (type == "query" && (!entry["name"].isString() ||
                             !isWord(entry["name"].asString(), "-_.~", 128)))
         return "names no query parameter";
+
+    // How a header's value is written: as rendered, or its UTF-8 in base64
+    if (type == "header" && entry.isMember("encoding") &&
+        (!entry["encoding"].isString() || entry["encoding"].asString() != "base64"))
+        return "has an \"encoding\" that is not \"base64\"";
 
     // A frame: the pointer the value goes to, and the frames it goes into
     if (type == "frame") {
@@ -1073,11 +1081,13 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 //-------------------------------------------------------------------------
 /// @details
 ///		The members a login type never takes: they read the requests of
-///		the HTTP lane, which the login lane never sees
+///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
+///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 9> HttpOnlyKeys{
-    "allow",        "deny",      "bodyTargets", "clientBase", "usage",
-    "includeUsage", "authorize", "token",       "refresh"};
+static constexpr std::array<const char *, 13> HttpOnlyKeys{
+    "allow",        "deny",       "bodyTargets", "clientBase", "usage",
+    "includeUsage", "authorize",  "token",       "refresh",    "transport",
+    "grpcServices", "unprefixed", "grpcMetadata"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1407,6 +1417,156 @@ static Text checkLoginType(const json::Value &decl, bool inNode,
 
 //-------------------------------------------------------------------------
 /// @details
+///		Is this a gRPC service's full name: dotted identifiers, each a
+///		letter or "_" then letters, digits or "_"
+///		("milvus.proto.milvus.MilvusService")?
+///	@param[in] name
+///		The name
+//-------------------------------------------------------------------------
+static bool isGrpcService(const std::string &name) noexcept {
+    if (name.empty() || name.size() > 256) return false;
+    bool start = true;
+    for (const char c : name) {
+        const bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+        const bool digit = c >= '0' && c <= '9';
+        if (c == '.') {
+            if (start) return false;
+            start = true;
+            continue;
+        }
+        if (start ? !letter : !(letter || digit)) return false;
+        start = false;
+    }
+    return !start;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "transport": "http" (the default) or "grpc". A
+///		gRPC type's credential is gRPC metadata, so it takes header
+///		placements only; its requests are protobuf streams to fixed method
+///		paths, so it has no client base, body targets, usage parser or
+///		query rule; and it lists the gRPC services it serves in
+///		"grpcServices", which only a gRPC type has. That no two types
+///		claim one service is the proxy's check (its table sees every type)
+///	@param[in] decl
+///		The type as authored
+//-------------------------------------------------------------------------
+static Text checkTransport(const json::Value &decl) {
+    // Served unprefixed on the HTTP listener as well: such a request names no
+    // type, so its label comes from the hooks' header only, and the type
+    // takes its credential in headers only
+    if (decl.isMember("unprefixed")) {
+        if (!decl["unprefixed"].isBool())
+            return "has an \"unprefixed\" that is not true or false";
+        if (decl["unprefixed"].asBool())
+            for (const auto &entry : decl["auth"])
+                if (entry["type"].asString() != "header")
+                    return "is \"unprefixed\", so it takes its credential in "
+                           "headers only";
+    }
+
+    const bool grpc = decl.isMember("transport") && decl["transport"].isString() &&
+                      decl["transport"].asString() == "grpc";
+    if (decl.isMember("transport") &&
+        (!decl["transport"].isString() ||
+         (decl["transport"].asString() != "http" && !grpc)))
+        return "has a \"transport\" that is not \"http\" or \"grpc\"";
+    if (!grpc) {
+        for (const auto *key : {"grpcServices", "grpcMetadata"})
+            if (decl.isMember(key))
+                return _ts("has \"", key,
+                           "\", which only a type whose transport is grpc has");
+        return {};
+    }
+
+    // Never served unprefixed too: that route is HTTP's, and would carry a
+    // query a gRPC type's rules never judge
+    if (decl.isMember("unprefixed") && decl["unprefixed"].isBool() &&
+        decl["unprefixed"].asBool())
+        return "has the transport grpc, which is not served \"unprefixed\"";
+
+    // No regions or host template yet: the relay's origin rules were built
+    // for one fixed or field origin (the same rule as the proxy's parser)
+    if (decl.isMember("regions") || isHostTemplate(decl))
+        return "has the transport grpc, which takes no regions or host "
+               "template (yet)";
+
+    // What a gRPC stream can carry: metadata, and nothing of HTTP's
+    for (const auto &entry : decl["auth"])
+        if (entry["type"].asString() != "header")
+            return "has the transport grpc, so it takes its credential in "
+                   "headers only";
+    if (decl.isMember("clientBase") && !decl["clientBase"].asString().empty())
+        return "has the transport grpc, which has no \"clientBase\"";
+    if (decl.isMember("bodyTargets"))
+        return "has the transport grpc, which has no \"bodyTargets\" (its "
+               "bodies are protobuf)";
+    if (decl.isMember("usage") && !decl["usage"].asString().empty())
+        return "has the transport grpc, which has no \"usage\" parser";
+    for (const auto *key : {"allow", "deny"})
+        if (decl.isMember(key))
+            for (const auto &rule : decl[key])
+                if (rule.isMember("query") || rule.isMember("queryNames"))
+                    return "has the transport grpc, whose rules judge no "
+                           "query (a gRPC request has none)";
+
+    // The services it serves, each a full name, none twice
+    const auto &services = decl["grpcServices"];
+    if (!services.isArray() || services.empty())
+        return "has the transport grpc and lists no \"grpcServices\"";
+    std::vector<std::string> seen;
+    for (const auto &service : services) {
+        if (!service.isString() || !isGrpcService(service.asString()))
+            return "has a \"grpcServices\" entry that is not a gRPC service "
+                   "name (\"milvus.proto.milvus.MilvusService\")";
+        if (std::find(seen.begin(), seen.end(), service.asString()) != seen.end())
+            return "names a service twice in \"grpcServices\"";
+        seen.push_back(service.asString());
+    }
+
+    // The engine metadata it lets through beyond gRPC's own: lower-case
+    // header names, none a credential, one of its slots or one the proxy writes
+    if (decl.isMember("grpcMetadata")) {
+        const auto &metadata = decl["grpcMetadata"];
+        if (!metadata.isArray())
+            return "has a \"grpcMetadata\" that is not a list of header names";
+        std::vector<std::string> named;
+        for (const auto &entry : metadata) {
+            if (!entry.isString() || !isWord(entry.asString(), "-_.", 128))
+                return "has a \"grpcMetadata\" entry that is not a header name";
+            const std::string name = entry.asString();
+            for (const char c : name)
+                if (c >= 'A' && c <= 'Z')
+                    return "has a \"grpcMetadata\" entry that is not lower case";
+            bool forbidden = false;
+            for (const auto *reserved : ProxyHeaders)
+                if (name == reserved) forbidden = true;
+            for (const auto *credential :
+                 {"authorization", "x-api-key", "api-key", "proxy-authorization", "cookie"})
+                if (name == credential) forbidden = true;
+            // a slot's name in any case (the proxy reads header names lower-cased)
+            for (const auto &slot : decl["auth"]) {
+                if (!slot["name"].isString()) continue;
+                std::string lowered = slot["name"].asString();
+                for (auto &c : lowered)
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                if (lowered == name) forbidden = true;
+            }
+            if (forbidden)
+                return _ts("has \"grpcMetadata\" naming \"", name,
+                           "\", a credential, one of its slots or a header the "
+                           "proxy writes");
+            if (std::find(named.begin(), named.end(), name) != named.end())
+                return "names a header twice in \"grpcMetadata\"";
+            named.push_back(name);
+        }
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a credential type's schema as authored - everything but its
 ///		fields, which expand once every property definition is known -
 ///		collecting the "$name" references of its origin and auth
@@ -1563,6 +1723,9 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             return "has a \"clientBase\" that is not a path starting with / "
                    "and holding no space, ? or #";
     }
+
+    // How its requests reach the proxy, and for gRPC the services it serves
+    if (auto wrong = checkTransport(decl)) return wrong;
 
     // The node's own scopes ride along; the server reads them
     if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
@@ -2158,6 +2321,23 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			it could never log in, so it is refused.
 //		"tiers" (a login type only):
 //			See "protocol"; any other type holding it is refused.
+//		"transport", "grpcServices" (optional):
+//			"http" (the default) or "grpc". A gRPC type is served by the
+//			proxy's gRPC relay: it takes header placements only (written
+//			as gRPC metadata), has no "clientBase", "bodyTargets",
+//			"usage" or query rule, and lists in "grpcServices" the gRPC
+//			services whose streams it serves (full names,
+//			"milvus.proto.milvus.MilvusService"), which only a gRPC type
+//			has. The proxy picks a stream's type by its service, so it
+//			refuses a service two types claim.
+//		"unprefixed" (optional):
+//			true: the HTTP listener also serves the type at a path with no
+//			"/h/<type>/" prefix, for an SDK that cannot add one (weaviate-
+//			client's REST half), with the label in the hooks' header only;
+//			such a type takes its credential in headers only.
+//		A header placement's "encoding" (optional):
+//			"base64" writes the rendered value's UTF-8 bytes in base64
+//			(Milvus's "authorization").
 //
 //	Every "$name" a template, the origin or a tier reads must be one of
 //	the type's fields. A type's name is 1 to 64 lowercase letters, digits or

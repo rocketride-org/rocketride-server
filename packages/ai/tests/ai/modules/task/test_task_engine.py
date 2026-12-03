@@ -878,6 +878,34 @@ async def test_subprocess_env_scrubs_broker_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('parent', [None, '0', 'false', '1'])
+@pytest.mark.parametrize('opt_in', [None, '*', 'PYTHON_DOTENV_DISABLED'])
+async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_opt_in_says(monkeypatch, parent, opt_in):
+    # E4: a library calling load_dotenv() at import (pymilvus) adds no .env to
+    # the child's allowlisted environment: python-dotenv reads this switch
+    from ai.modules.task.task_engine import CONST_DOTENV_DISABLED_ENV
+
+    if parent is None:
+        monkeypatch.delenv(CONST_DOTENV_DISABLED_ENV, raising=False)
+    else:
+        monkeypatch.setenv(CONST_DOTENV_DISABLED_ENV, parent)
+    if opt_in is None:
+        monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    else:
+        monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
+
+    async def fake_resolve(tenant_id):
+        return 'postgresql://tenant@pooler/db?sslmode=require'
+
+    _patch_resolve(monkeypatch, fake_resolve)
+    # a task with no database and one with one: both build their env here
+    for pipeline in ({}, _DB_PIPELINE):
+        env = await _build_env(_env_task(pipeline=pipeline))
+        assert CONST_DOTENV_DISABLED_ENV == 'PYTHON_DOTENV_DISABLED'
+        assert env[CONST_DOTENV_DISABLED_ENV] == '1'
+
+
+@pytest.mark.asyncio
 async def test_subprocess_env_injects_resolved_dsn(monkeypatch):
     # Capture the tenant OUTSIDE the stub and assert after: _build_subprocess_env
     # converts resolver exceptions into ROCKETRIDE_DB_RESOLVE_ERROR, so an
