@@ -155,6 +155,19 @@ _TOKEN = re.compile(
 _Token = Tuple[str, str]
 _OPEN = {'(': ')', '[': ']', '{': '}'}
 
+# A word right after one of these is a property, label or type name, never a clause
+_NAME_AFTER = frozenset({'.', ':', '|', '&', '!'})
+
+# ``AS call RETURN call``: a CALL followed by one of these is a variable, as no
+# procedure is named after a keyword
+_KEYWORDS = _READ_CLAUSES | {'WHERE', 'ORDER', 'SKIP', 'LIMIT', 'UNION', 'AS', 'AND', 'OR', 'XOR', 'IS', 'IN'}
+
+# The reasons check_read_cypher gives for text it cannot tokenize. They are
+# syntax errors, not writes, so the EXPLAIN repair loop still runs on them.
+_NOT_CLOSED = 'a string, identifier or comment is not closed'
+_NOT_BALANCED = 'its brackets do not balance'
+CYPHER_SYNTAX_REFUSALS = frozenset({_NOT_CLOSED, _NOT_BALANCED})
+
 
 def _tokens(cypher: str) -> Optional[List[_Token]]:
     """Return ``(kind, text)`` tokens, or None when a literal or comment is left open."""
@@ -195,6 +208,12 @@ def _is(tokens: List[_Token], i: int, text: str) -> bool:
     return 0 <= i < len(tokens) and tokens[i] == ('other', text)
 
 
+def _keyword(tokens: List[_Token], i: int, word: str) -> bool:
+    """Return True when ``word`` is at ``i`` and is not a property, label, type or map key."""
+    after_name = i > 0 and tokens[i - 1][0] == 'other' and tokens[i - 1][1] in _NAME_AFTER
+    return _word(tokens, i) == word and not after_name and not _is(tokens, i + 1, ':')
+
+
 def _skip_prefixes(tokens: List[_Token], i: int, end: int) -> Tuple[int, Optional[str]]:
     """Step past EXPLAIN and CYPHER options at a statement start; refuse PROFILE, which runs the query."""
     while i < end:
@@ -227,7 +246,7 @@ def _parts_violation(
     while i <= end:
         # This part ends at the next ';' or UNION outside brackets
         k = i
-        while k < end and not (_is(tokens, k, ';') or _word(tokens, k) == 'UNION'):
+        while k < end and not (_is(tokens, k, ';') or _keyword(tokens, k, 'UNION')):
             k = closers[k] + 1 if tokens[k][0] == 'other' and tokens[k][1] in _OPEN else k + 1
         first = i
         if at_start:
@@ -236,6 +255,16 @@ def _parts_violation(
                 return reason
         if first < k and _word(tokens, first) not in _READ_CLAUSES:
             return f'{tokens[first][1]} is not a read clause'
+        # USE right after a subquery's importing ``WITH a, b`` still switches graphs
+        if _word(tokens, first) == 'WITH':
+            j = first + 1
+            while j < k and (tokens[j][0] in ('word', 'ident') or _is(tokens, j, '*')):
+                j += 1
+                if not _is(tokens, j, ','):
+                    break
+                j += 1
+            if _word(tokens, j) == 'USE':
+                return 'USE is not a read clause'
         # Prefixes may open the next statement, never a UNION branch
         at_start = statement and _is(tokens, k, ';')
         i = k + 1
@@ -258,8 +287,13 @@ def _procedure_name(tokens: List[_Token], i: int) -> Optional[str]:
 def _call_violation(tokens: List[_Token], closers: Dict[int, int], allowed: frozenset) -> Optional[str]:
     """Check every CALL: a subquery's parts open with a read clause, and a procedure is listed."""
     for i in range(len(tokens)):
-        # ``n.call`` and a ``{call: 1}`` map key are not the clause
-        if _word(tokens, i) != 'CALL' or _is(tokens, i - 1, '.') or _is(tokens, i + 1, ':'):
+        # ``n.call``, ``:Call``, a ``{call: 1}`` key and a variable are not the clause,
+        # which is followed by a name, ( or {
+        if not _keyword(tokens, i, 'CALL') or i + 1 == len(tokens):
+            continue
+        if tokens[i + 1][0] == 'other' and tokens[i + 1][1] not in ('(', '{'):
+            continue
+        if _word(tokens, i + 1) in _KEYWORDS and not _is(tokens, i + 2, '.'):
             continue
         body = i + 1
         # ``CALL (vars) { ... }`` scopes the subquery's variables
@@ -301,10 +335,10 @@ def check_read_cypher(cypher: str, engine: str, extra_procedures: Iterable[str] 
         return 'it has a write clause'
     tokens = _tokens(cypher)
     if tokens is None:
-        return 'a string, identifier or comment is not closed'
+        return _NOT_CLOSED
     closers = _closers(tokens)
     if closers is None:
-        return 'its brackets do not balance'
+        return _NOT_BALANCED
     allowed = READ_PROCEDURES.get(engine, frozenset()) | frozenset(extra_procedures)
     return _parts_violation(tokens, 0, len(tokens), closers, statement=True) or _call_violation(
         tokens, closers, allowed

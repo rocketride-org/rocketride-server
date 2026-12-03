@@ -196,6 +196,9 @@ _WRITE = "'MATCH (n) DETACH DELETE n', {}"
         'GRANT ROLE admin TO alice',
         'ALTER DATABASE neo4j SET ACCESS READ WRITE',
         'PROFILE MATCH (n) RETURN n',
+        'MATCH (n) CALL { WITH n USE other MATCH (m) RETURN m } RETURN m',
+        f'UNWIND [1] AS call CALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
+        f'MATCH (n:Call) CALL apoc.cypher.runWrite({_WRITE}) YIELD value RETURN value',
     ],
 )
 def test_check_read_cypher_refuses(cypher, engine):
@@ -215,6 +218,9 @@ def test_check_read_cypher_refuses(cypher, engine):
         'MATCH (n) WHERE n.use = 1 RETURN n',
         "RETURN 'CALL apoc.x()'",
         'MATCH (n) RETURN n UNION ALL MATCH (n) RETURN n',
+        'MATCH (n) WHERE n.union = 1 RETURN n',
+        'MATCH (call:Call {id: 1})-[:KNOWS|CALL]->(m) WHERE m:Call RETURN call',
+        'UNWIND [1, 2] AS call RETURN call',
     ],
 )
 def test_check_read_cypher_passes_reads(cypher, engine):

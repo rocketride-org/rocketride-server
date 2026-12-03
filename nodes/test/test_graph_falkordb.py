@@ -427,6 +427,17 @@ def test_query_refuses_a_write_while_writes_are_off(cypher):
     assert graph.calls == []
 
 
+def test_query_runs_a_read_of_a_call_label_and_refuses_use_after_importing_with():
+    """A label or type named Call is data; USE after an importing WITH still switches graphs."""
+    graph = _FakeGraph()
+    inst = _instance(_FakeGlobal(graph, allow_writes=False))
+    inst.query({'cypher': 'MATCH (c:Call)-[:CALL]->(p) RETURN c, p'})
+    assert [c[0] for c in graph.calls] == ['ro_query']
+    out = inst.query({'cypher': 'MATCH (n) CALL { WITH n USE other MATCH (m) RETURN m } RETURN m'})
+    assert 'write or admin' in out['error']
+    assert len(graph.calls) == 1
+
+
 def test_a_caller_cannot_add_read_procedures():
     """extra_read_procedures is config only: the same key in the tool arguments is ignored."""
     graph = _FakeGraph()
@@ -725,12 +736,13 @@ def test_get_query_surfaces_explain_failure_as_error_not_prose():
     glb = _FakeGlobal(graph)
     glb.call['max_attempts'] = 2
     inst = _instance(glb)
-    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (n) RETRUN n'}
+    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (n RETURN n'}
 
     out = inst.get_query({'question': 'broken'})
 
     assert out['valid'] is False
-    assert out.get('error')  # not swallowed into an 'answer' field
+    assert 'syntax error' in out['error']  # EXPLAIN's error, fed back on each attempt
+    assert [c[0] for c in graph.calls] == ['explain', 'explain']
     assert 'answer' not in out
 
 
@@ -767,7 +779,7 @@ def test_write_questions_emits_error_not_broken_cypher_on_explain_exhaustion():
     glb = _FakeGlobal(graph)
     glb.call['max_attempts'] = 2
     inst = _instance(glb)
-    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (n) RETRUN n'}
+    inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'MATCH (n RETURN n'}
     cap = _CapturingInstance({'answers', 'text'})
     inst.instance = cap
 
@@ -775,7 +787,8 @@ def test_write_questions_emits_error_not_broken_cypher_on_explain_exhaustion():
 
     emitted = [str(e) for e in cap.answers + cap.text]
     assert emitted  # something was emitted
-    assert all('MATCH (n) RETRUN n' not in e for e in emitted)  # never the broken query
+    assert [c[0] for c in graph.calls] == ['explain', 'explain']
+    assert all('MATCH (n RETURN n' not in e for e in emitted)  # never the broken query
     assert any('error' in e.lower() for e in emitted)
 
 

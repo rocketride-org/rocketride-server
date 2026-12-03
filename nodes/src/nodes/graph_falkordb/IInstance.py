@@ -38,7 +38,7 @@ from redis.exceptions import RedisError
 
 from rocketlib import tool_function
 
-from ai.common.graph import GraphInstanceBase
+from ai.common.graph import CYPHER_SYNTAX_REFUSALS, GraphInstanceBase
 from ai.common.utils import normalize_tool_input
 
 from .IGlobal import IGlobal, _header_names, _serialize_value, allow_writes, max_rows, query_timeout_ms
@@ -124,8 +124,12 @@ class IInstance(GraphInstanceBase):
         # With writes off, the read check runs before the server is touched
         refused = None if writes else self._read_violation(cypher)
         if refused:
+            if refused in CYPHER_SYNTAX_REFUSALS:
+                error = f'Refusing a query that is not valid Cypher: {refused}'
+            else:
+                error = f'Refusing a write or admin query while allow_writes is off: {refused}'
             return {
-                'error': f'Refusing a write or admin query while allow_writes is off: {refused}',
+                'error': error,
                 'columns': [],
                 'rows': [],
                 'row_count': 0,
