@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <memory>
 #include <random>
 #include <thread>
 #include <vector>
@@ -190,9 +191,12 @@ public:
     /// Read up to size bytes into buf, waiting at most timeoutMs (Forever
     /// for no limit): the bytes read, 0 at the end. timedOut is set when
     /// nothing came in time; the read stays issued into buf, which the
-    /// caller leaves alone until a later call returns
-    long read(char *buf, size_t size, uint32_t timeoutMs,
-              bool &timedOut) noexcept {
+    /// caller leaves alone until a later call returns. busy is set when the
+    /// read has completed, before its bytes are handed on; until then
+    /// empty() counts the completed read as waiting (its event stays set),
+    /// so drain never sees the bytes nowhere (R352)
+    long read(char *buf, size_t size, uint32_t timeoutMs, bool &timedOut,
+              std::atomic<bool> &busy) noexcept {
         timedOut = false;
         for (;;) {
             if (!m_inFlight) {
@@ -210,10 +214,12 @@ public:
                 return -1;
             }
             m_inFlight = false;
+            busy = true;
             DWORD got = 0;
             if (!::GetOverlappedResult(m_read, &m_overlapped, &got, FALSE))
                 return 0;
             if (got > 0) return static_cast<long>(got);
+            busy = false;
         }
     }
 
@@ -280,9 +286,12 @@ public:
     }
 
     /// Read up to size bytes, waiting at most timeoutMs (Forever for no
-    /// limit): the bytes read, 0 at the end; timedOut set when nothing came
-    long read(char *buf, size_t size, uint32_t timeoutMs,
-              bool &timedOut) noexcept {
+    /// limit): the bytes read, 0 at the end; timedOut set when nothing came.
+    /// busy is set once bytes are there and BEFORE they are taken out of the
+    /// pipe: drain, which looks at the pipe and then at busy, never sees
+    /// both empty while bytes are on their way to the reader (R352)
+    long read(char *buf, size_t size, uint32_t timeoutMs, bool &timedOut,
+              std::atomic<bool> &busy) noexcept {
         timedOut = false;
         pollfd p{m_read, POLLIN, 0};
         const int wait =
@@ -296,6 +305,7 @@ public:
             }
             break;
         }
+        busy = true;
         for (;;) {
             const auto n = ::read(m_read, buf, size);
             if (n < 0 && errno == EINTR) continue;
@@ -402,8 +412,8 @@ void readLoop(Stream &stream) noexcept {
             waitMs = held >= PartialMs ? 0 : PartialMs - uint32_t(held);
         }
         bool timedOut = false;
-        const auto n =
-            stream.reader.read(buf.data(), buf.size(), waitMs, timedOut);
+        const auto n = stream.reader.read(buf.data(), buf.size(), waitMs,
+                                          timedOut, stream.busy);
         if (timedOut) {
             stream.busy = true;
             splitter.flush(out);
@@ -431,6 +441,7 @@ void readLoop(Stream &stream) noexcept {
     splitter.flush(out);
     stream.pending = false;
     forward(stream, out);
+    stream.busy = false;
 }
 
 /// Close each descriptor that was made
@@ -589,11 +600,32 @@ void close() noexcept {
 
 void settle(uint32_t boundMs) noexcept {
     if (!g_installed.load() || g_stopped.load()) return;
+    const auto until =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
 
-    // What the C runtime holds goes into the pipes, then on, bounded
-    std::fflush(stdout);
-    std::fflush(stderr);
-    drain(boundMs);
+    // Step 1: what the C runtime holds goes into the pipes, flushed on a
+    // thread of its own and waited for until the deadline (R352): a flush
+    // into a pipe whose reader is stuck writing to a stream nobody reads
+    // blocks, and it is left blocked there rather than holding the exit.
+    // The log writes its frames through its own stream, never these
+    auto flushed = std::make_shared<std::atomic<bool>>(false);
+    try {
+        std::thread([flushed] {
+            std::fflush(stdout);
+            std::fflush(stderr);
+            *flushed = true;
+        }).detach();
+    } catch (...) {
+        *flushed = true;
+    }
+    while (!flushed->load() && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+    // Step 2: everything in the pipes goes on, in what is left of the time
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          until - std::chrono::steady_clock::now())
+                          .count();
+    if (left > 0) drain(static_cast<uint32_t>(left));
 }
 
 void uninstall() noexcept {

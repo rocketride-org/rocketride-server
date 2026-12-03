@@ -467,6 +467,27 @@ os.write(1, b'a' * 65536 + b'>EXIT*0*bye\\n')
     assert len([line for line in lines if line == ESCAPED[0]]) == 2
 
 
+def test_c_runtime_output_still_buffered_at_the_end_goes_out_before_the_exit_frame(tmp_path):
+    """
+    A C printf still in the C runtime's buffer when the engine exits reaches the server before the exit frame (R352).
+
+    With stdout on the sink's pipe the C runtime buffers it fully; the drain
+    before the exit frame looked only at the pipes, so the line stayed in the
+    buffer and was lost.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import ctypes, sys
+libc = ctypes.cdll.ucrtbase if sys.platform == 'win32' else ctypes.CDLL(None)
+libc.printf(b'C RUNTIME LINE\\n')
+""",
+        check=True,
+    )
+    exit_at = next(i for i, line in enumerate(lines) if line.startswith('>EXIT*'))
+    assert 'C RUNTIME LINE' in lines[:exit_at], lines
+
+
 def test_a_slow_drip_with_no_line_end_is_ended_within_the_partial_wait(tmp_path):
     """
     An unfinished line is ended PartialMs after it STARTED, not after its last byte (R352).
