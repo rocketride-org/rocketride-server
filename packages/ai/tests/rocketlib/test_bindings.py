@@ -5,7 +5,7 @@
 # bindings are taken from it exactly as data_conn and a node's sub-pipe do.
 #
 
-"""The binding seam (plan §7.4 / §14 Step 2b): ``getPipe(traceLevel, traceId)`` from Python."""
+"""The binding seam (plan §7.4 / §14 Step 2b): ``getPipe(traceLevel, parent)`` from Python."""
 
 from __future__ import annotations
 
@@ -95,10 +95,10 @@ def test_unknown_level_is_refused(endpoint):
 
 
 def test_joining_a_trace_shares_the_id_and_inherits_the_level(endpoint):
-    """A pipe taken with an existing traceId reports that id and the tree's level."""
+    """A pipe taken with a parent instance reports the parent's tree and its level."""
     first = endpoint.getPipe('full')
-    joined = endpoint.getPipe('none', first.traceId)
-    third = endpoint.getPipe('none', joined.traceId)
+    joined = endpoint.getPipe('none', parent=first)
+    third = endpoint.getPipe('none', parent=joined.next)
     try:
         assert joined.traceId == first.traceId
         assert joined.traceLevel == 'full'
@@ -113,7 +113,7 @@ def test_joining_a_trace_shares_the_id_and_inherits_the_level(endpoint):
 def test_two_pipes_with_one_trace_id_differ_only_in_slot(endpoint):
     """Pipes of one tree share the traceId; the slot tells them apart."""
     first = endpoint.getPipe('none')
-    second = endpoint.getPipe('none', traceId=first.traceId)
+    second = endpoint.getPipe('none', parent=first)
     try:
         assert second.traceId == first.traceId
         assert second.pipeId != first.pipeId
@@ -122,16 +122,25 @@ def test_two_pipes_with_one_trace_id_differ_only_in_slot(endpoint):
         endpoint.putPipe(first)
 
 
-def test_released_or_unknown_trace_id_is_refused(endpoint):
-    """A released trace id cannot be joined: nothing may attach to the next holder of its slot."""
+def test_a_released_parent_is_refused(endpoint):
+    """A parent whose binding has ended cannot be joined: nothing may attach to a finished tree."""
     pipe = endpoint.getPipe('full')
-    released = pipe.traceId
     endpoint.putPipe(pipe)
 
     with pytest.raises(Exception, match='Trace is not live'):
-        endpoint.getPipe('none', released)
-    with pytest.raises(Exception, match='Trace is not live'):
-        endpoint.getPipe('none', 0xFFFFFFFF)
+        endpoint.getPipe('none', parent=pipe)
+
+
+def test_a_tree_is_never_named_by_its_id(endpoint):
+    """An int where the parent goes is refused: a node joins only a tree it holds an instance of."""
+    pipe = endpoint.getPipe('full')
+    try:
+        with pytest.raises(TypeError):
+            endpoint.getPipe('none', pipe.traceId)
+        with pytest.raises(TypeError):
+            endpoint.getPipe('none', traceId=pipe.traceId)
+    finally:
+        endpoint.putPipe(pipe)
 
 
 def test_every_instance_of_a_binding_reports_the_same_ids(endpoint):
@@ -200,40 +209,46 @@ def test_instance_getpipe_sets_the_caller_on_the_sub_pipe(endpoint):
         endpoint.putPipe(pipe)
 
 
-def test_logger_captures_the_binding(endpoint, monkeypatch):
-    """``self.logger()`` keeps the ids of the binding it was taken in, and sendSSE tags them."""
-    import rocketlib.engine as engine
+def test_logger_captures_the_binding(endpoint):
+    """``self.logger()`` keeps the ids of the binding it was taken in, after the pipe moves on.
 
-    # monitorSSE calls the engine module's function directly
-    sent = []
-    monkeypatch.setattr(engine.engLib, 'monitorOther', lambda key, payload: sent.append((key, payload)))
-
+    What its sendSSE writes is asserted on the engine's real stdout in
+    test_frame_injection.py; here, the capture itself.
+    """
     pipe = endpoint.getPipe('metadata')
     node = _Node(pipe.next, endpoint)
     try:
         log = node.logger()
         assert isinstance(log, BindingLogger)
-        assert (log.pipeId, log.traceId) == (pipe.pipeId, pipe.traceId)
+        taken = (pipe.pipeId, pipe.traceId)
+        assert (log.pipeId, log.traceId) == taken
     finally:
         endpoint.putPipe(pipe)
 
-    # The pipe has moved on; the logger still speaks for its binding
+    # The pipe has moved on (the slot now reports the next holder's tree); the logger still names its binding
     later = endpoint.getPipe('none')
     try:
         assert later.traceId != log.traceId
-        log.sendSSE('thinking', message='still mine')
+        assert (log.pipeId, log.traceId) == taken
     finally:
         endpoint.putPipe(later)
 
-    import json
 
-    key, payload = sent[-1]
-    body = json.loads(payload)
-    assert key == 'SSE'
-    assert body['pipeId'] == log.pipeId
-    assert body['traceId'] == log.traceId
-    assert body['type'] == 'thinking'
-    assert body['data'] == {'message': 'still mine'}
+def test_a_binding_stamp_is_the_engines_alone(endpoint):
+    """A node can neither make a binding stamp nor change one: its events name only a binding it was given."""
+    pipe = endpoint.getPipe('none')
+    try:
+        stamp = pipe.captureBinding()
+    finally:
+        endpoint.putPipe(pipe)
+
+    with pytest.raises(TypeError):
+        engLib.IBindingStamp()
+    with pytest.raises(AttributeError):
+        stamp.traceId = 8
+    with pytest.raises(AttributeError):
+        stamp.pipeId = 1
+    assert stamp.traceId == pipe.traceId
 
 
 def _chain(pipe):

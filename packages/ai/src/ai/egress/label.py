@@ -64,13 +64,27 @@ PART_SEPARATOR = '~'
 #: Between the scopes of a label.
 SCOPE_SEPARATOR = '.'
 
+#: The header the base classes' hooks carry the label in. Here, beside the
+#: label, so the engine's side (``client.py``) names it without importing the
+#: server's relay and FastAPI with it.
+CREDENTIAL_HEADER = 'x-rr-credential'
+
+#: The header the base classes' hooks carry the engine's per-launch token in.
+ENGINE_HEADER = 'x-rr-engine'
+
 _CONTROL = re.compile(r'[0-9a-f]{32}')
 _ACCOUNT = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _SCOPE = re.compile(r'[a-z0-9_]{1,64}')
 
 
 class LabelError(ValueError):
-    """A label, or one of its parts, is not well formed."""
+    """
+    A label, or one of its parts, is not well formed.
+
+    Its message names the part and the rule it breaks, never the value: the
+    label is not secret, but the message reaches logs and error bodies, where
+    nothing from a request is quoted.
+    """
 
 
 @dataclass(frozen=True)
@@ -100,18 +114,18 @@ class Label:
         """
         # Step 1: the control part, as hex digits only
         if not isinstance(self.control, str) or not _CONTROL.fullmatch(self.control):
-            raise LabelError(f'A label names a control by its 32 hex digits, not {self.control!r}')
+            raise LabelError('A label names a control by its 32 lowercase hex digits')
 
         # Step 2: the account name
         if not isinstance(self.account, str) or not _ACCOUNT.fullmatch(self.account):
-            raise LabelError(f'An account name is 1 to 64 letters, digits, "-" or "_", not {self.account!r}')
+            raise LabelError('An account name is 1 to 64 letters, digits, "-" or "_"')
 
         # Step 3: the scopes, checked one by one, then sorted without repeats
         # so that two labels asking for the same thing are the same string
         scopes = tuple(self.scopes)
         for scope in scopes:
             if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
-                raise LabelError(f'A scope is 1 to 64 lowercase letters, digits or "_", not {scope!r}')
+                raise LabelError('A scope is 1 to 64 lowercase letters, digits or "_"')
         object.__setattr__(self, 'scopes', tuple(sorted(set(scopes))))
 
     @classmethod
@@ -134,7 +148,7 @@ class Label:
         """
         # Step 1: only a control id in its one spelling is accepted
         if not isinstance(control_id, str) or not control_id.startswith(CONTROL_ID_PREFIX):
-            raise LabelError(f'A control id starts with {CONTROL_ID_PREFIX!r}, not {control_id!r}')
+            raise LabelError(f'A control id starts with {CONTROL_ID_PREFIX!r}')
 
         # Step 2: the hex digits after the prefix are the label's control part
         return cls(control_id[len(CONTROL_ID_PREFIX) :], account, tuple(scopes))

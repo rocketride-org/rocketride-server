@@ -106,7 +106,9 @@ from ai.egress.credential_types import (
 )
 from ai.egress.keyring import AccountRef, keyring_backend
 from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError
+from ai.egress.origins import origin_problem
 from ai.egress.rules import RuleError, compile_pattern, target_refusal, usable_target
+from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .pipeline import PLACEHOLDER
 from .types import TaskError
@@ -121,9 +123,20 @@ CREDENTIALS_BLOCK = 'credentials'
 #: the label's scope rule (``ai.egress.label``), since they travel in it.
 SHORT_NAME = re.compile(r'[a-z0-9_]{1,64}')
 
-#: What a dev pipeline's key starts with (:func:`dev_pipeline_key`): one
+#: What a dev pipeline's key starts with (:func:`pipeline_key_for`): one
 #: person's unpublished work, whose requirements are recorded for them.
 DEV_KEY_PREFIX = 'dev:'
+
+#: What an app's own pipe's key starts with (:func:`app_key_for`): the
+#: pipe the server loaded from a version of the app (R252), whose choices
+#: and requirements are the org's, as a published pipeline's are.
+APP_KEY_PREFIX = 'app:'
+
+#: The longest pipeline key a keyring keeps: the SaaS store's column (the
+#: file keyring keeps 512). A choice or requirement under a longer one could
+#: never be kept, so a run whose key is longer is refused (``rrext_credentials``
+#: holds a key it is given to the same length).
+MAX_PIPELINE_KEY = 255
 
 #: Why a node cannot run, as a refusal's ``missing`` entry says it.
 REASON_NOT_CHOSEN = 'no connection chosen'
@@ -225,11 +238,16 @@ class CredentialDecl:
         rule: What the type's scopes field takes, which every target the
             node's config names must fit; None when the type has no scopes
             field or the declaration was built without its type.
+        login: True for a login type (a database: postgres, mysql, mariadb),
+            whose scopes list holds the tiers read and write beside
+            the databases it allows, so no database may be named as a tier.
     """
 
     type: str
     scopes: Tuple[Scope, ...] = ()
     rule: Optional[ScopeRule] = field(default=None, compare=False)
+    # A login type (E6): its tier names and its databases share one scopes list
+    login: bool = field(default=False, compare=False)
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -446,7 +464,8 @@ def credential_decl(
         if schema is not None:
             _check_field(field, schema, needs_enum=[value for value, _ in pairs])
         scopes.append(ScopeMap(field, tuple(pairs)))
-    return CredentialDecl(kind, tuple(scopes), rule)
+    login = bool(getattr(table.get(kind), 'protocol', None))
+    return CredentialDecl(kind, tuple(scopes), rule, login)
 
 
 def service_credential(provider: str) -> Optional[CredentialDecl]:
@@ -687,6 +706,10 @@ def node_scopes(
             else:
                 # Step 4: names its type's scopes field can hold (V3)
                 found = list(value) if isinstance(value, (list, tuple)) else [value]
+                # A login type's database is stripped as its node strips it
+                # before login, so the scope is the database the login opens
+                if decl.login:
+                    found = [name.strip() if isinstance(name, str) else name for name in found]
                 if not all(isinstance(name, str) and name for name in found):
                     raise refuse(f'{scope.field} holds a value that is not a name')
                 # A target the proxy would never match ("/", "\", "%", a dot
@@ -695,6 +718,10 @@ def node_scopes(
                 # keyring's one message, never later as access no connection gets
                 if not all(usable_target(name) for name in found):
                     raise refuse(target_refusal(scope.field))
+                # A login type's tiers and databases share one scopes list (E6
+                # D1): a database named as a tier would grant that tier too
+                if decl.login and any(name in LOGIN_TIERS for name in found):
+                    raise refuse(f'{scope.field}: {LOGIN_TIER_REFUSAL}')
                 if decl.rule is not None and not all(decl.rule.takes(name) for name in found):
                     raise refuse(f'{scope.field} holds a value a {decl.type} connection cannot allow')
                 into = targets
@@ -798,21 +825,91 @@ def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScop
     return beyond
 
 
-def dev_pipeline_key(project_id: Optional[str]) -> str:
+def pipeline_key_for(project_id: Optional[str], publisher: Optional[str] = None) -> str:
     """
-    The key a dev pipeline's choices and requirements are kept under: :func:`pipeline_key`'s dev form.
+    The pipeline its choices and requirements are kept under: the one rule, for a run and a validation alike.
 
-    One function for both ends: a control's run reads its choices under it,
-    and ``rrext_validate`` records the pipeline's requirements under it, so
-    the agent ``rrext_credentials`` ``agents`` lists is the one the run reads.
+    The first form that applies:
+
+    - A standalone registered or published pipe: its registry name,
+      ``<developerId>.<pipeId>``, the same on every rung and every version.
+      Only a run that resolved through a deployment names its ``publisher``
+      (:func:`pipeline_key`).
+    - Any other pipeline: ``dev:<project id>/<pipeline source path>``, one
+      person's unpublished work. No source path reaches the server (a client
+      sends the parsed pipeline, not where it came from), so the form is
+      ``dev:<project id>`` until one does.
+
+    A run for an app (a spec call naming ``appId``) keys as any other
+    unpublished run: the app id is the caller's word, checked only for its
+    grammar, and the pipeline is the body the caller sent, so keying on the
+    app would let any member who names an app run their own pipeline on the
+    choices made for the app's. An app's own key (:func:`app_key_for`) is
+    given only to a run of the app's pipe the server loaded itself, from a
+    version it serves the caller (:func:`pipeline_key`, R252).
+
+    One function for both ends: a control's run reads its choices under it
+    and ``rrext_validate`` records a pipeline's requirements under it, so the
+    agent ``rrext_credentials`` ``agents`` lists is the one the run reads.
+    The display name is never part of a key, so a rename keeps every choice.
+    A key longer than a keyring keeps (:data:`MAX_PIPELINE_KEY`) is refused
+    where the credentials are resolved, before any keyring is read.
 
     Args:
         project_id: The pipeline's project id.
+        publisher: The developer id a deployment resolved the pipe under;
+            None for every run that did not resolve through one.
 
     Returns:
-        ``dev:<project id>``.
+        The key.
     """
+    if publisher:
+        return f'{publisher}.{project_id}'
     return f'{DEV_KEY_PREFIX}{project_id}'
+
+
+def app_key_for(app_id: str, project_id: Optional[str]) -> str:
+    """
+    The key an app's OWN pipe keeps its choices and requirements under: ``app:<appId>/<project id>`` (R252).
+
+    Only for a pipe the server loaded from a version of the app it serves
+    the caller (a control's ``by_reference``; a validation of the same
+    ``app`` form), never for a body a caller sent naming the app
+    (:func:`pipeline_key_for` says why). The same on every version of the
+    app, so a redeploy keeps every choice. Like a published pipeline's key
+    it is the org's: its requirements are recorded for nobody and every
+    member of the org is shown them (:func:`is_dev_key` is False for it).
+    A key longer than a keyring keeps is refused as any other
+    (:func:`overlong_key`).
+
+    Args:
+        app_id: The app's registry name.
+        project_id: The pipe's project id.
+
+    Returns:
+        The key.
+    """
+    return f'{APP_KEY_PREFIX}{app_id}/{project_id}'
+
+
+def overlong_key(key: str) -> Optional[str]:
+    """
+    Why no choice can be kept under a key: longer than a keyring keeps (:data:`MAX_PIPELINE_KEY`).
+
+    One text for a run's refusal and a validation's, both made before any keyring is read.
+
+    Args:
+        key: A pipeline key (:func:`pipeline_key_for`).
+
+    Returns:
+        The refusal's text, or None for a key a keyring keeps.
+    """
+    if len(key) <= MAX_PIPELINE_KEY:
+        return None
+    return (
+        f"The pipeline's project id makes a key of {len(key)} characters for its connection choices, "
+        f'longer than the {MAX_PIPELINE_KEY} a keyring keeps: use a shorter project id'
+    )
 
 
 def is_dev_key(key: Any) -> bool:
@@ -830,22 +927,14 @@ def is_dev_key(key: Any) -> bool:
 
 def pipeline_key(control: 'TaskControl') -> str:
     """
-    The pipeline its choices and requirements are kept under: the one rule.
+    The key a control's run reads its choices under: :func:`pipeline_key_for` for the control.
 
-    - A standalone registered or published pipe: its registry name,
-      ``<developerId>.<pipeId>``, the same on every rung and every version.
-      A control knows its pipe is one when it runs a publication
-      (``run_kind`` ``deploy``: it resolved through a deployment).
-    - An app's pipe: ``app:<developerId>.<appSlug>/<pipe project_id>``,
-      since an app's pipes have no registry name of their own and node ids
-      repeat across them. Nothing on a control says yet that its pipe runs
-      inside an app (an app's ``.use`` arrives as a plain run of the
-      pipeline), so such a pipe falls to the dev form below until one does.
-    - A dev pipeline: ``dev:<project id>/<pipeline source path>``. No source
-      path reaches a control (a client sends the parsed pipeline, not where
-      it came from), so the form is ``dev:<project id>`` until one does.
-
-    The display name is never part of a key, so a rename keeps every choice.
+    A control's pipe is a publication when it runs one (``run_kind``
+    ``deploy``: it resolved through a deployment, under ``developer_id``).
+    A control the server's resolver marked by-reference (``by_reference``,
+    set on the trusted side only, R252) runs the app's own pipe and keys
+    by the app (:func:`app_key_for`); any other control's ``app_id`` never
+    takes part (:func:`pipeline_key_for` says why).
 
     Args:
         control: The control.
@@ -853,9 +942,10 @@ def pipeline_key(control: 'TaskControl') -> str:
     Returns:
         The key.
     """
-    if control.run_kind == 'deploy':
-        return f'{control.developer_id}.{control.project_id}'
-    return dev_pipeline_key(control.project_id)
+    if control.by_reference is not None:
+        return app_key_for(control.by_reference.app_id, control.project_id)
+    publisher = control.developer_id if control.run_kind == 'deploy' else None
+    return pipeline_key_for(control.project_id, publisher)
 
 
 async def select_account(control: 'TaskControl', node_id: str, decl: CredentialDecl) -> AccountRef:
@@ -899,8 +989,9 @@ async def ladder_account(
     keyring refuses any other when the choice is kept), and nothing is
     chosen for anyone: no automatic choice of an only row, none borrowed
     from another node. The first level that chose decides: a choice whose
-    row is gone, disabled or of another type is that level's to change,
-    never passed over for a lower level's behind its back, so the node is
+    row is gone, disabled, of another type, or saved with an address of its
+    own its type's fixed origin is not (``origins.origin_problem``) is that
+    level's to change, never passed over for a lower level's behind its back, so the node is
     one entry of the run's refusal. A run (:func:`select_account`) and a
     validation (:func:`check_credentials`) walk it alike.
 
@@ -922,15 +1013,20 @@ async def ladder_account(
     if backend is None:
         raise CredentialMissing(node_id, decl.type, REASON_NO_KEYRING)
     ladder = [(kind, owner) for kind, owner in (('user', user_id), ('team', team_id), ('org', org_id)) if owner]
+    ctype = credential_types().get(decl.type)
 
     def walk() -> AccountRef:
-        # Step 1: the first level that chose a row for this node
+        # Step 1: the first level that chose a row for this node. A row saved
+        # before its type, with an address of its own the type's fixed origin
+        # is not (``origins.origin_problem``), is that level's to replace
         for kind, owner in ladder:
             row_id = backend.choice(org_id=org_id, owner_kind=kind, owner_id=owner, pipeline_key=key, node_id=node_id)
             if row_id is None:
                 continue
             ref = backend.get(row_id)
             if ref is None or ref.scope != kind or ref.provider != decl.type:
+                raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
+            if ctype is not None and origin_problem(ref, ctype) is not None:
                 raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
             return ref
 
@@ -1075,7 +1171,9 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
     (``recorded_by``), beside any another person recorded for the same key,
     and ``rrext_credentials`` ``agents`` shows them to that person alone;
     with no person they are not recorded, since nobody would be shown them.
-    A published pipeline's are recorded for nobody: they are the org's.
+    A published pipeline's are recorded for nobody: they are the org's. So
+    are an app's own pipe's (:func:`app_key_for`), built from the bytes the
+    server loaded from the app's version, never from a client's body.
 
     Args:
         org_id: The org; with none, nothing is recorded.
@@ -1249,8 +1347,14 @@ async def check_credentials(
     # Step 4: the person's connection for each node, and what it allows (V4):
     # only for a person in an org, of a pipeline whose run has a key to read
     # under, and none at all when a scope field is set from the environment
-    # (rule 6 refuses the whole pipeline before any keyring is read)
+    # (rule 6 refuses the whole pipeline before any keyring is read). A key
+    # longer than a keyring keeps is the run's refusal, on each node that
+    # needs a connection, and no keyring is read under it either
     if check.from_env or not (org_id and user_id and key):
+        return check
+    overlong = overlong_key(key)
+    if overlong:
+        errors.extend({'id': node_id, 'message': overlong} for node_id, _, _ in readable)
         return check
     types = credential_types()
     found: List[Dict[str, Any]] = []
@@ -1411,8 +1515,12 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         resolved_nodes.append((node_id, decl, scopes, value))
 
     # Step 5: what the pipeline's nodes need, recorded before any refusal, so
-    # the nodes of a run that cannot start are there to choose for
+    # the nodes of a run that cannot start are there to choose for. A key no
+    # keyring keeps could hold no choice: refused first, nothing read
     key = pipeline_key(control)
+    overlong = overlong_key(key)
+    if resolved_nodes and overlong:
+        raise TaskError(TaskError.INVALID_ARGUMENT, overlong, field='project_id')
     await record_requirements(control.orgId, key, needs, control.userId)
 
     for node_id, decl, scopes, value in resolved_nodes:

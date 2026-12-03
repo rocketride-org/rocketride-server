@@ -32,7 +32,7 @@ def source_module(monkeypatch):
     """Load the real source with only its native and server boundaries stubbed."""
     rocketlib = ModuleType('rocketlib')
     rocketlib.IEndpointBase = object
-    rocketlib.monitorOther = Mock()
+    rocketlib.monitorUser = Mock()
     rocketlib.monitorStatus = Mock()
     rocketlib.debug = Mock()
     rocketlib.isCancelled = Mock(return_value=False)
@@ -51,20 +51,20 @@ def source_module(monkeypatch):
 
 
 def _usr_calls(source_module, logical_type):
-    """Run `_startup` for one logical type and return its `usr` messages."""
+    """Run `_startup` for one logical type and return the notes lists it published (monitorUser)."""
     endpoint = source_module.IEndpoint()
     endpoint.endpoint = SimpleNamespace(logicalType=logical_type)
     endpoint.target = None
-    source_module.monitorOther.reset_mock()
+    source_module.monitorUser.reset_mock()
     endpoint._startup()
-    return [c for c in source_module.monitorOther.call_args_list if c.args[0] == 'usr']
+    return [c for c in source_module.monitorUser.call_args_list if c.args]
 
 
 def _notes_of(source_module, logical_type):
     """Run `_startup` for one logical type and return the notes it published."""
     calls = _usr_calls(source_module, logical_type)
     assert len(calls) == 1, 'one usr note per startup'
-    return json.loads(calls[0].args[1])
+    return calls[0].args[0]
 
 
 def _read_service(path):

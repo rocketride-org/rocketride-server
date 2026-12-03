@@ -201,6 +201,26 @@ class PipelineConfig(TypedDict, total=False):
 PipelineTraceLevel = Literal['none', 'metadata', 'summary', 'full']
 
 
+class AppPipeRef(TypedDict):
+    """
+    An app's OWN pipe, named by reference: ``use(app=...)``, ``submit(app=...)`` and ``validate(app=...)`` take it in place of a pipeline.
+
+    The server loads the pipe itself, from a version of the app it serves
+    the caller, and runs it only when it is one of the ``.pipe`` files that
+    version shipped, unchanged since deploy. The run is then verifiably the
+    app's: its connections are the ones your organization chose for the app
+    (agent key ``app:<appId>/<project_id>``), and a body-sent run never shares
+    its control. A version deployed before apps recorded their pipes is
+    refused until it is redeployed. All three members are required (a
+    TypeScript app on the shell has its client fill ``appId`` and
+    ``version``; a Python client has no app to take them from).
+    """
+
+    appId: str  # The app's registry name, developerId.slug
+    pipe: str  # The pipe's path inside the app's deployed source ('pipelines/summarize.pipe')
+    version: int  # The registry version of the app the caller is served
+
+
 class SUBMIT_RESULT(TypedDict, total=False):
     """
     What ``submit()`` returns: the pipe ``close`` body plus the stamps.

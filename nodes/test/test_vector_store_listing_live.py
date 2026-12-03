@@ -291,7 +291,9 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
     # A second store on the same table, never written through: model unknown until stats checks.
     # The provider the store was built with is the service's logical type (store_postgres registers as postgres)
     provider = store.node if store.node != 'rocketride' else 'rocketride_vector'
-    reader = type(store)(provider, _resolved(provider, _reader_config(store)), {})
+    # store_postgres opens the reader on the same connection (self.server) as the first store
+    connection = (store.server,) if store.node == 'postgres' else ()
+    reader = type(store)(provider, _resolved(provider, _reader_config(store)), {}, *connection)
     try:
         assert (reader.modelName, reader.vectorSize) == ('', 0)
         stats = _tools(reader, allow_write=False).stats({})
@@ -303,14 +305,8 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
 
 
 def _reader_config(store):
-    """The connection config a second Store needs to open the same table."""
+    """The config a second Store needs to open the same table: store_postgres's login is its connection's."""
     config = {'collection': store.collection, 'similarity': 'cosine'}
     if store.node == 'postgres':
-        config.update(
-            host=store.host,
-            port=store.port,
-            user=getattr(store, 'user', None),
-            password=getattr(store, 'password', None),
-            database=getattr(store, 'database', None),
-        )
+        config.update(database=store.database)
     return config

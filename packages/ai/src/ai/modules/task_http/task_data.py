@@ -43,9 +43,12 @@ class RequestProcessing:
             address: The task target (``[<root>/]developerId.pipelineId.source``) the
                 data goes to — what the SDK sends in the token slot
             params: The caller's per-call parameters from the query string,
-                already filtered of reserved names. Held on the processor;
-                delivery into the pipe open rides the per-call allow-list in
-                ``cmd_data`` (the params work package), not the object metadata.
+                already filtered of reserved names. Every pipe the request
+                opens carries them (raw stream, multipart file and string
+                fields alike); the per-call allow-list in ``cmd_data`` checks
+                them at the open, so a name the pipe does not expose is
+                refused there (TASK_PARAM_REJECTED). They never ride the
+                object metadata.
         """
         # The connection the data goes through, the target it goes to, and the
         # caller's own parameters for the call
@@ -114,7 +117,9 @@ class RequestProcessing:
         # open is in flight or if it failed
         held = None
         try:
-            async with await self._client.pipe(self._token, metadata, mime_type) as pipe:
+            # The caller's query-string parameters go to every pipe the
+            # request opens; None when the call had none
+            async with await self._client.pipe(self._token, metadata, mime_type, params=self.params or None) as pipe:
                 # Step 1: hold the pipe for the request, so an abort reaches it
                 held = pipe
                 self._pipes.add(pipe)

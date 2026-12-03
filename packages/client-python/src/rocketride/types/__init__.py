@@ -80,6 +80,7 @@ from .client import (
 # Pipeline types: the structures that describe a pipeline's topology — its
 # components and the connections wired between them.
 from .pipeline import (
+    AppPipeRef,
     BillingPlan,
     PipeStoreBilling,
     PipeStoreBlock,
@@ -283,6 +284,7 @@ __all__ = [
     'AppManifestEntry',
     'DevEntry',
     # Pipeline types
+    'AppPipeRef',
     'BillingPlan',
     'PipeStoreBilling',
     'PipeStoreBlock',

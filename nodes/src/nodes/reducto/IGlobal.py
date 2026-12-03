@@ -25,17 +25,32 @@ import os
 
 from rocketlib import IGlobalBase, debug
 
+from ai.egress.sdk import sdk_http_client
+
 
 class IGlobal(IGlobalBase):
-    """Global configuration for the Reducto node."""
+    """
+    Global configuration for the Reducto node.
+
+    The node holds no key: its service declares a ``reducto`` credential, so
+    the server resolves the connection the caller's levels chose, and the
+    parser's Reducto clients reach Reducto through the egress proxy, which
+    writes the connection's key into each request.
+    """
 
     def __init__(self):
         """Declare instance attributes; heavy initialization happens in beginGlobal."""
         super().__init__()
         self.parser = None
+        self._http_client = None
 
     def beginGlobal(self):
-        """Install the dependencies and create the parser from the resolved config."""
+        """
+        Install the dependencies and create the parser on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         debug('Reducto Global: Starting global initialization')
 
         self.ensureDependencies()
@@ -48,9 +63,15 @@ class IGlobal(IGlobalBase):
         bag = self.IEndpoint.endpoint.bag
         debug('Reducto Global: Retrieved endpoint bag')
 
-        # Initialize the parser with the resolved configuration
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # One httpx client carrying the proxy's hooks, shared by every parse's Reducto client
+        self._http_client = sdk_http_client(credential)
+
+        # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')
-        self.parser = Parser(self.config.node.provider, self.config, bag)
+        self.parser = Parser(self.config.node.provider, bag, credential, self._http_client)
 
     def ensureDependencies(self):
         """Ensure the dependencies are installed."""
@@ -62,6 +83,9 @@ class IGlobal(IGlobalBase):
     def endGlobal(self):
         """Clean up resources when global configuration is being destroyed."""
         debug('Reducto Global: Starting global cleanup')
-        # Release this control's parser
+        # Release this control's parser and close the client its parses sent through
         self.parser = None
+        http_client, self._http_client = self._http_client, None
+        if http_client is not None:
+            http_client.close()
         debug('Reducto Global: Cleanup completed')

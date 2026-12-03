@@ -22,9 +22,8 @@
 # =============================================================================
 
 from rocketlib import IGlobalBase
-from ai.common.models.base import make_device_lock
 
-from nodes.embedding_image.embedding import Embedding
+from ai.common.models import ImageEmbedding
 
 
 class IGlobal(IGlobalBase):
@@ -54,20 +53,22 @@ class IGlobal(IGlobalBase):
         config = self.config
 
         # Instantiate the Embedding object for generating frame embeddings.
-        self.embedding = Embedding(config.model)
+        self.embedding = ImageEmbedding(config.model)
 
-        # Local inference must serialize GPU access; with --modelserver this is a
-        # no-op so concurrent videos' frame requests reach the model server's
-        # workers instead of queueing here one frame at a time (the frames of one
-        # video are embedded in order either way).
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op, so
+        # concurrent videos' frame requests reach the model server's workers instead of queueing
+        # here one frame at a time (the frames of one video are embedded in order either way).
+        self.device_lock = self.embedding.lock
 
     def endGlobal(self):
         """
         Clean up resources when the global lifecycle ends.
 
-        Releases the embedding model reference and device lock to allow
-        garbage collection of resources.
+        Disconnects the embedding facade (its use of the shared copy is released, or its model-server
+        connection closes) and drops it and the device lock.
         """
+        if self.embedding is not None:
+            self.embedding.disconnect()
         self.embedding = None
         self.device_lock = None

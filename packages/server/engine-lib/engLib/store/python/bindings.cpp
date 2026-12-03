@@ -48,6 +48,7 @@
 //=============================================================================
 
 #include <engLib/eng.h>
+#include <cctype>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -182,6 +183,99 @@ namespace engine::store::pythonBase {
 // goes there, so it is re-raised and released on the caller's thread
 static thread_local std::optional<pybind11::error_already_set> *pipeRefusal =
     nullptr;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		A binding a worker took with captureBinding(): the slot and the
+///		request tree at the moment of capture, read by the engine. Python
+///		cannot construct one or change its fields, so an event sent through
+///		it names only a binding the node was really given
+///----------------------------------------------------------------------------
+struct BindingStamp {
+    uint32_t pipeId = 0;
+    uint64_t traceId = 0;
+};
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Escape node text bound for the engine's log, which shares stdout with
+///		the monitor frames. The log writes a node's newlines as they are, so
+///		a line of its text that begins with '>' (after any blanks, which the
+///		server's reader strips) would read as a frame: that '>' gets a
+///		backslash before it. Monitor frames need none of this; the monitor
+///		writes each as one line
+///	@param[in]	text
+///		The node's text
+///	@param[in,out]	lineStart
+///		Whether the text starts a line; on return, whether its end does
+///		(the log joins params with a blank, which keeps it)
+///	@returns
+///		The text, escaped
+///----------------------------------------------------------------------------
+static std::string escapeFrameStarts(const std::string &text, bool &lineStart) {
+    std::string out;
+    out.reserve(text.size());
+    for (char ch : text) {
+        if (lineStart && ch == '>') out.push_back('\\');
+        if (ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v')
+            lineStart = true;
+        else if (ch != ' ' && ch != '\t')
+            lineStart = false;
+        out.push_back(ch);
+    }
+    return out;
+}
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Whether a name a node puts in a frame (an SSE event's type, a trace
+///		line's component) is an identifier: 1 to maxLength letters, digits
+///		or the given punctuation. No whitespace, no control character and no
+///		'*', the frame's field delimiter
+///	@param[in]	text
+///		The name
+///	@param[in]	maxLength
+///		Its longest allowed length
+///	@param[in]	punctuation
+///		The punctuation allowed besides letters and digits
+///----------------------------------------------------------------------------
+static bool isFrameName(const std::string &text, size_t maxLength,
+                        std::string_view punctuation) {
+    if (text.empty() || text.size() > maxLength) return false;
+    for (unsigned char ch : text)
+        if (!std::isalnum(ch) && punctuation.find(char(ch)) == std::string_view::npos)
+            return false;
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Write one `>SSE` line for a binding. The slot and the request tree
+///		come from the engine, never from the node: the node names the
+///		event's type and data, and the engine says whose request it is
+///	@param[in]	pipeId
+///		The binding's slot
+///	@param[in]	traceId
+///		The binding's request tree
+///	@param[in]	type
+///		The node-defined event type
+///	@param[in]	data
+///		The event's fields; empty sends no data member
+///----------------------------------------------------------------------------
+static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
+                    const pybind11::kwargs &data) {
+    if (!isFrameName(type, 64, "_.:-"))
+        throw std::invalid_argument(
+            "sendSSE: the event type must be 1 to 64 letters, digits, '_', "
+            "'.', ':' or '-'");
+    json::Value payload(json::objectValue);
+    payload["pipeId"] = json::Value(static_cast<json::UInt>(pipeId));
+    payload["traceId"] = json::Value(static_cast<json::UInt64>(traceId));
+    payload["type"] = json::Value(type);
+    if (pybind11::len(data))
+        payload["data"] = engine::python::pyjson::dictToJson(data);
+    MONITOR(other, "SSE", payload.stringify(false));
+}
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -407,21 +501,40 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Declares a debug output function which can accept
-    ///		multiple arguments. All arguments MUST be convertable
-    ///		to python strings and will be separated by spaces.
+    ///		Writes a monitor line with a tag node code may still
+    ///		write itself; the message parts MUST be convertable to
+    ///		python strings and are separated by spaces. Every other
+    ///		tag is the engine's own: an SSE event goes through the
+    ///		pipe's sendSSE and a trace line through its emitTrace,
+    ///		both stamped with the binding by the engine; user notes
+    ///		go through monitorUser; and EXIT, MET, SVC, INF and the
+    ///		rest are never a node's to say, on a shared engine least
+    ///		of all. CHN stays: the channel signal is ai.node's
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(monitorOther, [](py::args args) {
-        if (args.size() < 2) {
+        if (args.size() < 1)
             throw std::runtime_error(
                 "monitorOther requires at least 2 arguments: key and message "
                 "parts");
-        }
 
         // First argument is the key, convert to uppercase
         std::string key = std::string(py::str(args[0]));
         std::transform(key.begin(), key.end(), key.begin(),
                        string::toUpper<char>);
+
+        // Only the tags node code may write
+        static const std::unordered_set<std::string> nodeTags = {"CHN"};
+        if (!nodeTags.count(key))
+            throw std::invalid_argument(
+                "monitorOther cannot write a " + key +
+                " line: an SSE event goes through the instance's sendSSE, "
+                "a trace line through the pipe's emitTrace, user notes "
+                "through monitorUser, and every other tag is the engine's");
+
+        if (args.size() < 2)
+            throw std::runtime_error(
+                "monitorOther requires at least 2 arguments: key and message "
+                "parts");
 
         // Combine the remaining arguments into a single string
         std::ostringstream oss;
@@ -436,6 +549,27 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // Call the MONITOR macro with other, key, and combined message
         MONITOR(other, key.c_str(), combined.c_str());
     });
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		Publishes a source's notes for the status panel (a `>USR`
+    ///		line): a list of note objects, or None to clear them when
+    ///		the source shuts down. The engine writes the line, so a
+    ///		note list is all a node can put on it
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(
+        monitorUser,
+        [](py::object notes) {
+            json::Value value = notes.is_none()
+                                    ? json::Value(json::arrayValue)
+                                    : pyjson::dictToJson(notes);
+            if (!value.isArray())
+                throw std::invalid_argument(
+                    "monitorUser takes a list of notes, or None to clear "
+                    "them");
+            MONITOR(other, "USR", value.stringify(false));
+        },
+        py::arg("notes") = py::none());
 
     //-------------------------------------------------------------
     /// @details
@@ -518,9 +652,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // Create a text vector
         TextVector params;
 
-        // Get error code and message from params
+        // Get error code and message from params; the log writes them on
+        // the engine's stdout, so no line of them may read as a frame
+        bool lineStart = true;
         for (; i < args.size(); ++i)
-            params.emplace_back(std::string(py::str(args[i])));
+            params.emplace_back(
+                escapeFrameStarts(std::string(py::str(args[i])), lineStart));
 
         // Output it
         LOGX(logLevel, params);
@@ -618,8 +755,10 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		caller's custom services declare, which only this call
     ///		sees. Each is {type, label, description, properties (the
     ///		connection's fields, expanded), origin, auth, and allow,
-    ///		deny, usage, includeUsage, clientBase, authorize, token,
-    ///		refresh when the type has them}. The engine is the one
+    ///		deny, bodyTargets, usage, includeUsage, clientBase,
+    ///		authorize, token, refresh, protocol, tiers when the type has
+    ///		them}: a login type has protocol and, optionally, tiers, and
+    ///		none of the HTTP lane's members. The engine is the one
     ///		parser of the types: the server and the egress proxy read
     ///		them here.
     ///------------------------------------------------------------
@@ -1004,10 +1143,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_PROP_READONLY(IServiceEndpoint, ServiceEndpoint, target, target)
         .PYBIND_PROP_READONLY(IServiceEndpoint, IDict, bag, bag)
 
+        // A new binding. With a parent, it joins the request tree the
+        // parent instance is serving; a tree is never named by its id from
+        // Python, so a node joins only a tree it holds an instance of
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
-               uint64_t traceId) -> IServiceFilterInstance & {
+               IServiceFilterInstance *parent) -> IServiceFilterInstance & {
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
                 auto level = self.config.pipelineTraceLevel;
@@ -1017,6 +1159,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                 "Unknown trace level - expected none, "
                                 "metadata, summary or full",
                                 *traceLevel);
+
+                // The tree to join, read off the parent's pipe; 0 starts one
+                uint64_t traceId = parent ? uint64_t(parent->pipe->traceId) : 0;
 
                 // Keep a refusal from the pipe gate to re-raise it as raised
                 std::optional<py::error_already_set> refusal;
@@ -1037,7 +1182,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // Return a reference to it
                 return *pipe;
             },
-            py::arg("traceLevel") = py::none(), py::arg("traceId") = 0,
+            py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
             py::return_value_policy::reference)
 
         .PYBIND_FUNCTION(
@@ -1105,6 +1250,22 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                               capabilities)
         .PYBIND_PROP_READONLY(GlobalContext, py::object, connConfig,
                               connConfig);
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		Declare the binding stamp captureBinding() returns: read
+    ///		only, and never constructed from Python
+    ///------------------------------------------------------------
+    py::class_<BindingStamp>(engLib, "IBindingStamp")
+        .def_readonly("pipeId", &BindingStamp::pipeId)
+        .def_readonly("traceId", &BindingStamp::traceId)
+        .PYBIND_FUNCTION(
+            sendSSE,
+            [](const BindingStamp &self, const std::string &type,
+               py::kwargs data) {
+                emitSSE(self.pipeId, self.traceId, type, data);
+            },
+            py::arg("type"));
 
     //-------------------------------------------------------------
     /// @details
@@ -1245,6 +1406,50 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND(close, &IServiceFilterInstance::cb_close)
         .PYBIND(closing, &IServiceFilterInstance::cb_closing)
         .PYBIND(cancel, &IServiceFilterInstance::cb_cancel)
+
+        // A real-time event for the binding this pipe is serving, stamped
+        // by the engine with its slot and request tree
+        .PYBIND_FUNCTION(
+            sendSSE,
+            [](IServiceFilterInstance &self, const std::string &type,
+               py::kwargs data) {
+                emitSSE(static_cast<uint32_t>(self.pipeId), self.pipe->traceId,
+                        type, data);
+            },
+            py::arg("type"))
+
+        // One trace line for the binding this pipe is serving (a tool call
+        // on a borrowed pipe), stamped and gated by the pipe like the
+        // engine's own: the binding's slot, request tree and trace level
+        .PYBIND_FUNCTION(
+            emitTrace,
+            [](IServiceFilterInstance &self, const std::string &op,
+               const std::string &component, py::object trace) {
+                static const std::unordered_set<std::string> ops = {
+                    "BEGIN", "ENTER", "LEAVE", "END"};
+                if (!ops.count(op))
+                    throw std::invalid_argument(
+                        "emitTrace takes BEGIN, ENTER, LEAVE or END, not " +
+                        op);
+                if (!isFrameName(component, 256, "_.:-/@()"))
+                    throw std::invalid_argument(
+                        "emitTrace: the component must be 1 to 256 letters, "
+                        "digits, '_', '.', ':', '-', '/', '@', '(' or ')'");
+                self.pipe->emitTrace(TextView{op}, TextView{component},
+                                     pyjson::dictToJson(trace));
+            },
+            py::arg("op"), py::arg("component"),
+            py::arg("trace") = py::none())
+
+        // The binding this pipe is serving now, for a worker thread or
+        // asyncio task that outlives the call: its events keep naming this
+        // binding after the pipe moves on to the next holder
+        .PYBIND_FUNCTION(captureBinding,
+                         [](IServiceFilterInstance &self) -> BindingStamp {
+                             return BindingStamp{
+                                 static_cast<uint32_t>(self.pipeId),
+                                 self.pipe->traceId};
+                         })
 
         .PYBIND_PROP_READONLY_CUSTOM(
             currentObject, [](IServiceFilterInstance &obj) -> py::object {

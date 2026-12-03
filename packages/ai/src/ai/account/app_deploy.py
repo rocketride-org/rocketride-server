@@ -648,6 +648,9 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     guard_error = _zip_guard(archive)
     if guard_error:
         return conn.build_error(request, guard_error)
+    # The version's pipes, listed from the zip itself (R252): a by-reference
+    # run loads one only when it is listed here and its bytes still match
+    pipes = pipes_of_zip(archive)
 
     # ── Registry row first: version allocation names the content paths ────
     artifact = {
@@ -664,10 +667,13 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     # The build lifecycle is born 'queued' WITH the registry row — the rail
     # row IS the build job record, so a version can never exist without a
     # build status and the restart sweep can always find in-flight work.
+    # The server's own keys come AFTER the caller's metadata: a client that
+    # sends `manifest`, `build` or `pipes` never has them stored as sent.
     metadata = {
         **caller_meta,
         'manifest': manifest,
         'build': {'status': 'queued', 'queuedAt': time.time(), 'attempt': 0},
+        'pipes': pipes,
     }
     entry = await account.deployments_publish(
         org_id,
@@ -892,6 +898,87 @@ def _zip_guard(archive: Any) -> str:
             # Corrupt or encrypted (encrypted entries raise RuntimeError on read)
             return f'zip entry {item.filename!r} could not be read: {exc}'
     return ''
+
+
+#: The extension of a pipeline file inside an app's source zip.
+PIPE_SUFFIX = '.pipe'
+
+
+def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
+    """
+    The ``.pipe`` files an app's source zip carries, as a version's ``metadata.pipes`` records them (R252).
+
+    Every ``*.pipe`` entry at its zip-relative path, the path its bytes are
+    unpacked under in the version's ``source/`` tree, so ``appManifest.include``
+    extras outside ``appRoot`` are listed too. ``projectId`` is the pipe's
+    ``project_id`` (inside the ``{"pipeline": {...}}`` wrapper when it has
+    one, as clients unwrap it) and ``sha256`` the hex digest of its bytes: a
+    by-reference run reads ``source/<path>`` and runs it only when the digest
+    still matches. A file that is not a JSON pipe with a ``project_id`` could
+    never run as a spec, so it is left out. Runs after ``_zip_guard``, so
+    every entry is a safe path that decompresses within the caps.
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+
+    Returns:
+        ``[{path, projectId, sha256}]`` in zip order.
+    """
+    import json as _json
+
+    pipes: List[Dict[str, Any]] = []
+    for item in archive.infolist():
+        # Step 1: the pipeline files, by name
+        if item.is_dir() or not item.filename.lower().endswith(PIPE_SUFFIX):
+            continue
+        raw = archive.read(item)
+
+        # Step 2: a JSON pipe naming its project id, wrapped or flat
+        try:
+            parsed = _json.loads(raw)
+        except Exception:
+            debug(f"[app_deploy] {item.filename!r} is not JSON: not listed as one of the version's pipes")
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
+        if not isinstance(project_id, str) or not project_id:
+            debug(f"[app_deploy] {item.filename!r} names no project_id: not listed as one of the version's pipes")
+            continue
+
+        # Step 3: the record a run checks the unpacked file against
+        pipes.append({'path': item.filename, 'projectId': project_id, 'sha256': hashlib.sha256(raw).hexdigest()})
+    return pipes
+
+
+async def registry_entry_of(org_id: str, artifact_id: str, version: int) -> Optional[Dict[str, Any]]:
+    """
+    One registry version of an artifact in the org that deployed it, or None (the lookup failing included).
+
+    Args:
+        org_id: The publishing org (the org of the version's store tree).
+        artifact_id: The registry name.
+        version: The registry version.
+
+    Returns:
+        The registry entry (``artifactPath``, ``metadata``, ...), or None.
+    """
+    from ai.account import account
+
+    return await _registry_entry_of(account, org_id, artifact_id, version)
+
+
+def recorded_pipes(entry: Optional[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """
+    One registry version's ``metadata.pipes`` (``pipes_of_zip``), or None for a version deployed before it was recorded.
+
+    Args:
+        entry: The registry entry.
+
+    Returns:
+        The records, or None when the version carries no list.
+    """
+    pipes = metadata_of(entry or {}).get('pipes')
+    return pipes if isinstance(pipes, list) else None
 
 
 # Review-thread messages are chat lines, not documents — cap the payload so

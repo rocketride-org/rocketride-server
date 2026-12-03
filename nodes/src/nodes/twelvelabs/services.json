@@ -15,18 +15,9 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies.
+	//		Local property definitions. The instructions are each call's.
 	//
 	"propertyDefinitions": {
-		"twelvelabs.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "TwelveLabs API key.",
-			"secret": true,
-			"env": "ROCKETRIDE_TWELVELABS_APIKEY",
-			"required": true
-		},
 		"twelvelabs.instructions": {
 			"type": "array",
 			"title": "Instructions",
@@ -39,16 +30,24 @@
 			}
 		}
 	},
-	"properties": ["type", "twelvelabs.apikey", "twelvelabs.instructions"],
+	"properties": ["type", "twelvelabs.instructions"],
+	//
+	// Optional:
+	//		The connection this node reaches TwelveLabs with: a keyring connection
+	//		of the shared "twelvelabs" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "twelvelabs" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
-				"apikey": "",
 				"instructions": []
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

@@ -36,7 +36,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rocketlib import (
     IEndpointBase,
-    monitorOther,
+    monitorUser,
     monitorStatus,
     monitorCompleted,
     monitorFailed,
@@ -853,7 +853,7 @@ class IEndpoint(IEndpointBase):
                 'auth-text': 'Bot Token (last 6 chars)',
                 'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
             }
-            monitorOther('usr', json.dumps([info]))
+            monitorUser([info])
             monitorStatus(f'Discord Bot ready - logged in as {self._bot.user}')
             if self._backfill_limit > 0 and not getattr(self, '_backfill_done', False):
                 self._backfill_done = True
@@ -975,7 +975,7 @@ class IEndpoint(IEndpointBase):
             executor.shutdown(wait=False)
             self._pipeline_executor = None
 
-        monitorOther('usr')
+        monitorUser()
 
     # -------------------------------------------------------------------------
     # Message handling
@@ -2775,18 +2775,9 @@ class IEndpoint(IEndpointBase):
             None
         """
         try:
-            from rocketlib.engine import monitorSSE  # type: ignore  # engine-only module
-
-            pipe_id = getattr(pipe, 'pipeId', None)
-            if pipe_id is None:
-                return
-            monitorSSE(
-                pipe_id,
-                'discord',
-                {'schemaVersion': 1, 'eventType': event_type, 'metadata': metadata, **payload},
-            )
+            pipe.sendSSE('discord', schemaVersion=1, eventType=event_type, metadata=metadata, **payload)
         except Exception as e:
-            debug(f'Discord: monitorSSE failed: {e}')
+            debug(f'Discord: sendSSE failed: {e}')
 
     # -------------------------------------------------------------------------
     # Durable event capture (opt-in)

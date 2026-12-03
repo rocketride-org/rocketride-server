@@ -1139,3 +1139,56 @@ async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_ou
     assert results.objectsCompleted == 0
     assert results.objects['notes']['error']['code'] == 'TASK_CANCELLED'
     assert proc._pipes == set()
+
+
+# ---------------------------------------------------------------------------
+# The caller's query-string params reach every pipe the request opens
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_raw_body_hands_its_query_params_to_the_pipe(monkeypatch):
+    """POST /webhook/<address>?laneName=x: the pipe the raw body opens carries params={'laneName': 'x'}."""
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'answer'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'ame.parser.dropper_1', params={'laneName': 'transcription'})
+
+    await asyncio.wait_for(proc._processSingle(_Request([b'hello'])), 5)
+
+    client.pipe.assert_awaited_once()
+    assert client.pipe.await_args.kwargs['params'] == {'laneName': 'transcription'}
+
+
+@pytest.mark.asyncio
+async def test_every_field_of_a_form_hands_the_query_params_to_its_pipe(monkeypatch):
+    """A multipart request opens one pipe per field, and every one of them carries the call's params."""
+    _stub_objects(monkeypatch)
+    pipes = [_FakePipe(result={'data': b'a'}), _FakePipe(result={'data': b'b'})]
+    client = _make_client()
+    client.pipe = AsyncMock(side_effect=[_SdkPipeCM(pipe) for pipe in pipes])
+    proc = RequestProcessing(client, 'ame.parser.dropper_1', params={'laneName': 'transcription'})
+    request = _Request(
+        fields=[('question', 'What is this?'), ('context', 'A contract')],
+        content_type='multipart/form-data; boundary=x',
+    )
+
+    await asyncio.wait_for(proc._processMultipart(request), 5)
+
+    assert client.pipe.await_count == 2
+    assert [call.kwargs['params'] for call in client.pipe.await_args_list] == [{'laneName': 'transcription'}] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_call_with_no_query_string_hands_no_params(monkeypatch):
+    """No query string: the pipe opens with params=None, as before."""
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'answer'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'ame.parser.dropper_1')
+
+    await asyncio.wait_for(proc._processSingle(_Request([b'hello'])), 5)
+
+    assert client.pipe.await_args.kwargs['params'] is None

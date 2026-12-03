@@ -49,7 +49,7 @@
 	//
 	"description": [
 		"Connects to Nebius Token Factory's OpenAI-compatible inference API.",
-		"Hosts open models (Llama, Qwen, DeepSeek) for reasoning, generation, and tool-calling. This is a branded preset of the generic OpenAI-Compatible API node, so it shares the same implementation; the base URL is pinned to Nebius Token Factory."
+		"Hosts open models (Llama, Qwen, DeepSeek) for reasoning, generation, and tool-calling. This is a branded preset of the generic OpenAI-Compatible API node, so it shares the same implementation; it reaches Nebius Token Factory only, through a Nebius connection."
 	],
 	//
 	// Optional:
@@ -75,23 +75,11 @@
 	// Optional:
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
-	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list.
+	//		window and capabilities as constants. The "custom" branch takes a
+	//		model id the catalog does not list. The key is the connection's (see
+	//		"credentials"), not the node's.
 	//
 	"propertyDefinitions": {
-		"llm_openai_api.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Nebius Token Factory API key",
-			"env": "ROCKETRIDE_NEBIUS_KEY",
-			"required": true
-		},
-		"llm_openai_api.base_url": {
-			"type": "string",
-			"title": "Base URL",
-			"description": "OpenAI-compatible base URL. Defaults to Nebius Token Factory.",
-			"default": "https://api.tokenfactory.nebius.com/v1/"
-		},
 		"llm_openai_api.customModel": {
 			"param": true,
 			"tool": false,
@@ -151,10 +139,18 @@
 					]
 				}
 			}
-		},
-		"llm_openai_api.apikey",
-		"llm_openai_api.base_url"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Nebius Token Factory with: a keyring
+	//		connection of the shared "nebius" type (core/services.credentials.json),
+	//		which holds the API key; the type fixes the URL to Nebius's own API. The
+	//		node's config names none and holds no key: each level (a person, a
+	//		team, the workspace) chooses a connection for the node, and the egress
+	//		proxy writes its key into each request.
+	//
+	"credentials": { "type": "nebius" },
 	"legacy": {
 		"selector": "profile",
 		"default": "llama-3-3-70b",
@@ -162,34 +158,34 @@
 			"llama-3-3-70b": {
 				"title": "Llama 3.3 70B Instruct",
 				"model": "meta-llama/Llama-3.3-70B-Instruct",
-				"base_url": "https://api.tokenfactory.nebius.com/v1/",
-				"modelTotalTokens": 131072,
-				"apikey": "${ROCKETRIDE_NEBIUS_KEY}"
+				"modelTotalTokens": 131072
 			},
 			"qwen3-235b": {
 				"title": "Qwen3 235B",
 				"model": "Qwen/Qwen3-235B-A22B",
-				"base_url": "https://api.tokenfactory.nebius.com/v1/",
-				"modelTotalTokens": 131072,
-				"apikey": "${ROCKETRIDE_NEBIUS_KEY}"
+				"modelTotalTokens": 131072
 			},
 			"deepseek-v3": {
 				"title": "DeepSeek V3",
 				"model": "deepseek-ai/DeepSeek-V3",
-				"base_url": "https://api.tokenfactory.nebius.com/v1/",
-				"modelTotalTokens": 131072,
-				"apikey": "${ROCKETRIDE_NEBIUS_KEY}"
+				"modelTotalTokens": 131072
 			},
 			"custom": {
 				"model": "",
-				"base_url": "https://api.tokenfactory.nebius.com/v1/",
-				"modelTotalTokens": 131072,
-				"apikey": "${ROCKETRIDE_NEBIUS_KEY}"
+				"modelTotalTokens": 131072
 			}
 		},
-		"dropped": [],
+		"dropped": ["apikey", "base_url"],
 		"renamed": {
 			"custom.model": "customModel"
-		}
+		},
+		// A base URL off Nebius's API was a server of the user's own: refused, never re-aimed at Nebius
+		"refuse": [
+			{
+				"key": "base_url",
+				"notIn": ["https://api.tokenfactory.nebius.com/v1"],
+				"message": "this node now reaches only Nebius's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			}
+		]
 	}
 }

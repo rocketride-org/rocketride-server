@@ -217,7 +217,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message, renderBod
 	return (
 		<div style={styles.botRow}>
 			<div style={bubbleStyle}>
-				{hasBody ? body : <MarkdownRenderer content={message.text} />}
+				{hasBody ? body : <MarkdownRenderer content={message.text} untrusted />}
 				{message.meta && <div style={styles.botMeta}>{message.meta}</div>}
 			</div>
 			<div style={styles.botTimestamp}>
