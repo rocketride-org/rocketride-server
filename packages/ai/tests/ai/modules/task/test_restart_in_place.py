@@ -729,6 +729,74 @@ async def test_a_self_driven_restart_is_held_to_the_values_its_engine_started_wi
     assert engines == ([(old, 'restart')] if moves else [])
 
 
+def _tokened(token: str) -> Dict[str, Any]:
+    """A listener's pipeline (entry ``prompt_1``) whose config holds a literal token: no value of the environment."""
+    return dict(_pipeline(instructions=[token]), source='prompt_1')
+
+
+async def _listening(ts, token: str):
+    """A listener's control on its engine, the engine's task file written as its start writes it."""
+    control = await _start_toned(ts, source='prompt_1', base=_tokened(token))
+    engine = control.task
+    engine._build_task(engine._pipeline, engine.started_env)
+    assert engine.self_driven and engine.started_config is not None
+    return control, engine
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('token, moves', [('token-one', False), ('token-two', True)])
+async def test_a_self_driven_restart_that_changes_only_a_literal_config_value_moves_to_a_new_engine(
+    catalog, engines, deployments, token, moves
+):
+    """R284: a listener's engine runs on the configs its task file was written with, so a literal change moves it.
+
+    The engine key is the shape and the control, and no value of the
+    environment changed: only the digest of the configs as written tells
+    the engine cannot serve the new spec. The same config keeps the engine.
+    """
+    ts = _server()
+    control, old = await _listening(ts, 'token-one')
+
+    result = await _restart(ts, control, _tokened(token))
+
+    # The same key either way; moved, the engine let go, only for another literal
+    assert result['engineKey'] == old.engine_key and control.moved is moves
+    assert engines == ([(old, 'restart')] if moves else [])
+    if not moves:
+        assert control.task is old and old.is_live
+        return
+
+    # The next request starts an engine of the same key, whose file carries the new token
+    new = await ts.ensure_engine(control)
+    assert new is not old and new.engine_key == old.engine_key and new.holds == {control.key}
+    written = new._build_task(new._pipeline, new.started_env)['config']['pipeline']['components']
+    assert {c['id']: c['config'] for c in written}['prompt_1'] == {'instructions': ['token-two']}
+    assert new.started_config != old.started_config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('same', [True, False])
+async def test_a_moved_self_driven_control_joins_a_live_engine_of_its_key_only_on_the_config_it_wrote(
+    catalog, engines, deployments, same
+):
+    """R284, the join rule: a live engine of the key written with other configs is refused, never joined."""
+    ts = _server()
+    control, engine = await _listening(ts, 'token-one')
+
+    # Moved onto the shape of its own live engine, as a restart leaves it while a request is still open there
+    control.moved_to = ts._shape_of(engine)
+    if not same:
+        engine.started_config = 'f' * 64
+
+    if same:
+        joined = await ts.ensure_engine(control)
+        assert joined is engine and not control.moved and engine.holds == {control.key}
+    else:
+        with pytest.raises(TaskError, match='restarted with another configuration') as refused:
+            await ts.ensure_engine(control)
+        assert refused.value.code == TaskError.ENGINE_UNAVAILABLE and control.moved
+
+
 # =============================================================================
 # A REFUSED RESTART TOUCHES NOTHING
 # =============================================================================

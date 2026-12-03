@@ -553,6 +553,32 @@ def key_control(key: str) -> str:
     return control if named else ''
 
 
+def written_config_digest(configs: Mapping[str, Any]) -> str:
+    """
+    The digest of the component configs a self-driven source's task file carries, as written (R284).
+
+    A scan or a listener runs its own work on exactly these configs, filled
+    and with each credential value, so two configs apart in any value are
+    two digests: a restart or a join compares the one the engine wrote with
+    the one its control would write now. The control a credential value
+    names is left out: it is fixed per engine by its key, and a spec checked
+    on a control of its own names that one until it is put on the control.
+
+    Args:
+        configs: ``{component id: config}``, as ``TaskControl.caller_config_by_id`` returns it.
+
+    Returns:
+        The SHA-256 of the canonical JSON (sorted keys, no whitespace), as 64 hex characters.
+    """
+    canonical = {}
+    for component_id, config in configs.items():
+        if isinstance(config, dict) and isinstance(config.get('credential'), dict):
+            config = {**config, 'credential': {k: v for k, v in config['credential'].items() if k != 'control'}}
+        canonical[str(component_id)] = config
+    content = json.dumps(canonical, sort_keys=True, separators=(',', ':'), default=str)
+    return hashlib.sha256(content.encode('utf-8')).hexdigest()
+
+
 def engine_key(
     types: Mapping[str, str],
     connections: Mapping[str, Mapping[str, List[Dict[str, str]]]],

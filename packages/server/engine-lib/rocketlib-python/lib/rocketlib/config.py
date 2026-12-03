@@ -375,7 +375,8 @@ def _type_error(kind: str, value: Any) -> Optional[str]:
     check = checks.get(kind)
     if check is None or check(value):
         return None
-    return f'expects {kind}, got {type(value).__name__} {value!r}'
+    # The value itself is never quoted: a value of the wrong type may be a secret pasted into the wrong field
+    return f'expects {kind}, got {type(value).__name__}'
 
 
 def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: List[str]) -> None:
@@ -477,7 +478,7 @@ def _validate_object(key: str, value: Any, fields: List[Dict[str, Any]], problem
     block of a branch it does not select is refused.
     """
     if not isinstance(value, dict):
-        problems.append(f'"{key}" expects object, got {type(value).__name__} {value!r}')
+        problems.append(f'"{key}" expects object, got {type(value).__name__}')
         return
     declared = {str(child['name']): child for child in fields if child.get('name')}
     blocks = {

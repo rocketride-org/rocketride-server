@@ -143,7 +143,15 @@ from .task_control import (
     is_control_id,
     mint_control_id,
 )
-from .engine_key import EngineContent, engine_content, key_for_control, key_owner, key_shape, properties_digest
+from .engine_key import (
+    EngineContent,
+    engine_content,
+    key_for_control,
+    key_owner,
+    key_shape,
+    properties_digest,
+    written_config_digest,
+)
 from .node_id import node_id
 from .task_engine import (
     TaskEngine,
@@ -4925,7 +4933,9 @@ class TaskServer(DAPBase):
           approved for; or its source drives itself and the new values are
           not the ones the engine started with: a listener, a poller or a
           scan runs work no caller sent, configured with those values,
-          ``_self_driven_env_differs``): the control takes the spec and its
+          ``_self_driven_env_differs``, or with the configs its task file
+          was written with, ``_self_driven_config_differs``, R284): the
+          control takes the spec and its
           next request starts or joins the engine of ``shape``
           (``moved_to``). The engine it leaves keeps the control's hold only
           while requests through the control are still open there
@@ -4979,6 +4989,8 @@ class TaskServer(DAPBase):
             elif self._engine_db_mismatch(spec, running):
                 moves = True
             elif self._self_driven_env_differs(spec, running):
+                moves = True
+            elif self._self_driven_config_differs(spec, running):
                 moves = True
 
         # Step 3: the spec goes on the control, every cache with it. The key
@@ -5651,6 +5663,40 @@ class TaskServer(DAPBase):
         names = set(started) | set(control.env)
         return sorted(name for name in names if started.get(name) != control.env.get(name))
 
+    @staticmethod
+    def _self_driven_config_differs(control: TaskControl, engine: TaskEngine) -> bool:
+        """
+        Whether ``control`` would write other configs than a self-driven ``engine``'s task file carries (R284).
+
+        A scan or a listener runs its own work on the configs its start wrote
+        (``TaskEngine._self_driven_configs``), not on any open, so a restart
+        that changes a literal value (a token, a path) keeps the same engine
+        key yet cannot keep the engine: the configs the control would write
+        now, filled with the values the engine started with, are compared by
+        digest with the ones it wrote (``TaskEngine.started_config``). Other
+        values of the environment are ``_self_driven_env_differs``'s.
+
+        Args:
+            control: The control about to hold ``engine`` (or the spec a restart checked).
+            engine: The live engine of the control's key.
+
+        Returns:
+            True when they differ, or when the control's configs cannot be
+            written on the engine's values; False for an engine whose source
+            does not drive itself, or that has written no configs yet.
+        """
+        # Step 1: only an engine that wrote the configs its own work runs on has any to differ from
+        started = engine.started_config if engine.self_driven else None
+        if started is None:
+            return False
+
+        # Step 2: the control's configs as the writer would write them on the engine's values
+        try:
+            configs = control.caller_config_by_id(dict(engine.started_env or {}))
+        except Exception:
+            return True
+        return written_config_digest(configs) != started
+
     async def _acquire_engine(
         self,
         key: str,
@@ -5858,6 +5904,17 @@ class TaskServer(DAPBase):
                     f'Task "{control.id}" was restarted with other values of {", ".join(changed)}, and its pipeline '
                     'drives itself: the engine of its key still runs for another of your tasks on the values it '
                     'started with. Stop that task, or restart it with the same values, then send the request again',
+                    address=control.address,
+                    engineKey=engine.engine_key,
+                )
+            # The same for its configuration: a self-driven engine runs its own
+            # work on the configs its task file was written with (R284)
+            if moved is not None and self._self_driven_config_differs(control, engine):
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" was restarted with another configuration, and its pipeline drives itself: '
+                    'the engine of its key still runs on the configuration it started with. Send the request again '
+                    'once that engine has stopped, or restart the task with its earlier configuration',
                     address=control.address,
                     engineKey=engine.engine_key,
                 )

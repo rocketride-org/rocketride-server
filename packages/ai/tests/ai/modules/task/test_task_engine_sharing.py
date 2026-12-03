@@ -76,6 +76,7 @@ from ai.modules.task.engine_key import (
     properties_digest,
     qualified_key,
     stack_order,
+    written_config_digest,
 )
 from ai.modules.task.task_engine import TaskEngine, component_facts
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer
@@ -2594,6 +2595,10 @@ async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engi
     assert _written(scan.task) == {'prompt_1': {'instructions': ['dry']}, 'webhook_1': {}}
     assert _written(scan.task) == scan.caller_config_by_id({})
 
+    # The digest of what it wrote is kept for a restart or a join to compare with (R284); no other engine keeps one
+    assert scan.task.started_config == written_config_digest(scan.caller_config_by_id({}))
+    assert private.task.started_config is None and shared.task.started_config is None
+
 
 @pytest.mark.asyncio
 async def test_a_self_driven_engines_config_is_filled_with_the_values_its_start_loaded(
@@ -2663,8 +2668,14 @@ async def test_a_self_driven_engine_that_cannot_name_its_one_control_refuses_to_
     # The engine runs a component the control's spec does not have
     extra = copy.deepcopy(engine._pipeline)
     extra['components'].append({'id': 'zz_extra', 'provider': 'prompt', 'config': {}})
-    with pytest.raises(RuntimeError, match=r"components its control's spec does not have \(zz_extra\)"):
+    with pytest.raises(RuntimeError, match=r"components its control's spec does not have as they are \(zz_extra\)"):
         engine._build_task(extra)
+
+    # The engine runs a component of the control's id but another provider
+    swapped = copy.deepcopy(engine._pipeline)
+    next(c for c in swapped['components'] if c['id'] == 'webhook_1')['provider'] = 'local_tool'
+    with pytest.raises(RuntimeError, match=r'does not have as they are \(webhook_1\)'):
+        engine._build_task(swapped)
 
     # A key that names no control (a self-driven engine keyed by its owner alone, or a bare shared key)
     for key in ('hash-1:user-a', 'hash-1'):

@@ -3022,6 +3022,85 @@ async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(mo
     t._terminated.assert_awaited_once()
 
 
+#: A secure parameter's value once the deployment secret decrypts it.
+PLAIN_SECRET = 'decrypted-bot-token-7c41-never-in-a-task-file'
+
+
+@pytest.mark.parametrize('decrypting', [True, False])
+async def test_a_self_driven_start_with_secure_parameters_is_refused_before_any_task_file_is_written(
+    monkeypatch, decrypting
+):
+    """R286 not built yet: secure parameters on a scan or a listener are refused, decrypted or not; no file is written.
+
+    With RR_PARAM_TOKEN_SECRET set the server decrypts them into the config
+    (``resolve_parameter_tokens``), so a self-driven engine's task file would
+    carry their plain values. Without it they stay encrypted: refused the same.
+    """
+    import rocketlib
+    from ai.modules.task import task_engine
+    from ai.modules.task.launcher import subprocess as subprocess_launcher
+
+    # A deployment secret, and a decrypter that merges the plain value into the config as the engine's does
+    if decrypting:
+        monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'deployment-secret')
+    else:
+        monkeypatch.delenv(CONST_PARAM_TOKEN_SECRET_ENV, raising=False)
+
+    def decrypt(pipeline):
+        for component in pipeline['components']:
+            secure = component['config'].pop('secureParameters', None)
+            if secure:
+                component['config'].setdefault('parameters', {})['botToken'] = PLAIN_SECRET
+        return pipeline
+
+    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', decrypt)
+    written = []
+
+    async def write_task_file(task_id, data):
+        written.append(data)
+        raise AssertionError('no task file may be written')
+
+    monkeypatch.setattr(subprocess_launcher, 'write_task_file', write_task_file)
+
+    # A listener's engine whose stored config carries a secure parameter, with the real task-file writer
+    t, launches = _startable_task(monkeypatch)
+    t.self_driven = True
+    t.started_env = {}
+    t.started_config = None
+    t._default_env = AsyncMock(return_value={})
+    t._pipeline = {
+        'source': 'telegram_1',
+        'components': [
+            {
+                'id': 'telegram_1',
+                'provider': 'telegram',
+                'config': {'parameters': {'mode': 'polling'}, 'secureParameters': {'token': 'encrypted-blob'}},
+            }
+        ],
+    }
+    del t._task_file_bytes
+    built = []
+    real_build = TaskEngine._build_task
+
+    def recording_build(self, *args, **kwargs):
+        built.append(args[0])
+        return real_build(self, *args, **kwargs)
+
+    monkeypatch.setattr(task_engine.TaskEngine, '_build_task', recording_build)
+
+    with pytest.raises(RuntimeError) as refused:
+        await TaskEngine.start_task(t)
+
+    # The fixed refusal, before any file: nothing written, nothing launched, the run ended
+    assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
+    assert written == [] and launches == [] and t._start_failed
+    t._terminated.assert_awaited_once()
+    # The writer saw the decrypted value (with the secret set) and refused it
+    assert len(built) == 1
+    assert (PLAIN_SECRET in json.dumps(built[0])) is decrypting
+    assert t.started_config is None
+
+
 async def test_data_connection_presents_the_token(monkeypatch):
     """The parent dials /task/data with its run's token on the handshake."""
     from ai.modules.task import task_engine

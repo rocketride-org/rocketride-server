@@ -1133,32 +1133,27 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
 
 
-#: The secret of the tests' keyring row: what no task file may ever hold.
-SECRET = 'qdrant-api-key-5ec7e7-never-in-a-task-file'
+#: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
+PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 
 
 @pytest.mark.asyncio
-async def test_a_self_driven_engines_task_file_carries_the_credential_value_and_never_the_secret(
+async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_descriptor_only(
     catalog, engines, stores, keyring, monkeypatch, tmp_path
 ):
-    """MUST 2 (R57): the file on disk holds the node's resolved value, what the proxy URL and label are built from; never a secret.
+    """R57: a self-driven engine's file carries the node's resolved value, the proxy descriptor, and nothing of its row.
 
-    The keyring row has a known secret, readable by anyone who asks; the
-    bytes the runtime writes to disk are checked for it, and nobody asked.
-    The launch's own token rides the ``egress`` block as it always did.
+    The value is what the proxy URL and label are built from (node, control,
+    url, host, port, user, verify, scope names); the keyring row it runs on
+    (its id, name and fields) and the targets kept for the proxy's rules stay
+    on the control. The launch's own token rides the ``egress`` block only.
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    read: List[str] = []
-
-    def secret(row_id):
-        read.append(row_id)
-        return SECRET
-
-    keyring.secret = secret
     ts = _proxied()
     control = await _start(ts, _stored(_node(collection='stinky')), source='prompt_1')
     engine = control.task
     assert engine.self_driven and engine.holds == {control.key}
+    assert control.credentials['store_1'].account is ROW
 
     # The bytes the subprocess runtime writes to its 0600 task file
     egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
@@ -1166,17 +1161,63 @@ async def test_a_self_driven_engines_task_file_carries_the_credential_value_and_
     task = json.loads(data)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
-    # The node's config carries its resolved value: the proxy's address, and the control, node and scope
-    # names its label is built from (with the launch token, which only the egress block holds)
+    # Exactly the descriptor, key for key, under the reserved key of the credentialed node alone
     value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
     assert written['store_1'] == {'collection': 'stinky', 'credential': value}
-    assert set(value) == {'node', 'control', 'url', 'host', 'port', 'user', 'verify', 'scopes'}
+    assert sorted(written['store_1']['credential']) == [
+        'control',
+        'host',
+        'node',
+        'port',
+        'scopes',
+        'url',
+        'user',
+        'verify',
+    ]
     assert all('credential' not in config for node, config in written.items() if node != 'store_1')
-    assert task['egress'] == egress
+    assert task['egress'] == egress and data.count(b'launch-tok') == 1
 
-    # The secret is nowhere in the file, in any encoding json.dumps could give it, and was never read
-    assert SECRET.encode('utf-8') not in data and SECRET not in json.dumps(task)
-    assert read == []
+    # Nothing of the keyring row: not its id, its name nor any of its fields
+    for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
+        assert str(kept).encode('utf-8') not in data, kept
+
+
+@pytest.mark.asyncio
+async def test_a_self_driven_start_whose_config_was_decrypted_is_refused_before_its_task_file(
+    catalog, engines, monkeypatch, tmp_path
+):
+    """R286 not built yet: with the deployment secret set the server decrypts secure parameters into the config.
+
+    A scan or a listener writes its control's config into its task file, so
+    the writer refuses any self-driven spec with secure parameters, with a
+    fixed message, and returns no bytes: the decrypted value never reaches a file.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+    monkeypatch.setenv(task_engine.CONST_PARAM_TOKEN_SECRET_ENV, 'deployment-secret')
+
+    def decrypt(pipeline):
+        for component in pipeline['components']:
+            if (component.get('config') or {}).pop('secureParameters', None):
+                component['config']['instructions'] = [PLAIN_SECRET]
+        return pipeline
+
+    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', decrypt)
+    spec = _pipeline()
+    spec['components'][1]['config'] = {'secureParameters': {'token': 'encrypted-blob'}}
+
+    # The server decrypts it into the control's config: the value the file would carry
+    ts = _server()
+    control = await _start(ts, spec, source='prompt_1')
+    engine = control.task
+    assert engine.self_driven and PLAIN_SECRET in json.dumps(control.config)
+    assert 'secureParameters' in json.dumps(engine._pipeline)
+
+    # The writer refuses before any bytes exist, decrypted spec or stored one alike
+    for pipeline in (task_engine.resolve_parameter_tokens(copy.deepcopy(engine._pipeline)), engine._pipeline):
+        with pytest.raises(RuntimeError) as refused:
+            engine._task_file_bytes(pipeline, str(tmp_path), env={})
+        assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
+    assert engine.started_config is None
 
 
 @pytest.mark.asyncio

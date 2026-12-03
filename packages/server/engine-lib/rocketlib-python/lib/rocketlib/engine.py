@@ -31,7 +31,7 @@ from pathlib import PurePosixPath
 import re
 import sys
 import traceback
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, unquote
 
 from .filters import IEndpointBase
@@ -437,9 +437,18 @@ def releaseGlobals(globalKey: str) -> None:
 # -----------------------------------------------------------------------------
 # Additional functionality
 # -----------------------------------------------------------------------------
+def _masked(value: Any) -> Any:
+    """A config with every scalar leaf replaced by ***: its keys and shape only (a config may carry secrets)."""
+    if isinstance(value, dict):
+        return {key: _masked(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_masked(item) for item in value]
+    return value if value is None else '***'
+
+
 def outputEndpointParameters(endpoint: IEndpointBase):
     """
-    Output all the configuration parameters passed.
+    Output all the configuration parameters passed, the service config and parameters as keys only.
     """
     debug(endpoint.protocol + endpoint.name)
     debug('    openMode          :', endpoint.openMode)
@@ -454,8 +463,8 @@ def outputEndpointParameters(endpoint: IEndpointBase):
     debug('    segmentSize       :', endpoint.segmentSize)
     debug('    storePath         :', endpoint.storePath)
     debug('    commonTargetPath  :', endpoint.commonTargetPath)
-    debug('    serviceConfig     :', endpoint.serviceConfig)
-    debug('    parameters        :', endpoint.parameters)
+    debug('    serviceConfig     :', _masked(endpoint.serviceConfig))
+    debug('    parameters        :', _masked(endpoint.parameters))
 
 
 def outputField(object: Entry, item):
