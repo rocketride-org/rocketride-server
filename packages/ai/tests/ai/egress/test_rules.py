@@ -729,6 +729,8 @@ def test_a_deny_on_an_object_path_cannot_be_dodged_by_an_escape_a_dot_or_a_backs
         '/b/secret%5Cx',
         '/b/secret%252Fx',
         '/b/secret\\x',
+        # kept, the empty segment is what ".." takes (/b/x/secret/y); merged, it reaches /b/secret/y
+        '/b/x//../secret/y',
     ):
         with pytest.raises(Refused):
             check_request(ctype, ('b',), GET, path, _headers())
@@ -752,6 +754,9 @@ def test_the_worst_reading_decodes_until_nothing_changes_reads_a_backslash_as_a_
     assert worst_reading('/b/a\\..\\c') == '/b/c'
     assert worst_reading('/b/a//c/.') == '/b/a//c/'
     assert worst_reading('/b/..') == '/'
+    # slashes merged before the dots, as nginx's merge_slashes does
+    assert worst_reading('/b/a//../../x') == '/b/x'
+    assert worst_reading('/b/a//../../x', merged=True) == '/x'
 
 
 #: Forms of ``objectPaths`` both parsers take. The engine's test "an objectPaths
@@ -841,7 +846,7 @@ GCS_NAMES = ['a%2Fb.txt', 'a%25b', 'a%5Cb', 'a%20b%2Bc', 'caf%C3%A9', 'a~b', 'a%
 def test_an_object_name_s3_and_azure_take_goes_on_untouched(name):
     verdict = object_path_verdict(f'/b/{name}', REST)
     assert verdict.fits and verdict.refusal is None
-    assert verdict.reading.startswith('/b/')
+    assert all(reading.startswith('/b/') for reading in verdict.readings)
 
 
 @pytest.mark.parametrize('root', ['/storage/v1/b/b/o/', '/download/storage/v1/b/b/o/'])
@@ -869,6 +874,14 @@ BAD = 'The object name holds a "%" that starts no escape (a "%" is written %25)'
         (REST, '/b/%252E%252E/x', CLIMB),
         (REST, '/b/..', CLIMB),
         (REST, '/b/a/../..', CLIMB),
+        # a router that merges slashes before it resolves dots (nginx's merge_slashes) reads these into
+        # another bucket; kept, an empty segment would be a level ".." takes
+        (REST, '/b/a//../../x/k', CLIMB),
+        (REST, '/b//../x/k', CLIMB),
+        (REST, '/b/a/%2F/../../x', CLIMB),
+        (REST, '/b/a%2F%2F..%2F..%2Fx', CLIMB),
+        (REST, '/b/a%252F%252F..%252F..%252Fx', CLIMB),
+        (REST, '/b/a\\\\..\\..\\x', CLIMB),
         (REST, '/b%2Fx/k', BUCKET),
         (REST, '/b%5C/k', BUCKET),
         (REST, '/b%25/k', BUCKET),
@@ -884,6 +897,8 @@ BAD = 'The object name holds a "%" that starts no escape (a "%" is written %25)'
         (REST, '/b/a%', BAD),
         (GCS, '/storage/v1/b/b/o/..%2F..%2Fx%2Fo%2Fk', CLIMB),
         (GCS, '/storage/v1/b/b/o/%2E%2E', CLIMB),
+        (GCS, '/storage/v1/b/b/o/a%2F%2F..%2F..%2Fx', CLIMB),
+        (GCS, '/storage/v1/b/b/o/a%252F%252F..%252F..%252Fx', CLIMB),
         (GCS, '/download/storage/v1/b/b/o/..%2Facl', CLIMB),
         (GCS, '/storage/v1/b/b%2Fo/o/k', BUCKET),
         (GCS, '/storage/v1/b/b/o/a%00', NUL),

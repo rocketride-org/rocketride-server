@@ -512,7 +512,7 @@ def check_request(
             raise Refused(
                 403, 'object_name_refused', f'{verdict.refusal}: the {ctype.name} credential is not used for it'
             )
-        readings.append(verdict.reading)
+        readings.extend(verdict.readings)
     else:
         reason = path_ambiguity(path)
         if reason is not None:
