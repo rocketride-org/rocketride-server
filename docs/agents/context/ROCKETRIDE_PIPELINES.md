@@ -902,13 +902,14 @@ webhook → llamaparse | landing_ai_parse | reducto → (text/table) → ...
 ```
 
 Three cloud parsers are drop-in alternatives to the built-in `parse` for the `tags →
-text/table` step. All take an API key (field name `api_key`, not `apikey`):
+text/table` step. `llamaparse` and `landing_ai_parse` take an API key (field name `api_key`, not
+`apikey`); `reducto` holds none:
 
 | Provider | Strengths | Key config (profile `default`) |
 | --- | --- | --- |
 | `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `api_key`, `parse_mode` (default `parse_page_with_lvm`), `lvm_model` |
 | `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `api_key` (falls back to `${ROCKETRIDE_LANDING_AI_KEY}`), `region` |
-| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `api_key`, `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text` |
+| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; no `api_key`: the key is a connection, chosen in Settings > Agent Connections |
 
 `landing_ai_extract` extends the pair into schema-driven extraction: it consumes the parser's
 `text` and emits `answers`/`documents` shaped by a JSON Schema you supply (`schema_file` — in a
@@ -987,9 +988,10 @@ webhook → twelvelabs → response_text
 ```
 
 `twelvelabs` sends each incoming `video` stream to the TwelveLabs Pegasus model and emits the
-generated analysis as `text`. Config is profile `default` with `apikey` and `instructions` —
-an array used as the analysis prompt, default `Describe this video.`:
-`"config": { "profile": "default", "default": { "apikey": "${ROCKETRIDE_TWELVELABS_KEY}",
+generated analysis as `text`. Config is profile `default` with `instructions` — an array
+used as the analysis prompt, default `Describe this video.` — and no `apikey`: the key is a
+connection, chosen in Settings > Agent Connections:
+`"config": { "profile": "default", "default": {
 "instructions": ["List the key scenes and summarize the narrative."] }, "parameters": {} }`.
 
 Know what it is: **per-video analysis, not a search index.** Each video is uploaded to a
@@ -1040,7 +1042,8 @@ Research needs two capabilities: finding sources and reading them; the agent's L
 synthesis. Search tools (pick one): `tool_tavily` (`apikey`, `maxResults`, `searchDepth`
 `basic`/`advanced`, `topic` `general`/`news`/`finance`) or `tool_exa_search` (`apikey`,
 `numResults`, `searchType` `auto`/`neural`/`keyword`, `useAutoprompt`, `includeText`). Page
-reader: `tool_firecrawl` (`apikey`; exposes `firecrawl.scrape_url` and `firecrawl.map_url`), or the
+reader: `tool_firecrawl` (exposes `firecrawl.scrape_url` and `firecrawl.map_url`; its key is a
+Firecrawl connection, chosen in Settings > Agent Connections), or the
 key-free `scraper_beautifulsoup` (`fetch_page`, `extract`, `fetch_feed`, `fetch_json`; no JavaScript rendering).
 Tool configs are flat — `{ "type": "tool_tavily", "apikey": "${ROCKETRIDE_TAVILY_KEY}" }` —
 and each tool declares `"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]`
