@@ -169,6 +169,58 @@ test("a node carried out of the app's subtree keeps the app's scope", () => {
 	const client = new RecordingClient({});
 
 	// AppLayout's sidebar and status nodes render in the shell chrome, outside every scope
-	assert.equal(clientSeenIn((probe) => withAppScope(probe, 'acme.brandy'), client), appClientView(client, 'acme.brandy'));
+	assert.equal(clientSeenIn((probe) => withAppScope(probe, { appId: 'acme.brandy' }), client), appClientView(client, 'acme.brandy'));
+	assert.equal(clientSeenIn((probe) => withAppScope(probe, { appId: 'acme.brandy', version: 4 }), client), appClientView(client, 'acme.brandy', 4));
 	assert.equal(clientSeenIn((probe) => withAppScope(probe, null), client), client);
+});
+
+// =============================================================================
+// THE APP'S OWN PIPE, BY REFERENCE (R252)
+// =============================================================================
+
+test("a call naming the app's own pipe gets the app's id and the version the shell loaded", async () => {
+	const client = new RecordingClient({});
+	const view = appClientView(client, 'acme.brandy', 4);
+
+	await view.use({ app: { pipe: 'pipelines/doc.pipe' }, useExisting: true });
+	await view.submit({ app: { pipe: 'pipelines/doc.pipe' }, data: 'hi' });
+
+	const app = { pipe: 'pipelines/doc.pipe', appId: 'acme.brandy', version: 4 };
+	assert.deepEqual(client.calls, [
+		{ method: 'use', options: { app, useExisting: true } },
+		{ method: 'submit', options: { app, data: 'hi' } },
+	]);
+});
+
+test("validate() of the app's own pipe is stamped too; a body validation is left alone", async () => {
+	const client = new RecordingClient({});
+	const seen: unknown[] = [];
+	client.validate = async (options) => {
+		seen.push(options);
+		return { errors: [], warnings: [] } as unknown as Awaited<ReturnType<RocketRideClient['validate']>>;
+	};
+	const view = appClientView(client, 'acme.brandy', 4);
+
+	await view.validate({ app: { pipe: 'pipelines/doc.pipe' } });
+	await view.validate({ pipeline: PIPELINE });
+
+	assert.deepEqual(seen, [{ app: { pipe: 'pipelines/doc.pipe', appId: 'acme.brandy', version: 4 } }, { pipeline: PIPELINE }]);
+});
+
+test("an app pipe's own members win, and a dev preview with no version fills only the id", async () => {
+	const client = new RecordingClient({});
+
+	await appClientView(client, 'acme.brandy', 4).use({ app: { pipe: 'p.pipe', appId: 'acme.other', version: 2 } });
+	await appClientView(client, 'acme.brandy').use({ app: { pipe: 'p.pipe' } });
+
+	assert.deepEqual(client.calls[0].options, { app: { pipe: 'p.pipe', appId: 'acme.other', version: 2 } });
+	assert.deepEqual(client.calls[1].options, { app: { pipe: 'p.pipe', appId: 'acme.brandy', version: undefined } });
+});
+
+test('the scope hands each app version its own view', () => {
+	const client = new RecordingClient({});
+
+	const seen = clientSeenIn((probe) => <AppClientScope appId="acme.brandy" version={4}>{probe}</AppClientScope>, client);
+	assert.equal(seen, appClientView(client, 'acme.brandy', 4));
+	assert.notEqual(appClientView(client, 'acme.brandy', 4), appClientView(client, 'acme.brandy', 5));
 });

@@ -847,10 +847,12 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 							// The app scope is keyed by the id the app was LOADED under
 							// (its registry name for a deployed app): the descriptor
 							// carries only the slug. Inside it the shell client stamps
-							// that id on the app's spec runs (appClient.tsx).
+							// that id on the app's spec runs, and the id and the
+							// registry version it was loaded from on a run of the
+							// app's own pipe by reference (appClient.tsx).
 							<AppErrorBoundary key={activeAppId} appName={appName}>
 								<TelemetryProvider reporter={appReporter(activeAppId, activeApp, registeredAppIds)}>
-									<AppClientScope appId={activeAppId}>
+									<AppClientScope appId={activeAppId} version={activeManifest?.registryVersion}>
 										<AppFrame
 											app={activeApp}
 											isConnected={isConnected}
