@@ -113,8 +113,10 @@ public:
         // If we are not supposed to show it, done
         if (!engine::monitor::getShowExitCode()) return ccode;
 
-        // The node output written before the exit goes out before its frame
+        // The node output written before the exit goes out before its frame,
+        // and none after it: the frame is the last line
         sink::drain(1000);
+        sink::close();
 
         // If there is an exist code, output it else output
         // just the exit success

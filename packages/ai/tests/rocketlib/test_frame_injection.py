@@ -110,7 +110,7 @@ def _engine() -> str:
     return sys.executable
 
 
-def _server_lines(tmp_path: Path, body: str, timeout: float = 180) -> List[str]:
+def _server_lines(tmp_path: Path, body: str, timeout: float = 180, check: bool = False) -> List[str]:
     """
     Run a real engine child on ``body`` and return every line the server's reader would parse, stdout then stderr.
 
@@ -118,6 +118,8 @@ def _server_lines(tmp_path: Path, body: str, timeout: float = 180) -> List[str]:
         tmp_path: Where the child's script is written.
         body: The script after the prelude.
         timeout: How long the child may run (a hang fails the test).
+        check: Fail unless the child exits successfully (off for the cases
+            that end the child on purpose).
 
     Returns:
         The lines, as the reader hands them to the parser (stdout's end-of-stream ``>SVC*0`` left out).
@@ -129,6 +131,8 @@ def _server_lines(tmp_path: Path, body: str, timeout: float = 180) -> List[str]:
         capture_output=True,
         timeout=timeout,
     )
+    if check:
+        assert done.returncode == 0, f'the child exited {done.returncode}: {done.stderr[-2000:]!r}'
 
     async def read(data: bytes, channel: str) -> List[str]:
         stream = asyncio.StreamReader()
@@ -465,7 +469,7 @@ os.write(1, b'a' * 65536 + b'>EXIT*0*bye\\n')
 
 def test_output_written_just_before_the_end_goes_out_before_the_exit_frame(tmp_path):
     """The engine waits for the sink before its exit frame: the last lines, the unfinished one too, come first."""
-    lines = _server_lines(tmp_path, "import os\nos.write(1, b'LAST LINE\\n')\nos.write(1, b'UNFINISHED')\n")
+    lines = _server_lines(tmp_path, "import os\nos.write(1, b'LAST LINE\\n')\nos.write(1, b'UNFINISHED')\n", check=True)
     exit_at = next(i for i, line in enumerate(lines) if line.startswith('>EXIT*'))
     assert lines.index('LAST LINE') < exit_at
     assert lines.index('UNFINISHED') < exit_at
@@ -510,7 +514,14 @@ for t in threads:
 
 
 def test_the_sink_carries_64_mb_of_output_without_losing_a_line(tmp_path):
-    """64 MB written to stdout reaches the server whole, at a floor of 4 MB/s end to end."""
+    """
+    64 MB written to stdout reaches the server whole; the node's writes take it at 4 MB/s or more.
+
+    The rate is the producer's: the child times its own writes, which the sink
+    bounds (a pipe the sink empties slowly blocks them). The server's parsing,
+    run here afterwards in the parent, is not timed; the line count covers
+    that nothing is lost on the way.
+    """
     lines = _server_lines(
         tmp_path,
         """
@@ -524,4 +535,4 @@ print(f'SECONDS {time.monotonic() - start:.3f}', flush=True)
     )
     assert len([line for line in lines if line == 'y' * 99]) == 640000
     seconds = float(next(line for line in lines if line.startswith('SECONDS ')).split()[1])
-    assert 64 / max(seconds, 1e-6) >= 4, f'the sink carried 64 MB in {seconds:.3f} s'
+    assert 64 / max(seconds, 1e-6) >= 4, f'the node took {seconds:.3f} s to write 64 MB into the sink'

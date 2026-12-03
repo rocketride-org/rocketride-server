@@ -102,8 +102,11 @@ void deinit() noexcept {
     // Stop the monitor
     if (config::monitor()) MONITOR(stopMonitor);
 
-    // Python and the tasks are gone: what they wrote goes out, and the sink
-    // stops
+    // Python and the tasks are gone. With no exit frame written (a Java run
+    // turns it off), what they wrote goes out first, bounded; after an exit
+    // frame the sink is closed already and nothing more goes out. Then the
+    // sink stops
+    sink::settle(1000);
     sink::uninstall();
 
     // Deregister the factory so we don't start it again

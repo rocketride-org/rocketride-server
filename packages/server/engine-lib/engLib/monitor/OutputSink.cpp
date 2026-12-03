@@ -51,8 +51,13 @@ namespace engine::monitor {
 
 void LineSplitter::feed(std::string_view in, std::string &out) noexcept {
     for (char ch : in) {
-        // A '>' that starts a line, also after blanks, is escaped
-        if (m_lineStart && ch == '>') m_line.push_back('\\');
+        // A '>' that starts a line, also after blanks, is escaped. The escape
+        // and the '>' go on together, so a line with no room for both is
+        // ended first: no line grows past maxLine
+        if (m_lineStart && ch == '>') {
+            if (m_line.size() + 2 > m_maxLine) flush(out);
+            m_line.push_back('\\');
+        }
         if (ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v')
             m_lineStart = true;
         else if (ch != ' ' && ch != '\t')
@@ -356,16 +361,19 @@ struct Stream {
 Stream g_streams[2];
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_stopped{false};
+std::atomic<bool> g_uninstalled{false};
 
 /// Write the lines a read completed on to the real stream
 void forward(Stream &stream, std::string &out) noexcept {
     if (out.empty()) return;
     // Once stopped, nothing more goes out, and no lock is taken: the
-    // process is ending
+    // process is ending. On stdout the stop is checked again under the
+    // console lock, which close() takes to stop: a batch never lands after
+    // the exit frame, whatever paused this thread between the two checks
     if (!g_stopped.load()) {
         if (stream.underLock) {
             auto guard = ap::log::consoleLock();
-            writeAll(stream.realFd, out);
+            if (!g_stopped.load()) writeAll(stream.realFd, out);
         } else {
             writeAll(stream.realFd, out);
         }
@@ -554,25 +562,46 @@ void drain(uint32_t boundMs) noexcept {
     }
 }
 
-void uninstall() noexcept {
+void close() noexcept {
+    if (!g_installed.load()) return;
+
+    // Under the console lock, which the stdout reader holds for each write
+    // and checks the stop under: once this returns, no node output reaches
+    // stdout, and the exit frame written next is the last line
+    auto guard = ap::log::consoleLock();
+    g_stopped = true;
+}
+
+void settle(uint32_t boundMs) noexcept {
     if (!g_installed.load() || g_stopped.load()) return;
 
-    // Step 1: what the C runtime still holds goes into the pipes. No drain
-    // here: this runs after the exit frame, and the server gives a process
-    // a bounded time from that frame to its exit (an exit line from a
-    // process still running after it is refused), so nothing of the sink
-    // may add to it. Output written this late is mostly lost, as a process
-    // killed after its exit line loses it
+    // What the C runtime holds goes into the pipes, then on, bounded
     std::fflush(stdout);
     std::fflush(stderr);
+    drain(boundMs);
+}
 
-    // Step 2: the readers write nothing more, and 1 and 2 go to the null
-    // device, so a late writer never waits on a pipe nobody empties
+void uninstall() noexcept {
+    if (!g_installed.load() || g_uninstalled.exchange(true)) return;
+
+    // Step 1: the readers write nothing more (close() stopped them already
+    // when an exit frame was written). No drain here: this runs after the
+    // exit frame, and the server gives a process a bounded time from that
+    // frame to its exit (an exit line from a process still running after it
+    // is refused), so nothing of the sink may add to it. Output written
+    // this late is lost, as a process killed after its exit line loses it
     g_stopped = true;
+
+    // Step 2: 1 and 2 go to the null device, so a late writer never waits
+    // on a pipe; then what the C runtime still holds is flushed, into the
+    // null device: a flush into a pipe whose reader is stuck writing to a
+    // stream nobody reads could block past the exit frame
     const int null = openNull();
     if (null < 0) return;
     for (int target : {1, 2}) moveOnto(null, target);
     closeFd(null);
+    std::fflush(stdout);
+    std::fflush(stderr);
 }
 
 bool installed() noexcept { return g_installed.load(); }

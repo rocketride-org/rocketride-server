@@ -127,9 +127,26 @@ void drain(uint32_t boundMs) noexcept;
 
 //-----------------------------------------------------------------------------
 /// @details
+///		Stop the readers writing on, under the console lock: called after
+///		the bounded drain and before the exit frame, so no node output
+///		reaches stdout after it. What is written later is dropped
+//-----------------------------------------------------------------------------
+void close() noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		For an end with no exit frame (a Java run turns it off): what the C
+///		runtime holds is flushed and everything written is drained, at most
+///		boundMs. Nothing once close() has run
+//-----------------------------------------------------------------------------
+void settle(uint32_t boundMs) noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
 ///		Point fd 1 and fd 2 at the null device: the readers write nothing
-///		more, and a late writer never waits on them. No drain: this runs
-///		after the exit frame, and nothing may delay the exit that follows it
+///		more, and a late writer never waits on them; then flush what the C
+///		runtime holds, into the null device. No drain: this runs after the
+///		exit frame, and nothing may delay the exit that follows it
 //-----------------------------------------------------------------------------
 void uninstall() noexcept;
 

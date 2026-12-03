@@ -100,6 +100,18 @@ TEST_CASE("monitor::sink::splitter") {
         REQUIRE(split({"aaaa>EXIT\n"}, 4) == "aaaa\n\\>EX\nIT\n");
         REQUIRE(split({std::string(10, 'z') + "\n"}, 4) == "zzzz\nzzzz\nzz\n");
     }
+
+    SECTION("an escape never pushes a line past the longest a line may be") {
+        // Three blanks leave room for one byte, not for '\' and '>': the
+        // line ends first, and the escaped '>' starts the next
+        REQUIRE(split({"   >x\n"}, 4) == "   \n\\>x\n");
+        REQUIRE(split({"  >x\n"}, 4) == "  \\>\nx\n");
+        const auto out = split({std::string(65535, ' ') + ">EXIT\n"}, 65536);
+        size_t start = 0;
+        for (size_t end; (end = out.find('\n', start)) != std::string::npos;
+             start = end + 1)
+            REQUIRE(end - start <= 65536);
+    }
 }
 
 #if ROCKETRIDE_PLAT_WIN
