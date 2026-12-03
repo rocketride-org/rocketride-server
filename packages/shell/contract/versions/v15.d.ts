@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-03T21:02:17.776Z
-// Source commit: 221e6af112acb74329b7d59d1581867b408c6848
+// Generated:     2026-12-03T21:35:46.717Z
+// Source commit: 234ec93a9306e03e5d58f9e7b37fc830cf8d3bd9
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:remint
+// Produced by:   ./builder shell:freeze
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -1788,6 +1788,21 @@ export interface UpdateCredentialParams {
      */
     scopesLoaded?: string[];
 }
+/** One request of a credential's test: for one target of a type with targets, else the one request. */
+export interface CredentialTargetResult {
+    /** The target it was run for; absent for a type with no targets. */
+    scope?: string;
+    /** Whether it passed: the provider answered one of the statuses the type expects. */
+    ok: boolean;
+    /** The HTTP status the provider or the proxy answered; absent when none came back. */
+    status?: number;
+    /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
+    code?: string;
+    /** The proxy's refusal code when the proxy refused it before the provider saw it (`request_not_allowed`; for gRPC, the status's name). */
+    refusal?: string;
+    /** What it found, in words a person reads; never a body, a header's value or a secret. */
+    message: string;
+}
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
     /** Whether the provider accepted the credential (no verdict when `available` is false). */
@@ -1800,6 +1815,10 @@ export interface CredentialTestResult {
     available?: boolean;
     /** What the test found or why it failed, in words a person reads. */
     message?: string;
+    /** One per request sent, in order; absent from a server that predates them. */
+    results?: CredentialTargetResult[];
+    /** The targets past the most one test runs for, which were not tested. */
+    untested?: string[];
 }
 /** A team, as the Agent Connections screens name it. */
 export interface ConnectionsTeam {
@@ -4058,6 +4077,56 @@ export interface ValidationError {
     id?: string;
 }
 /**
+ * Why a node's credential is not bound, or was not looked up.
+ *
+ * Not bound: `none_chosen` (a connection of the type is open to the caller,
+ * none is chosen for the node), `no_connection_of_type` (none of the type is
+ * open to them), `disabled` (the chosen connection is disabled or was
+ * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
+ * names an address its type no longer takes), `no_keyring` (the server keeps
+ * no connections), `connection_mismatch` (the chosen connection is for another
+ * account than the node's config names: it comes with `level` and `connection`),
+ * `lists_no_target` (a per-call node's chosen connection lists no target of
+ * its own to choose from per call: it comes with `level` and `connection`).
+ * Not looked up: `no_project_id`, `single_component`,
+ * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
+ * `pipeline_key_too_long`, `node_error` (the node's own credential settings
+ * are refused in `errors`).
+ */
+export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "scope_from_environment" | "pipeline_key_too_long" | "node_error";
+/**
+ * Whether one node that needs a credential has one bound for the caller, as
+ * `validate()` found it: the lookup a start makes, stopped before any secret
+ * is opened.
+ */
+export interface CredentialBinding {
+    /** The node's id. */
+    id: string;
+    /** The node's provider. */
+    provider: string;
+    /** The credential type it needs. */
+    type: string;
+    /**
+     * `bound`: a connection is chosen and allows what the node asks for.
+     * `insufficient`: one is chosen but lacks `missing`. `unbound`: none is
+     * usable (`reason`). `unchecked`: not looked up (`reason`).
+     */
+    status: "bound" | "unbound" | "insufficient" | "unchecked";
+    /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    level?: "user" | "team" | "org";
+    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
+    connection?: {
+        id: string;
+        name: string;
+    };
+    /** The scopes the node needs beyond the connection's: present when insufficient. */
+    missing?: string[];
+    /** Why: present when unbound or unchecked. */
+    reason?: CredentialBindingReason;
+    /** A sentence saying why: present with `reason`. */
+    message?: string;
+}
+/**
  * Result of a pipeline validation via `validate()`.
  *
  * The engine checks required fields and component references, then the
@@ -4073,6 +4142,12 @@ export interface ValidationResult {
     converted?: Record<string, unknown>;
     /** What the conversion changed or dropped, present when it ran. */
     conversion?: ValidationError[];
+    /**
+     * Each node that needs a credential, bound or not for the caller, in the
+     * pipeline's order: present when any node needs one. The errors say the
+     * same of each unbound node, word for word.
+     */
+    credentials?: CredentialBinding[];
     /** Additional fields from the engine response. */
     [key: string]: unknown;
 }
@@ -5509,12 +5584,14 @@ declare class CredentialsApi {
      */
     allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
     /**
-     * Runs a credential's test: one cheap request to its provider.
+     * Runs a credential's test: one cheap request to its provider, through the
+     * egress proxy, for each target (at most ten).
      *
      * @param credentialId - An active connection of one of the person's levels.
-     * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+     * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
+     * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
      */
-    test(credentialId: string): Promise<CredentialTestResult>;
+    test(credentialId: string, scopes?: string[]): Promise<CredentialTestResult>;
     /**
      * Adds a connection for the person, a team they administer or their org. A
      * team connection needs `team.admin` on that team, an org connection an org admin.
@@ -7098,7 +7175,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
      * @param options.source - Optional override for the source component ID
      * @returns Promise resolving to validation result with errors, warnings,
-     *          and resolved component
+     *          and resolved component; `credentials` (when any node needs one) says, per node,
+     *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
      * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
      *         a pipeline that fails validation resolves, with its problems in `errors`
