@@ -177,6 +177,9 @@ Error IBaseEndpoint::scanObjects(Path &path,
                                     listObjectsResp.GetError(), bucket);
         }
 
+        // The bucket answered: it exists, so a stat needs no HeadBucket
+        bucketAnswered(bucket);
+
         auto result = listObjectsResp.GetResultWithOwnership();
         const auto &objects = result.GetContents();
         const auto &prefixes = result.GetCommonPrefixes();

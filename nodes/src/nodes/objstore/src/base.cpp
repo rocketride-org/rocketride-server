@@ -345,5 +345,57 @@ S3Request IBaseEndpoint::makeRequest(const Url &url) noexcept {
         return {};
     }
     return makeRequest<S3Request>(path.toView());
+
+//-----------------------------------------------------------------
+/// @details
+///		Whether a bucket exists. A store answers a HeadObject for a
+///		missing object and one in a missing bucket alike, 404 with no
+///		body, so a stat asks this before it calls an object deleted.
+///		Asked once per run with HeadBucket (HEAD /<bucket>, which the s3
+///		type's rules allow on a listed bucket) and remembered on the
+///		endpoint, for every instance of the run: 200 is true, 404 is
+///		false. Anything else (a refusal, a 403, a 5xx, no response) is
+///		an error, not remembered, so a later stat asks again
+///	@param[in]	client
+///		The client to ask with (a copy: an error drops it, never the
+///		caller's)
+///	@param[in]	bucket
+///		The bucket
+///	@returns
+///		Error, or whether the bucket exists
+//-----------------------------------------------------------------
+ErrorOr<bool> IBaseEndpoint::bucketExists(SharedPtr<Aws::S3::S3Client> client,
+                                          const Text &bucket) noexcept {
+    // One question per bucket per run, whatever thread asks it
+    auto guard = m_bucketExistsLock.acquire();
+    if (auto found = m_bucketExists.find(bucket); found != m_bucketExists.end())
+        return found->second;
+
+    auto outcome =
+        client->HeadBucket(Aws::S3::Model::HeadBucketRequest().WithBucket(bucket));
+    if (outcome.IsSuccess()) {
+        m_bucketExists[bucket] = true;
+        return true;
+    }
+
+    const auto &error = outcome.GetError();
+    if (!refusedByProxy(error) &&
+        error.GetResponseCode() == Aws::Http::HttpResponseCode::NOT_FOUND) {
+        m_bucketExists[bucket] = false;
+        return false;
+    }
+    return errorFromS3Error(client, _location, error, bucket);
+}
+
+//-----------------------------------------------------------------
+/// @details
+///		Remember that a bucket answered a request of this run, so a stat
+///		needs no HeadBucket for it
+///	@param[in]	bucket
+///		The bucket
+//-----------------------------------------------------------------
+void IBaseEndpoint::bucketAnswered(const Text &bucket) noexcept {
+    auto guard = m_bucketExistsLock.acquire();
+    m_bucketExists[bucket] = true;
 }
 }  // namespace engine::store::filter::baseObjectStore

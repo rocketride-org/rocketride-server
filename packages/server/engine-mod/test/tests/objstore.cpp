@@ -45,9 +45,10 @@
 // trusts gets a handshake and never a request, where a client that skips
 // verification gets its request through.
 //
-// A stat calls an object deleted on the store's own 404 only: a refusal, an
-// authorization failure, a 5xx or no response is an error. And a refused
-// call never leaves the pipe without a client for the next one.
+// A stat calls an object deleted only on the store's own 404 in a bucket
+// that exists, asked once per bucket per run (HeadBucket): a missing bucket,
+// a refusal, an authorization failure, a 5xx or no response is an error.
+// And a refused call never leaves the pipe without a client for the next one.
 //-----------------------------------------------------------------------------
 
 #include "../test.h"
@@ -480,6 +481,53 @@ test::StandInReply statusReply(int status, bool refused = false) {
         R"({"error": "request_not_allowed", "message": "not granted"})"};
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a request is a HeadBucket: HEAD on /h/s3/<bucket>, with
+///		nothing after the bucket but an optional "/"
+//-------------------------------------------------------------------------
+bool isHeadBucket(const test::StandInRequest &request) {
+    if (request.method != "HEAD" || !request.path.starts_with("/h/s3/"))
+        return false;
+    Text rest = request.path.substr(6);
+    if (rest.ends_with("/")) rest.pop_back();
+    return !rest.empty() && rest.find('/') == Text::npos;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A store whose objects all answer a HeadObject with objectStatus
+///		(404 with no body, as S3 answers a missing object), and whose
+///		buckets answer a HeadBucket 200 when listed in existing, else 404
+//-------------------------------------------------------------------------
+test::StandInProxy::Handler storeReply(int objectStatus,
+                                       std::vector<Text> existing) {
+    return [objectStatus, existing](const test::StandInRequest &request) {
+        if (isHeadBucket(request)) {
+            Text bucket = request.path.substr(6);
+            if (bucket.ends_with("/")) bucket.pop_back();
+            bool found = std::find(existing.begin(), existing.end(), bucket) !=
+                         existing.end();
+            return statusReply(found ? 200 : 404);
+        }
+        return statusReply(objectStatus);
+    };
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		How many HeadBuckets the stand-in received for a bucket
+//-------------------------------------------------------------------------
+size_t headBuckets(const test::StandInProxy &proxy, TextView bucket) {
+    size_t count = 0;
+    for (const auto &request : proxy.requests())
+        if (isHeadBucket(request) &&
+            (request.path == _ts("/h/s3/", bucket) ||
+             request.path == _ts("/h/s3/", bucket, "/")))
+            ++count;
+    return count;
+}
+
 }  // namespace objstoreTest
 
 TEST_CASE("objstore: lists a bucket through the proxy, path style") {
@@ -845,11 +893,29 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     REQUIRE_NO_ERROR(result);
     REQUIRE(result.value() == false);
 
-    // The store's own 404: deleted
-    proxy.reply([](const test::StandInRequest &) { return statusReply(404); });
-    result = (*pipe)->stat(entry);
-    REQUIRE_NO_ERROR(result);
-    REQUIRE(result.value() == true);
+    // The store's own 404 in a bucket that exists: deleted. A HeadObject's
+    // 404 has no body, so the node asks whether the bucket exists, once per
+    // run however many objects it stats there
+    proxy.reply(storeReply(404, {"docs"}));
+    for (const auto &name : {"docs/a.txt", "docs/b.txt", "docs/c/d.txt"}) {
+        auto gone = objectEntry(name);
+        result = (*pipe)->stat(gone);
+        REQUIRE_NO_ERROR(result);
+        REQUIRE(result.value() == true);
+    }
+    REQUIRE(headBuckets(proxy, "docs") == 1);
+
+    // The same bare 404 in a bucket that is gone (HeadBucket 404): an
+    // error, never every object in it deleted. Asked once, remembered
+    proxy.clear();
+    for (const auto &name : {"photos/a.txt", "photos/b.txt"}) {
+        auto inMissing = objectEntry(name);
+        result = (*pipe)->stat(inMissing);
+        REQUIRE(result.hasCcode());
+        REQUIRE(result.ccode().message().find("'photos' was not found") !=
+                Text::npos);
+    }
+    REQUIRE(headBuckets(proxy, "photos") == 1);
 
     // Anything else is an error, never a deletion: the proxy's refusals
     // (its 404 and 400 too), an authorization failure, the store's 5xx

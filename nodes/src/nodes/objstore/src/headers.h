@@ -53,6 +53,7 @@
 #include <aws/s3/model/ListObjectsV2Request.h>
 #include <aws/s3/model/CreateBucketRequest.h>
 #include <aws/s3/model/BucketLocationConstraint.h>
+#include <aws/s3/model/HeadBucketRequest.h>
 #include <aws/s3/model/HeadObjectRequest.h>
 #include <aws/s3/model/HeadObjectResult.h>
 #include <aws/s3/model/CreateMultipartUploadRequest.h>

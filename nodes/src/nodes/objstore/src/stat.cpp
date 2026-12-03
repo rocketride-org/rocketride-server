@@ -63,21 +63,39 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     auto objectsResp = m_streamClient->HeadObject(objectsReq);
     if (objectsResp.IsSuccess()) return false;
 
-    // Deleted only when the store itself says the object is not there: a
-    // 404 from the store, never from the proxy (whose 404 is a refusal).
-    // Anything else (a refusal, an authorization failure, a store's 5xx,
-    // no response at all) is an error: recorded as a deletion, it would
-    // drop an object that is still there
+    // Deleted only when the object is gone from a bucket that exists, as
+    // the store itself says. Anything else is an error: recorded as a
+    // deletion, it would drop an object that is still there
     const auto &error = objectsResp.GetError();
     const auto status = error.GetResponseCode();
     const auto type = error.GetErrorType();
-    const bool answered =
-        status != Aws::Http::HttpResponseCode::REQUEST_NOT_MADE;
-    if (!refusedByProxy(error) && answered &&
-        (status == Aws::Http::HttpResponseCode::NOT_FOUND ||
-         type == Aws::S3::S3Errors::NO_SUCH_KEY ||
-         type == Aws::S3::S3Errors::RESOURCE_NOT_FOUND))
-        return true;
-    return errorFromS3Error(m_streamClient, _location, error, bucket);
+
+    // Step 1: errors whatever the status: the proxy's refusal (its 404 is
+    // one), no response at all, and a missing bucket, which would mark
+    // every object in it deleted
+    if (refusedByProxy(error) ||
+        status == Aws::Http::HttpResponseCode::REQUEST_NOT_MADE ||
+        type == Aws::S3::S3Errors::NO_SUCH_BUCKET)
+        return errorFromS3Error(m_streamClient, _location, error, bucket);
+
+    // Step 2: anything but a not-found is an error (401, 403, a 5xx ...)
+    if (status != Aws::Http::HttpResponseCode::NOT_FOUND &&
+        type != Aws::S3::S3Errors::NO_SUCH_KEY &&
+        type != Aws::S3::S3Errors::RESOURCE_NOT_FOUND)
+        return errorFromS3Error(m_streamClient, _location, error, bucket);
+
+    // Step 3: the store named the key itself (NoSuchKey, from a body)
+    if (type == Aws::S3::S3Errors::NO_SUCH_KEY) return true;
+
+    // Step 4: a HeadObject's 404 has no body, so a missing object and a
+    // missing bucket answer alike: deleted only in a bucket that exists
+    auto exists = endpoint.bucketExists(m_streamClient, bucket);
+    if (exists.hasCcode()) return exists.ccode();
+    if (!exists.value())
+        return APERR(Ec::NotFound,
+                     _ts("The bucket '", bucket,
+                         "' was not found: its objects are not marked "
+                         "deleted"));
+    return true;
 }
 }  // namespace engine::store::filter::baseObjectStore
