@@ -1043,3 +1043,382 @@ def test_a_keyring_row_cut_while_a_stream_looks_up_its_grant_refuses_the_stream(
         response, _ = _unary(channel, '/pkg.Echo/Unary')
     assert response == b'echo:hi'
     assert provider.calls == calls + 1
+
+
+# ==== Robustness (R323: CodeRabbit's round 1 on #3674) ==================================================
+
+#: A call's headers as the relay sends them upstream.
+_UPSTREAM_HEADERS = [
+    (b':method', b'POST'),
+    (b':scheme', b'http'),
+    (b':authority', b'provider'),
+    (b':path', b'/pkg.Echo/Unary'),
+    (b'content-type', b'application/grpc'),
+    (b'te', b'trailers'),
+]
+
+
+async def _h2_server(serve, streams=None):
+    """
+    A raw h2 server on the test's own loop; ``serve(reader, writer, conn)`` runs each connection.
+
+    Args:
+        serve: The connection's script, after the server's preface is sent.
+        streams: The MAX_CONCURRENT_STREAMS it announces, or None for h2's default.
+
+    Returns:
+        (the server, its origin).
+    """
+
+    async def handle(reader, writer):
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False, header_encoding=None))
+        conn.initiate_connection()
+        if streams is not None:
+            conn.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: streams})
+        writer.write(conn.data_to_send())
+        try:
+            await serve(reader, writer, conn)
+        except (ConnectionError, OSError, asyncio.TimeoutError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(handle, '127.0.0.1', 0)
+    return server, f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}'
+
+
+async def _until(reader, writer, conn, done, seen=None, seconds=5.0):
+    """Read the relay's frames, sending what h2 queues in answer, until ``done(seen)`` holds; returns ``seen``."""
+    seen = [] if seen is None else seen
+
+    async def read():
+        while not done(seen):
+            data = await reader.read(65536)
+            if not data:
+                return
+            seen.extend(conn.receive_data(data))
+            writer.write(conn.data_to_send())
+
+    await asyncio.wait_for(read(), seconds)
+    return seen
+
+
+def _count(kind):
+    """A ``done`` for :func:`_until`: at least ``n`` events of a kind."""
+    return lambda n: lambda seen: sum(isinstance(e, kind) for e in seen) >= n
+
+
+def _upstream(origin):
+    """An upstream connection of a relay that lets private addresses through."""
+    relay = GrpcRelay(identity=_Identity(origin), types=_types(), allow_private=True)
+    return grpc_relay._Upstream(relay, origin)
+
+
+async def test_a_settings_frame_read_together_with_a_providers_goaway_is_still_acknowledged():
+    # h2 empties its send queue on a GOAWAY: the SETTINGS ack queued from the
+    # same read would be lost, and the call the GOAWAY lets finish needs it
+    acks = _count(h2.events.SettingsAcknowledged)
+    acked = asyncio.Event()
+
+    async def serve(reader, writer, conn):
+        seen = await _until(reader, writer, conn, _count(h2.events.RequestReceived)(1))
+        conn.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: 7})
+        goaway = GoAwayFrame(0)
+        goaway.last_stream_id = 1
+        writer.write(conn.data_to_send() + goaway.serialize())  # one write: the settings, then the GOAWAY
+        await _until(reader, writer, conn, acks(2), seen)  # the preface's settings, then these
+        acked.set()
+        await reader.read()
+
+    server, origin = await _h2_server(serve)
+    up = _upstream(origin)
+    try:
+        await up.connect()
+        assert await up.open_stream(_UPSTREAM_HEADERS) == 1
+        await asyncio.wait_for(acked.wait(), 5)
+        assert up.goaway_id == 1 and not up.closed  # the call under the GOAWAY still runs
+    finally:
+        await up.close()
+        server.close()
+
+
+async def test_a_call_waiting_for_a_slot_hears_a_providers_goaway_at_once():
+    # the provider takes one stream at a time; a call waiting for the slot has
+    # sent nothing, so a GOAWAY sends it on to a replacement at once
+    go = asyncio.Event()
+
+    async def serve(reader, writer, conn):
+        await _until(reader, writer, conn, _count(h2.events.RequestReceived)(1))
+        await go.wait()
+        goaway = GoAwayFrame(0)
+        goaway.last_stream_id = 1
+        writer.write(goaway.serialize())
+        await reader.read()
+
+    server, origin = await _h2_server(serve, streams=1)
+    up = _upstream(origin)
+    try:
+        await up.connect()
+        for _ in range(250):
+            if up.h2.remote_settings.max_concurrent_streams == 1:
+                break
+            await asyncio.sleep(0.01)
+        await up.open_stream(_UPSTREAM_HEADERS)
+        waiting = asyncio.ensure_future(up.open_stream(_UPSTREAM_HEADERS))
+        await asyncio.sleep(0.1)
+        assert not waiting.done()
+        go.set()
+        with pytest.raises(grpc_relay._Unopened):
+            await asyncio.wait_for(waiting, 2)
+        assert list(up.queues) == [1]  # the waiting call opened nothing
+    finally:
+        await up.close()
+        server.close()
+
+
+async def test_a_stream_whose_open_is_cancelled_after_its_headers_went_is_reset_and_dropped():
+    # the caller never learns the id of a stream cancelled while its headers
+    # drain: open_stream resets it and drops its queue itself
+    reset = asyncio.Event()
+
+    async def serve(reader, writer, conn):
+        await _until(reader, writer, conn, _count(h2.events.StreamReset)(1))
+        reset.set()
+        await reader.read()
+
+    server, origin = await _h2_server(serve)
+    up = _upstream(origin)
+    try:
+        await up.connect()
+        stuck = asyncio.Event()
+
+        async def never():
+            await stuck.wait()
+
+        up.drain = never
+        opening = asyncio.ensure_future(up.open_stream(_UPSTREAM_HEADERS))
+        for _ in range(100):
+            if up.queues:
+                break
+            await asyncio.sleep(0)
+        assert list(up.queues) == [1]
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        assert up.queues == {}
+        await asyncio.wait_for(reset.wait(), 5)
+    finally:
+        await up.close()
+        server.close()
+
+
+class _ScriptedProvider:
+    """A raw h2 server that answers every call by ``answer(conn, stream_id)``, on threads, as long as the relay keeps the socket."""
+
+    def __init__(self, answer) -> None:
+        self.answer = answer
+        self.listener = socket.create_server(('127.0.0.1', 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def stop(self) -> None:
+        self.listener.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                sock, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
+
+    def _serve(self, sock) -> None:
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False, header_encoding=None))
+        conn.initiate_connection()
+        try:
+            sock.sendall(conn.data_to_send())
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    return
+                for event in conn.receive_data(data):
+                    if isinstance(event, h2.events.DataReceived):
+                        conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                    elif isinstance(event, h2.events.StreamEnded):
+                        self.answer(conn, event.stream_id)
+                sock.sendall(conn.data_to_send())
+        except (OSError, h2.exceptions.ProtocolError):
+            pass
+        finally:
+            sock.close()
+
+
+def test_a_withheld_response_is_metered_with_the_providers_status(core):
+    # its representation header held the key: the engine hears UNAVAILABLE,
+    # and the meter still records what the provider answered
+    def answer(conn, stream_id):
+        conn.send_headers(
+            stream_id,
+            [(b':status', b'200'), (b'content-type', b'application/grpc+' + APIKEY.encode())],
+            end_stream=True,
+        )
+
+    upstream = _ScriptedProvider(answer)
+    metered = []
+    try:
+        relay = GrpcRelay(
+            identity=_Identity(f'http://127.0.0.1:{upstream.port}'),
+            types=_types(),
+            allow_private=True,
+            meter=lambda grant, traffic: metered.append(traffic),
+        )
+        assert _refused(_listen(core, relay)) == grpc.StatusCode.UNAVAILABLE
+        assert _wait(lambda: metered)
+    finally:
+        upstream.stop()
+    assert (metered[0].status, metered[0].grpc_status) == (200, grpc_relay.UNAVAILABLE)
+
+
+class _OneSlotProvider:
+    """
+    A raw h2 server taking one stream at a time.
+
+    On its first connection it holds the first call until :attr:`go` is
+    set, then sends GOAWAY naming it and answers it; later connections and
+    calls are answered at once, ``echo:<body>``.
+    """
+
+    def __init__(self) -> None:
+        self.go = threading.Event()
+        self.held = threading.Event()
+        self.calls = []
+        self.listener = socket.create_server(('127.0.0.1', 0))
+        self.port = self.listener.getsockname()[1]
+        self._index = itertools.count()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def stop(self) -> None:
+        self.listener.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                sock, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(sock, next(self._index)), daemon=True).start()
+
+    @staticmethod
+    def _answer(conn, stream_id, body) -> None:
+        conn.send_headers(stream_id, [(b':status', b'200'), (b'content-type', b'application/grpc')])
+        conn.send_data(stream_id, _message(b'echo:' + body[5:]))
+        conn.send_headers(stream_id, [(b'grpc-status', b'0')], end_stream=True)
+
+    def _serve(self, sock, index) -> None:
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False, header_encoding=None))
+        conn.initiate_connection()
+        conn.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: 1})
+        bodies, held = {}, None
+        sock.settimeout(0.05)
+        try:
+            sock.sendall(conn.data_to_send())
+            while True:
+                if held is not None and self.go.is_set():
+                    goaway = GoAwayFrame(0)
+                    goaway.last_stream_id = held
+                    sock.sendall(conn.data_to_send() + goaway.serialize())
+                    self._answer(conn, held, bodies.pop(held))
+                    sock.sendall(conn.data_to_send())
+                    held = None
+                try:
+                    data = sock.recv(65536)
+                except socket.timeout:
+                    continue
+                if not data:
+                    return
+                for event in conn.receive_data(data):
+                    if isinstance(event, h2.events.RequestReceived):
+                        bodies[event.stream_id] = b''
+                        self.calls.append(index)
+                    elif isinstance(event, h2.events.DataReceived):
+                        bodies[event.stream_id] += event.data
+                        conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                    elif isinstance(event, h2.events.StreamEnded):
+                        if index == 0 and not self.held.is_set():
+                            held = event.stream_id
+                            self.held.set()
+                        else:
+                            self._answer(conn, event.stream_id, bodies.pop(event.stream_id))
+                sock.sendall(conn.data_to_send())
+        except (OSError, h2.exceptions.ProtocolError):
+            pass
+        finally:
+            sock.close()
+
+
+def test_a_call_waiting_for_the_providers_one_slot_goes_to_a_new_connection_on_its_goaway(core):
+    upstream = _OneSlotProvider()
+    try:
+        relay = GrpcRelay(identity=_Identity(f'http://127.0.0.1:{upstream.port}'), types=_types(), allow_private=True)
+        with _channel(_listen(core, relay)) as channel, futures.ThreadPoolExecutor(2) as pool:
+            first = pool.submit(_unary, channel, '/pkg.Echo/Unary', b'one')
+            assert upstream.held.wait(10)
+            second = pool.submit(_unary, channel, '/pkg.Echo/Unary', b'two')
+            time.sleep(0.3)  # the second call waits for the slot the first holds
+            assert upstream.calls == [0]
+            upstream.go.set()
+            assert first.result(10)[0] == b'echo:one'
+            assert second.result(10)[0] == b'echo:two'
+        # the second call never reached the first connection
+        assert upstream.calls == [0, 1]
+    finally:
+        upstream.stop()
+
+
+async def test_the_linger_after_a_goaway_never_waits_past_its_deadline_on_an_engine_that_stopped_reading(
+    monkeypatch,
+):
+    monkeypatch.setattr(grpc_relay, 'LINGER', 0.2)
+    aborted = []
+
+    class _Stuck:
+        """A writer whose buffer never drains: the engine reads nothing."""
+
+        transport = type('T', (), {'abort': lambda self: aborted.append(True)})()
+
+        async def drain(self):
+            await asyncio.Event().wait()
+
+        def can_write_eof(self):
+            return True
+
+    down = grpc_relay._Downstream(
+        GrpcRelay(identity=_Identity('http://127.0.0.1:1'), types=_types()), asyncio.StreamReader(), _Stuck(), None
+    )
+    await asyncio.wait_for(down._linger(), 2)
+    assert aborted == [True]
+
+
+@pytest.mark.parametrize(
+    ('secret', 'header'),
+    [('0', (b'grpc-status', b'0')), ('14', (b'grpc-status', b'14')), ('200', (b':status', b'200'))],
+)
+def test_a_short_secret_equal_to_a_status_never_takes_the_status_away(secret, header):
+    from ai.egress.http_relay import secret_texts
+
+    leaks = secret_texts(Grant(f'=control/{HEX}', 'n', 'echo', 'http://o', {'apikey': secret}))
+    # the secret is found as free text ...
+    assert grpc_relay._holds_secret(b'x-plain', secret.encode(), leaks)
+    # ... and a status field equal to it goes on, as a number
+    kept, withheld = grpc_relay._Stream._filter([header], leaks, response=header[0] == b':status')
+    assert kept == [header] and not withheld
+
+
+def test_a_status_field_that_is_no_number_never_goes_on_as_it_came():
+    from ai.egress.http_relay import secret_texts
+
+    leaks = secret_texts(Grant(f'=control/{HEX}', 'n', 'echo', 'http://o', {'apikey': APIKEY}))
+    kept, _ = grpc_relay._Stream._filter([(b'grpc-status', APIKEY.encode())], leaks, response=False)
+    assert kept == [(b'grpc-status', str(grpc_relay.UNKNOWN).encode())]
+    kept, withheld = grpc_relay._Stream._filter([(b':status', b'2x0')], leaks, response=True)
+    assert kept == [] and withheld
