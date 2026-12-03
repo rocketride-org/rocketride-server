@@ -1280,6 +1280,10 @@ TEST_CASE(
     const auto rig = realProxyRig();
     const auto bucket = rig.lookup<Text>("bucket");
     const bool served = rig.lookup<Text>("expect") == "served";
+    // The object's name: a.txt, or one holding "%" and a literal "%2F" (R344,
+    // O12a/c: names that worked before E5 reach the store as written)
+    const Text name =
+        rig.isMember("name") ? rig.lookup<Text>("name") : Text{"a.txt"};
 
     egress::uninstall();
     json::Value section = json::ValueType::objectValue;
@@ -1308,7 +1312,7 @@ TEST_CASE(
     if (!served) {
         // A grant whose secret the store does not take: the store's own 403
         // is an error, never an object that is gone
-        auto absent = objectEntry(_ts(bucket, "/src/a.txt"));
+        auto absent = objectEntry(_ts(bucket, "/src/", name));
         auto refused = (*pipe)->stat(absent);
         REQUIRE(refused.hasCcode());
         (*endpoint)->putPipe(*pipe);
@@ -1324,7 +1328,7 @@ TEST_CASE(
         config["config"]["service"] = target;
         IFilterTest filter({}, config);
         REQUIRE_NO_ERROR(filter.connect(OPEN_MODE::TARGET));
-        auto object = filter.openObject("src/a.txt");
+        auto object = filter.openObject(_ts("src/", name));
         REQUIRE_NO_ERROR(object);
         REQUIRE_NO_ERROR(filter.writeTagBeginStream(*object));
         REQUIRE_NO_ERROR(
@@ -1337,7 +1341,7 @@ TEST_CASE(
     std::vector<Text> objects;
     objectsUnder(*endpoint, bucket, objects);
     REQUIRE(objects.size() == 1);
-    REQUIRE(objects[0].ends_with("/a.txt"));
+    REQUIRE(objects[0].ends_with(_ts("/", name).c_str()));
     auto entry = objectEntry(objects[0]);
 
     // There, and read whole

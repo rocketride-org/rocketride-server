@@ -971,6 +971,10 @@ TEST_CASE(
     const auto account = rig.lookup<Text>("account");
     const auto container = rig.lookup<Text>("container");
     const bool served = rig.lookup<Text>("expect") == "served";
+    // The blob's name: a.txt, or one holding "%" and a literal "%2F" (R344,
+    // O12a/c and A8a/c: names that worked before E5 reach the store as written)
+    const Text name =
+        rig.isMember("name") ? rig.lookup<Text>("name") : Text{"a.txt"};
 
     // The environment's proxy is a trap: every request must go to the
     // egress proxy the credential names, never through HTTPS_PROXY
@@ -1000,7 +1004,7 @@ TEST_CASE(
     Url url;
     REQUIRE_NO_ERROR(Url::toUrl(
         "azure"_itv,
-        engine::store::Path{_ts(account, "/", container, "/src/a.txt")}, url));
+        engine::store::Path{_ts(account, "/", container, "/src/", name)}, url));
     Entry entry(url);
     entry.objectId("obj1");
     entry.version(1);
@@ -1041,7 +1045,7 @@ TEST_CASE(
         targetConfig["config"]["service"] = target;
         IFilterTest filter({}, targetConfig);
         REQUIRE_NO_ERROR(
-            filter.writeTagData("src/a.txt", {"hello "_tv, "world"_tv}));
+            filter.writeTagData(_ts("src/", name), {"hello "_tv, "world"_tv}));
     }
 
     // Listed
@@ -1054,7 +1058,7 @@ TEST_CASE(
             return {};
         }));
     REQUIRE(found.size() == 1);
-    REQUIRE(std::get<0>(found[0]) == "a.txt");
+    REQUIRE(std::get<0>(found[0]) == name);
     REQUIRE(!std::get<1>(found[0]));
     REQUIRE(std::get<2>(found[0]) == 11);
 

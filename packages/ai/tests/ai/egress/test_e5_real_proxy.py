@@ -736,6 +736,23 @@ def test_azure_writes_lists_reads_and_removes_a_blob_through_the_real_proxy(stor
     assert blob.seen[-1]['method'] == 'HEAD' and f'{CONTAINER}/src/a.txt' not in blob.blobs
 
 
+#: A name holding a "%" and a literal "%2F" (three characters, never a slash): names
+#: that worked before E5 (R344 O12a/c, A8a/c), which R261 lets through byte for byte.
+ODD_NAME = '100%-done%2Fhalf.txt'
+
+
+def test_azure_writes_reads_and_removes_a_blob_whose_name_holds_percent_signs(stores, tmp_path):
+    nodetest = _require_case('azure-real-proxy')
+    rig = _rig(stores, 'azure_blob', 'azure_1', 'served', account=ACCOUNT, container=CONTAINER, name=ODD_NAME)
+    _run_case(nodetest, 'azure-real-proxy', rig, _log(tmp_path, 'azure-odd-name'))
+
+    blob = stores['blob']
+    # Stored under the very name, its "%2F" three characters and no folder
+    assert blob.written.get(f'{CONTAINER}/src/{ODD_NAME}') == b'hello world', blob.written
+    assert blob.seen and all(s['signed'] for s in blob.seen)
+    assert f'{CONTAINER}/src/{ODD_NAME}' not in blob.blobs
+
+
 def test_azure_with_a_key_the_account_does_not_take_fails_and_is_never_a_deleted_blob(stores, tmp_path):
     nodetest = _require_case('azure-real-proxy')
     rig = _rig(stores, 'azure_blob', 'azure_wrong', 'refused', account=ACCOUNT, container=CONTAINER)
@@ -773,6 +790,19 @@ def test_objstore_writes_lists_reads_and_removes_an_object_through_the_real_prox
         assert SECRET_KEY not in ''.join(s['headers'].values())
     # Seen deleted: its HeadObject's 404, then a HeadBucket the store answered
     assert [s['method'] for s in s3.seen[-2:]] == ['HEAD', 'HEAD'] and key not in s3.objects
+
+
+def test_objstore_writes_reads_and_removes_an_object_whose_name_holds_percent_signs(stores, tmp_path):
+    nodetest = _require_case('objstore-real-proxy')
+    rig = _rig(stores, 's3', 'objstore_1', 'served', bucket=BUCKET, name=ODD_NAME)
+    _run_case(nodetest, 'objstore-real-proxy', rig, _log(tmp_path, 'objstore-odd-name'))
+
+    s3 = stores['s3']
+    (key,) = s3.written
+    # Stored under the very name, its "%2F" three characters and no folder
+    assert key.endswith(f'/{ODD_NAME}') and s3.written[key] == b'hello, s3', key
+    assert s3.seen and all(s['signed'] for s in s3.seen)
+    assert key not in s3.objects
 
 
 def test_objstore_with_a_secret_the_store_does_not_take_fails_and_is_never_a_deleted_object(stores, tmp_path):
