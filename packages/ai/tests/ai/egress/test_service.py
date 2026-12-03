@@ -727,6 +727,36 @@ def test_a_row_forget_step_that_fails_leaves_the_others_to_run_and_is_raised_aft
     assert (closed, cut) == (['row-A'], ['row-A'])
 
 
+def test_a_revocation_a_control_release_and_a_row_forget_close_the_websockets_they_reach():
+    # R328: a handshake key's socket is cut as the login lane's sessions and gRPC streams are
+    service = EgressService(holds=lambda engine, control: False, types=[], workers=1)
+    cut = []
+    service._sockets = SimpleNamespace(
+        close_engine=lambda key: cut.append(('engine', key)),
+        close_control=lambda key: cut.append(('control', key)),
+        close_row=lambda key: cut.append(('row', key)),
+    )
+    service.revoke_engine('e1')
+    service.forget_control(CONTROL_ID)
+    service.forget_row('row-A')
+    assert cut == [('engine', 'e1'), ('control', CONTROL_ID), ('row', 'row-A')]
+
+
+def test_a_started_service_hands_its_websocket_relay_the_cuts_it_closes(monkeypatch):
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    handed = []
+    real = service_module.install_websocket_relay
+    monkeypatch.setattr(
+        service_module, 'install_websocket_relay', lambda app, **kw: (handed.append(kw.get('cuts')), real(app, **kw))
+    )
+    service.start()
+    try:
+        assert handed == [service._sockets] and service._sockets is not None
+    finally:
+        service.stop()
+    assert service._sockets is None
+
+
 def test_a_revocation_whose_caller_times_out_still_cuts_the_sessions_when_the_loop_runs_it(monkeypatch):
     # The proxy's loop is busy past the caller's wait: the call times out, but
     # the work it queued drops the cache AND cuts the session when it runs

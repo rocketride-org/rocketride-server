@@ -63,7 +63,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote, urlencode, parse_qsl, urlsplit
 
 import anyio
@@ -71,6 +71,7 @@ import httpx
 from fastapi import FastAPI, WebSocket
 from httpx_ws import WebSocketDisconnect, WebSocketNetworkError, aconnect_ws
 from wsproto.events import BytesMessage, CloseConnection, TextMessage
+from wsproto.utilities import LocalProtocolError
 
 from .credential_types import CredentialType, CredentialTypes, FieldMissing, Placement
 from .destination import DestinationRefused
@@ -90,6 +91,126 @@ _log = logging.getLogger(__name__)
 
 #: The close code for a frame or handshake the proxy refuses (RFC 6455 policy violation).
 POLICY_VIOLATION = 1008
+
+#: Cuts :class:`SocketCuts` remembers per kind for handshakes still under way; the oldest go first.
+CUTS_KEPT = 10_000
+
+#: Seconds a cut waits for the provider's socket to take its close frame.
+CUT_CLOSE_WAIT = 5.0
+
+
+class SocketCuts:
+    """
+    The relay's open sockets whose key went in the handshake, by engine, control and keyring row, so a cut closes them.
+
+    A handshake placement's key is spent once the socket is open: nothing on
+    the socket asks for a grant again, so a revoked engine, a released
+    control or a deleted or changed keyring row would otherwise keep relaying
+    on it. A frame type needs none of this: each frame resolves its grant
+    afresh. Every method runs on the proxy's loop, where the relay runs.
+
+    A handshake whose lookups began before a cut of its engine, control or
+    row is refused when it registers (:meth:`track`): the grant it holds may
+    be the one the cut withdrew.
+    """
+
+    def __init__(self) -> None:
+        """Hold no socket and no cut yet."""
+        self._epoch = 0
+        self._cuts: Dict[str, Dict[str, int]] = {'engine': {}, 'control': {}, 'row': {}}
+        self._open: Dict[int, Tuple[str, str, str, Callable[[], None]]] = {}
+        self._ids = 0
+
+    @property
+    def epoch(self) -> int:
+        """The epoch a handshake takes before its lookups, for :meth:`track`."""
+        return self._epoch
+
+    def track(
+        self, engine_id: str, control_id: str, row_id: str, since: int, close: Callable[[], None]
+    ) -> Optional[int]:
+        """
+        Register an open socket, unless its engine, control or row was cut since its lookups began.
+
+        Args:
+            engine_id: The calling engine.
+            control_id: The grant's control.
+            row_id: The grant's keyring row; empty for a grant from no row.
+            since: :attr:`epoch` as it was before the handshake's lookups.
+            close: Closes the socket (both sides); called at most once, by a cut.
+
+        Returns:
+            The registration, for :meth:`untrack`; None when a cut since refuses the socket.
+        """
+        if self.cut_since(engine_id, control_id, row_id, since):
+            return None
+        self._ids += 1
+        self._open[self._ids] = (engine_id, control_id, row_id, close)
+        return self._ids
+
+    def cut_since(self, engine_id: str, control_id: str, row_id: str, since: int) -> bool:
+        """
+        Whether the engine, the control or the row was cut after ``since``.
+
+        Args:
+            engine_id: The calling engine.
+            control_id: The grant's control.
+            row_id: The grant's keyring row; empty for a grant from no row.
+            since: :attr:`epoch` as it was before the handshake's lookups.
+
+        Returns:
+            True when one of them was.
+        """
+        keys = {'engine': engine_id, 'control': control_id, 'row': row_id}
+        return any(key and self._cuts[kind].get(key, -1) > since for kind, key in keys.items())
+
+    def untrack(self, registration: Optional[int]) -> None:
+        """
+        Forget a socket that has closed.
+
+        Args:
+            registration: What :meth:`track` returned; None does nothing.
+        """
+        if registration is not None:
+            self._open.pop(registration, None)
+
+    def close_engine(self, engine_id: str) -> None:
+        """Close every socket an engine opened: its token was revoked."""
+        self._cut('engine', 0, engine_id)
+
+    def close_control(self, control_id: str) -> None:
+        """Close every socket on a control's grants: the control released its engine, or its accounts changed."""
+        self._cut('control', 1, control_id)
+
+    def close_row(self, row_id: str) -> None:
+        """Close every socket whose grant came from a keyring row: it was deleted, or its secret, fields, scopes or status changed."""
+        self._cut('row', 2, row_id)
+
+    def open_sockets(self) -> int:
+        """The number of sockets registered, for tests and the status."""
+        return len(self._open)
+
+    def _cut(self, kind: str, index: int, key: str) -> None:
+        """
+        Record a cut at a new epoch and close the sockets it reaches.
+
+        Args:
+            kind: ``engine``, ``control`` or ``row``.
+            index: That key's place in a registration.
+            key: The engine's, control's or row's id; an empty one cuts nothing.
+        """
+        if not key:
+            return
+        self._epoch += 1
+        cuts = self._cuts[kind]
+        cuts.pop(key, None)
+        cuts[key] = self._epoch
+        while len(cuts) > CUTS_KEPT:
+            del cuts[next(iter(cuts))]
+        for registration, held in list(self._open.items()):
+            if held[index] == key:
+                del self._open[registration]
+                held[3]()
 
 
 def sendable_close_code(code: Optional[int]) -> int:
@@ -212,6 +333,7 @@ def install_websocket_relay(
     types: CredentialTypes,
     client: httpx.AsyncClient,
     peer_of: Callable[[WebSocket], Optional[str]] = lambda ws: ws.client.host if ws.client else None,
+    cuts: Optional[SocketCuts] = None,
 ) -> None:
     """
     Add the ``/ws/<type>/<path>`` route to the relay's app.
@@ -223,6 +345,9 @@ def install_websocket_relay(
         client: An HTTP/1.1 upstream client (a WebSocket upgrade needs HTTP/1.1),
             shared by every socket.
         peer_of: The address a socket's connection comes from.
+        cuts: Where each socket whose key went in its handshake is registered,
+            so a revoked engine, a released control or a cut keyring row
+            closes it; None registers nothing (a test's relay).
     """
 
     @app.websocket('/ws/{provider_name}/{path:path}')
@@ -272,7 +397,10 @@ def install_websocket_relay(
 
         # Step 3: the calling engine. A handshake placement also needs its label
         # and grant now, before anything reaches the provider; a frame type's
-        # socket opens to its fixed origin, and each frame is checked as it comes
+        # socket opens to its fixed origin, and each frame is checked as it comes.
+        # A cut of the engine, the control or the row while these are looked up
+        # refuses the handshake: the grant may be the one the cut withdrew
+        since = cuts.epoch if cuts is not None else 0
         try:
             engine = await identity.engine_for(websocket.headers.get(ENGINE_HEADER), peer_of(websocket))
             grant: Optional[Grant] = None
@@ -282,6 +410,8 @@ def install_websocket_relay(
                 grant = await identity.grant(engine, parse_label(text), provider.name)
                 if grant.provider != provider.name:
                     raise IdentityError(403, 'wrong_provider', "The account is not this provider's")
+                if cuts is not None and cuts.cut_since(engine.engine_id, grant.control_id, grant.row_id, since):
+                    raise IdentityError(403, 'revoked', 'The credential was withdrawn while the handshake was checked')
         except (IdentityError, LabelError) as error:
             await websocket.close(code=POLICY_VIOLATION, reason=getattr(error, 'code', 'bad_credential'))
             return
@@ -363,8 +493,19 @@ def install_websocket_relay(
         # connection's credential is ASCII already (render_auth), so nothing
         # here fails to encode
         wire = httpx.Headers([(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers])
+        registration: Optional[int] = None
         try:
             async with aconnect_ws(url, client, headers=wire, subprotocols=subprotocols or None) as upstream:
+                # Step 7b: a handshake key's socket is registered before it is
+                # accepted, so a cut closes it from here on; one cut while the
+                # provider's socket opened is refused (a 403 to the engine)
+                revoked: Optional[anyio.Event] = None
+                if cuts is not None and grant is not None:
+                    revoked = anyio.Event()
+                    registration = cuts.track(engine.engine_id, grant.control_id, grant.row_id, since, revoked.set)
+                    if registration is None:
+                        await websocket.close(code=POLICY_VIOLATION, reason='revoked')
+                        return
                 await websocket.accept(subprotocol=upstream.subprotocol)
                 frame_check: Optional[Callable[[Sequence[str]], None]] = check_connect
                 if not provider.frames:
@@ -379,7 +520,7 @@ def install_websocket_relay(
                     _forget_handshake_headers(provider, wire, upstream)
                     del grant, rendered, headers, sent, query, pairs, url, wire, path_prefix
                     frame_check = check_connect = None
-                await _pump(websocket, upstream, provider, engine, identity, frame_check)
+                await _pump(websocket, upstream, provider, engine, identity, frame_check, revoked)
         except WebSocketDisconnect as closed:
             # the provider closed: pass its code on
             await _close_quietly(websocket, sendable_close_code(closed.code), closed.reason or '')
@@ -396,6 +537,9 @@ def install_websocket_relay(
         except (httpx.HTTPError, OSError) as error:
             _log.info('The %s socket could not be opened: %s', provider.name, error)
             await _close_quietly(websocket, 1011, 'upstream unreachable')
+        finally:
+            if cuts is not None:
+                cuts.untrack(registration)
 
 
 def _forget_handshake_headers(provider: CredentialType, wire: httpx.Headers, upstream: Any) -> None:
@@ -441,9 +585,13 @@ async def _pump(
     engine: EngineRef,
     identity: Identity,
     check_connect: Optional[Callable[[Sequence[str]], None]],
+    revoked: Optional[anyio.Event] = None,
 ) -> None:
     """
     Frames both ways until either side closes; the other side is then closed with the same code.
+
+    A cut (``revoked`` set by :class:`SocketCuts`) closes both: the engine's
+    with 1008 ``revoked``, the provider's with 1008.
 
     Args:
         websocket: The engine's socket.
@@ -464,11 +612,16 @@ async def _pump(
     if provider.frames and check_connect is None:
         raise ValueError('A frame type is pumped with its connect check')
 
+    def cutting() -> bool:
+        """Whether a cut is closing both sides: the pumps then leave the closing to it."""
+        return revoked is not None and revoked.is_set()
+
     async def engine_to_upstream() -> None:
         while True:
             message = await websocket.receive()
             if message['type'] == 'websocket.disconnect':
-                await upstream.close(sendable_close_code(message.get('code')))
+                if not cutting():
+                    await upstream.close(sendable_close_code(message.get('code')))
                 return
             if message.get('bytes') is not None:
                 await upstream.send_bytes(message['bytes'])
@@ -499,32 +652,67 @@ async def _pump(
             try:
                 event = await upstream.receive()
             except WebSocketDisconnect as closed:
-                await _close_quietly(websocket, sendable_close_code(closed.code), closed.reason or '')
+                if not cutting():
+                    await _close_quietly(websocket, sendable_close_code(closed.code), closed.reason or '')
                 return
             if isinstance(event, TextMessage):
                 await websocket.send_text(event.data)
             elif isinstance(event, BytesMessage):
                 await websocket.send_bytes(bytes(event.data))
             elif isinstance(event, CloseConnection):
-                await _close_quietly(websocket, sendable_close_code(event.code), event.reason or '')
+                if not cutting():
+                    await _close_quietly(websocket, sendable_close_code(event.code), event.reason or '')
                 return
+
+    # The two pumps run in a scope of their own, so a cut can stop them before
+    # it closes: a pump blocked writing to a provider that stopped reading holds
+    # the socket's write lock, which the close would wait on with no bound
+    pumps = anyio.CancelScope()
 
     async with anyio.create_task_group() as group:
 
-        async def run(fn: Callable[[], Any]) -> None:
-            try:
-                await fn()
-            except (WebSocketDisconnect, RuntimeError, OSError):
-                pass
-            except WebSocketNetworkError:
-                # the provider's connection broke without a close frame (httpx-ws
-                # raises this, not an OSError): the engine hears 1011, as it does
-                # when the provider cannot be reached at all
-                await _close_quietly(websocket, 1011, 'upstream lost')
+        async def pumping() -> None:
+            with pumps:
+                async with anyio.create_task_group() as inner:
+
+                    async def run(fn: Callable[[], Any]) -> None:
+                        try:
+                            await fn()
+                        except (WebSocketDisconnect, RuntimeError, OSError, LocalProtocolError):
+                            pass
+                        except WebSocketNetworkError:
+                            # the provider's connection broke without a close frame
+                            # (httpx-ws raises this, not an OSError): the engine hears
+                            # 1011, as it does when the provider cannot be reached at all
+                            if not cutting():
+                                await _close_quietly(websocket, 1011, 'upstream lost')
+                        inner.cancel_scope.cancel()
+
+                    inner.start_soon(run, engine_to_upstream)
+                    inner.start_soon(run, upstream_to_engine)
             group.cancel_scope.cancel()
 
-        group.start_soon(run, engine_to_upstream)
-        group.start_soon(run, upstream_to_engine)
+        group.start_soon(pumping)
+        if revoked is not None:
+
+            async def cut() -> None:
+                await revoked.wait()
+                # The pumps stop first, so nothing more is relayed either way;
+                # then the engine hears 1008 "revoked" and the provider 1008,
+                # shielded from this group's cancellation (the pumps' end
+                # cancels it), the provider's close bounded: one that stopped
+                # reading is left to the connection's own close
+                pumps.cancel()
+                with anyio.CancelScope(shield=True):
+                    await _close_quietly(websocket, POLICY_VIOLATION, 'revoked')
+                    with anyio.move_on_after(CUT_CLOSE_WAIT):
+                        try:
+                            await upstream.close(POLICY_VIOLATION)
+                        except (WebSocketDisconnect, WebSocketNetworkError, RuntimeError, OSError, LocalProtocolError):
+                            pass
+                group.cancel_scope.cancel()
+
+            group.start_soon(cut)
 
 
 async def _substitute(
