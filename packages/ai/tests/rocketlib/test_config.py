@@ -256,10 +256,13 @@ class TestHardErrors:
         assert 'key' not in view
 
     def test_out_of_range(self):
-        with pytest.raises(ConfigError, match='"maxEdge" must be <= 4096, got 9000'):
+        # The bound is named, never the rejected value (a numeric secret in the wrong field must not print)
+        with pytest.raises(ConfigError, match='"maxEdge" must be <= 4096') as raised:
             resolveConfig(DEPTH_ESTIMATE, {'maxEdge': 9000})
-        with pytest.raises(ConfigError, match='"score" must be >= 0'):
+        assert '9000' not in str(raised.value)
+        with pytest.raises(ConfigError, match='"score" must be >= 0') as raised:
             resolveConfig(QDRANT, {'score': -0.1})
+        assert '-0.1' not in str(raised.value)
 
     def test_type_mismatch(self):
         with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):

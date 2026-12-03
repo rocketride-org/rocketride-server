@@ -405,10 +405,11 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         problems.append(f'"{key}" must be one of {allowed}')
 
     if kind in ('number', 'integer'):
+        # The bound is named, never the value: a numeric secret (a PIN) in the wrong field must not print
         if 'minimum' in descriptor and value < descriptor['minimum']:
-            problems.append(f'"{key}" must be >= {descriptor["minimum"]}, got {value!r}')
+            problems.append(f'"{key}" must be >= {descriptor["minimum"]}')
         if 'maximum' in descriptor and value > descriptor['maximum']:
-            problems.append(f'"{key}" must be <= {descriptor["maximum"]}, got {value!r}')
+            problems.append(f'"{key}" must be <= {descriptor["maximum"]}')
     elif kind == 'string':
         if 'minLength' in descriptor and len(value) < descriptor['minLength']:
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')
