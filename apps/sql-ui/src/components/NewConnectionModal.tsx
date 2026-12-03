@@ -55,7 +55,7 @@ import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {
 	DATABASE_CLASS_TYPE,
 	allowsWrite, choiceAfterListing, commitThenFinish, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
-	newConnectionId, readConfigField, runOneSave, upsertSavedConnection, withoutLogin,
+	newConnectionId, readConfigField, runOneSave, sessionRecordId, upsertSavedConnection, withoutLogin,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
 import type { LoginDraft, SqlEndpoint, SavedSqlConnection } from '../connect';
@@ -348,6 +348,8 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	const formRef = useRef<INodeConfigFormHandle | null>(null);
 	// Whether a pipeline save is waiting on its write (runOneSave)
 	const saveInFlight = useRef(false);
+	// A new record's id for this editor session (sessionRecordId): a retried save updates, never duplicates
+	const newRecordId = useRef<string | null>(null);
 
 	// ── Direct path: the keyring connection the node logs in with ────────────
 	// The node's credential type comes from its service definition; the
@@ -458,7 +460,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 			return;
 		}
 		const record: SavedSqlConnection = {
-			id: editing?.id ?? newConnectionId(),
+			id: sessionRecordId(newRecordId, editing?.id, newConnectionId),
 			mode: 'pipeline' as const,
 			name: name.trim() || chosen.nodeName,
 			address: chosen.address,
@@ -500,7 +502,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 			}
 
 			// Step 2: what the connection must allow, and its type
-			const recordId = editing?.id ?? newConnectionId();
+			const recordId = sessionRecordId(newRecordId, editing?.id, newConnectionId);
 			const recordName = name.trim() || providerTitle(provider);
 			const database = databaseOf(formData, service);
 			if (!database) throw new Error('Name the database this connection opens.');

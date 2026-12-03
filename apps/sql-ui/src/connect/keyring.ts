@@ -710,6 +710,24 @@ export async function runOneSave(inFlight: { current: boolean }, setBusy: (busy:
 }
 
 /**
+ * The id an editor saves its record under. An edited record keeps its own;
+ * a new one gets one id for the whole editor session, so a save retried
+ * after an uncertain outcome (the owner realm did not answer in time, its
+ * write perhaps still landing) replaces the record a first write may have
+ * made, and never adds a second.
+ *
+ * @param held - The session's id for a new record, held across renders (a React ref); null until the first save.
+ * @param editingId - The edited record's id, or undefined for a new record.
+ * @param mint - Makes a new id.
+ * @returns The id to save under.
+ */
+export function sessionRecordId(held: { current: string | null }, editingId: string | undefined, mint: () => string): string {
+	if (editingId) return editingId;
+	held.current ??= mint();
+	return held.current;
+}
+
+/**
  * What the editor's connection choice becomes once the person's connections
  * are listed: a named connection still listed and allowing write stays; one
  * gone or read-only falls back to a new connection, saying which. A listing
