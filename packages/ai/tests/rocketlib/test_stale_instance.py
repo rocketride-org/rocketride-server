@@ -334,6 +334,83 @@ loader.endLoad()
     assert begun == '1'
 
 
+def test_a_pipe_whose_late_call_outlives_the_bound_is_quarantined_then_given_back(tmp_path):
+    """
+    A call still running when putPipe's wait gives up keeps its pipe out of the pool until it ends (R351, item 3).
+
+    Before, the pipe was handed out again with the call still inside its
+    instances (CodeRabbit on #3703). Now the next getPipe takes another pipe
+    (the pool grows: it never waits on the quarantined one), and the late
+    call's end gives the pipe back: afterwards the endpoint holds exactly the
+    two pipes it built, none lost.
+    """
+    lines = _server_lines(
+        tmp_path,
+        f"""
+import threading, time
+import nodes.response.IInstance as response
+import nodes.test_crash.IInstance as middle
+from rocketlib import getObject
+
+CHAIN = {CHAIN!r}
+inside = threading.Event()
+kept = {{}}
+
+def slow(self, text):
+    if text == 'late':
+        inside.set()
+        time.sleep(6.5)
+
+def forward(self, text):
+    kept['instance'] = self.instance
+
+response.IInstance.writeText = slow
+middle.IInstance.writeText = forward
+loader = engLib.ILoader()
+loader.beginLoad(CHAIN)
+target = loader.target
+
+def opened():
+    pipe = target.getPipe('none')
+    pipe.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+    return pipe
+
+first = opened()
+first.writeText('go')
+first.close()
+first_id = first.pipeId
+worker = threading.Thread(target=lambda: kept['instance'].writeText('late'))
+worker.start()
+inside.wait(5)
+started = time.monotonic()
+target.putPipe(first)
+waited = time.monotonic() - started
+
+# The late call is still running: the next pipe is another one
+second = target.getPipe('none')
+second_id = second.pipeId
+target.putPipe(second)
+worker.join()
+
+# Given back: two pipes held at once are exactly the two built
+a = target.getPipe('none')
+b = target.getPipe('none')
+print(f'RESULT {{first_id}} {{second_id}} {{sorted([a.pipeId, b.pipeId])}} {{waited:.1f}}', flush=True)
+target.putPipe(a)
+target.putPipe(b)
+loader.endLoad()
+""",
+        timeout=120,
+        check=True,
+    )
+    result = next(line for line in lines if line.startswith('RESULT ')).split(' ', 3)[1:]
+    first_id, second_id, held, waited = int(result[0]), int(result[1]), *result[2].rsplit(' ', 1)
+    assert second_id != first_id
+    assert eval(held) == sorted([first_id, second_id])
+    assert 4.5 <= float(waited) < 6.5
+    assert any('the pipe is quarantined until it ends' in line for line in lines)
+
+
 # ---------------------------------------------------------------------------
 # The handle carries the instance's API, member for member
 # ---------------------------------------------------------------------------

@@ -264,6 +264,16 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		Set by a putPipe() whose wait for the calls in flight timed
+    ///		out (R351): the pipe stays busy, so getPipe() skips it (and
+    ///		builds another when none is free), and the last of those
+    ///		calls to end gives it back. Taken by exchange, so it is given
+    ///		back once
+    //-----------------------------------------------------------------
+    std::atomic<bool> quarantined{false};
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		The binding's caller context (plan 5.3): set by the opener
     ///		right after getPipe(), copied into each Python instance of
     ///		the chain when the binder constructs it, cleared by

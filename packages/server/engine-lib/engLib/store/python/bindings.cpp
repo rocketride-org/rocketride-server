@@ -342,19 +342,26 @@ public:
           m_pipe(m_instance ? m_instance->pipe : ServicePipe{}) {
         if (m_pipe) m_pipe->inflight.fetch_add(1);
         if (!state.live(m_instance.get())) {
-            if (m_pipe) m_pipe->inflight.fetch_sub(1);
+            countOut(m_pipe);
             state.fail();
         }
     }
-    ~BoundCall() {
-        if (m_pipe) m_pipe->inflight.fetch_sub(1);
-    }
+    ~BoundCall() { countOut(m_pipe); }
     BoundCall(const BoundCall &) = delete;
     BoundCall &operator=(const BoundCall &) = delete;
 
     IServiceFilterInstance &instance() const noexcept { return *m_instance; }
 
 private:
+    /// Count a call out of its pipe; the last call out of a pipe putPipe()
+    /// quarantined gives it back (R351), once, whoever takes the mark
+    static void countOut(const ServicePipe &pipe) noexcept {
+        if (!pipe) return;
+        if (pipe->inflight.fetch_sub(1) == 1 &&
+            pipe->quarantined.exchange(false))
+            if (auto endpoint = pipe->endpoint) endpoint->releasePipe(pipe);
+    }
+
     ServiceInstance m_instance;
     ServicePipe m_pipe;
 };
