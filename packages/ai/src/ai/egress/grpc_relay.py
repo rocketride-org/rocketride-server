@@ -659,6 +659,8 @@ class _Downstream:
             # An empty frame costs no window, so windows do not bound it: it is
             # never queued, and a burst of them ends the connection (CVE-2019-9518)
             if not event.data and event.stream_ended is None:
+                # padding still counts against the window: its credit goes back
+                self.ack(event.stream_id, event.flow_controlled_length)
                 if self._empty.note():
                     self._calm = True
                 return
@@ -793,6 +795,9 @@ class _Downstream:
             # streams: it is closed when the last of them ends (Stream.run's
             # forget), and with this connection at the latest
             if upstream is not None:
+                # the list keeps only those still carrying streams: one closed
+                # since goes, so a long-lived connection does not grow it
+                self.retired = [old for old in self.retired if not old.closed]
                 self.retired.append(upstream)
                 upstream.retire()
             upstream = _Upstream(self.relay, origin)
@@ -837,6 +842,13 @@ class _Stream:
     def reset_by_engine(self) -> None:
         """The engine reset the stream: stop, and reset the upstream stream."""
         self.cancel()
+        # A task cancelled before its first step never runs its own cleanup
+        # (a request, its DATA and its reset in one read): the DATA it was
+        # queued gives its window back here; run's cleanup finds the inbox empty
+        while not self.inbox.empty():
+            item = self.inbox.get_nowait()
+            if item is not None:
+                self.down.ack(self.stream_id, item[1])
 
     def cancel(self) -> None:
         """Stop the stream's task; the upstream stream is reset as it ends."""
@@ -989,7 +1001,7 @@ class _Stream:
             raise _Refusal(UNAVAILABLE, f'{provider.name} could not be reached') from None
 
         # Step 8: both directions at once, until the response ends
-        leaks = secret_texts(grant)
+        leaks = secret_texts(grant, provider)
         to_upstream = asyncio.get_running_loop().create_task(self._engine_to_upstream())
         try:
             await self._upstream_to_engine(provider, leaks)
@@ -1035,6 +1047,10 @@ class _Stream:
             label = parse_label(label_text)
         except LabelError:
             raise _Refusal(UNAUTHENTICATED, 'The request carries a malformed credential label') from None
+        # The stream answers for its label's control from here, before any
+        # lookup: a control released (or its accounts changed) while the
+        # engine or the grant is looked up resets it (cut cancels the await)
+        self.control_id = label.control_id
         relay = self.down.relay
         try:
             engine = await relay.identity.engine_for(token, self.down.peer)
@@ -1128,10 +1144,29 @@ class _Stream:
                 self.up.end_stream(self.up_id)
                 return
             data, size = item
-            await self.up.send_data(self.up_id, data)
-            if self.traffic is not None:
-                self.traffic.bytes_out += len(data)
-            self.down.ack(self.stream_id, size)
+            try:
+                await self.up.send_data(self.up_id, data)
+                if self.traffic is not None:
+                    self.traffic.bytes_out += len(data)
+            finally:
+                # sent or not (a cancel while it waits for a window), the piece
+                # taken from the inbox gives its window back
+                self.down.ack(self.stream_id, size)
+
+    def _forget_refused_token(self, provider: CredentialType, grpc_status: Optional[int]) -> None:
+        """
+        Tell the type's token flow the provider refused the token this stream carried, as the HTTP relay does on a 401.
+
+        Only UNAUTHENTICATED (16) says the token itself was refused; a
+        PERMISSION_DENIED or UNAVAILABLE says nothing about it. The grant
+        holds the token the stream used, so a newer one minted meanwhile stays.
+
+        Args:
+            provider: The stream's credential type.
+            grpc_status: The status the provider ended the stream with, or None.
+        """
+        if grpc_status == UNAUTHENTICATED and provider.token_flow is not None and self.grant is not None:
+            provider.token_flow.forget(self.grant)
 
     async def _upstream_to_engine(self, provider: CredentialType, leaks: Any) -> None:
         """The provider's response to the engine: headers, data and trailers, filtered, as they come."""
@@ -1151,6 +1186,8 @@ class _Stream:
                 if self.traffic is not None:
                     self.traffic.status = int(status) if status.isdigit() else 0
                     self.traffic.grpc_status = _grpc_status_of(headers) if ended else None
+                if ended:
+                    self._forget_refused_token(provider, _grpc_status_of(headers))
                 self.answered = True
                 self.down.send_headers(self.stream_id, filtered, end=ended)
                 if ended:
@@ -1170,6 +1207,7 @@ class _Stream:
                 filtered, _ = self._filter(headers, leaks, response=False)
                 if self.traffic is not None:
                     self.traffic.grpc_status = _grpc_status_of(headers)
+                self._forget_refused_token(provider, _grpc_status_of(headers))
                 self.down.send_headers(self.stream_id, filtered, end=True)
                 return
             elif kind == 'reset':
@@ -1232,14 +1270,18 @@ def _holds_secret(key: bytes, value: bytes, leaks: Any) -> bool:
     """
     texts = [value.decode('latin-1')]
     if key.endswith(b'-bin'):
-        try:
-            texts.append(base64.b64decode(value + b'=' * (-len(value) % 4), altchars=None).decode('latin-1'))
-        except (ValueError, TypeError):
-            pass
-        try:
-            texts.append(base64.urlsafe_b64decode(value + b'=' * (-len(value) % 4)).decode('latin-1'))
-        except (ValueError, TypeError):
-            pass
+        # gRPC joins several binary values of one key with commas, and a
+        # client decodes each member on its own: so is each member here
+        for member in (value, *value.split(b',')):
+            member = member.strip()
+            try:
+                texts.append(base64.b64decode(member + b'=' * (-len(member) % 4), altchars=None).decode('latin-1'))
+            except (ValueError, TypeError):
+                pass
+            try:
+                texts.append(base64.urlsafe_b64decode(member + b'=' * (-len(member) % 4)).decode('latin-1'))
+            except (ValueError, TypeError):
+                pass
     elif key == b'grpc-message':
         texts.append(unquote(value.decode('latin-1'), errors='surrogateescape'))
     return any(leaks.found_in(text) for text in texts)
@@ -1387,6 +1429,8 @@ class _Upstream:
             # An empty frame costs no window: never queued, and a burst of them
             # loses the connection, so a provider cannot grow the relay's queues
             if not event.data and not ended:
+                # padding still counts against the window: its credit goes back
+                self.ack(event.stream_id, event.flow_controlled_length)
                 if self._empty.note():
                     self._lost()
                 return
@@ -1531,7 +1575,13 @@ class _Upstream:
 
     def forget(self, stream_id: int) -> None:
         """Drop a finished stream's queue; a slot under the cap may be free, and a retired or GOAWAY'd connection with none left closes."""
-        self.queues.pop(stream_id, None)
+        queue = self.queues.pop(stream_id, None)
+        # DATA delivered but never taken (the engine cancelled): its window
+        # goes back, else the connection's shared window shrinks for good
+        while queue is not None and not queue.empty():
+            item = queue.get_nowait()
+            if item[0] == 'data':
+                self.ack(stream_id, item[2])
         self.slots.wake()
         if (self.retired or self.goaway_id is not None) and not self.queues:
             self._lost()

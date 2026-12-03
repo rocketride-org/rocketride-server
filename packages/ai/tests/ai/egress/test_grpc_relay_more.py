@@ -647,11 +647,15 @@ class _Minter(TokenFlow):
 
     def __init__(self) -> None:
         self.minted = 0
+        self.forgotten = []
 
     async def fields(self, grant, client):
         self.minted += 1
         assert grant.secrets['apikey'] == APIKEY
         return {'accessToken': MINTED}
+
+    def forget(self, grant):
+        self.forgotten.append(grant.secrets.get('accessToken'))
 
 
 @pytest.fixture
@@ -705,3 +709,78 @@ def test_a_grpc_type_with_a_token_flow_sends_the_minted_token_and_a_denied_call_
         assert provider.calls == calls + 1
     finally:
         asyncio.run(flow_client.aclose())
+
+
+@pytest.mark.parametrize(
+    ('code', 'forgets'),
+    [
+        (grpc.StatusCode.UNAUTHENTICATED, True),
+        (grpc.StatusCode.PERMISSION_DENIED, False),
+        (grpc.StatusCode.UNAVAILABLE, False),
+    ],
+)
+def test_a_provider_refusing_the_minted_token_makes_the_flow_forget_it(core, minter, code, forgets):
+    # Status's read of #3674: as the HTTP relay does on a 401, a provider's
+    # UNAUTHENTICATED tells the flow its token was refused, so the next call
+    # mints anew; PERMISSION_DENIED and UNAVAILABLE say nothing about the token
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
+
+    def refuse(request, context):
+        context.abort(code, 'refused by the provider')
+
+    identity = lambda b: b  # noqa: E731 - raw bytes both ways
+    handler = grpc.unary_unary_rpc_method_handler(refuse, identity, identity)
+    server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler('pkg.Minted', {'Unary': handler}),))
+    port = server.add_insecure_port('127.0.0.1:0')
+    server.start()
+    types = types_of(
+        minted=kind(
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $accessToken'}],
+            names=('url', 'apikey', 'accessToken'),
+            transport='grpc',
+            grpcServices=['pkg.Minted'],
+            token=FLOW_NAME,
+        )
+    )
+    flow_client = httpx.AsyncClient()
+    try:
+        relay = GrpcRelay(
+            identity=_Identity(f'http://127.0.0.1:{port}'), types=types, flow_client=flow_client, allow_private=True
+        )
+        with _channel(_listen(core, relay)) as channel:
+            with pytest.raises(grpc.RpcError) as refused:
+                _unary(channel, '/pkg.Minted/Unary')
+        assert refused.value.code() == code
+        assert minter.forgotten == ([MINTED] if forgets else [])
+    finally:
+        server.stop(0)
+        asyncio.run(flow_client.aclose())
+
+
+def test_a_control_released_while_its_grant_is_looked_up_resets_the_stream_and_sends_nothing(core, provider):
+    # CodeRabbit T7 on #3674: the stream answers for its label's control before
+    # the lookup, so a release while the grant is awaited cuts it
+    import concurrent.futures
+
+    asking, release = threading.Event(), threading.Event()
+
+    class SlowIdentity(_Identity):
+        async def grant(self, engine, label, provider_name):
+            asking.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+            return await super().grant(engine, label, provider_name)
+
+    relay = GrpcRelay(identity=SlowIdentity(f'http://127.0.0.1:{provider.port}'), types=_types(), allow_private=True)
+    port = _listen(core, relay)
+    calls = provider.calls
+    with _channel(port) as channel, concurrent.futures.ThreadPoolExecutor(1) as pool:
+        call = pool.submit(_unary, channel, '/pkg.Echo/Unary')
+        assert asking.wait(10)
+        core.call_soon(relay.close_control, f'=control/{HEX}')
+        time.sleep(0.2)
+        release.set()
+        with pytest.raises(grpc.RpcError) as cut:
+            call.result(timeout=20)
+    assert cut.value.code() in (grpc.StatusCode.CANCELLED, grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.INTERNAL)
+    assert provider.calls == calls

@@ -85,14 +85,17 @@ class _Provider:
             if request == b'fail':
                 context.set_trailing_metadata((('x-reason-bin', b'\x00\x01\xff'),))
                 context.abort(grpc.StatusCode.NOT_FOUND, 'nothing here')
-            if request == b'echo-key-trailer':
-                context.set_trailing_metadata((('x-echo', APIKEY),))
-            if request == b'echo-key-bin':
-                # the key inside binary metadata: gRPC sends it as unpadded base64
-                context.set_trailing_metadata((('x-detail-bin', b'invalid token ' + APIKEY.encode()),))
             if request == b'echo-key-message':
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT, f'bad key {APIKEY}')
-            context.set_trailing_metadata((('x-trailer-bin', b'\xde\xad\xbe\xef'), ('x-trailer', 'kept')))
+            # one trailer list, sent once: a later set_trailing_metadata would
+            # replace the leaking trailers the tests check (CodeRabbit on #3674)
+            trailers = [('x-trailer-bin', b'\xde\xad\xbe\xef'), ('x-trailer', 'kept')]
+            if request == b'echo-key-trailer':
+                trailers.append(('x-echo', APIKEY))
+            if request == b'echo-key-bin':
+                # the key inside binary metadata: gRPC sends it as unpadded base64
+                trailers.append(('x-detail-bin', b'invalid token ' + APIKEY.encode()))
+            context.set_trailing_metadata(tuple(trailers))
             return b'echo:' + request
 
         def server_stream(request, context):
@@ -497,9 +500,30 @@ def test_the_filter_finds_a_secret_in_every_form_a_header_or_trailer_carries_it(
         (b'x-detail-bin', padded.rstrip(b'=')),
         (b'x-detail-bin', base64.urlsafe_b64encode(b'x ' + raw).rstrip(b'=')),
         (b'grpc-message', quote(f'bad {secret}', safe=grpc_relay._MESSAGE_SAFE).encode()),
+        # several binary values of one key, comma-joined: each member decoded on its own
+        (b'x-detail-bin', base64.b64encode(b'harmless').rstrip(b'=') + b',' + padded.rstrip(b'=')),
     ):
         assert grpc_relay._holds_secret(key, value, leaks), (key, value)
     assert not grpc_relay._holds_secret(b'x-detail-bin', base64.b64encode(b'harmless'), leaks)
+
+
+def test_a_base64_placement_with_text_around_the_secret_is_found_as_it_is_written():
+    # "Bearer $apikey" base64-encoded whole: not the base64 of the key alone (CodeRabbit on #3674)
+    from ai.egress.credential_types import parse_type
+    from ai.egress.http_relay import secret_texts
+
+    ctype = parse_type(
+        'b64',
+        kind(
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey', 'encoding': 'base64'}],
+            transport='grpc',
+            grpcServices=['pkg.B'],
+        ),
+    )
+    grant = Grant(f'=control/{HEX}', 'n', 'b64', 'http://o', {'apikey': APIKEY})
+    written = base64.b64encode(f'Bearer {APIKEY}'.encode()).decode()
+    assert secret_texts(grant, ctype).found_in(f'echo {written}')
+    assert not secret_texts(grant).found_in(f'echo {written}')
 
 
 @pytest.mark.parametrize(

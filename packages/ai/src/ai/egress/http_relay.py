@@ -79,7 +79,7 @@ import anyio
 import httpcore
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from .credential_types import CredentialType, CredentialTypes, FieldMissing
@@ -685,12 +685,17 @@ class SecretTexts:
         return value.strip() in self.whole or any(token in self.whole for token in _HEADER_TOKENS.split(value))
 
 
-def secret_texts(grant: Grant) -> SecretTexts:
+def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> SecretTexts:
     """
     The forms a connection's secrets travel in: as written, path-escaped, query-encoded and in base64.
 
+    With the type, a header placement that base64-encodes a value with text
+    around the secret (``"Bearer $apikey"``) adds the encoded rendered value
+    too: its base64 is not the base64 of the secret alone.
+
     Args:
         grant: The grant.
+        ctype: The connection's type, or None.
 
     Returns:
         Each secret field's value as written (and as a header's UTF-8 bytes
@@ -715,6 +720,18 @@ def secret_texts(grant: Grant) -> SecretTexts:
             base64.b64encode(value.encode('utf-8', 'surrogatepass')).decode('ascii'),
         }
         (anywhere if len(value) >= _LEAK_MIN else whole).update(forms)
+    # Each base64 header placement that reads a secret field, as it is written
+    for placement in ctype.auth if ctype is not None else ():
+        if placement.kind != 'header' or placement.encoding != 'base64' or placement.value is None:
+            continue
+        if not set(placement.value.names) & set(grant.secrets):
+            continue
+        try:
+            encoded = placement.encode(placement.value.render(grant.value))
+        except FieldMissing:
+            continue
+        if encoded:
+            (anywhere if len(encoded) >= _LEAK_MIN else whole).add(encoded)
     return SecretTexts(frozenset(anywhere), frozenset(whole))
 
 
@@ -1387,7 +1404,7 @@ def create_http_app(
             # header that still holds a secret (an upstream echoing its key)
             # never reaches the engine
             proxy_base = str(request.base_url)
-            leaks = secret_texts(grant)
+            leaks = secret_texts(grant, provider)
             raw: List[Tuple[bytes, bytes]] = []
             withheld = False
             for k, v in _response_headers(response.headers.raw):
@@ -1435,6 +1452,12 @@ def create_http_app(
         one type, so at most one answers. Every other step is the prefixed
         route's (:func:`send`), on the raw path.
         """
+        # Step 0: /h/<type> with no slash is the prefixed route's root, which
+        # the router redirects to /h/<type>/ when nothing else matches; this
+        # catch-all matches first, so it gives the same redirect
+        if re.fullmatch(r'h/[^/]+', path):
+            return RedirectResponse(url=str(request.url.replace(path=request.url.path + '/')), status_code=307)
+
         # Step 1: a type that opts in; with none, the route serves nothing
         started, clock = time.time(), time.perf_counter()
         # (an HTTP type only: a gRPC type's rules never judge an HTTP request's query)

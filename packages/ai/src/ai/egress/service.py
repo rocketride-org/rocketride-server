@@ -368,6 +368,8 @@ class EgressService:
                         flow_client=http_client,
                         meter=self._meter,
                         allow_private=self._allow_private,
+                        # the cluster's own ranges, refused as on every other lane (R98 item 32)
+                        extra_refused=self._extra_refused,
                     )
                     grpc_port['grpc'] = core.add_tcp_listener(
                         'grpc', relay.handle, self._host, self._configured['grpc']

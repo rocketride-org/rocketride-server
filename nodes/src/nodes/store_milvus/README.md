@@ -43,7 +43,11 @@ The configured tool-server name defaults to `milvus`.
 
 `search` accepts an optional `filter` object honoring only `objectId`, `nodeId` and `parent`; any other key is rejected. `upsert` accepts an optional `metadata` object storing `nodeId`, `parent` and `chunkId`; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the document's position among the chunks sent for its object ID in the call (0 for the first), and an explicit `chunkId` may not repeat within the call.
 
-## Connection
+## Configuration
+
+Configure the collection, the retrieval score and the tool-server name; where the server is belongs to the connection.
+
+### Connection
 
 The node reaches Milvus through an Agent Connections connection of the `milvus` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no server and no key; a run whose node has no Milvus connection chosen is refused at start.
 
@@ -55,10 +59,6 @@ The connection holds:
 The node calls Milvus over gRPC through the egress proxy's gRPC listener, which writes the connection's key into each call's metadata: the key never reaches the engine. The proxy lets through only the Milvus calls this node makes (connect, collections checked, described, created, indexed and loaded, rows queried, searched, upserted and deleted) and refuses the rest, so a key with admin rights cannot manage users, roles, databases or imports through the node. It reaches every collection the key can: the collection's name is inside the gRPC message, which the proxy does not read.
 
 A pipe saved before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, and its host type, host and port are dropped with a warning naming each, so you can make the connection for the server the pipe used.
-
-## Configuration
-
-Configure the collection, the retrieval score and the tool-server name; where the server is belongs to the connection.
 
 ### Collection
 

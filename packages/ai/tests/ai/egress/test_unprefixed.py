@@ -175,6 +175,15 @@ def test_with_no_opted_in_type_the_route_serves_nothing(stack):
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize('base', ['proxy', 'plain'])
+def test_a_typed_path_with_no_trailing_slash_is_still_redirected_to_its_root(stack, base):
+    # the catch-all matches /h/chat before the router's slash redirect could
+    # (CodeRabbit on #3674): it gives the same 307, query kept
+    response = httpx.get(f'{stack[base]}/h/chat?x=1', headers=_hooks('chat'))
+    assert response.status_code == 307
+    assert response.headers['location'].endswith('/h/chat/?x=1')
+
+
 def test_an_escaped_question_mark_is_path_text_and_a_raw_hash_never_reaches_the_provider(stack):
     with httpx.Client() as client:
         request = client.build_request('GET', f'{stack["proxy"]}/v1/a%3Fb', headers=_hooks())
