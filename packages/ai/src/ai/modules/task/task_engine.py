@@ -3476,6 +3476,23 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Ops event delivery failed: {e}')
 
+    async def _refuse_frame(self, frame: str, detail: str) -> None:
+        """
+        Report a line from the engine's output that was refused, at warning, on the server log and the ops stream.
+
+        Node code runs inside the engine process and can print any line. A
+        line claiming what only the engine itself may say is dropped; the
+        holders hear nothing of it and the platform hears of it, naming the
+        engine.
+
+        Args:
+            frame: What was refused (``exit``, ``traceId``), the ``frame`` field of the ops body.
+            detail: What the line was, for the message.
+        """
+        text = f'Engine "{self.engine_key}" refused {detail}'
+        warning(text)
+        await self._emit_ops('frame_refused', {'level': 'warning', 'frame': frame, 'message': text})
+
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         """
         The status body the control ``key`` may see (its own counts on a shared engine, the availability always).
@@ -3735,6 +3752,17 @@ class TaskEngine(DAPBase):
         event_type = message.get('event', '')
         body = message.get('body', {})
 
+        # A trace id from the engine is its bare counter, an integer, which
+        # _forward_task_event prefixes with this engine's id, so it can name a
+        # request tree of this engine only. Any other value is refused: _route
+        # takes a string as a wire id, and a node could print one naming
+        # another engine's tree, to reach that tree's owner
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        if trace_id is not None and (not isinstance(trace_id, int) or isinstance(trace_id, bool)):
+            kind = type(trace_id).__name__
+            await self._refuse_frame('traceId', f'a {event_type} event whose traceId is a {kind}, not a bare counter')
+            return
+
         # Channel signals are for this Task alone: not forwarded, not activity
         if event_type == 'apaevt_channel':
             self._on_channel_signal(body.get('state'), body.get('id'))
@@ -3797,6 +3825,14 @@ class TaskEngine(DAPBase):
 
             # Send out a status update when needed
             self._status_updated = True
+
+        # An exit line the process outlived (TransportStdio._exit_frame): a
+        # node printed it. Nothing ends and the holders hear nothing; the
+        # platform does
+        elif event_type == 'apaevt_exit_ignored':
+            await self._refuse_frame(
+                'exit', f'an exit line on {body.get("channel")}: the process was still running after it'
+            )
 
         # Handle pipeline trace events to build summary and flow events
         elif event_type == 'apaevt_trace':
