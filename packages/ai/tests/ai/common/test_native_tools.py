@@ -13,15 +13,17 @@ assertions read. The turn path runs the real drivers over mocked HTTP transports
 from __future__ import annotations
 
 import ast
-import functools
+import contextlib
 import importlib.util
 import json
 import re
 from pathlib import Path
 
 import pytest
+import rocketlib
+from rocketlib.config import resolveConfig
 
-from ai.common.config import Config
+from ai.common.chat import ChatCall
 from ai.common.llm_base import LLMBase
 
 from ai.common.llm_tools import (
@@ -256,42 +258,86 @@ def _sse(events, named=True):
     return ''.join((f'event: {e["type"]}\n' if named else '') + f'data: {json.dumps(e)}\n\n' for e in events).encode()
 
 
-def _driver(monkeypatch, node: str, module: str, config: dict):
-    monkeypatch.setattr(Config, 'getNodeConfig', staticmethod(lambda *a, **k: dict(config)))
+class _Serving:
+    """A driver's chat with one call published around each request, as LLMBase serves it.
+
+    The model, its limits and the tuning leaves are the call's: the chat is built
+    from the control's view and every request runs inside ``calling``.
+    """
+
+    def __init__(self, chat, view):
+        self._chat = chat
+        self.view = view
+
+    def chat(self, *args, **kwargs):
+        with self._chat.calling(self._chat.resolve_call(self.view)):
+            return self._chat.chat(*args, **kwargs)
+
+    def turn_values(self):
+        """The call and the request values a turn of it binds."""
+        with self._chat.calling(self._chat.resolve_call(self.view)) as call:
+            return call, self._chat.turn_kwargs()
+
+    def __getattr__(self, name):
+        return getattr(self._chat, name)
+
+
+#: Each driver's connection URL at the egress proxy: its credential type's name and clientBase.
+_PROXY_URLS = {
+    'llm_anthropic': 'http://127.0.0.1:7480/h/anthropic',
+    'llm_openai': 'http://127.0.0.1:7480/h/openai/v1',
+}
+
+
+def _driver(node: str, module: str, config: dict, transport=None, lib=None):
+    """
+    Load a driver and build its chat as the IGlobal does: the config resolved through the node's schema, and its connection.
+
+    The driver holds no key: its IGlobal hands it the node's connection at the
+    egress proxy (``self.server.credential()``). With ``transport``, the httpx
+    clients its SDK sends through (``EgressChat._egress_clients``, replaced on
+    this module's own ``Chat`` class) answer from it, in the httpx flavour
+    ``lib`` (the SDK's).
+    """
+    from ai.egress.client import Credential, shared_ssl_context
+    from ai.egress.label import Label
+
+    schema = rocketlib.getServiceSchema(node)
+    if schema is None:
+        pytest.skip(f'{node} is not registered with the engine')
+    view = resolveConfig(schema, config)
     spec = importlib.util.spec_from_file_location(f'_turn_{node}', NODES / node / module)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod, mod.Chat(node, {}, {})
+    if transport is not None:
+        # A module of this test's own (its Chat class too): replaced outright, never restored
+        mod.Chat._egress_clients = lambda self, credential, http2=False: (
+            lib.Client(transport=lib.MockTransport(transport)),
+            lib.AsyncClient(transport=lib.MockTransport(transport)),
+        )
+    credential = Credential(
+        url=_PROXY_URLS[node], key=str(Label('0' * 32, 'llm_1')), verify=shared_ssl_context(), token='engine-token'
+    )
+    # The IGlobal's view refuses the per-call leaves; the call's settings serve them
+    return mod, _Serving(mod.Chat(node, view.restricted(refuse_params=True), {}, credential), view)
 
 
-def _mock_anthropic_http(monkeypatch, transport):
-    """Route langchain-anthropic's HTTP client through `transport`, with the httpx flavour its SDK uses."""
+def _anthropic_http_lib():
+    """The httpx flavour langchain-anthropic's SDK uses (httpx2 in newer pins, httpx in older ones)."""
     import importlib
 
     import langchain_anthropic.chat_models as lca
 
     client = type(lca._get_default_httpx_client(base_url=None))
-    lib = importlib.import_module(
+    return importlib.import_module(
         next(c.__module__ for c in client.__mro__ if c.__module__.startswith('httpx')).split('.')[0]
-    )
-    monkeypatch.setattr(
-        lca,
-        '_get_default_httpx_client',
-        lambda **kw: lib.Client(transport=lib.MockTransport(transport), base_url=kw['base_url']),
     )
 
 
 def _anthropic_driver(monkeypatch, transport, thinking=True):
-    _mock_anthropic_http(monkeypatch, transport)
-    config = {
-        'model': 'claude-sonnet-4-6',
-        'apikey': 'sk-ant-test',
-        'modelTotalTokens': 200000,
-        'modelOutputTokens': 8192,
-        'capabilities': {'reasoning': True},
-        'extendedThinking': thinking,
-    }
-    return _driver(monkeypatch, 'llm_anthropic', 'anthropic.py', config)[1]
+    # The context window, the output window and the reasoning constant are the model branch's
+    config = {'model': 'claude-sonnet-4-6', 'extendedThinking': thinking}
+    return _driver('llm_anthropic', 'anthropic.py', config, transport, _anthropic_http_lib())[1]
 
 
 def _anthropic_stream(text, tool=None):
@@ -397,7 +443,9 @@ def test_a_streamed_anthropic_tool_loop_with_thinking(monkeypatch):
     first = chat.chat(q, on_chunk=lambda _t: None, on_reasoning_chunk=thinking.append)
 
     sent = transport.bodies[0]
-    assert sent['thinking'] == chat._thinking_mode_kwargs['thinking']
+    call, bound = chat.turn_values()
+    assert sent['thinking'] == bound['thinking']
+    assert (sent['model'], sent['max_tokens']) == (call.model, call.output_tokens)
     assert sent['tools'][0]['name'] == 'tool_github_1__create_issue'
     assert sent['system'][0]['cache_control'] == {'type': 'ephemeral'}
     assert 'Plan the call.' in ''.join(thinking)
@@ -525,20 +573,10 @@ def test_an_openai_reasoning_turn_round_trips_encrypted_reasoning(monkeypatch):
     transport = _Transport(
         (200, 'text/event-stream', _sse(events, named=False)), (200, 'text/event-stream', _sse(events, named=False))
     )
-    config = {
-        'model': 'gpt-5',
-        'apikey': 'sk-test',
-        'modelTotalTokens': 400000,
-        'modelOutputTokens': 8192,
-        'capabilities': {'reasoning': True},
-    }
-    mod, _ = _driver(monkeypatch, 'llm_openai', 'openai_client.py', config)
-    monkeypatch.setattr(
-        mod,
-        '_ResponsesChatOpenAI',
-        functools.partial(mod._ResponsesChatOpenAI, http_client=httpx.Client(transport=httpx.MockTransport(transport))),
-    )
-    chat = mod.Chat('llm_openai', {}, {})
+    # Every client of the driver (the Responses one built on the first reasoning turn too) sends through the transport
+    mod, chat = _driver('llm_openai', 'openai_client.py', {'model': 'gpt-5'}, transport, httpx)
+    call, _bound = chat.turn_values()
+    assert call.reasoning, 'gpt-5 carries the reasoning constant on its branch'
     q = _turn()
     thinking = []
 
@@ -548,7 +586,9 @@ def test_an_openai_reasoning_turn_round_trips_encrypted_reasoning(monkeypatch):
     chat.chat(q, on_chunk=lambda _t: None)
 
     sent = transport.bodies[0]
-    assert (sent['store'], sent['include'], sent['max_output_tokens']) == (False, ['reasoning.encrypted_content'], 8192)
+    assert (sent['store'], sent['include']) == (False, ['reasoning.encrypted_content'])
+    # One client for every reasoning model: the turn binds the call's model and output window
+    assert (sent['model'], sent['max_output_tokens']) == (call.model, call.output_tokens)
     assert 'Need to file.' in ''.join(thinking)
     assert first.stopReason == 'tool_use'
     assert [(c.id, c.name) for c in first.toolCalls()] == [('call_1', 'tool_github_1.create_issue')]
@@ -569,18 +609,29 @@ class _Inner:
         pass
 
 
-class _Untouchable:
-    """A driver without native tools whose model fails the test if it is ever called."""
+class _CallingChat:
+    """The per-call surface LLMBase drives: a call resolved from the settings, served around chat()."""
 
-    _model = 'some-model'
+    def resolve_call(self, settings):
+        return ChatCall(settings=settings, model='some-model', total_tokens=1, output_tokens=1, reasoning=False)
+
+    @contextlib.contextmanager
+    def calling(self, call):
+        yield call
+
+
+class _Untouchable(_CallingChat):
+    """A driver without native tools whose model fails the test if it is ever called."""
 
     def chat(self, question):
         raise AssertionError('the provider must not be called')
 
 
 def _node(chat) -> LLMBase:
-    node = LLMBase.__new__(LLMBase)
-    node.IGlobal = type('G', (), {'_chat': chat})()
+    ig = type('G', (), {'_chat': chat})()
+    # A node of the real base: its settings resolve the call (a driver built by _driver carries its view)
+    cls = type('Node', (LLMBase,), {'IGlobal': ig, 'settings': getattr(chat, 'view', {})})
+    node = cls.__new__(cls)
     node.instance = _Inner()
     return node
 
@@ -597,7 +648,7 @@ def test_a_turn_to_a_driver_without_native_tools_is_refused_before_any_request()
 
 
 def test_a_failed_turn_is_a_typed_error_and_a_text_question_keeps_its_text_error():
-    class _Failing:
+    class _Failing(_CallingChat):
         supports_tools = True
 
         def chat(self, question, on_chunk=None, on_finish=None, on_reasoning_chunk=None):
@@ -620,7 +671,7 @@ def test_chat_refuses_a_turn_on_a_driver_without_native_tools():
     from ai.common.chat import ChatBase
 
     chat = ChatBase.__new__(ChatBase)
-    chat._model = 'some-model'
+    chat._control_call = ChatCall(settings={}, model='some-model', total_tokens=1, output_tokens=1, reasoning=False)
     chat.chat_turn = lambda *_: pytest.fail('the turn must not run')
 
     with pytest.raises(ToolsUnsupported, match='some-model'):

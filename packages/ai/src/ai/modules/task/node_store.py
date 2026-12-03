@@ -34,23 +34,24 @@ import json
 import os
 import tempfile
 import threading
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from rocketlib import getServiceDefinition, getServiceDefinitions, warning
+from rocketlib import IJson, getServiceDefinition, getServiceDefinitions, warning
 
 from ai.account import account
 from ai.common import node_packages, node_release
 from ai.constants import CONST_NODES_CONTRACT
 
-# name -> index entry, provider (logical type) -> name, and provider -> definition with its icon inline;
-# providers are keyed in lower case, as the engine ignores case when it looks one up
+# name -> index entry, provider (logical type) -> name, provider -> definition with its icon inline, and
+# provider -> the schema the engine resolved from that definition; providers are keyed in lower case, as
+# the engine ignores case when it looks one up
 _nodes: Dict[str, Dict[str, Any]] = {}
 _providers: Dict[str, str] = {}
 _definitions: Dict[str, Dict[str, Any]] = {}
+_schemas: Dict[str, Dict[str, Any]] = {}
 
-# Filters autopipe inserts while it runs (nodes/src/nodes/autopipe/IGlobal.py, getFilter), besides the
-# providers its own config names; a test keeps the two in step
-_AUTOPIPE_FILTERS = ('parse', 'ocr', 'indexer')
+# What `rocketlib.resolveConfig` consumes of a service the engine lists
+_SCHEMA_KEYS = ('properties', 'params', 'capabilities')
 
 # Two runs naming the same node must not unpack it at once
 _unpacking = threading.Lock()
@@ -66,8 +67,12 @@ def start() -> None:
             )
             return
         nodes, providers, definitions = _served(index)
-        # The engine parses them now: a definition it refuses would fail every catalogue call
-        getServiceDefinitions(list(definitions.values()))
+        # The engine parses them now: a definition it refuses would fail every catalogue call. A
+        # definition in the old node format is refused here, like one on disk. What it lists for
+        # each is the resolved schema a server-side lookup needs before the node is unpacked. The
+        # internal ones are asked for too: a pipeline names them like any other (`response`), and
+        # the listing a UI gets leaves them out
+        schemas = _schemas_of(getServiceDefinitions(list(definitions.values()), True), definitions)
         _replace_stale(index)
     except Exception as e:
         warning(
@@ -82,6 +87,28 @@ def start() -> None:
     _nodes.update(nodes)
     _providers.update(providers)
     _definitions.update(definitions)
+    _schemas.update(schemas)
+
+
+def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """The resolved schema the engine made of each served definition: provider -> what `resolveConfig` consumes.
+
+    Args:
+        listed: What `getServiceDefinitions(custom, True)` returned: every service the engine knows and the
+            custom ones, the internal ones included.
+        providers: The providers served, in lower case.
+
+    Returns:
+        The schema of each provider the listing holds.
+    """
+    services = (IJson.toDict(listed) if listed is not None else {}).get('services') or {}
+    by_name = {str(name).lower(): entry for name, entry in services.items()}
+    schemas: Dict[str, Dict[str, Any]] = {}
+    for provider in providers:
+        entry = by_name.get(provider)
+        if isinstance(entry, dict):
+            schemas[provider] = {key: entry[key] for key in _SCHEMA_KEYS if key in entry}
+    return schemas
 
 
 def _served(index: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], Dict[str, Any]]:
@@ -92,8 +119,9 @@ def _served(index: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], Dict
     for name, entry in index['nodes'].items():
         services = {file: json.loads(text) for file, text in entry['services'].items()}
         protocols = [service['protocol'].split(':')[0] for service in services.values() if 'protocol' in service]
-        # A node found on disk (a development tree, or the server still carries it) is the engine's own
-        if all(getServiceDefinition(provider) is not None for provider in protocols):
+        # A node found on disk (a development tree, or the server still carries it) is the engine's own;
+        # one with no service, a library others import, is placed only through their `requires`
+        if protocols and all(getServiceDefinition(provider) is not None for provider in protocols):
             continue
         for provider in protocols:
             if providers.setdefault(provider.lower(), name) != name:
@@ -122,9 +150,16 @@ def _replace_stale(index: Dict[str, Any]) -> None:
             continue
         try:
             with _unpacking:
-                node_packages.unpack(
-                    name, account.node_package(name, entry['sha256']), entry['sha256'], node_release.nodes_dir()
-                )
+                # The new copy may import a node not on disk, which no pipeline naming this one would place
+                for other in _with_requires([name], index['nodes']):
+                    sha256 = index['nodes'][other]['sha256']
+                    path = os.path.join(node_release.nodes_dir(), other)
+                    on_disk = node_packages.digest_of(path)
+                    # A folder with no digest is the server's own
+                    if other == name or (on_disk != sha256 and (on_disk is not None or not os.path.isdir(path))):
+                        node_packages.unpack(
+                            other, account.node_package(other, sha256), sha256, node_release.nodes_dir()
+                        )
         except Exception as e:
             warning(f"Node {name}: {folder} holds an earlier release's copy and could not be replaced ({e}); delete it")
             continue
@@ -173,33 +208,45 @@ def served(provider: str) -> Optional[Dict[str, Any]]:
     return _definitions.get(provider.lower())
 
 
-def _nested_providers(value: Any) -> Iterator[str]:
-    """Every provider named inside a config value, in lower case."""
-    if isinstance(value, dict):
-        if isinstance(value.get('provider'), str):
-            yield value['provider'].lower()
-        for item in value.values():
-            yield from _nested_providers(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _nested_providers(item)
+def schema(provider: str) -> Optional[Dict[str, Any]]:
+    """The resolved schema of a node EaaS serves (`properties`, `params`, `capabilities`): what the engine's
+    `getServiceSchema` answers for a node it carries. `ai.common.node_config.node_schema` falls back to it.
+    """
+    return _schemas.get(provider.lower())
 
 
 def _providers_of(components: Iterable[Dict[str, Any]]) -> Set[str]:
-    """Every provider a pipeline names, with the filters autopipe would insert."""
-    found: Set[str] = set()
-    for component in components:
-        provider = str(component.get('provider', '')).lower()
-        found.add(provider)
-        if provider == 'autopipe':
-            found.update(_AUTOPIPE_FILTERS)
-            found.update(_nested_providers(component.get('config', {})))
-    return found
+    """Every provider a pipeline names, in lower case. A run loads nothing else: no node inserts another."""
+    return {str(component.get('provider', '')).lower() for component in components if isinstance(component, dict)}
+
+
+def _with_requires(names: Iterable[str], nodes: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The names with the nodes they import (the `requires` of nodes, by default the served ones), each after them.
+
+    A node is unpacked only once what it imports is, so a failed unpack never leaves one on disk without them:
+    after a restart the engine loads it as its own and nothing would place them.
+    """
+    nodes = _nodes if nodes is None else nodes
+    order: List[str] = []
+    seen: Set[str] = set()
+
+    def visit(name: str) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        for other in sorted(nodes[name].get('requires', [])):
+            if other in nodes:
+                visit(other)
+        order.append(name)
+
+    for name in sorted(names):
+        visit(name)
+    return order
 
 
 def place(pipeline: Dict[str, Any]) -> List[str]:
     """Unpack into nodes/ each node the pipeline names that the server does not carry; the nodes placed."""
-    names = sorted({_providers[p] for p in _providers_of(pipeline.get('components', [])) if p in _providers})
+    names = _with_requires({_providers[p] for p in _providers_of(pipeline.get('components', [])) if p in _providers})
     with _unpacking:
         for name in names:
             sha256 = _nodes[name]['sha256']

@@ -33,12 +33,12 @@ import type { NewAppIdentity } from '../../types';
 
 /** An identity snapshot with overrides. */
 function identity(over: Partial<NewAppIdentity>): NewAppIdentity {
-	return { developerId: 'local', source: 'default', workspaceOpen: true, existingFolders: [], ...over };
+	return { developerId: '', source: 'default', workspaceOpen: true, existingFolders: [], ...over };
 }
 
 /** A Create state that would allow Create, with overrides. */
 function ready(over: Partial<ICreateState>): ICreateState {
-	return { nameValid: true, collision: false, displayName: 'Hello', workspaceOpen: true, creating: false, registering: false, pendingId: false, ...over };
+	return { nameValid: true, collision: false, displayName: 'Hello', workspaceOpen: true, creating: false, registering: false, ...over };
 }
 
 test('row: field when the org has no id and the host can register', () => {
@@ -63,12 +63,15 @@ test('id shape: lowercase letters and underscores, starting with a letter', () =
 	for (const bad of ['Acme', '_acme', 'acme-labs', 'acme1', '', 'ac me']) assert.equal(isValidDeveloperId(bad), false, bad);
 });
 
-test('create: blocked while the field holds an unregistered id', () => {
-	assert.equal(canCreateApp(ready({ pendingId: true })), false);
+test('create: allowed when the name, the folder and the workspace are ready', () => {
+	// The Developer ID field is not part of the state: the files carry the slug only.
+	assert.equal(canCreateApp(ready({})), true);
 });
 
-test('create: allowed once the field is cleared', () => {
-	assert.equal(canCreateApp(ready({ pendingId: false })), true);
+test('create: blocked by an invalid name, a folder collision, an empty display name, no workspace or a create in flight', () => {
+	for (const over of [{ nameValid: false }, { collision: true }, { displayName: '  ' }, { workspaceOpen: false }, { creating: true }] as Partial<ICreateState>[]) {
+		assert.equal(canCreateApp(ready(over)), false, JSON.stringify(over));
+	}
 });
 
 test('create: blocked while a register request is in flight', () => {

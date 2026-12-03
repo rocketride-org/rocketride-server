@@ -81,7 +81,6 @@
       "id": "qdrant_1",
       "provider": "qdrant",
       "ui": {},
-      "profile": "local",
       "config": {
         "collection": "denodo_collection"
       },
@@ -179,7 +178,6 @@
       "id": "qdrant_2",
       "provider": "qdrant",
       "ui": {},
-      "profile": "local",
       "config": {
         "collection": "denodo_dictionary"
       },

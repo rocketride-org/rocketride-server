@@ -30,15 +30,19 @@ actionable message; storage failures fail closed.
 from __future__ import annotations
 
 import copy
+import json
+from types import SimpleNamespace
 
 import pytest
 
 import ai.modules.shell.public_pages as pp
 
+from ai.account.store import IStore, StorageNotFoundError, Store
+from ai.account.store_providers.memory import MemoryStore
 from ai.modules.shell.contract import MAX_SNAPSHOT_BYTES
 
 # Bound at import, before conftest swaps the module attribute for the FILES double.
-from ai.modules.shell.public_pages import artifact_file_info, gate_errors
+from ai.modules.shell.public_pages import artifact_file_info, gate_errors, page_manifest, read_artifact_file
 
 from .hostile_fixtures import FILES, HOME_MANIFEST, hostile_account
 
@@ -123,6 +127,49 @@ async def test_a_page_at_a_feed_path_the_root_owner_declares_is_refused():
     errors = await gate_errors('rocketride.other', manifest, DIST, acct)
     assert len(errors) == 1
     assert "publicPages path '/blog/feed.xml' is a feed of the published app rocketride.home" in errors[0]
+
+
+async def test_a_page_at_a_redirect_the_root_owner_declares_is_refused():
+    # home owns '/' and redirects /plans and /old/: a page at either, or at a
+    # slash twin of either, would silently drop that redirect at the next build.
+    home = copy.deepcopy(HOME_MANIFEST)
+    home['site']['redirects'].append({'from': '/old/', 'to': '/pricing'})
+    manifest = {
+        'publicPages': [
+            {'path': '/plans', 'title': 'P'},
+            {'path': '/old', 'title': 'O'},
+            {'path': '/fine', 'title': 'F'},
+        ]
+    }
+    errors = await gate_errors('rocketride.other', manifest, DIST, hostile_account(home))
+    assert errors == [
+        "publicPages path '/plans': is a redirect of the published app rocketride.home; "
+        'a URL is a page or a redirect, not both: choose another path',
+        "publicPages path '/old': its slash twin '/old/' is a redirect of the published app rocketride.home; "
+        'a URL is a page or a redirect, not both: choose another path',
+    ]
+
+
+async def test_only_the_root_owners_kept_redirects_hold_their_paths(monkeypatch):
+    # rocketride.third declares '/' and redirects too, but home's earlier claim
+    # owns '/', so third's redirects never take effect: their paths stay free.
+    # home's own redirect from /taken loses to third's page there, so /taken is
+    # third's page (one refusal), not a redirect too.
+    monkeypatch.setenv('RR_PUBLIC_ROOT_APPS', 'rocketride.home,rocketride.other,rocketride.third')
+    home = copy.deepcopy(HOME_MANIFEST)
+    home['site']['redirects'].append({'from': '/taken', 'to': '/pricing'})
+    acct = hostile_account(home)
+    third = {
+        'publicPages': [{'path': '/', 'title': 'T'}, {'path': '/taken', 'title': 'T'}],
+        'site': {'redirects': [{'from': '/gone', 'to': '/taken'}]},
+    }
+    acct.add('00000000-platform', 'rocketride.third', third, published_at=1_700_000_200.0)
+    manifest = {'publicPages': [{'path': '/gone', 'title': 'G'}, {'path': '/taken', 'title': 'T'}]}
+    errors = await gate_errors('rocketride.other', manifest, DIST, acct)
+    assert errors == [
+        "publicPages path '/taken' is already claimed by the published app rocketride.third "
+        '(first claim wins; the claim is released when that app unpublishes); choose another path'
+    ]
 
 
 async def test_a_relative_image_must_exist_in_the_build_output():
@@ -258,8 +305,6 @@ class _RawStore:
         self.stats = []
 
     async def get_file_info(self, path):
-        from ai.account.store import StorageNotFoundError
-
         self.stats.append(path)
         if path not in self.files:
             raise StorageNotFoundError(f'File not found: {path}')
@@ -270,16 +315,25 @@ class _RawStore:
 
 
 async def test_artifact_file_info_stats_through_the_raw_store(monkeypatch):
-    from types import SimpleNamespace
-
-    from ai.account.store import Store, StorageNotFoundError
-
     raw = _RawStore({'a/dist/pages/x.html': b'12345'})
     monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: raw)))
     assert await artifact_file_info('a/dist/pages/x.html') == {'size': 5, 'modified': 1.0}
     with pytest.raises(StorageNotFoundError):
         await artifact_file_info('a/dist/pages/missing.html')
     assert raw.stats == ['a/dist/pages/x.html', 'a/dist/pages/missing.html']
+
+
+async def test_a_non_ascii_manifest_survives_a_store_without_its_own_byte_io(monkeypatch):
+    # Like the Azure store, MemoryStore keeps IStore's write_bytes / read_bytes (latin-1 through
+    # write_file / read_file). The build writes the manifest with write_bytes, so reading it back
+    # with read_bytes and decoding UTF-8 recovers the original text; read_file would not.
+    assert MemoryStore.write_bytes is IStore.write_bytes and MemoryStore.read_bytes is IStore.read_bytes
+    raw = MemoryStore()
+    site = {'title': 'Caf\u00e9 \u2014 RocketRide'}
+    await raw.write_bytes(f'{DIST}/app-manifest.json', json.dumps({'site': site}, ensure_ascii=False).encode('utf-8'))
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: SimpleNamespace(raw_store=lambda: raw)))
+    monkeypatch.setattr(pp, 'read_artifact_file', read_artifact_file)  # the real reader, not the FILES double
+    assert await page_manifest({}, DIST) == {'site': site}
 
 
 async def test_storage_failure_fails_closed():
@@ -307,6 +361,21 @@ async def test_an_unreadable_non_root_platform_app_never_blocks_a_publish():
     acct = hostile_account()
     acct.add('00000000-platform', 'rocketride.tool', {'name': 'Tool'})
     del acct.artifacts[('00000000-platform', 'rocketride.tool', 1)]
+    assert await gate_errors('rocketride.home', HOME_MANIFEST, DIST, acct) == []
+
+
+async def test_a_non_root_platform_apps_provider_error_never_blocks_a_publish():
+    # Its storage is never read: an error the store does not wrap as a StorageError cannot refuse home's publish.
+    acct = hostile_account()
+    acct.add('00000000-platform', 'rocketride.tool', {'name': 'Tool'})
+    artifact = acct.deployments_artifact
+
+    async def provider_down(org_id, app_id, version):
+        if app_id == 'rocketride.tool':
+            raise OSError('provider down')
+        return await artifact(org_id, app_id, version)
+
+    acct.deployments_artifact = provider_down
     assert await gate_errors('rocketride.home', HOME_MANIFEST, DIST, acct) == []
 
 

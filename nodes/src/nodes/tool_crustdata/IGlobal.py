@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,71 +24,50 @@
 """
 Crustdata tool node - global (shared) state.
 
-Reads the Crustdata API key and default page size from the node config.
-Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client on the node's Crustdata connection. The
+default page size is each call's setting. Tool logic lives on IInstance via
+@tool_function.
 """
 
 from __future__ import annotations
 
-import os
+from typing import Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+import httpx
+
+from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_crustdata."""
+    """
+    Global state for tool_crustdata.
 
-    apikey: str = ''
-    default_limit: int = 10
+    The node holds no key: its service declares a ``crustdata`` credential,
+    so the server resolves the connection its caller's levels chose, and the
+    client reaches Crustdata through the egress proxy, which writes the
+    connection's key into each request.
+    """
+
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        apikey = str(cfg.get('apikey') or os.environ.get('CRUSTDATA_API_KEY', '')).strip()
-
-        if not apikey:
-            error('tool_crustdata: apikey is required — set it in node config or CRUSTDATA_API_KEY env var')
-            raise ValueError('tool_crustdata: apikey is required')
-
-        self.apikey = apikey
-        self.default_limit = _coerce_limit(cfg.get('defaultLimit', 10))
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str(cfg.get('apikey') or os.environ.get('CRUSTDATA_API_KEY', '')).strip()
-            if not apikey:
-                warning('apikey is required')
-            raw_limit = cfg.get('defaultLimit')
-            if raw_limit is not None and not isinstance(raw_limit, bool):
-                try:
-                    int(raw_limit)
-                except (TypeError, ValueError):
-                    warning(f'defaultLimit {raw_limit!r} is not a valid integer; will fall back to 10')
-        except Exception as e:
-            warning(str(e))
+        # The client's base URL is Crustdata's API at the proxy, and its hook
+        # adds the label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.apikey = ''
-
-
-def _coerce_limit(raw_limit: object, *, default: int = 10) -> int:
-    """Clamp a config value to [1, 1000], falling back to ``default`` on any bad input.
-
-    ``Config.getNodeConfig`` returns whatever is in the (user-editable) pipe
-    file verbatim -- the field's declared ``"type": "integer"`` in
-    services.json constrains the UI form, not a hand-edited file or an SDK
-    caller, so a non-numeric value here must degrade gracefully rather than
-    raise out of beginGlobal.
-    """
-    if raw_limit is None or isinstance(raw_limit, bool):
-        raw_limit = default
-    try:
-        value = int(raw_limit)
-    except (TypeError, ValueError):
-        value = default
-    return max(1, min(1000, value))
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

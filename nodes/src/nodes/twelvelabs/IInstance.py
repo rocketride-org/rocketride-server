@@ -72,8 +72,13 @@ class IInstance(IInstanceBase):
         elif action == AVI_ACTION.END:
             self._submit_video()
 
-    def closing(self) -> None:
-        """Release a stream still open when its document closes without an END."""
+    def close(self) -> None:
+        """Release a stream its object left open without an END: close and delete its temp file.
+
+        Runs for every object, completed, failed or cancelled alike. A stream that
+        got its END was already released by its submission, so this finds nothing.
+        """
+        # The temp file of an unfinished stream is the only thing this node holds
         self._discard_tmp_file()
 
     def _discard_tmp_file(self) -> None:
@@ -105,9 +110,9 @@ class IInstance(IInstanceBase):
             debug(f'TwelveLabs: submitting {self._tmp_path}')
 
             text = twelvelabs_driver.process_video(
-                self.IGlobal.api_key,
+                self.IGlobal.client,
                 self._tmp_path,
-                self.IGlobal.instructions,
+                [str(instruction) for instruction in (self.settings.instructions or [])],  # this call's
             )
 
             if self.instance.hasListener('text'):

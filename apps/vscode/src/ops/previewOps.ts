@@ -17,11 +17,13 @@
 // =============================================================================
 
 import * as vscode from 'vscode';
+import { devContainerNameOf } from 'rocketride';
 import * as path from 'path';
 import { ConnectionManager } from '../connection/connection';
 import { appIconDataUri, MAX_README_IMAGE_BYTES, scanWorkspaceApps } from 'shared/tools/appdev';
 import type { IScannedWorkspaceApp as ScannedApp } from 'shared/tools/appdev';
 import { hostWorkspaceFs } from '../providers/toolhost/hostWorkspaceFs';
+import { assertRealContained } from '../shared/util/realContainment';
 import { readAppListing, saveAppListing } from 'rocketride/app-pack';
 // Deep file imports (never the barrel — it drags the React view layer into
 // the extension-host bundle).
@@ -29,7 +31,6 @@ import { runListingPreflight } from 'shared/tools/appdev/preflight';
 import { probePackage } from 'shared/tools/appdev/compatProbe';
 import { getDevSessionManager } from '../appdev/devSessionManager';
 import { deployApp } from '../appdev/publish';
-import { adoptDeveloperId } from '../appdev/adoptDeveloperId';
 import { getLogger } from '../shared/util/output';
 import { signInPreview } from '../auth/previewAuth';
 import { ConfigManager } from '../config';
@@ -69,13 +70,19 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 		return app;
 	};
 
-	/** Traversal-guarded absolute path for an app-folder-relative file. */
-	const resolveAppFile = (folder: string, relPath: string): string => {
+	/**
+	 * Traversal-guarded absolute path for an app-folder-relative file: the
+	 * lexical rule first, then the RESOLVED one (a symlinked `assets/` must
+	 * not carry a read or write outside the app folder) — the same ruling
+	 * PACKAGE › Assets gets on the pipeline side.
+	 */
+	const resolveAppFile = async (folder: string, relPath: string): Promise<string> => {
 		const rel = String(relPath ?? '').replace(/^\.\//, '');
 		const abs = path.resolve(folder, ...rel.split('/'));
 		if (!abs.startsWith(path.resolve(folder) + path.sep)) {
 			throw new Error('Path escapes the app folder.');
 		}
+		await assertRealContained(folder, abs, 'Path escapes the app folder.');
 		return abs;
 	};
 
@@ -123,7 +130,9 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 			return {
 				app: {
 					id: p.app,
-					moduleId: app?.moduleId ?? p.app.replace(/[.-]/g, '_'),
+					// The dev container is named by the host: the org's developer id
+					// plus the slug, or local_<slug> before the org has claimed one
+					moduleId: devContainerNameOf(p.app, (connectionManager.getClient()?.getAccountInfo() as { organization?: { developerId?: string | null } } | null | undefined)?.organization?.developerId),
 					name: app?.name ?? p.app,
 					version: app?.version,
 					description: app?.description,
@@ -198,32 +207,6 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 			saveAppListing(app.folder, p.draft);
 		},
 
-		'host.preview.adoptDeveloperId': async (p) => {
-			// The checks and the rewrite live in adoptDeveloperId (tested);
-			// this wires them to the server, the workspace and the editor.
-			const client = connectionManager.getClient();
-			if (!client) throw new Error('Not connected to server');
-			const result = await adoptDeveloperId(p.app, p.developerId, {
-				developerStatus: async () => {
-					const status = await client.developerStatus({ timeout: SERVER_CHECK_TIMEOUT_MS });
-					return status?.developerId ?? '';
-				},
-				versionsOf: async (appId) => (await client.call<{ versions?: unknown[] } | undefined>('rrext_deploy_app', { subcommand: 'versions', appId }, { timeout: SERVER_CHECK_TIMEOUT_MS }))?.versions?.length ?? 0,
-				scan: () => scanWorkspaceApps(hostWorkspaceFs),
-				dirtyPaths: (paths) => {
-					const keys = paths.map((f) => vscode.Uri.file(f).fsPath);
-					return vscode.workspace.textDocuments.filter((d) => d.isDirty && keys.includes(d.uri.fsPath)).map((d) => d.uri.fsPath);
-				},
-			});
-			for (const line of result.changes) getLogger().output(`[appdev] ${line}`);
-			// After this reply: the panel that asked is the one being replaced.
-			setTimeout(() => {
-				reopenRenamed(result.folder, p.app, result.appId).catch((err) => {
-					void vscode.window.showErrorMessage(`The app is now ${result.appId}, but the App Builder could not reopen: ${err instanceof Error ? err.message : String(err)}`);
-				});
-			}, 0);
-			return { appId: result.appId };
-		},
 
 		'host.preview.preflight': async (p) => {
 			// The SHARED tiered readiness bar (one implementation for every
@@ -275,27 +258,21 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 			});
 		},
 
-		'host.preview.pickAppFile': async (p) => {
-			// Native picker for a manifest asset (icon/readme). The result is
-			// APP-FOLDER-relative: the server's harvest only copies
-			// app-root-relative paths, so a pick outside the app folder is
-			// refused, not silently accepted.
+		'host.preview.pickAssetFile': async (p) => {
+			// Native picker for PACKAGE › Assets: the file may live anywhere —
+			// the pane copies its bytes beside the manifest (icon.svg/png,
+			// assets/<name>), so containment is the write's concern, not the
+			// pick's. Bytes cross the bridge as base64.
 			const app = await resolveApp(p.app);
 			const picked = await vscode.window.showOpenDialog({
 				canSelectMany: false,
 				defaultUri: vscode.Uri.file(app.folder),
 				openLabel: 'Select',
-				// Every format the icon reader inlines (ICON_MEDIA_TYPES), not
-				// SVG alone — the manifest and the overlay registration accept
-				// all of them.
-				filters: p.kind === 'icon' ? { Icon: ['svg', 'png', 'jpg', 'jpeg', 'gif', 'webp'] } : { Markdown: ['md'] },
+				filters: p.accept === 'image' ? { Images: ['svg', 'png', 'jpg', 'jpeg', 'gif', 'webp'] } : { Markdown: ['md'] },
 			});
 			if (!picked || picked.length === 0) return null;
-			const rel = path.relative(app.folder, picked[0].fsPath);
-			if (rel.startsWith('..') || path.isAbsolute(rel)) {
-				throw new Error('The file must live inside the app folder. The deploy only packs (and the server only serves) app-relative assets.');
-			}
-			return `./${rel.split(path.sep).join('/')}`;
+			const bytes = await vscode.workspace.fs.readFile(picked[0]);
+			return { name: path.basename(picked[0].fsPath), dataB64: Buffer.from(bytes).toString('base64') };
 		},
 
 		'host.preview.pickIncludePath': async (p) => {
@@ -336,16 +313,23 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 
 		'host.preview.readTextFile': async (p) => {
 			// One app-folder-relative text file for preview (icon SVG, README
-			// markdown). Traversal-guarded and size-capped.
+			// markdown). Traversal-guarded and size-capped. Null ONLY when the
+			// file does not exist; everything else (the size refusal, a
+			// permission error) rejects.
 			const app = await resolveApp(p.app);
-			const abs = resolveAppFile(app.folder, p.relPath);
-			// Stat BEFORE reading: the manifest can name an arbitrarily large
-			// file, and checking byteLength after the read means the whole
-			// thing is already in memory by then.
-			const stat = await vscode.workspace.fs.stat(vscode.Uri.file(abs));
-			if (stat.size > 512 * 1024) throw new Error('File is over the 512KB preview limit.');
-			const bytes = await vscode.workspace.fs.readFile(vscode.Uri.file(abs));
-			return Buffer.from(bytes).toString('utf8');
+			const abs = await resolveAppFile(app.folder, p.relPath);
+			try {
+				// Stat BEFORE reading: the manifest can name an arbitrarily large
+				// file, and checking byteLength after the read means the whole
+				// thing is already in memory by then.
+				const stat = await vscode.workspace.fs.stat(vscode.Uri.file(abs));
+				if (stat.size > 512 * 1024) throw new Error('File is over the 512KB preview limit.');
+				const bytes = await vscode.workspace.fs.readFile(vscode.Uri.file(abs));
+				return Buffer.from(bytes).toString('utf8');
+			} catch (err) {
+				if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound') return null;
+				throw err;
+			}
 		},
 
 		'host.preview.readImage': async (p) => {
@@ -353,8 +337,30 @@ export function registerVscodePreviewOps(bus: IOpBus, deps: IAppBuilderOpsDeps):
 			// binary, so the text-read path would corrupt them. Reuses the icon
 			// inliner with the README size budget.
 			const app = await resolveApp(p.app);
-			const abs = resolveAppFile(app.folder, p.relPath);
+			const abs = await resolveAppFile(app.folder, p.relPath);
 			return (await appIconDataUri(hostWorkspaceFs, abs, MAX_README_IMAGE_BYTES)) ?? null;
+		},
+
+		'host.preview.writeFile': async (p) => {
+			// One app-folder-relative file from PACKAGE › Assets (the icon, the
+			// README, a dropped image). Same containment as the reads — the
+			// resolved check runs BEFORE the folder chain is created, against
+			// the nearest existing ancestor, so no folder is ever created
+			// through a symlink that leaves the app; `assets/` need not exist.
+			const app = await resolveApp(p.app);
+			const abs = await resolveAppFile(app.folder, p.relPath);
+			const target = vscode.Uri.file(abs);
+			await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(target, '..'));
+			const bytes = p.dataB64 !== undefined ? Buffer.from(p.dataB64, 'base64') : Buffer.from(p.text ?? '', 'utf8');
+			await vscode.workspace.fs.writeFile(target, bytes);
+		},
+
+		'host.preview.openFile': async (p) => {
+			// "Open in editor": the file in a text editor beside the App Builder.
+			const app = await resolveApp(p.app);
+			const abs = await resolveAppFile(app.folder, p.relPath);
+			const document = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
+			await vscode.window.showTextDocument(document, vscode.ViewColumn.Beside);
 		},
 	};
 

@@ -21,10 +21,9 @@
 # SOFTWARE.
 # =============================================================================
 
-import json
 import os
 import threading
-from rocketlib import IEndpointBase, monitorOther, monitorStatus, debug, isCancelled
+from rocketlib import IEndpointBase, monitorStatus, monitorUser, debug, isCancelled
 from typing import Any, Dict, Callable
 
 
@@ -38,6 +37,46 @@ depends(requirements)
 # Binder methods that are lifecycle hooks rather than data lanes. Every bound
 # component listens on them, so they say nothing about what the pipeline reads.
 LIFECYCLE_METHODS = frozenset({'open', 'closing', 'close'})
+
+# The logical types this endpoint serves whose services declare
+# "sourceKind": "request" and take their requests as data (services.chat.json,
+# services.dropper.json and services.webhook.json beside this file): every
+# unit of work arrives as a caller's request, so the Playground can be that
+# caller and each of them carries its button (P4). The Tools endpoint is a
+# request source too, but it is entered by tool calls (its "tool" invoke
+# channel), which the Playground does not make yet (plan P1b); it gets its
+# button then. test_startup_notes pins this set against the declarations.
+REQUEST_SOURCES = frozenset({'chat', 'dropper', 'webhook'})
+
+# The ready message each logical type reports once it serves.
+READY_STATUS = {
+    'chat': 'Chat ready - system is ready to accept questions',
+    'dropper': 'Dropper ready - system is ready to process files',
+    'tools': 'Tools ready - system is ready to accept tool calls',
+    'webhook': 'Webhook ready - system is ready to accept requests',
+    'adtoolchain': 'Webhook ready - system is ready to accept requests',
+}
+
+
+def _playgroundNote() -> dict:
+    """Return the `open-tool` note that gives a request source its Playground button.
+
+    The note names the front end that talks to the node (plan 3.6): the
+    Playground's app id, with the node's own id beside it. The host opens that
+    app's document bound to the running control's address and this node; no
+    URL is built here. ``{source}`` is the last segment of the control's
+    address, which IS this source's component id, and ``{address}`` is the
+    address itself; the server fills both per control (expand_note).
+
+    Returns:
+        dict: The note, placeholders intact.
+    """
+    return {
+        'button-text': 'Open in Playground',
+        'open-tool': 'rocketride.playground',
+        'nodeId': '{source}',
+        'address': '{address}',
+    }
 
 
 def _connectedLanes(target) -> list:
@@ -91,64 +130,57 @@ class IEndpoint(IEndpointBase):
     target: IEndpointBase | None = None
 
     def _startup(self):
-        """Emit the per-logical-type readiness status message.
+        """Emit the per-logical-type readiness notes and status message.
 
-        Pure-sync — C-extension calls (``monitorOther`` / ``monitorStatus``)
-        plus a ``json.dumps``. Called directly from :pyfunc:`_run`.
+        One ``usr`` message carries every note: the webhook's data door, and
+        the Playground's ``open-tool`` note of each request source
+        (:data:`REQUEST_SOURCES`). Pure-sync — C-extension calls (``monitorUser`` / ``monitorStatus``).
+        Called directly from :pyfunc:`_run`.
         """
         try:
-            if self.endpoint.logicalType == 'chat':
-                # These should NOT be replacable strings!!!
-                info = {
-                    'button-text': 'Chat now',
-                    'button-link': '{host}/chat/{project_id}/{source}?auth={public_auth}',
-                    'url-text': 'Chat interface URL',
-                    'url-link': '{host}/chat/{project_id}/{source}',
-                    'auth-text': 'Public Authorization Key',
-                    'auth-key': '{public_auth}',
-                    'token-text': 'Private Token',
-                    'token-key': '{token}',
-                }
-                monitorOther('usr', json.dumps([info]))
-                monitorStatus('Chat ready - system is ready to accept questions')
+            # The notes carry NO credential (plan 2.4: the pk_/tk_ tokens are
+            # gone; a machine caller holds an account key in the Authorization
+            # header, and the endpoint panel mints one scoped to this address).
+            # {address} is the control's address, developerId.pipeId.source,
+            # which is also the one path form the data door accepts (B36).
+            logical_type = self.endpoint.logicalType
+            notes = []
 
-            elif self.endpoint.logicalType == 'dropper':
-                info = {
-                    'button-text': 'Drop now',
-                    'button-link': '{host}/dropper/{project_id}/{source}?auth={public_auth}',
-                    'url-text': 'Dropper interface URL',
-                    'url-link': '{host}/dropper/{project_id}/{source}',
-                    'auth-text': 'Public Authorization Key',
-                    'auth-key': '{public_auth}',
-                    'token-text': 'Private Token',
-                    'token-key': '{token}',
-                }
-                monitorOther('usr', json.dumps([info]))
-                monitorStatus('Dropper ready - system is ready to process files')
-
-            elif self.endpoint.logicalType == 'tools':
-                # Pure tool-invoke host: the data server is up, connected
-                # tool nodes are live, no user-facing URL to advertise.
-                monitorStatus('Tools ready - system is ready to accept tool calls')
-
-            elif self.endpoint.logicalType in ('webhook', 'adtoolchain'):
+            # The webhook's data door (the chat, dropper and tools sources
+            # have none: the page-path link of the button is gone with B2,
+            # and so are the chat and dropper page servers; the SDK and the
+            # apps talk to them by address).
+            if logical_type in ('webhook', 'adtoolchain'):
                 url_text_map = {
-                    'webhook': 'Webhook interface URL',
+                    'webhook': 'Endpoint URL',
                     'adtoolchain': 'RocketRide DataToolchain interface URL',
                 }
-                info = {
-                    'url-text': url_text_map[self.endpoint.logicalType],
-                    'url-link': '{host}/webhook/{project_id}/{source}',
-                    'auth-text': 'Public Authorization Key',
-                    'auth-key': '{public_auth}',
-                    'token-text': 'Private Token',
-                    'token-key': '{token}',
-                    # Lets the endpoint panel preselect a Content-Type that
-                    # actually reaches a component. Empty when unavailable.
-                    'lanes': _connectedLanes(self.target),
-                }
-                monitorOther('usr', json.dumps([info]))
-                monitorStatus('Webhook ready - system is ready to accept requests')
+                notes.append(
+                    {
+                        'url-text': url_text_map[logical_type],
+                        # The one path form the data door accepts: the dotted
+                        # address in a single segment (plan 3.5, B36).
+                        'url-link': '{host}/webhook/{address}',
+                        'address': '{address}',
+                        # Lets the endpoint panel preselect a Content-Type that
+                        # actually reaches a component. Empty when unavailable.
+                        'lanes': _connectedLanes(self.target),
+                    }
+                )
+
+            # The node's button is the `open-tool` note (plan 3.6). Every
+            # request source opens the Playground, the one front end for
+            # every agent (P4): the webhook too, beside its door, which stays
+            # the endpoint the Endpoint Info panel shows.
+            if logical_type in REQUEST_SOURCES:
+                notes.append(_playgroundNote())
+
+            if notes:
+                monitorUser(notes)
+
+            status = READY_STATUS.get(logical_type)
+            if status:
+                monitorStatus(status)
 
         except Exception as e:
             debug(f'Error during startup: {e}')
@@ -156,7 +188,7 @@ class IEndpoint(IEndpointBase):
     def _shutdown(self):
         """Clear the per-source UI metadata published in :pyfunc:`_startup`."""
         try:
-            monitorOther('usr')
+            monitorUser()
         except Exception as e:
             debug(f'Error during shutdown: {e}')
 

@@ -70,10 +70,18 @@ socket opens must be the `auth` command:
 	"arguments": {
 		"auth": "${ROCKETRIDE_APIKEY}",
 		"clientName": "agents-db",
-		"clientVersion": "1.0.0"
+		"clientVersion": "1.0.0",
+		"protocol": 2
 	}
 }
 ```
+
+`protocol` is the wire protocol major your client speaks; this server speaks
+`2`, and the spellings in this guide are protocol 2's. A login naming any
+other value is refused with `TASK_VERSION_MISMATCH` before the key is read. A
+login with no `protocol` is served as protocol 1 (the 1.x SDKs), which also
+receives `pipe_id` beside `pipeId`, until that protocol is switched off: send
+`protocol: 2`.
 
 If `success: false` comes back, the server closes the socket. Do not retry blindly
 on auth failure.
@@ -131,9 +139,13 @@ You correlate responses to requests by matching `request_seq` to the `seq` you s
 ## 4. Subscribing to events: `rrext_monitor`
 
 Subscriptions are managed with the `rrext_monitor` DAP command. The server keeps
-a per-connection registry keyed by **token** (resolved to project+source) or
-**project+source** directly, optionally narrowed to a `pipe_id` or widened to
-`*` (all your tasks).
+a per-connection registry keyed by **token** (the control id a `use()`/`submit()`
+result returned; a restart keeps it, so the subscription stays) or
+**project+source** directly, optionally narrowed to a `pipeId` or widened to
+`*` (all your tasks). A control id you do not own is `permission_denied`. The
+token slot also takes an address, bare or rooted: `@me/acme.docBrain.webhook_1`
+watches only your personal deployment's run, `=team/<tid>/acme.docBrain.webhook_1`
+only that team's; a rooted address never falls through to another rung.
 
 ### 4.1 Request shape
 
@@ -168,9 +180,16 @@ Valid values:
 | `DASHBOARD` | 128 | Server-level events (connections, monitor changes)                                |
 | `BILLING`   | 256 | Billing ledger events (credits/debits), org-scoped                                |
 | `DEPLOY`    | 512 | Deployment-change invalidations (pointer, state, schedule, run mutations), org-scoped |
-| `ALL`       | 1023 | Everything above                                                                 |
+| `ALL`       | 1023 | Everything above (`OPS` excluded)                                                |
+| `OPS`       | 1024 | Engine-level output of a SHARED engine as `apaevt_ops` (§5.3b); `sys.admin` only, wildcard only |
 
 You may also send the bitmask as an integer (`"types": 36` = SUMMARY|TASK).
+
+`OPS` and `DASHBOARD` are platform-wide: subscribing either on the `*`
+wildcard requires `sys.admin` (or the server's internal identity) and is
+otherwise refused with a `PermissionError`, and `OPS` on anything but `*` is
+refused for everyone. Because `ALL` includes `DASHBOARD`, a non-admin
+subscribing `*` with `ALL` is refused too: name the types you want (§4.3).
 
 ### 4.2 Subscription scopes
 
@@ -243,21 +262,72 @@ Authoritative type definitions ship inside the installed SDK packages:
 
 ```ts
 // Initial snapshot, sent once on subscription
-{ action: "running", tasks: [{ id: string, projectId: string, source: string }] }
+{ action: "running", tasks: [{ id: string, projectId: string, source: string, controlId?: string }] }
 
-// Task started
-{ action: "begin", name: string, projectId: string, source: string }
+// Task started (no beginSeq on a begin the server sends for a control that joined a running engine, nor for a control that keeps no run log)
+{ action: "begin", name: string, projectId: string, source: string, controlId?: string, beginSeq?: number }
 
-// Task ended (completed or terminated)
-{ action: "end", name: string, projectId: string, source: string }
+// Task ended (completed or terminated); reason when the run ended for one
+{ action: "end", name: string, projectId: string, source: string, controlId?: string, reason?: string }
 
-// Task restarted
-{ action: "restart", name: string, projectId: string, source: string }
+// A restart put a new spec on a control that runs on, on the same engine
+{ action: "restart", name: string, projectId: string, source: string, controlId?: string }
 ```
 
-There is **no per-event task `id` or token in begin/end**: correlate by
-`projectId` + `source`. Use `running` for the id↔project+source map at
-subscription time.
+Every `begin`, `end` and `restart` a subscriber receives carries `controlId`:
+the server sends one copy per receiving control, stamped with that control.
+One `projectId` + `source` can have several live controls at once (each
+person's development run, a team's deployed run, a control per
+configuration), so `projectId` + `source` names a pipeline, not a run: key a
+list of running controls by `controlId`. A restart keeps the control, so
+`controlId` does not name one run either: identify a run by the `beginSeq`
+its `begin` carries (the key of its chapter in the control's run log), when
+it carries one: the `begin` the server sends for a control that joined a
+running engine (below) carries none, and neither does any `begin` of a
+control that keeps no run log. An `end` carries no `beginSeq`; it closes the
+open run of its `controlId`, since a control runs nothing between its `end`
+and its next `begin`. A control's `begin`, `end` and `restart` go out one at
+a time: each reaches every subscriber before the next is sent. The `running`
+snapshot, sent once when `TASK` is subscribed, lists each row by `id` (the
+control's address) with `projectId`, `source` and `controlId`, so a list
+seeded from it keeps up with later events. A server that predates the row's
+`controlId` sends none; to bring a list seeded from it up to date, remove the
+`TASK` subscription and add it again, which sends a new snapshot.
+
+`reason` on an `end` is the stop's reason (`"user"`, `"ttl"`, ...), and
+`"restart"` in two cases: a restart released an engine's last hold, or a
+restart moved a control off its engine. The server, not an engine, sends a
+control's `end` in two cases, because its engine's own `end` would not reach
+it: a restart moved the control off its engine, or the control was removed
+while its run was going (a terminate, its idle expiry, the connection that
+launched it closing, its deployment unpublished), with the removal's reason,
+while its engine goes on serving other holders or stops only once the
+control is gone. That `end` carries the control's identity (`controlId`,
+`runKind`, `eventTime`, and `teamId`/`userId`/`audience` where the control
+has them) and no `engineKey` or `logSeq`, so it is not part of a recorded
+stream. A moved control runs nothing until its next request, which sends
+`begin`; its status says the same until then (`awaitingRequestAfterRestart`,
+§5.2). A request that starts the engine gets the engine's own `begin`, sent
+to every holder. A control that joins an engine already running for another
+holder gets one from the server instead, once: a new control whose start
+attaches to that engine, and a control whose engine stopped on its idle
+timer or crashed once running, or that a restart moved, and whose request
+moves its hold onto that running engine (only that request sends it;
+concurrent requests of the same control send no second one). It carries the
+control's identity and the `engineKey` of the engine it joined, and no
+`beginSeq` or `logSeq`, so it is not part of a recorded stream. A list of
+running controls drops the entry whose `controlId` an `end` names, whatever
+its reason; another control of the same `projectId` + `source` keeps running
+until its own `end`.
+
+A restart that keeps the control on the engine it runs on (its new spec runs
+there: only its global settings changed, or nothing the engine runs did)
+sends `restart` instead of an `end`: the run goes on, now with the new spec,
+so a list of running controls keeps the entry. It is the server's too: it
+carries the control's identity and the `engineKey` of the engine it runs on,
+and no `logSeq`. A restart of a control whose run had already ended (its
+engine stopped, or an earlier restart moved it) sends nothing; its next
+request sends `begin`.
 
 ### 5.2 `apaevt_status_update`: periodic full status (subscribe to `SUMMARY`)
 
@@ -315,9 +385,32 @@ subscription time.
   // Cumulative billing tokens (100 tokens = $1)
   tokens: {
     cpu_utilization: number, cpu_memory: number, gpu_memory: number, total: number
-  }
+  },
+
+  // Only on a control a restart moved off its engine (absent otherwise)
+  awaitingRequestAfterRestart?: true
 }
 ```
+
+A control a restart moved off its engine reads stopped until its next
+request starts or joins the engine of its new pipeline: `state` 6
+(CANCELLED), `completed: true`, `status: "Stopped"`, `engine.availability:
+"stopped"`, and `awaitingRequestAfterRestart: true`, the one field that
+tells it apart from a run that ended. The server sends that status to the
+control's `SUMMARY` monitors when the restart moves it, beside the `end`
+with `reason: "restart"` on `TASK` (§5.1); neither carries `logSeq`, as no
+run's stream holds them. `rrext_get_task_status` answers the same body until
+the next request.
+
+`metrics` and `tokens` are the ENGINE's totals. A holder of a shared engine
+(one serving several controls, plan 7.5) receives them zeroed, with its own
+object counts: what each request cost its caller is accounted per request
+instead. Every request tree's pipe hold (admission to `putPipe`, less the GPU
+queue wait it sat through), bytes and model timings are booked to the tree
+and, when it closes, added to the caller's usage row in the ledger: one row per
+paying unit (org, user, billing team), pipe, publication (rung, team, version) and resource, with a
+`request_count` and a `modified_at` that says when it was last charged. The row's key is `usage:` and a
+SHA-256 of those facts; there is no day in it. Nothing per request rides the status body.
 
 `state` enum mapping:
 `0=NONE, 1=STARTING, 2=INITIALIZING, 3=RUNNING, 4=STOPPING, 5=COMPLETED, 6=CANCELLED`.
@@ -326,10 +419,11 @@ subscription time.
 
 ```ts
 {
-  id: number,                                  // pipe index within the pipeline
+  id: number,                                  // the pipe SLOT (reused by the next request once a binding closes)
   op: "begin" | "enter" | "leave" | "end",
   pipes: string[],                             // current component stack for this pipe
   component?: string,                          // component this op refers to (on "leave", the leaving one); pair enter/leave by identity, not stack position
+  traceId: string,                             // the request tree, `nodeId.engineId.n` (never reused; opaque)
   trace: {                                     // shape depends on pipelineTraceLevel
     lane?: string,
     data?: object,                             // input/intermediate data
@@ -337,28 +431,76 @@ subscription time.
     error?: string
   },
   result?: PIPELINE_RESULT,                    // present when op==="end" and level >= summary
+  controlId: string,                           // the receiving control (each holder gets its own copy)
+  engineKey: string,                           // the engine that emitted it
   project_id: string,
   source: string
 }
 ```
 
 This is the data that lets you reconstruct _why_ a pipeline produced what it
-produced: each component entry/exit with its lane data and any error.
+produced: each component entry/exit with its lane data and any error. Group
+by `traceId`, not by `id`: one request's frames share its `traceId`, while a
+slot serves many requests in turn. The engine emits the underlying `>DBG`
+line only for a binding whose own trace level asked for it, so on an engine
+several controls hold, each one's flow follows its own `pipelineTraceLevel`.
+
+### 5.3b `apaevt_ops`: engine-level output of a SHARED engine (subscribe to `OPS`, `sys.admin` only)
+
+On a shared engine (the one engine of a published pipe's shape, held by every
+caller's control on `@me`, `@team` and `@public`), counts, errors, warnings,
+downloads, exit codes, bare `print` output and the debugger channel belong to
+no single caller.
+They leave the server as `apaevt_ops` with body `{ engineKey, kind, ... }`
+(`kind` = the original event name), on the `*` wildcard subscription, bit
+`OPS` (`1 << 10`). `ALL` does NOT include `OPS`: an operator opts in, and the
+subscription is refused without `sys.admin`. On a private engine the same
+output reaches the owner's own controls as before.
+
+What decides the path is the event's `traceId`. A pipe-tagged event (flow,
+SSE, a data-op result) goes to the control whose request carries that
+`traceId`, and to no other holder; an event that carries none, or whose
+request tree is unknown or was released more than
+`CONST_BINDING_GRACE_SECONDS` (5 seconds) ago, is engine-level. Within those
+5 seconds after its pipe closed, an event still reaches its request's control
+with `late: true` in its body. On a shared engine
+the holders still receive the status (each projected to its own counts) and
+the task lifecycle. `apaevt_ops` is live only: no run log records it.
 
 ### 5.4 `apaevt_sse`: node-to-UI passthrough (subscribe to `SSE`)
 
-Nodes can call `monitorSSE(pipe_id, type, data)` to broadcast custom updates
-("thinking", "tool_call", progress, etc.). Body shape:
+Nodes call `self.instance.sendSSE(type, **data)` (rocketlib) to send custom
+updates ("thinking", "tool_call", progress, etc.) to the caller. A node that
+sends from a worker thread or asyncio task captures the binding first: it
+calls `logger = self.logger()` inside the originating call, hands `logger` to
+the worker, and the worker calls `logger.sendSSE(type, **data)`. The worker
+never calls `self.logger()` itself: that reads whichever binding is current on
+the pipe when it runs, which after the slot is reused is the next holder's, so
+its events would carry that holder's `pipeId` and `traceId`. Body shape:
 
 ```ts
 {
-  pipe_id: number,
+  pipeId: number,      // the pipe SLOT (reused across bindings)
+  traceId: string,     // the request tree, `nodeId.engineId.n` (never reused; opaque)
   type: string,        // node-defined event type
   data: object         // node-defined payload
 }
 ```
 
+Correlate by `traceId`, never by `pipeId`: a slot is handed to the next
+request as soon as a binding closes. (The SDKs' per-pipe `on_sse` / `onSSE`
+callbacks still dispatch by slot; a raw `on_event` / `onEvent` handler sees
+both fields.)
+
 Schema is intentionally open: interpret per node type.
+
+Agent nodes add `run_id` to the `data` of every event they send. It identifies
+one agent run and matches `meta.run_id` in that run's result, so it tells a
+parent agent from a worker it calls as a tool: both run inside one request, so
+their events carry the same `traceId`, and on one pipe the same `pipeId`. It does
+not say which run called which, and it is not an id for the pipeline run. Read how
+a run ended from its result: a worker refused after its last status event sends no
+new event, so that event can still say `done`.
 
 ### 5.5 Output / log lines (subscribe to `OUTPUT`)
 
@@ -434,10 +576,12 @@ Sent the same way as `rrext_monitor`:
 | Command                 | `arguments`                                                                      | Returns          | Purpose                            |
 | ----------------------- | -------------------------------------------------------------------------------- | ---------------- | ---------------------------------- |
 | `auth`                  | `{ auth, clientName?, clientVersion? }`                                          | `{ success }`    | Required first message             |
-| `rrext_get_task_status` | - (uses `token`)                                                                 | `TASK_STATUS`    | Fetch current status synchronously |
-| `rrext_get_token`       | `{ projectId, source }`                                                          | `{ token }`      | Resolve a running task's token     |
-| `execute`               | `{ pipeline, token?, threads?, args?, useExisting?, ttl?, pipelineTraceLevel? }` | `{ token, ... }` | Start a pipeline                   |
-| `terminate`             | - (uses `token`)                                                                 | -                | Stop a running pipeline            |
+| `rrext_get_task_status` | - (uses `token`, the control id)                                                 | `TASK_STATUS` (carries `controlId` and `address`) | Fetch current status synchronously |
+| `rrext_get_token`       | `{ projectId, source }`                                                          | `{ token }`      | Resolve a running task's control id (finds a control another session started; a restart keeps the id) |
+| `execute`               | `{ pipeline, token?, threads?, args?, useExisting?, ttl?, pipelineTraceLevel?, appId? }` | `{ token, address, appId?, ... }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). `appId` names the app the spec is run for (attribution only; `invalid_argument` unless it is `developerId.slug`): the spec runs in the app's namespace and the result carries it |
+| `terminate`             | - (uses `token`, the control id)                                                 | -                | Stop a running pipeline; the control is removed at once |
+| `restart`               | `{ token, pipeline, projectId, source, teamId?, env? }`                          | `{ token, address, ... }` | Put the pipeline on the control `token` names in place: the SAME control id comes back in `token` and monitors keyed on it stay; nothing is started (the next request starts the engine the new pipeline needs, or joins it when it already runs; until then the control's status carries `awaitingRequestAfterRestart: true` and `TASK` listeners get an `end` with `reason: "restart"`); `token` is required (a request without one is `permission_denied`; resolve it with `rrext_get_token` first) |
+| `rrext_engine_stop`     | `{ engineKey, reason? }`                                                         | -                | Stop an engine outright, whoever holds it: `sys.admin`, or the OWNER of an engine whose key carries their owner id; every holder's next request gets `engine_unavailable` |
 
 ---
 
@@ -461,7 +605,15 @@ and `ROCKETRIDE_typescript_API.md`.
 
 The server records each task's events into a per-stream **run log**: an
 append-only continuum of the same typed events described in §5, organized as
-chapters (one per run) over size-sealed segments. If your ingester was offline
+chapters (one per run) over size-sealed segments. A continuum belongs to the
+stream, not to a control: the stream is identified without a control id
+(`stream` in §8.1), so every control that runs it writes into the same
+continuum. A restart keeps the control id; one that moves the control to
+another engine opens the next chapter when that engine starts, and
+`logSeq` continues across runs. Routing into a continuum stays per control:
+on an engine several controls hold, each control writes its own requests'
+events and never another holder's, and engine-level output of a shared
+engine is in no holder's log (§5.3b). If your ingester was offline
 for a window — or you would rather not maintain your own event database at
 all — you can read recorded runs back after the fact instead of (or in
 addition to) ingesting live.
@@ -472,7 +624,7 @@ Both SDKs expose it as `client.log` (it rides the `rrext_log` DAP command
 under the hood). TypeScript signatures; Python mirrors them in snake_case:
 
 ```ts
-client.log.streams({ projectId, source })         // every continuum of a source you may read, with chapters
+client.log.streams({ projectId, source })         // each readable scope's continuum of a source, with chapters
 client.log.chapters(stream)                       // the whole timeline in one read
 client.log.read(stream, params?)                  // paged event-range read
 client.log.segment(stream, segmentId, params?)    // raw JSONL chunks of one segment (bulk replay)
@@ -486,16 +638,35 @@ client.log.openEventStream(stream)                // → LogEventStream, the DVR
 {
   projectId: string,
   source: string,
-  teamId?: string,            // a team's deploy continuum
-  runKind?: "dev" | "deploy"  // your own stream: dev (default) or personal deploy
+  teamId?: string,            // a team's deploy continuum; also a deployment row's audience
+                              // unchanged ("=org/<oid>" the org's, your own "=user/<uid>" your
+                              // personal deploy stream)
+  runKind?: "dev" | "deploy", // your own stream: dev (default) or personal deploy
+  owner?: string,             // the run's owner as a task row or a streams() entry carries it
+                              // ("=user/<uid>", "=team/<tid>", "=org/<oid>"), passed back unchanged;
+                              // wins over teamId
+  version?: number            // a pinned run's version (its continuum is its own); omitted = published
 }
 ```
 
-- **`streams`** takes only `projectId` + `source` and lists every continuum of
-  that source you may read (own dev, own `@me` deploy, each team deploy you can
-  monitor), tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the
-  `chapters` body. A scheduled team run and your dev run log into different
-  places; `chapters` reads one, this lists them all.
+```ts
+// The org's stream, as streams() lists it for an org admin, read back by its owner
+const { streams } = await client.log.streams({ projectId, source });
+const org = streams.find((s) => s.owner.startsWith('=org/'));
+if (org) {
+  await client.log.chapters({ projectId, source, owner: org.owner });
+  // a pinned run of version 12 on that rung logs into a continuum of its own
+  await client.log.chapters({ projectId, source, owner: org.owner, version: 12 });
+}
+```
+
+- **`streams`** takes only `projectId` + `source` and lists the published-version
+  continuum of that source in each scope you may read (own dev, own `@me` deploy,
+  each team deploy you can monitor, the org's for an org admin), tagged with
+  `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the `chapters` body. A
+  scheduled team run and your dev run log into different places; `chapters` reads
+  one, this lists them all. A pinned version's run (`:<version>`) logs into a
+  continuum of its own that is not listed: open it with `version`.
 - **`chapters`** returns per-run `beginTime`, `beginSeq`, `endTime` (null
   while the run is live), `outcome` (`"ok" | "error" | "cancelled"`, null
   while live), and `traceLevel`, plus segment activity spans and the
@@ -570,21 +741,39 @@ your backfill and crash-recovery source.
 3. Send `rrext_monitor` with `token: "*"` and
    `types: ["TASK", "SUMMARY", "FLOW", "OUTPUT", "SSE"]`.
 4. For every inbound `event` message, switch on `event` and write to your DB:
-   - `apaevt_task` → `pipeline_runs` (insert on `begin`, update on `end`,
-     reconcile from `running` snapshot at startup), keyed
-     by `(project_id, source, startTime)`.
+   - `apaevt_task` → `pipeline_runs`: insert a row on every `begin` under a
+     run id of your own, storing its `controlId` (and its `beginSeq` when it
+     carries one): one control can send several `begin`s without a
+     `beginSeq` (§5.1). On `end`, update the open row of that `end`'s
+     `controlId`: several controls of one `projectId` + `source` can run at
+     once. Record `end`'s `reason`:
+     `"restart"` from a moved control ends its run without a crash or a stop
+     by anyone, and its next request opens a new run with `begin`. A
+     `restart` keeps the open row of its `controlId` open: the run goes on
+     with a new spec. The `running` snapshot lists the active controls by
+     address with their `controlId` (none from a server that predates it):
+     it tells you what runs now and which open rows those are.
    - `apaevt_flow` → append to `pipeline_run_traces` keyed by
      `(project_id, source, id /*pipe*/, op, seq)`. Store `trace.data`,
      `trace.result`, `trace.error` as JSONB.
    - `apaevt_sse` → append to `pipeline_run_node_events`.
    - `output` events → append to `pipeline_run_logs`.
-5. Correlate runs: there is no global run-id. Use
-   `(project_id, source, startTime)` from `TASK_STATUS` as the run key, or
-   capture the `token` from `running`/`apaevt_task` and your own `execute`
-   responses.
+5. Correlate runs: there is no global run id, so the run id step 4 assigns
+   is the key. The `controlId` on `apaevt_task` is the `token` your own
+   `execute` responses return.
 6. Reconnect on disconnect; the SDK handles auto-resubscribe of monitors,
-   and the next `running` snapshot will let you reconcile any missed
-   `begin`/`end` you slept through.
+   and the next `running` snapshot lists what runs now by address (each
+   entry's `id`) with its `controlId`. An open row whose `controlId` the
+   snapshot no longer lists ended while you slept. From a server whose rows
+   carry no `controlId`, read an open row's address with
+   `rrext_get_task_status`, sending its `controlId` as `token`: the reply
+   carries both `controlId` and `address` (§6); an open row whose address
+   the snapshot no longer lists ended while you slept, and so did one whose
+   lookup is refused, since its control is gone or no longer one you
+   may watch. An open row whose control is listed may still have ended,
+   and begun again, meanwhile, and the recorded run streams (§8) do not
+   hold the server's own `end`, `begin` and `restart` of a control (§5.1):
+   mark it uncertain.
 7. If you need full per-component data flow, ensure pipelines are launched
    with `pipelineTraceLevel: "summary"` (or `"full"` for debugging). Without
    it `apaevt_flow` does not fire.
@@ -596,7 +785,8 @@ your backfill and crash-recovery source.
 - There is no built-in dead-letter queue, if your ingester is offline, you
   miss live events for that window. The next `apaevt_task` `running` snapshot
   is your live crash-recovery handle; the recorded run streams (§8) can
-  backfill the missed window.
+  backfill the missed window, except the server-sent `end`, `begin` and
+  `restart` of §5.1 (§9 step 6).
 - Live events carry no `event_id` or global ordering key. Use the DAP envelope
   `seq` (per-connection monotonic) plus your own ingest timestamp. Recorded
   streams carry `logSeq` (§8.2).

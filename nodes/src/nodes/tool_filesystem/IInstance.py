@@ -24,8 +24,10 @@
 """
 File system tool node — instance.
 
-Exposes one ``@tool_function`` per operation already implemented by
-``ai.account.file_store.FileStore``:
+Exposes one ``@tool_function`` per operation of the node's ``self.files``
+(plan 5.7: the ``.node-storage`` folder of the scope the SERVER resolves for
+the calling binding: the caller's own for a request, the rung's for a run
+with no caller; nothing outside that folder is reachable):
 
   * ``read_file(path, encoding?)``
   * ``write_file(path, content, encoding?)``
@@ -34,19 +36,22 @@ Exposes one ``@tool_function`` per operation already implemented by
   * ``create_directory(path)``
   * ``stat_file(path)``
 
-Each method checks the corresponding allow-flag on ``self.IGlobal``, validates
-the path against the configured regex whitelist, and then invokes the
-``FileStore`` coroutine via a per-call event loop. Exceptions from the store
-(``StorageError``, ``ValueError``) propagate to the agent as tool errors.
+Each method checks the corresponding allow-flag of the call's policy (built
+from its settings, see ``policy.py``), validates the path against the call's
+regex whitelist, and then calls ``self.files``. Every path is relative to the
+folder, which every node reaching the scope shares: the agent sees the other
+nodes' folders there (``tool_gcs/`` holds that node's downloads), and the
+whitelist is how a pipeline narrows what the agent may touch. The node has no
+IGlobal: the control holds nothing.
+A refusal from the store (``DoorError`` carrying the server's reason, or a
+``ValueError`` from the node's own checks) propagates to the agent as a tool
+error.
 """
 
 from __future__ import annotations
 
-import asyncio
 import mimetypes
 import os
-import sys
-import threading
 from typing import TYPE_CHECKING, Any
 
 from rocketlib import IInstanceBase, tool_function, warning
@@ -57,9 +62,9 @@ if TYPE_CHECKING:
     from rocketlib import Entry
 
 from ai.common.avi.descriptor import descriptor_from_payload
-from ai.common.utils import optional_str, require_dict, require_str
+from ai.common.utils import optional_str, register_debugger_thread, require_dict, require_str
 
-from .IGlobal import IGlobal, OnConflict
+from .policy import CallPolicy, OnConflict, call_policy
 
 # Cap on bytes returned by a single read_file call. The underlying FileStore
 # defaults to 100 MB, which can blow the agent's context window or OOM the
@@ -74,8 +79,33 @@ MAX_READ_LIMIT = 4 * 1024 * 1024  # 4 MB
 MAX_COLLISION_SUFFIX = 100
 
 
+# Map each @tool_function name to the call policy's allow-flag that gates it.
+# Used by ``_collect_tool_methods`` to hide disabled tools from the agent
+# at ``tool.query`` discovery time (not just at invocation).
+_ALLOW_FLAG_BY_TOOL = {
+    'read_file': 'allow_read',
+    'write_file': 'allow_write',
+    'delete_file': 'allow_delete',
+    'list_directory': 'allow_list',
+    'create_directory': 'allow_mkdir',
+    'stat_file': 'allow_stat',
+}
+
+
 class IInstance(IInstanceBase):
-    IGlobal: IGlobal
+    # This call's policy, built from its settings on first use
+    _call_policy: CallPolicy | None = None
+
+    def _policy(self) -> CallPolicy:
+        """
+        This call's gates, path whitelist and sink settings.
+
+        Returns:
+            The policy, built once per call from its settings.
+        """
+        if self._call_policy is None:
+            self._call_policy = call_policy(self.settings)
+        return self._call_policy
 
     # ------------------------------------------------------------------
     # Tool methods
@@ -88,7 +118,7 @@ class IInstance(IInstanceBase):
             'properties': {
                 'path': {
                     'type': 'string',
-                    'description': 'Relative path within the account file store (e.g. "notes/todo.md").',
+                    'description': 'Relative path within the node storage folder (e.g. "notes/todo.md").',
                 },
                 'encoding': {
                     'type': 'string',
@@ -106,7 +136,7 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Read a file from the account file store and return its contents as a decoded string. Required: "path" (relative path). Optional: "encoding" (default "utf-8"), "maxBytes" (default 256 KB, max 4 MB). Returns: {path, content, size} where size is the byte length before decoding. Files larger than maxBytes are rejected.'
+            'Read a file from the node storage folder and return its contents as a decoded string. Required: "path" (relative path). Optional: "encoding" (default "utf-8"), "maxBytes" (default 256 KB, max 4 MB). Returns: {path, content, size} where size is the byte length before decoding. Files larger than maxBytes are rejected.'
         ),
     )
     def read_file(self, args):
@@ -121,7 +151,7 @@ class IInstance(IInstanceBase):
             raise ValueError('maxBytes must be at least 1')
         max_bytes = min(max_bytes, MAX_READ_LIMIT)
 
-        data = _run_async(self.IGlobal.file_store.read, path, max_size=max_bytes)
+        data = self.files.read(path, max_size=max_bytes)
         try:
             content = data.decode(encoding)
         except UnicodeDecodeError as e:
@@ -135,7 +165,7 @@ class IInstance(IInstanceBase):
             'properties': {
                 'path': {
                     'type': 'string',
-                    'description': 'Relative path within the account file store.',
+                    'description': 'Relative path within the node storage folder.',
                 },
                 'content': {
                     'type': 'string',
@@ -150,7 +180,7 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Write (or overwrite) a file in the account file store. Required: "path", "content". Optional: "encoding" (default "utf-8"). Returns: {path, bytesWritten}.'
+            'Write (or overwrite) a file in the node storage folder. Required: "path", "content". Optional: "encoding" (default "utf-8"). Returns: {path, bytesWritten}.'
         ),
     )
     def write_file(self, args):
@@ -161,7 +191,7 @@ class IInstance(IInstanceBase):
         except UnicodeEncodeError as e:
             raise ValueError(f'Failed to encode content using encoding {encoding!r}: {e}') from e
 
-        _run_async(self.IGlobal.file_store.write, path, data)
+        self.files.write(path, data)
         return {'path': path, 'bytesWritten': len(data)}
 
     @tool_function(
@@ -177,13 +207,13 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Delete a file from the account file store. Only available when the operator has enabled "allowDelete" on this node. Required: "path". Returns: {path, deleted: true}.'
+            'Delete a file from the node storage folder. Only available when the operator has enabled "allowDelete" on this node. Required: "path". Returns: {path, deleted: true}.'
         ),
     )
     def delete_file(self, args):
         path, _, _ = self._prepare(args, 'delete_file')
 
-        _run_async(self.IGlobal.file_store.delete, path)
+        self.files.delete(path)
         return {'path': path, 'deleted': True}
 
     @tool_function(
@@ -192,20 +222,20 @@ class IInstance(IInstanceBase):
             'properties': {
                 'path': {
                     'type': 'string',
-                    'description': 'Relative directory path. Defaults to the account root.',
+                    'description': 'Relative directory path. Defaults to the folder root.',
                     'default': '',
                 },
             },
             'additionalProperties': False,
         },
         description=(
-            'List the immediate children of a directory in the account file store. Optional: "path" (defaults to the account root). Returns: {entries: [{name, type, size?, modified?}], count}.'
+            'List the immediate children of a directory in the node storage folder. Optional: "path" (defaults to the folder root). Returns: {entries: [{name, type, size?, modified?}], count}.'
         ),
     )
     def list_directory(self, args):
         path, _, _ = self._prepare(args, 'list_directory', path_required=False)
 
-        result = _run_async(self.IGlobal.file_store.list_dir, path)
+        result = self.files.list_dir(path)
         return result
 
     @tool_function(
@@ -221,13 +251,13 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Create a directory in the account file store. Intermediate segments are created as needed. Required: "path". Returns: {path, created: true}.'
+            'Create a directory in the node storage folder. Intermediate segments are created as needed. Required: "path". Returns: {path, created: true}.'
         ),
     )
     def create_directory(self, args):
         path, _, _ = self._prepare(args, 'create_directory')
 
-        _run_async(self.IGlobal.file_store.mkdir, path)
+        self.files.mkdir(path)
         return {'path': path, 'created': True}
 
     @tool_function(
@@ -243,29 +273,17 @@ class IInstance(IInstanceBase):
             'additionalProperties': False,
         },
         description=(
-            'Get metadata for a file or directory in the account file store. Required: "path". Returns: {exists, type?, size?, modified?}.'
+            'Get metadata for a file or directory in the node storage folder. Required: "path". Returns: {exists, type?, size?, modified?}.'
         ),
     )
     def stat_file(self, args):
         path, _, _ = self._prepare(args, 'stat_file')
 
-        return _run_async(self.IGlobal.file_store.stat, path)
+        return self.files.stat(path)
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
-
-    # Map each @tool_function name to the IGlobal allow-flag that gates it.
-    # Used by ``_collect_tool_methods`` to hide disabled tools from the agent
-    # at ``tool.query`` discovery time (not just at invocation).
-    _ALLOW_FLAG_BY_TOOL = {
-        'read_file': 'allow_read',
-        'write_file': 'allow_write',
-        'delete_file': 'allow_delete',
-        'list_directory': 'allow_list',
-        'create_directory': 'allow_mkdir',
-        'stat_file': 'allow_stat',
-    }
 
     def _collect_tool_methods(self):
         """Filter out tool methods whose allow-flag is disabled.
@@ -279,17 +297,10 @@ class IInstance(IInstanceBase):
         return {name: m for name, m in methods.items() if self._is_method_allowed(name)}
 
     def _is_method_allowed(self, name: str) -> bool:
-        # When FileStore couldn't be initialised (e.g. no running task identity
-        # missing), hide every tool method so the LLM never sees something it
-        # can't successfully invoke. ``beginGlobal()`` already logged a warning
-        # with the reason.
-        if self.IGlobal.file_store is None:
-            return False
-
-        flag = self._ALLOW_FLAG_BY_TOOL.get(name)
+        flag = _ALLOW_FLAG_BY_TOOL.get(name)
         if flag is None:
             return True
-        return bool(getattr(self.IGlobal, flag, False))
+        return bool(getattr(self._policy(), flag, False))
 
     def _prepare(
         self,
@@ -301,12 +312,11 @@ class IInstance(IInstanceBase):
         needs_content: bool = False,
     ) -> tuple[str, str | None, str | None]:
         """Shared prologue for every ``@tool_function`` method: validates
-        ``args`` is a dict (``None`` becomes ``{}``), verifies the FileStore
-        initialised, enforces the allow-flag, extracts the per-op fields, and
-        checks ``path`` against the whitelist.
+        ``args`` is a dict (``None`` becomes ``{}``), enforces the allow-flag,
+        extracts the per-op fields, and checks ``path`` against the whitelist.
 
         ``path_required=False`` makes ``path`` optional (defaults to ``''``,
-        meaning the account root) — use this for directory-listing-style ops.
+        meaning the folder root) — use this for directory-listing-style ops.
         ``needs_encoding`` / ``needs_content`` pull those fields for ops that
         take them. Fields not requested are returned as ``None``.
 
@@ -314,15 +324,16 @@ class IInstance(IInstanceBase):
         intentionally — defence-in-depth against direct method calls that
         bypass the tool dispatcher.
         """
+        # Step 1: the arguments, and the call's allow-flag for this tool
         args = require_dict(args) if args is not None else {}
-        self._check_ready()
-        flag_attr = self._ALLOW_FLAG_BY_TOOL.get(tool_name)
+        flag_attr = _ALLOW_FLAG_BY_TOOL.get(tool_name)
         if flag_attr is None:
             raise RuntimeError(f'no allow-flag mapping for tool {tool_name!r}')
-        if not getattr(self.IGlobal, flag_attr, False):
+        if not getattr(self._policy(), flag_attr, False):
             label = flag_attr.removeprefix('allow_')
             raise ValueError(f'{label} access is not enabled for this filesystem tool')
 
+        # Step 2: the path (relative to the node storage folder), checked against the whitelist
         if path_required:
             path = require_str(args, 'path', tool_name=tool_name)
             self._check_path(path)
@@ -330,12 +341,13 @@ class IInstance(IInstanceBase):
             path = args.get('path', '')
             if not isinstance(path, str):
                 raise ValueError('path must be a string')
-            # Empty path means "account root" for list-style ops; skip the
+            # Empty path means the folder root for list-style ops; skip the
             # whitelist check so a configured whitelist doesn't block listing
             # the root (an empty string can't match a non-trivial regex).
             if path:
                 self._check_path(path)
 
+        # Step 3: the fields only some operations take
         encoding: str | None = None
         if needs_encoding:
             encoding = optional_str(args, 'encoding', default='utf-8', tool_name=tool_name) or 'utf-8'
@@ -348,16 +360,9 @@ class IInstance(IInstanceBase):
 
         return path, encoding, content
 
-    def _check_ready(self) -> None:
-        """Verify the FileStore was successfully initialised in beginGlobal()."""
-        if self.IGlobal.file_store is None:
-            raise ValueError(
-                'filesystem tool is not available: no running task identity (rocketlib.getTask) or the account store failed to initialise (check pipeline logs)'
-            )
-
     def _check_path(self, path: str) -> None:
         """Enforce the configured path whitelist (if any)."""
-        patterns = self.IGlobal.path_patterns or []
+        patterns = self._policy().path_patterns or []
         if patterns and not any(p.search(path) for p in patterns):
             raise ValueError(f'path {path!r} does not match any allowed path pattern')
 
@@ -365,7 +370,7 @@ class IInstance(IInstanceBase):
     # Pipeline sink (lanes)
     #
     # The node doubles as a pipeline sink: data arriving on a lane is written to
-    # the account-scoped FileStore and a JSON reference is emitted downstream.
+    # the node storage folder and a JSON reference is emitted downstream.
     # Each lane owns its own filename rule — text/table are markdown, documents
     # keep the source extension, media derive from the mime — instead of one
     # tangled precedence chain.
@@ -403,7 +408,7 @@ class IInstance(IInstanceBase):
             The path to write, or ``None`` when ``skip`` left an existing file alone —
             not an error, and logged here rather than at each caller.
         """
-        target_dir = (self.IGlobal.target_dir or '').strip()
+        target_dir = (self._policy().target_dir or '').strip()
         if target_dir and not target_dir.endswith('/'):
             target_dir += '/'
         stem, ext = os.path.splitext(filename)
@@ -413,19 +418,19 @@ class IInstance(IInstanceBase):
         candidate = f'{target_dir}{stem}{ext}'
         self._check_path(candidate)
 
-        if self.IGlobal.on_conflict == OnConflict.OVERWRITE:
+        if self._policy().on_conflict == OnConflict.OVERWRITE:
             # No probe: replacing is the point, so a stat only costs a round-trip.
             return candidate
 
-        if self.IGlobal.on_conflict == OnConflict.SKIP:
+        if self._policy().on_conflict == OnConflict.SKIP:
             # 'both' is an object store holding a key and a same-named prefix: still a file.
-            if _run_async(self.IGlobal.file_store.stat, candidate).get('type') in ('file', 'both'):
+            if self.files.stat(candidate).get('type') in ('file', 'both'):
                 warning(f'tool_filesystem: {filename!r} already exists and onConflict is skip; not written')
                 return None
             return candidate
 
         n = 0
-        while _run_async(self.IGlobal.file_store.stat, candidate).get('exists'):
+        while self.files.stat(candidate).get('exists'):
             n += 1
             if n > MAX_COLLISION_SUFFIX:
                 raise ValueError(
@@ -439,12 +444,8 @@ class IInstance(IInstanceBase):
     def _sink_ref(self, path: str, mime: str | None = None) -> dict:
         """Reference dict for a persisted file, resolving a signed URL if configured."""
         url = None
-        if self.IGlobal.emit_url:
-            url = _run_async(
-                self.IGlobal.file_store.get_url,
-                path,
-                expires_in=self.IGlobal.url_expires_in,
-            )
+        if self._policy().emit_url:
+            url = self.files.get_url(path, expires_in=self._policy().url_expires_in)
         return {'storePath': path, 'url': url, 'name': os.path.basename(path), 'mime': mime}
 
     def _sink_write(self, data: bytes, filename: str, *, index: int | None = None) -> dict | None:
@@ -456,13 +457,12 @@ class IInstance(IInstanceBase):
         Returns:
             The reference, or ``None`` when the conflict policy skipped the write.
         """
-        self._check_ready()
-        if not self.IGlobal.allow_write:
+        if not self._policy().allow_write:
             raise ValueError('write access is not enabled for this filesystem tool')
         path = self._sink_target_path(filename, index=index)
         if path is None:
             return None
-        _run_async(self.IGlobal.file_store.write, path, data)
+        self.files.write(path, data)
         return self._sink_ref(path)
 
     def _sink_emit(self, refs: list[dict]) -> None:
@@ -493,19 +493,20 @@ class IInstance(IInstanceBase):
         In the engine's DIRECT pipeline mode, ``IEndpoint.scanObjects`` reports
         entries through the scan callback and the engine calls back here per
         entry with the target pipe already open. Delegates the read + raw tag
-        stream to :meth:`IEndpoint.renderStoreObject`, then prevents the C++
-        default render (which would try to re-read the object through the
-        endpoint stream API this node does not implement).
+        stream to :meth:`IEndpoint.renderStoreObject` with this binding's
+        ``self.files``, then prevents the C++ default render (which would try
+        to re-read the object through the endpoint stream API this node does
+        not implement).
 
         The sink/tool variants of this folder never receive ``renderObject``
         (it is only invoked on pipeline-source pipes), but guard anyway so a
         non-source endpoint falls through to the engine default.
         """
-        _register_debugger_thread()
+        register_debugger_thread()
         render = getattr(self.IEndpoint, 'renderStoreObject', None)
         if render is None:
             return
-        render(object, self.instance)
+        render(object, self.instance, self.files)
         return self.preventDefault()
 
     # -- lane handlers -------------------------------------------------
@@ -524,13 +525,16 @@ class IInstance(IInstanceBase):
         """
         self._media_abort_all()
 
-    def closing(self):
-        """Last chance to drop a stream: no further object will open to sweep it.
+    def close(self):
+        """Drop every stream the object left unfinished: its write handle and its partial file.
 
-        Without this a run whose final object is cut off leaves its partial file in the
-        store for good — a truncated file under ``unique``/``skip``, an orphaned
-        ``.part-*`` under ``overwrite``.
+        Runs for every object, completed, failed or cancelled alike, and no further
+        object may open to sweep it: without this a run whose final object is cut off
+        leaves its partial file in the store for good — a truncated file under
+        ``unique``/``skip``, an orphaned ``.part-*`` under ``overwrite``.
         """
+        # A stream still in flight never got its END: abort it, which closes its
+        # handle and deletes what it wrote (the staging sibling under overwrite)
         self._media_abort_all()
 
     def writeDocuments(self, documents):
@@ -571,17 +575,19 @@ class IInstance(IInstanceBase):
 
     def _media_abort(self, kind: str) -> None:
         """Discard an in-flight stream (e.g. a fresh BEGIN before the previous END)."""
+        # Take the lane's stream out first, so nothing revisits it whatever fails below
         streams = getattr(self, '_media_streams', None)
         if not streams:
             return
         st = streams.pop(kind, None)
         if st and st.get('handle') is not None:
             # Best-effort close, then best-effort delete — separately, so a
-            # failed close never strands the partial file in the store.
+            # failed close never strands the partial file in the store. Neither
+            # raises: close() runs this, and must not stop the nodes after it.
             try:
-                _run_on_stream_loop(self.IGlobal.file_store.close_write(st['handle']))
-            except Exception:
-                pass
+                self.files.close_write(st['handle'])
+            except Exception as e:
+                warning(f'tool_filesystem: could not close the write handle of an unfinished {kind} stream: {e}')
             self._discard_partial(st)
 
     def _staging_path(self, path: str) -> str:
@@ -613,7 +619,7 @@ class IInstance(IInstanceBase):
         Returns:
             The path to open for writing — the destination itself, or a staging sibling.
         """
-        if self.IGlobal.on_conflict != OnConflict.OVERWRITE:
+        if self._policy().on_conflict != OnConflict.OVERWRITE:
             return path
         try:
             return self._staging_path(path)
@@ -633,10 +639,10 @@ class IInstance(IInstanceBase):
             st: The stream state; must carry an open ``handle``.
         """
         try:
-            _run_on_stream_loop(self.IGlobal.file_store.close_write(st['handle']))
+            self.files.close_write(st['handle'])
             if st['write_path'] != st['path']:
                 # Staged: the destination is replaced only now, and only by a whole file.
-                _run_on_stream_loop(self.IGlobal.file_store.rename(st['write_path'], st['path'], overwrite=True))
+                self.files.rename(st['write_path'], st['path'], overwrite=True)
         except Exception:
             # A failed commit leaves an incomplete file: remove it before
             # propagating, so downstream never sees a truncated object.
@@ -657,7 +663,7 @@ class IInstance(IInstanceBase):
         if not write_path:
             return
         try:
-            _run_on_stream_loop(self.IGlobal.file_store.delete(write_path))
+            self.files.delete(write_path)
         except Exception as e:
             # The leftover is inert, but silence means nobody ever learns it is there.
             warning(f'tool_filesystem: could not remove {write_path!r} after a failed write: {e}')
@@ -720,8 +726,7 @@ class IInstance(IInstanceBase):
             if st is None or not data:
                 return
             if st['handle'] is None:
-                self._check_ready()
-                if not self.IGlobal.allow_write:
+                if not self._policy().allow_write:
                     raise ValueError('write access is not enabled for this filesystem tool')
                 name = self._stream_filename(st.get('descriptor'), st['mime'])
                 path = self._sink_target_path(name)
@@ -730,11 +735,11 @@ class IInstance(IInstanceBase):
                     streams.pop(kind, None)
                     return
                 write_path = self._write_path_for(path)
-                st['handle'] = _run_on_stream_loop(self.IGlobal.file_store.open_write(write_path))
+                st['handle'] = self.files.open_write(write_path)
                 st['path'] = path
                 st['write_path'] = write_path
             try:
-                _run_on_stream_loop(self.IGlobal.file_store.write_chunk(st['handle'], bytes(data)))
+                self.files.write_chunk(st['handle'], bytes(data))
             except Exception:
                 # Nothing revisits this stream, so its handle would hold the store's
                 # write lock until the next object's open().
@@ -801,89 +806,3 @@ def _ext_from_mime(mime: str | None) -> str:
     if not subtype or subtype.startswith('vnd.'):
         return ''
     return f'.{subtype}'
-
-
-# Thread idents already registered with a loaded debugger (see
-# ``_register_debugger_thread``). Failed registrations are recorded too, so a
-# broken debugger produces one warning instead of one per rendered object.
-_DEBUGGER_THREADS: set[int] = set()
-
-
-def _register_debugger_thread() -> None:
-    """Register an engine-spawned thread with pydevd before traced code runs.
-
-    The designer launches dev-mode tasks under debugpy, and ``renderObject``
-    executes on the engine's C++ ThreadedQueue thread — a thread pydevd never
-    saw get created. When line instrumentation fires on such an unregistered
-    foreign thread, pydevd livelocks on its internal lock and the render
-    wedges mid-object (objects stuck PROCESSING in the designer trace).
-    Registering through the official ``settrace`` API happens outside the
-    instrumentation callback, making the thread known to the debugger first.
-
-    No-op when no debugger is loaded (task mode) — ``pydevd`` is only in
-    ``sys.modules`` when debugpy/pydevd attached to this process.
-    """
-    pydevd = sys.modules.get('pydevd')
-    if pydevd is None:
-        return
-    ident = threading.get_ident()
-    if ident in _DEBUGGER_THREADS:
-        return
-    _DEBUGGER_THREADS.add(ident)
-    try:
-        pydevd.settrace(suspend=False)
-    except Exception as e:
-        warning(f'tool_filesystem: pydevd thread registration failed (continuing untraced): {e}')
-
-
-_STREAM_LOOP: asyncio.AbstractEventLoop | None = None
-_STREAM_LOOP_LOCK = threading.Lock()
-
-
-def _run_on_stream_loop(coro):
-    """Run a store-handle coroutine on one persistent event loop.
-
-    aiofiles handles bind to the loop that opened them, so ``open_write``,
-    every ``write_chunk``, and ``close_write`` of a media stream must all run
-    on the same still-running loop. ``_run_async`` spins up a fresh loop per
-    call (fine for one-shot ops), which left the handle bound to a closed
-    loop and aborted streams with 'Event loop is closed' after the first
-    chunk. All handle-based ops therefore go through this dedicated
-    long-lived loop thread instead.
-    """
-    global _STREAM_LOOP
-    with _STREAM_LOOP_LOCK:
-        if _STREAM_LOOP is None or _STREAM_LOOP.is_closed():
-            loop = asyncio.new_event_loop()
-            threading.Thread(target=loop.run_forever, name='tool_filesystem-stream-io', daemon=True).start()
-            _STREAM_LOOP = loop
-    return asyncio.run_coroutine_threadsafe(coro, _STREAM_LOOP).result()
-
-
-def _run_async(async_fn, *args, **kwargs):
-    """Run an async callable from a synchronous node method.
-
-    Only safe to call from a thread with no running event loop. Two callers are
-    supported, both synchronous:
-
-      * the engine's tool dispatcher (``filters.py::_dispatch_tool``), which
-        calls ``@tool_function`` methods synchronously; and
-      * the pipeline-sink lane handlers (``writeDocuments``/``writeText``/
-        ``writeTable``/``writeImage``/``writeAudio``/``writeVideo``), which the
-        engine likewise invokes synchronously.
-
-    If invoked from a thread that already has a running loop, ``asyncio.run``
-    would raise a generic ``RuntimeError``; we pre-check before creating the
-    coroutine so the failure surfaces with a tool_filesystem-specific message
-    and cannot leak an unawaited coroutine.
-    """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        raise RuntimeError(
-            '_run_async must not be called from a thread with a running event loop; the tool_filesystem @tool_function methods and sink lane handlers are designed to be dispatched synchronously by the engine.'
-        )
-
-    return asyncio.run(async_fn(*args, **kwargs))

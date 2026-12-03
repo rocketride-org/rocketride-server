@@ -26,6 +26,11 @@ Perplexity AI node for the RocketRide Data Toolchain.
 
 This node provides access to Perplexity AI's advanced language models
 including sonar models with real-time web search capabilities.
+
+The node reaches Perplexity through the egress proxy, on the connection its
+caller's levels chose (its service declares a ``perplexity`` credential): the
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
 """
 
 import os
@@ -38,51 +43,58 @@ depends(requirements)
 
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
-from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
 from ai.common.llm_adapter import report_usage_metadata
 from ai.common.validation import validate_prompt
+from ai.egress.client import Credential
 from langchain_openai import ChatOpenAI
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Perplexity AI chat node with search-enhanced language models.
+
+    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection.
+    The chat holds no key: the proxy writes the connection's own in.
     """
 
-    _model: str = ''
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the Perplexity AI node.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url`` is
+                Perplexity's API base (the type has no clientBase).
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the node configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        # The client sends to the proxy's URL for the connection, through the
+        # two httpx clients EgressChat builds; the SDK requires a key, so it
+        # gets a placeholder, which the proxy replaces with the connection's own
+        self._egress_begin(credential)
 
-        # Get the model and API key
-        self._model = config.get('model')
-        apikey = config.get('apikey')
-
-        # Get model-specific timeout
-        timeout = self._getModelTimeout(self._model)
-
-        # Initialize the language model with Perplexity API settings
+        # Initialize the language model on the connection: one for every call,
+        # each request binds its model, max_tokens and the timeout its model needs
         self._llm = ChatOpenAI(
-            model=self._model,
-            api_key=apikey,
-            base_url='https://api.perplexity.ai',
+            model=UNBOUND_MODEL,
             temperature=0,
-            timeout=timeout,
             max_retries=0,  # We handle retries ourselves
-            max_tokens=self._modelOutputTokens,
+            **self._chat_openai_kwargs(),
         )
 
-        # Store in bag for pipeline access
-        bag['chat'] = self
+    def call_kwargs(self) -> Dict[str, Any]:
+        """Return this call's request values, its model's timeout included (sent per request)."""
+        kwargs = super().call_kwargs()
+        kwargs['timeout'] = self._getModelTimeout(str(kwargs['model']))
+        return kwargs
 
     def _getModelTokens(self, model: str) -> int:
         """
@@ -113,7 +125,7 @@ class Chat(ChatBase):
 
     def getTotalTokens(self) -> int:
         """Get the total token limit for the current model."""
-        return self._getModelTokens(self._model)
+        return self._getModelTokens(self.call.model)
 
     def getTokens(self, value: str) -> int:
         """
@@ -131,7 +143,7 @@ class Chat(ChatBase):
 
         # Authentication errors
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
-            return 'Authentication failed. Please check your Perplexity API key in the node settings.'
+            return "Authentication failed. Please check the API key of the node's Perplexity connection in Agent Connections."
 
         # Rate limiting
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429']):
@@ -147,9 +159,7 @@ class Chat(ChatBase):
 
         # Model availability
         if any(phrase in error_lower for phrase in ['model not found', 'unavailable', 'not available']):
-            return (
-                f"The model '{self._model}' is currently unavailable. Please try a different model or contact support."
-            )
+            return f"The model '{self.call.model}' is currently unavailable. Please try a different model or contact support."
 
         # Server errors
         if any(phrase in error_lower for phrase in ['internal server error', '500', 'service unavailable', '503']):
@@ -161,7 +171,7 @@ class Chat(ChatBase):
 
         # Timeout errors
         if any(phrase in error_lower for phrase in ['timeout', 'timed out']):
-            return f'Request timed out. The {self._model} model may need more time - please try again or use a faster model.'
+            return f'Request timed out. The {self.call.model} model may need more time - please try again or use a faster model.'
 
         # Network errors
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
@@ -202,18 +212,20 @@ class Chat(ChatBase):
 
     def chat(self, question: Question) -> Answer:
         """Process a question and return an answer with retry logic."""
-        prompt = validate_prompt(question.getPrompt(), self._modelTotalTokens, self.getTokens)
-        max_retries, base_delay = self._getRetryConfig(self._model)
+        prompt = validate_prompt(question.getPrompt(), self.call.total_tokens, self.getTokens)
+        max_retries, base_delay = self._getRetryConfig(self.call.model)
         last_error = None
+        # The call's values, bound once for every attempt
+        llm = self.bound_llm()
 
         for attempt in range(max_retries + 1):  # +1 for initial attempt
             try:
                 # Ask the model
-                results = self._llm.invoke(prompt)
+                results = llm.invoke(prompt)
 
                 # This override bypasses LangChainAdapter.collect(), the capture point that
                 # meters every other provider, so report from here or the call bills zero.
-                report_usage_metadata(getattr(results, 'usage_metadata', None), self._llm)
+                report_usage_metadata(getattr(results, 'usage_metadata', None), llm)
 
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)

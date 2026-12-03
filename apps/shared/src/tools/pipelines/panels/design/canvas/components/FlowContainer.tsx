@@ -34,6 +34,8 @@
 
 import { ReactElement, ReactNode } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
+import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
+import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
 
 import { IProject, IValidatePipelinePayload, IValidateResponse, ITaskStatus } from '../types';
 
@@ -117,7 +119,7 @@ export interface IFlowContainerProps {
 	googlePickerClientId?: string;
 
 	/** Runs a pipeline: host saves to disk then executes. */
-	onRunPipeline?: (source: string, project: IProject) => void;
+	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 
 	/** Stops a running pipeline for the given source node. */
 	onStopPipeline?: (source: string) => void;
@@ -127,6 +129,10 @@ export interface IFlowContainerProps {
 
 	/** Server host URL for replacing {host} placeholders in endpoint URLs. */
 	serverHost?: string;
+	/** Mints the owner's scoped key for one endpoint address (the endpoint modal's Create API key; plan 2.4). */
+	onCreateEndpointKey?: EndpointKeyMinter;
+	/** Opens a node's front end for its `open-tool` note (plan 3.6). */
+	onOpenTool?: OpenToolHandler;
 
 	/** Whether the host is connected to the server. Controls run/stop button availability. */
 	isConnected?: boolean;
@@ -151,6 +157,12 @@ export interface IFlowContainerProps {
 	/** Available ROCKETRIDE_* environment variable key names for autocomplete in config fields. */
 	envKeys?: string[];
 
+	/** Nodes with keys their schema does not declare changed (see FlowProjectProvider). */
+	onUnknownConfigKeys?: (nodeIds: string[]) => void;
+
+	/** The red gear's hover text per node id (see FlowProjectProvider). */
+	configMessages?: Record<string, string>;
+
 	/** Child components (typically the Canvas grid). */
 	children?: ReactNode;
 }
@@ -165,7 +177,7 @@ export interface IFlowContainerProps {
  * Uses `key` on the outer Box to force a clean re-mount when the project
  * ID changes, ensuring no stale graph state leaks between projects.
  */
-export default function FlowContainer({ project, oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, isReadonly, taskStatuses, componentPipeCounts, totalPipes, servicesJson, servicesJsonError, getNodeSchema, inventory, inventoryConnectorTitleMap, handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo, onOpenLink, googlePickerDeveloperKey, googlePickerClientId, onRunPipeline, onStopPipeline, onOpenStatus, serverHost, isConnected, cloudConnectionConfigured, isSubscribed, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport, envKeys, children }: IFlowContainerProps): ReactElement {
+export default function FlowContainer({ project, oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, isReadonly, taskStatuses, componentPipeCounts, totalPipes, servicesJson, servicesJsonError, getNodeSchema, inventory, inventoryConnectorTitleMap, handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo, onOpenLink, googlePickerDeveloperKey, googlePickerClientId, onRunPipeline, onStopPipeline, onOpenStatus, serverHost, onCreateEndpointKey, onOpenTool, isConnected, cloudConnectionConfigured, isSubscribed, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport, envKeys, onUnknownConfigKeys, configMessages, children }: IFlowContainerProps): ReactElement {
 	return (
 		<ReactFlowProvider>
 			{/* Re-key on project ID to force clean re-mount between projects */}
@@ -198,7 +210,7 @@ export default function FlowContainer({ project, oauth2RootUrl, oauthReturnUrl, 
 					onRunPipeline={onRunPipeline}
 					onStopPipeline={onStopPipeline}
 					onOpenStatus={onOpenStatus}
-					serverHost={serverHost}
+					serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool}
 					isConnected={isConnected}
 					cloudConnectionConfigured={cloudConnectionConfigured}
 					isSubscribed={isSubscribed}
@@ -209,6 +221,8 @@ export default function FlowContainer({ project, oauth2RootUrl, oauthReturnUrl, 
 					onOpenCloudSetup={onOpenCloudSetup}
 					onExport={onExport}
 					envKeys={envKeys}
+					onUnknownConfigKeys={onUnknownConfigKeys}
+					configMessages={configMessages}
 				>
 					{children}
 				</FlowProvider>

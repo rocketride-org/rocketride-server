@@ -8,8 +8,8 @@ import pytest
 def test_make_engine_client_requires_uri(monkeypatch):
     from ai.modules.mcp.engine import make_engine_client
 
-    monkeypatch.delenv('ROCKETRIDE_URI', raising=False)
-    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'k')
+    monkeypatch.delenv('RR_MCP_ENGINE_URI', raising=False)
+    monkeypatch.setenv('RR_APIKEY', 'k')
     with pytest.raises(ValueError):
         make_engine_client({})
 
@@ -17,11 +17,41 @@ def test_make_engine_client_requires_uri(monkeypatch):
 def test_make_engine_client_requires_auth(monkeypatch):
     from ai.modules.mcp.engine import make_engine_client
 
-    monkeypatch.setenv('ROCKETRIDE_URI', 'ws://localhost:5565')
-    monkeypatch.delenv('ROCKETRIDE_AUTH', raising=False)
-    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
+    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'ws://localhost:5565')
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.delenv('RR_APIKEY', raising=False)
     with pytest.raises(ValueError):
         make_engine_client({})
+
+
+def test_make_engine_client_never_reads_the_clients_names(monkeypatch):
+    """ROCKETRIDE_URI / ROCKETRIDE_AUTH / ROCKETRIDE_APIKEY are what a CLIENT reads, not this server module."""
+    from ai.modules.mcp.engine import make_engine_client
+
+    for name in ('RR_MCP_ENGINE_URI', 'RR_MCP_ENGINE_AUTH', 'RR_APIKEY'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('ROCKETRIDE_URI', 'ws://localhost:5565')
+    monkeypatch.setenv('ROCKETRIDE_AUTH', 'client-auth')
+    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'client-key')
+    with pytest.raises(ValueError, match='RR_MCP_ENGINE_URI'):
+        make_engine_client({})
+    with pytest.raises(ValueError, match='RR_MCP_ENGINE_AUTH/RR_APIKEY'):
+        make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+
+
+def test_make_engine_client_falls_back_to_the_servers_own_key(monkeypatch):
+    from ai.modules.mcp import engine
+
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.setenv('RR_APIKEY', 'server-key')
+    built = {}
+    monkeypatch.setattr(engine, 'WsEngineClient', lambda **kwargs: built.update(kwargs) or kwargs)
+    engine.make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+    assert built['auth'] == 'server-key'
+
+    monkeypatch.setenv('RR_MCP_ENGINE_AUTH', 'mcp-key')
+    engine.make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+    assert built['auth'] == 'mcp-key'
 
 
 class _FakeDeployApi:
@@ -137,6 +167,27 @@ class _FakeAccountApi:
         return ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
 
 
+class _FakeCredentialsApi:
+    """Stand-in for RocketRideClient.credentials (the rrext_credentials sub-API)."""
+
+    def __init__(self) -> None:
+        self.types_calls = 0
+        self.list_calls = []
+        self.context_calls = 0
+
+    async def types(self) -> list:
+        self.types_calls += 1
+        return [{'type': 'openai', 'label': 'OpenAI', 'description': '', 'fields': []}]
+
+    async def list(self, *, type=None, scope=None, status=None) -> list:
+        self.list_calls.append({'type': type, 'scope': scope, 'status': status})
+        return [{'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': 'openai', 'status': 'active'}]
+
+    async def context(self) -> dict:
+        self.context_calls += 1
+        return {'user': {'id': 'u1', 'name': 'User'}, 'homeTeam': {'id': 't1', 'name': 'Home'}}
+
+
 class _FakeUnderlyingClient:
     """Stand-in for RocketRideClient that records lifecycle calls without any I/O."""
 
@@ -146,6 +197,7 @@ class _FakeUnderlyingClient:
         self.disconnect_calls = 0
         self.request_calls = 0
         self.get_services_calls = 0
+        self.get_services_definitions = []
         self.get_service_calls = []
         self.validate_calls = []
         self.use_calls = []
@@ -162,6 +214,7 @@ class _FakeUnderlyingClient:
         self.deploy = _FakeDeployApi()
         self.log = _FakeLogApi()
         self.account = _FakeAccountApi()
+        self.credentials = _FakeCredentialsApi()
 
     async def connect(self) -> None:
         self.connect_calls += 1
@@ -195,8 +248,9 @@ class _FakeUnderlyingClient:
         )
         return {'ok': True}
 
-    async def get_services(self) -> dict:
+    async def get_services(self, *, definitions: bool = False) -> dict:
         self.get_services_calls += 1
+        self.get_services_definitions.append(definitions)
         return {'services': {'ocr': {}}, 'version': 'x'}
 
     async def get_service(self, service: str) -> dict:
@@ -322,7 +376,16 @@ async def test_get_services_calls_sdk():
     result = await client.get_services()
 
     assert fake.get_services_calls == 1
+    assert fake.get_services_definitions == [False]
     assert result == {'services': {'ocr': {}}, 'version': 'x'}
+
+
+async def test_get_services_forwards_definitions():
+    client, fake = _make_client_with_fake()
+
+    await client.get_services(definitions=True)
+
+    assert fake.get_services_definitions == [True]
 
 
 async def test_get_environment_keys_calls_sdk():
@@ -332,6 +395,35 @@ async def test_get_environment_keys_calls_sdk():
 
     assert fake.account.get_environment_keys_calls == 1
     assert result == ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
+
+
+async def test_credential_types_calls_sdk():
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_types()
+
+    assert fake.credentials.types_calls == 1
+    assert [entry['type'] for entry in result] == ['openai']
+
+
+async def test_credential_list_calls_sdk_once_with_no_filter():
+    # One unfiltered credentials.list serves every type a call needs; the
+    # catalog groups by type and decides what is usable and whose
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_list()
+
+    assert fake.credentials.list_calls == [{'type': None, 'scope': None, 'status': None}]
+    assert [record['id'] for record in result] == ['c1']
+
+
+async def test_credential_context_calls_sdk():
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_context()
+
+    assert fake.credentials.context_calls == 1
+    assert result['homeTeam'] == {'id': 't1', 'name': 'Home'}
 
 
 async def test_get_service_calls_sdk_with_name():
@@ -841,7 +933,7 @@ async def test_transport_drop_unlatches_connected_so_next_call_reconnects():
     await client.get_services()
     assert client._connected is True
 
-    async def _raise_dropped():
+    async def _raise_dropped(**_kwargs):
         raise RuntimeError('Server is not connected')
 
     fake.get_services = _raise_dropped
@@ -850,11 +942,11 @@ async def test_transport_drop_unlatches_connected_so_next_call_reconnects():
     assert client._connected is False  # unlatched -> next call reconnects
 
     # restore, reconnect, then an unrelated RuntimeError keeps the flag set
-    fake.get_services = lambda: _async_value({'services': {}})
+    fake.get_services = lambda **_kwargs: _async_value({'services': {}})
     await client.get_services()
     assert client._connected is True and fake.connect_calls == 2
 
-    async def _raise_unrelated():
+    async def _raise_unrelated(**_kwargs):
         raise RuntimeError('bad argument')
 
     fake.get_services = _raise_unrelated

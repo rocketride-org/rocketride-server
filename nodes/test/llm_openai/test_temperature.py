@@ -6,99 +6,142 @@
 """Temperature plumbing for the OpenAI driver.
 
 The declarative `services.json` node tests only assert the mocked response text,
-not what `ChatOpenAI` was actually constructed with, so a `temperature` field that
-never reached the client would pass them silently (RR-1660 review). These tests
-drive the real `Chat.__init__` chain instead:
+not what reaches the provider request, so a `temperature` field that never
+reached it would pass them silently (RR-1660 review). These tests drive the
+real `Chat` over the engine-resolved schema instead. The temperature is a
+per-call parameter, bound onto the one `ChatOpenAI` per request:
 
-    config['temperature'] -> ChatOpenAI(temperature=...)   (non-reasoning models)
-    config['temperature'] -> dropped entirely               (reasoning models,
-                              OpenAI's Responses API controls it separately)
+    settings['temperature'] -> call_kwargs()['temperature']   (non-reasoning models)
+    settings['temperature'] -> dropped entirely               (reasoning models,
+                               OpenAI's Responses API controls it separately)
 
-and pin the `'temperature' in config` guard (matching `llm_ollama`'s pattern) so a
-present-but-zero value is sent as `0`, not re-defaulted by a falsy check.
+The schema defaults the leaf to 0, so an unset value is sent as `0` and a stored
+0 is sent as `0`: there is no falsy re-defaulting left to guard against.
 """
 
-import importlib.util
-import os
 import sys
-import types
+from pathlib import Path
 
-from ai.common.config import Config
+import pytest
+import rocketlib
+from rocketlib.config import resolveConfig
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_MOD_PATH = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'llm_openai', 'openai_client.py')
+from ai.egress.client import PLACEHOLDER_KEY
 
-_MODEL = 'gpt-5.2'
+from test._egress import egress_credential
+
+NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
+while str(NODES_SRC) in sys.path:
+    sys.path.remove(str(NODES_SRC))
+sys.path.insert(0, str(NODES_SRC))
+
+from llm_openai import openai_client  # noqa: E402
+
+_LOGICAL_TYPE = 'llm_openai'
+_MODEL = 'gpt-4o'  # no reasoning constant on its branch
+_REASONING_MODEL = 'gpt-5.2'  # reasoning pinned on its branch
+
+#: The node's connection URL at the egress proxy.
+_URL = 'http://127.0.0.1:7480/h/openai/v1'
 
 
 class _RecordingChatOpenAI:
     """Stand-in for langchain_openai.ChatOpenAI that records its kwargs."""
 
     def __init__(self, **kwargs):
+        """Keep the client kwargs for the assertions."""
         self.kwargs = kwargs
 
 
-def _load_node_module():
-    """Load openai_client.py standalone, stubbing the langchain_openai client."""
-    saved = sys.modules.get('langchain_openai')
-    stub = types.ModuleType('langchain_openai')
-    stub.ChatOpenAI = _RecordingChatOpenAI
-    sys.modules['langchain_openai'] = stub
-    try:
-        spec = importlib.util.spec_from_file_location('_llm_openai_client_node', _MOD_PATH)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    finally:
-        if saved is None:
-            sys.modules.pop('langchain_openai', None)
-        else:
-            sys.modules['langchain_openai'] = saved
+@pytest.fixture(autouse=True)
+def _stub_clients(monkeypatch):
+    """No network: both the LangChain client and the raw Responses client are recorders."""
+    monkeypatch.setattr(openai_client, 'ChatOpenAI', _RecordingChatOpenAI)
+    monkeypatch.setattr(openai_client, 'OpenAI', _RecordingChatOpenAI)
 
 
-def _build_chat(monkeypatch, *, temperature=None, reasoning=False):
-    """Instantiate the node over a controlled config and return it."""
-    config = {
-        'model': _MODEL,
-        'apikey': 'sk-test',
-        'modelTotalTokens': 400000,
-        'modelOutputTokens': 128000,
-        'capabilities': {'reasoning': reasoning},
-    }
+def _view(config):
+    """The node's config resolved through the engine's schema."""
+    schema = rocketlib.getServiceSchema(_LOGICAL_TYPE)
+    assert schema is not None, f'{_LOGICAL_TYPE} is not registered with the engine'
+    return resolveConfig(schema, config)
+
+
+def _new_chat(view):
+    """The chat as the IGlobal builds it: the control's view and the node's connection at the proxy."""
+    return openai_client.Chat(_LOGICAL_TYPE, view.restricted(refuse_params=True), {}, egress_credential(_URL))
+
+
+def _call_kwargs(*, temperature=None, reasoning=False):
+    """Build the chat as the IGlobal does and return one call's request values."""
+    config = {'model': _REASONING_MODEL if reasoning else _MODEL}
     if temperature is not None:
         config['temperature'] = temperature
-
-    # Both the node and ChatBase read their config through this one call.
-    monkeypatch.setattr(Config, 'getNodeConfig', staticmethod(lambda *a, **k: dict(config)))
-    return _load_node_module().Chat('openai', {}, {})
-
-
-def test_configured_temperature_reaches_chatopenai(monkeypatch):
-    chat = _build_chat(monkeypatch, temperature=1.4)
-
-    assert chat._llm.kwargs['temperature'] == 1.4
+    view = _view(config)
+    # The IGlobal's view refuses the per-call leaves; the call's settings serve them
+    chat = _new_chat(view)
+    with chat.calling(chat.resolve_call(view)):
+        return chat, chat.call_kwargs()
 
 
-def test_absent_temperature_defaults_to_zero(monkeypatch):
-    chat = _build_chat(monkeypatch)
+def test_the_client_is_built_on_the_connection_alone():
+    """No call value and no key: the proxy's URL, a placeholder key and the proxy's clients."""
+    chat, _ = _call_kwargs(temperature=1.4)
 
-    assert chat._llm.kwargs['temperature'] == 0
+    assert chat._llm.kwargs == {
+        'model': openai_client.UNBOUND_MODEL,
+        'base_url': _URL,
+        'api_key': PLACEHOLDER_KEY,
+        'http_client': chat._http_client,
+        'http_async_client': chat._http_async_client,
+        'stream_usage': True,
+        # Explicitly none: an OPENAI_PROXY in the environment must not reach a model built on the clients
+        'openai_proxy': None,
+    }
 
 
-def test_explicit_zero_is_not_treated_as_absent(monkeypatch):
-    """Guards the `'temperature' in config` check: `.get('temperature', 0)` and the
-    `in` check agree on a real 0, but only the `in` check tells them apart — this
-    pins the branch so a future `.get(..., 0)` regression fails loudly.
-    """
-    chat = _build_chat(monkeypatch, temperature=0)
+def test_configured_temperature_reaches_the_request():
+    _, kwargs = _call_kwargs(temperature=1.4)
 
-    assert chat._llm.kwargs['temperature'] == 0
+    assert kwargs == {'model': _MODEL, 'max_tokens': 16384, 'temperature': 1.4}
 
 
-def test_reasoning_models_never_receive_temperature(monkeypatch):
+def test_absent_temperature_defaults_to_zero():
+    _, kwargs = _call_kwargs()
+
+    assert kwargs['temperature'] == 0
+
+
+def test_explicit_zero_is_not_treated_as_absent():
+    _, kwargs = _call_kwargs(temperature=0)
+
+    assert kwargs['temperature'] == 0
+
+
+def test_reasoning_models_never_receive_temperature():
     """Reasoning models route through max_completion_tokens only; OpenAI's Responses
     API controls temperature-equivalent behavior separately.
     """
-    chat = _build_chat(monkeypatch, temperature=1.4, reasoning=True)
+    _, kwargs = _call_kwargs(temperature=1.4, reasoning=True)
 
-    assert 'temperature' not in chat._llm.kwargs
+    assert 'temperature' not in kwargs
+    assert kwargs == {'model': _REASONING_MODEL, 'max_completion_tokens': 128000}
+
+
+def test_one_chat_serves_two_temperatures_and_two_models():
+    """The control's chat is built once; each call's settings decide its request."""
+    view = _view({'model': _MODEL})
+    chat = _new_chat(view)
+    llm = chat._llm
+
+    seen = []
+    for params in ({'temperature': 0.2}, {'temperature': 1.1}, {'model': _REASONING_MODEL}):
+        with chat.calling(chat.resolve_call(view.overlay(params))):
+            seen.append(chat.call_kwargs())
+
+    assert chat._llm is llm, 'a call rebuilt the client'
+    assert seen == [
+        {'model': _MODEL, 'max_tokens': 16384, 'temperature': 0.2},
+        {'model': _MODEL, 'max_tokens': 16384, 'temperature': 1.1},
+        {'model': _REASONING_MODEL, 'max_completion_tokens': 128000},
+    ]

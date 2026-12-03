@@ -14,10 +14,13 @@ queueing here one frame at a time. (A single video's frames are embedded in orde
 either way.)
 
 ``IGlobal.py`` and ``IInstance.py`` are loaded by file path under a synthetic
-package. The embedding model is stubbed and ``nodes.embedding_image.embedding`` is
-replaced while ``beginGlobal`` imports it; OpenCV, the document schema and
-``ai.common.models.base.make_device_lock`` are the real ones, and every test video
-is written with OpenCV itself.
+package. The embedding model is stubbed: the loaded ``IGlobal`` module's
+``ImageEmbedding`` is replaced; the config resolves through the real
+resolver against the engine's schema; OpenCV and the document schema are the real
+ones, and every test video is written with OpenCV itself. The guard is the image
+model facade's own lock (R27: the shared copy's lock in-process, a no-op with
+``--modelserver``; ai.common.models.shared and its tests), which the stub
+carries for the run mode.
 
 Usage:
     ./builder.cmd nodes:test --pytest-pattern=embedding_video --verbose
@@ -37,10 +40,28 @@ _PKG = '_embedding_video_lock_pkg_under_test'
 _SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'embedding_video'
 
 
+class _StubEmbedding:
+    """Stand-in for ``ai.common.models.ImageEmbedding``; ``on_embed`` runs inside every call."""
+
+    on_embed = staticmethod(lambda: None)
+    model_name = 'stub/clip'
+
+    def __init__(self, *_a: object, **_kw: object) -> None:
+        pass
+
+    def create_image_embedding(self, _image) -> list:
+        type(self).on_embed()
+        return [0.0, 1.0]
+
+    def disconnect(self) -> None:
+        pass
+
+
 def _load_node_modules() -> tuple:
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = [str(_SRC)]
     sys.modules[_PKG] = pkg
+    # The embedding model is the stub, set on the loaded IGlobal module by the fixture
     try:
         mods = []
         for name in ('IGlobal', 'IInstance'):
@@ -60,26 +81,9 @@ _iglobal_mod, _iinstance_mod = _load_node_modules()
 IGlobal = _iglobal_mod.IGlobal
 IInstance = _iinstance_mod.IInstance
 
-
-class _Config:
-    @staticmethod
-    def getNodeConfig(*_a: object, **_kw: object) -> dict:
-        # One frame per second of video; the test clips are two seconds long.
-        return {'interval': 1, 'max_frames': 50}
-
-
-class _StubEmbedding:
-    """Stand-in for ``nodes.embedding_image.embedding.Embedding``; ``on_embed`` runs inside every call."""
-
-    on_embed = staticmethod(lambda: None)
-    model_name = 'stub/clip'
-
-    def __init__(self, *_a: object, **_kw: object) -> None:
-        pass
-
-    def create_image_embedding(self, _image) -> list:
-        type(self).on_embed()
-        return [0.0, 1.0]
+# One frame per second of video; the test clips are two seconds long. Stored in
+# the path-addressed shape: the extraction settings live under their group.
+_CONN_CONFIG = {'extraction': {'interval': 1, 'max_frames': 50}}
 
 
 class _StubInstance:
@@ -95,37 +99,20 @@ class _StubInstance:
         self.documents.extend(documents)
 
 
-def _mk(name: str, **attrs: object) -> types.ModuleType:
-    m = types.ModuleType(name)
-    for k, v in attrs.items():
-        setattr(m, k, v)
-    return m
-
-
 @pytest.fixture
 def make_global(monkeypatch):
-    """Build an ``IGlobal`` through the real ``beginGlobal``, in the given run mode."""
+    """Build an ``IGlobal`` through the real ``beginGlobal`` and resolver, in the given run mode."""
 
     def _make(model_server: bool) -> IGlobal:
         argv = ['node.py'] + (['--modelserver=5590'] if model_server else [])
         monkeypatch.setattr(sys, 'argv', argv)
-        monkeypatch.setattr(_iglobal_mod, 'Config', _Config)
-        # beginGlobal imports the adapter from the sibling node; serve the stub instead.
-        nodes_pkg = _mk('nodes')
-        nodes_pkg.__path__ = []
-        image_pkg = _mk('nodes.embedding_image')
-        image_pkg.__path__ = []
-        monkeypatch.setitem(sys.modules, 'nodes', nodes_pkg)
-        monkeypatch.setitem(sys.modules, 'nodes.embedding_image', image_pkg)
-        monkeypatch.setitem(
-            sys.modules,
-            'nodes.embedding_image.embedding',
-            _mk('nodes.embedding_image.embedding', Embedding=_StubEmbedding),
+        monkeypatch.setattr(_iglobal_mod, 'ImageEmbedding', _StubEmbedding)
+        monkeypatch.setattr(
+            _StubEmbedding, 'lock', contextlib.nullcontext() if model_server else threading.Lock(), raising=False
         )
 
         glb = IGlobal.__new__(IGlobal)
-        glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}, openMode='RUN'))
-        glb.glb = types.SimpleNamespace(logicalType='embedding_video', connConfig={})
+        glb.glb = types.SimpleNamespace(logicalType='embedding_video', connConfig=_CONN_CONFIG)
         glb.beginGlobal()
         return glb
 
@@ -186,11 +173,13 @@ def _run_threads(n: int, glb: IGlobal, data: bytes) -> list:
 
 def test_local_guard_is_a_lock(make_global) -> None:
     glb = make_global(model_server=False)
+    assert glb.device_lock is glb.embedding.lock
     assert isinstance(glb.device_lock, type(threading.Lock()))
 
 
 def test_model_server_guard_is_a_no_op(make_global) -> None:
     glb = make_global(model_server=True)
+    assert glb.device_lock is glb.embedding.lock
     assert isinstance(glb.device_lock, contextlib.nullcontext)
 
 

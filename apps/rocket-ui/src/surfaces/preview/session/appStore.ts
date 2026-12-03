@@ -36,11 +36,12 @@
  */
 
 import { PROJECT_DIR } from 'rocketride';
-import type { RocketRideClient } from 'shell';
-import { getWorkspace, getWorkspaceVfs, toScopedStorePath } from '../../workspace/vfs/workspace';
+import { appSlugOf } from 'rocketride';
+import { imageDataUri, isImageName } from 'shared/components/assets/assetsModel';
+import { ensureWorkspaceParents, getWorkspace, getWorkspaceVfs, readWorkspaceBytes, toScopedStorePath, writeWorkspaceBytes } from '../../workspace/vfs/workspace';
 import type { Workspace, WorkspaceScope } from '../../workspace/vfs/workspace';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
-import { renderTemplate } from 'shared/tools/appdev';
+import { MAX_README_IMAGE_BYTES, renderTemplate } from 'shared/tools/appdev';
 import type { FrameOptions, PackageJsonLike, TemplateName } from 'shared/tools/appdev';
 
 // =============================================================================
@@ -59,7 +60,7 @@ const MAX_PREVIEW_BYTES = 512 * 1024;
  * ESCAPE-HATCH ONLY: consumers speak VIRTUAL paths ('apps/<folder>/...')
  * through the workspace view; this physical mapping exists solely for the
  * raw binary reads the text-only view contract cannot serve yet
- * (readAppImageDataUri, pack's fsReadMany batch).
+ * (the pack's fsReadMany batch).
  *
  * @param folder - The app's folder name under .appdev (e.g. 'brandy-ui').
  * @param rel - App-folder-relative POSIX path ('' = the folder itself).
@@ -98,8 +99,6 @@ export interface StoredApp {
 	id: string;
 	/** Display name (appManifest.name, falling back to the pkg name). */
 	name: string;
-	/** MF container name (appManifest.moduleId, or derived from the id). */
-	moduleId: string;
 	/** The folder name under .appdev. */
 	folder: string;
 	/** Top-level package.json semver. */
@@ -146,10 +145,17 @@ export async function scanApps(): Promise<StoredApp[]> {
 				console.log('[appStore] skipping apps/' + folder + ' — package.json has no appManifest.id');
 				continue;
 			}
+			// The slug is the app's identity; a prefix an older manifest still
+			// carries is ignored as if it had never been written. An id that is
+			// nothing but a prefix ("acme.") names no app.
+			const id = appSlugOf(m.id);
+			if (!id) {
+				console.log('[appStore] skipping apps/' + folder + ' — appManifest.id "' + m.id + '" has no slug after its last dot');
+				continue;
+			}
 			apps.push({
-				id: m.id,
-				name: typeof m.name === 'string' && m.name ? m.name : (pkg.name ?? m.id),
-				moduleId: typeof m.moduleId === 'string' && m.moduleId ? m.moduleId : m.id.replace(/[^a-zA-Z0-9_$]/g, '_'),
+				id,
+				name: typeof m.name === 'string' && m.name ? m.name : (pkg.name ?? id),
 				folder,
 				version: typeof pkg.version === 'string' ? pkg.version : '',
 				description: typeof m.description === 'string' ? m.description : '',
@@ -205,57 +211,55 @@ export async function writeAppPackage(folder: string, pkg: PackageJsonLike, orig
  * Traversal-guarded; size-capped after the read (the store has no cheap
  * stat, and preview files are small by convention).
  *
+ * Null ONLY when the file does not exist (the view's stat, as
+ * {@link appFileExists} asks it); anything else — the size refusal, a
+ * failed read — rejects.
+ *
  * @param folder - The app's folder name under .appdev.
  * @param relPath - App-folder-relative path from the manifest.
  * @param view - The workspace view to read (default: the current one; a dev session passes its own).
- * @returns The file text.
+ * @returns The file text, or null when the file is absent.
  */
-export async function readAppText(folder: string, relPath: string, view: IWorkspaceFileSystem = getWorkspaceVfs()): Promise<string> {
-	const text = String(await view.read(`apps/${folder}/${safeRel(relPath)}`));
+export async function readAppText(folder: string, relPath: string, view: IWorkspaceFileSystem = getWorkspaceVfs()): Promise<string | null> {
+	const virtual = `apps/${folder}/${safeRel(relPath)}`;
+	// step: absent is an answer, not a failure
+	if ((await view.stat(virtual)) === null) return null;
+	const text = String(await view.read(virtual));
 	if (text.length > MAX_PREVIEW_BYTES) throw new Error('File is over the 512KB preview limit.');
 	return text;
 }
 
-/** Media types the image reader inlines, by extension. */
-const IMAGE_MEDIA_TYPES: Record<string, string> = {
-	svg: 'image/svg+xml',
-	png: 'image/png',
-	jpg: 'image/jpeg',
-	jpeg: 'image/jpeg',
-	gif: 'image/gif',
-	webp: 'image/webp',
-};
-
 /**
  * Reads one app-folder-relative IMAGE as a data: URI (README images are
- * binary — a text read would corrupt them). Uses the batch read op for the
- * one-shot binary fetch.
+ * binary — a text read would corrupt them) through the workspace's byte
+ * escape hatch (the view contract is text-only, see vfsTypes).
  *
- * RAW BY DESIGN: this is the documented binary escape hatch — the view
- * contract is text-only (see vfsTypes), so binary assets read the store
- * directly until view binary reads land.
- *
- * @param client - The connected RocketRide client.
  * @param folder - The app's folder name under .appdev.
  * @param relPath - App-folder-relative path from the manifest.
  * @param scope - The workspace scope the app lives in (default: the active one; a dev session passes its own).
  * @returns The data: URI, or null for unreadable/unsupported/oversized files.
  */
-export async function readAppImageDataUri(client: RocketRideClient, folder: string, relPath: string, scope?: WorkspaceScope): Promise<string | null> {
+export async function readAppImageDataUri(folder: string, relPath: string, scope?: WorkspaceScope): Promise<string | null> {
 	const rel = safeRel(relPath);
-	const ext = rel.split('.').pop()?.toLowerCase() ?? '';
-	const mime = IMAGE_MEDIA_TYPES[ext];
-	if (!mime) return null;
-	const [entry] = await client.fsReadMany([appPath(folder, rel, scope)]);
-	if (!entry?.ok || !entry.data || entry.data.byteLength > MAX_PREVIEW_BYTES) return null;
-	// step: base64-encode in chunks — String.fromCharCode(...whole) overflows
-	// the argument limit on large files.
-	let binary = '';
-	const CHUNK = 0x8000;
-	for (let i = 0; i < entry.data.byteLength; i += CHUNK) {
-		binary += String.fromCharCode(...entry.data.subarray(i, i + CHUNK));
-	}
-	return `data:${mime};base64,${btoa(binary)}`;
+	if (!isImageName(rel)) return null;
+	const bytes = await readWorkspaceBytes(`apps/${folder}/${rel}`, MAX_README_IMAGE_BYTES, scope);
+	return bytes ? imageDataUri(rel, bytes) : null;
+}
+
+/**
+ * Writes one app-folder-relative file (PACKAGE › Assets: the icon, the
+ * README, a dropped image), creating the folder chain as needed: text
+ * through the workspace view, bytes through its byte escape hatch.
+ *
+ * @param folder - The app's folder name under .appdev.
+ * @param relPath - App-folder-relative path.
+ * @param data - The content.
+ */
+export async function writeAppFile(folder: string, relPath: string, data: Uint8Array | string): Promise<void> {
+	const virtual = `apps/${folder}/${safeRel(relPath)}`;
+	await ensureWorkspaceParents(virtual);
+	if (typeof data === 'string') await getWorkspaceVfs().write(virtual, data);
+	else await writeWorkspaceBytes(virtual, data);
 }
 
 /**
@@ -280,12 +284,10 @@ export async function appFileExists(folder: string, relPath: string): Promise<bo
 
 /** Inputs for a new-app scaffold into the store VFS. */
 export interface ScaffoldRequest {
-	/** The app-name slug (the half after the dot in the app id). */
+	/** The app slug: the whole appManifest.id (the files carry no namespace). */
 	appName: string;
 	/** Human-readable display name. */
 	displayName: string;
-	/** Publisher slug (the org developer id, or 'local'). */
-	publisher: string;
 	/** Frame options composing the generated App.tsx. */
 	frame: FrameOptions;
 	/** Template to render (defaults to 'Blank'). */
@@ -305,7 +307,7 @@ export interface ScaffoldRequest {
  * @returns The created app's id and folder name.
  */
 export async function scaffoldApp(req: ScaffoldRequest, ws: Workspace = getWorkspace()): Promise<{ appId: string; folder: string }> {
-	const appId = `${req.publisher}.${req.appName}`;
+	const appId = req.appName;
 	const folder = `${req.appName}-ui`;
 
 	// step: refuse a live collision (the form checks too, but the scan can
@@ -318,7 +320,6 @@ export async function scaffoldApp(req: ScaffoldRequest, ws: Workspace = getWorks
 	const files = renderTemplate(req.template ?? 'Blank', {
 		appId,
 		appName: req.displayName,
-		publisher: req.publisher,
 		moduleId: appId.replace(/[^a-zA-Z0-9_$]/g, '_'),
 		port: 3011,
 		previewUrl: `${window.location.origin}/?appid=${encodeURIComponent(appId)}&rrdev=1`,

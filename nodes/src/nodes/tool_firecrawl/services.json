@@ -8,36 +8,28 @@
 	"path": "nodes.tool_firecrawl",
 	"prefix": "firecrawl",
 	"icon": "firecrawl.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_firecrawl",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_firecrawl",
 	"description": ["Exposes Firecrawl web-scraping operations as agent tools.", "Provides scrape_url (single page) and map_url (site structure discovery)."],
 	"tile": [],
 	"lanes": {},
-	"preconfig": {
+	"properties": ["type"],
+	//
+	// Optional:
+	//		The connection this node reaches Firecrawl with: a keyring connection
+	//		of the shared "firecrawl" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "firecrawl" },
+	"legacy": {
+		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
-				"title": "Firecrawl",
-				"apikey": ""
+				"title": "Firecrawl"
 			}
-		}
-	},
-	"fields": {
-		"tool_firecrawl.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Firecrawl API key",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
-		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Firecrawl",
-			"properties": ["type", "tool_firecrawl.apikey"]
-		}
-	]
+		},
+		"dropped": ["apikey"]
+	}
 }

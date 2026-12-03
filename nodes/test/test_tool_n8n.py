@@ -30,19 +30,21 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 # ---------------------------------------------------------------------------
-# Bootstrap: when run under a bare interpreter that lacks the engine runtime
-# (rocketlib, ai.common, requests), inject lightweight stubs ONLY for modules
-# that are not already present, import the modules under test, then REMOVE the
-# stubs we added. Restoring is essential: under the full `builder nodes:test-full`
-# run these modules are real and shared across the whole pytest session, so a
-# leaked MagicMock stub would break unrelated nodes' tests. The pure helpers
-# under test hold no runtime dependency on the stubbed modules, so dropping the
-# stubs after import is safe.
+# Bootstrap: stub the engine modules that are not already loaded (ai.common,
+# requests, the rocketlib facade), import the modules under test, then REMOVE
+# the stubs we added. Restoring is essential: under the full `builder
+# nodes:test-full` run these modules are real and shared across the whole
+# pytest session, so a leaked MagicMock stub would break unrelated nodes'
+# tests. The rocketlib stub keeps the REAL IGlobalBase (rocketlib.filters is
+# never stubbed): the _begin tests below resolve a stored config through the
+# engine's schema via self.config, exactly as the node does at startup, and the
+# timeout test imports the real rocketlib.config.ConfigError.
 # ---------------------------------------------------------------------------
 
 import importlib
@@ -66,28 +68,40 @@ def _conditional_properties(field):
     return result
 
 
-def test_services_schema_only_shows_relevant_n8n_fields():
-    service = json.loads(_SERVICES_PATH.read_text(encoding='utf-8'))
-    fields = service['fields']
+def _load_services():
+    """services.json without its // comment lines."""
+    text = _SERVICES_PATH.read_text(encoding='utf-8')
+    return json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
 
-    assert service['shape'][0]['ui']['ui:options']['compactDescriptions'] is True
+
+def _selector(service, name):
+    """The inline selector property called ``name``, mapped branch value -> its property specifiers."""
+    for prop in service['properties']:
+        if isinstance(prop, dict) and prop['name'] == name:
+            return {value: body.get('properties', []) for value, body in prop['enum'].items()}
+    raise AssertionError(f'{name} is not a selector in properties')
+
+
+def test_services_schema_only_shows_relevant_n8n_fields():
+    """Each selector branch carries only the leaves that branch needs (plan section 5.6.1)."""
+    service = _load_services()
+    fields = service['propertyDefinitions']
+
     assert fields['tool_n8n.apiKey']['optional'] is True
-    assert _conditional_properties(fields['tool_n8n.mode']) == {
+    assert fields['tool_n8n.apiKey']['env'] == 'ROCKETRIDE_N8N_KEY'
+    assert _selector(service, 'mode') == {
         'sync': ['tool_n8n.syncTimeout'],
         'async': ['tool_n8n.asyncTimeout'],
     }
-    assert _conditional_properties(fields['tool_n8n.webhookAuth']) == {
+    assert _selector(service, 'webhookAuth') == {
         'none': [],
         'header': ['tool_n8n.webhookHeaderName', 'tool_n8n.webhookHeaderValue'],
         'basic': ['tool_n8n.webhookUser', 'tool_n8n.webhookPassword'],
         'bearer': ['tool_n8n.webhookToken'],
         'jwt': ['tool_n8n.webhookToken'],
     }
-    assert all(
-        not isinstance(conditional['value'], list) for conditional in fields['tool_n8n.webhookAuth']['conditional']
-    )
 
-    conditional_fields = {
+    branch_fields = {
         'tool_n8n.syncTimeout',
         'tool_n8n.asyncTimeout',
         'tool_n8n.webhookHeaderName',
@@ -96,9 +110,16 @@ def test_services_schema_only_shows_relevant_n8n_fields():
         'tool_n8n.webhookPassword',
         'tool_n8n.webhookToken',
     }
-    top_level = set(service['shape'][0]['properties'])
-    assert conditional_fields.isdisjoint(top_level)
-    assert all(fields[field].get('optional') is not True for field in conditional_fields)
+    top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
+    assert branch_fields.isdisjoint(top_level)
+    # a credential the selected auth kind sends is required once that branch is selected
+    for field in (
+        'tool_n8n.webhookHeaderName',
+        'tool_n8n.webhookHeaderValue',
+        'tool_n8n.webhookUser',
+        'tool_n8n.webhookToken',
+    ):
+        assert fields[field]['required'] is True, field
 
 
 class _PreventDefault(Exception):
@@ -115,9 +136,15 @@ class _FakeIInstanceBase:
 
 def _build_import_stubs():
     """Return {module_name: stub} for the deps needed only to import the modules."""
+    # The real base: its ``config`` property resolves self.glb.connConfig against
+    # the engine's schema for tool_n8n (see test_tool_tenki.py for the same split).
+    from rocketlib.filters import IGlobalBase
+
     rocketlib = MagicMock()
     rocketlib.IInstanceBase = _FakeIInstanceBase
-    rocketlib.IGlobalBase = object
+    rocketlib.IGlobalBase = IGlobalBase
+    rocketlib.engine = importlib.import_module('rocketlib.engine')
+    rocketlib.config = importlib.import_module('rocketlib.config')
     rocketlib.Entry = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f  # pass-through decorator
     rocketlib.debug = lambda *a, **kw: None
@@ -151,7 +178,6 @@ def _build_import_stubs():
         'ai.common': MagicMock(),
         'ai.common.utils': ai_common_utils,
         'ai.common.schema': ai_common_schema,
-        'ai.common.config': MagicMock(),
         'requests': requests,
     }
 
@@ -179,22 +205,87 @@ for _name in _added_stubs:
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_uses_workflow_env_when_config_workflow_empty(monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_N8N_WORKFLOW', 'env-webhook-path')
-    monkeypatch.setattr(
-        global_mod.Config,
-        'getNodeConfig',
-        lambda *a, **kw: {'baseUrl': 'http://n8n:5678', 'workflow': '   '},
-    )
-
+def _begin(conn_config):
+    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
     glb = global_mod.IGlobal()
-    glb.IEndpoint = MagicMock()
-    glb.IEndpoint.endpoint.openMode = object()
-    glb.glb = MagicMock(logicalType='tool_n8n', connConfig={})
-
+    glb.glb = MagicMock(logicalType='tool_n8n', connConfig=conn_config)
     glb.beginGlobal()
+    return glb
 
-    assert glb.default_workflow == 'env-webhook-path'
+
+def _bind_settings(inst, view):
+    """Give an instance its call's settings, whichever base it was built on (the engine's or the stand-in)."""
+    if isinstance(getattr(type(inst), 'settings', None), property):
+        inst._settings = view
+    else:
+        inst.settings = view
+
+
+def _run_options(glb):
+    """One call's run options on the control: a call with no params reads the stored values."""
+    inst = instance_mod.IInstance()
+    inst.IGlobal = glb
+    _bind_settings(inst, glb._resolved())
+    return inst._run_options()
+
+
+def test_begin_global_has_no_process_env_fallback(monkeypatch):
+    """The workflow and key arrive through the node config only (${ROCKETRIDE_N8N_*} references per call)."""
+    monkeypatch.setenv('ROCKETRIDE_N8N_WORKFLOW', 'env-webhook-path')
+    monkeypatch.setenv('ROCKETRIDE_N8N_KEY', 'env-key')
+
+    glb = _begin({'baseUrl': 'http://n8n:5678', 'workflow': '   '})
+
+    assert _run_options(glb).default_workflow == ''
+    assert glb.api_key == ''
+    assert glb.base_url == 'http://n8n:5678'
+
+
+def test_begin_global_reads_the_selected_branches():
+    glb = _begin(
+        {
+            'mode': 'async',
+            'async': {'asyncTimeout': 45},
+            'webhookAuth': 'bearer',
+            'bearer': {'webhookToken': ' tok '},
+            'sync': {'syncTimeout': 7},
+        }
+    )
+    options = _run_options(glb)
+    assert (options.mode, options.async_timeout) == ('async', 45)
+    assert options.sync_timeout == 30  # the unselected branch's value is kept in the file, not read
+    assert glb.webhook_auth == {'type': 'bearer', 'value': 'tok'}
+
+
+@pytest.mark.parametrize(
+    'auth, branch, field',
+    [
+        ('bearer', 'bearer', 'webhookToken'),
+        ('jwt', 'jwt', 'webhookToken'),
+        ('header', 'header', 'webhookHeaderName'),
+    ],
+)
+def test_begin_global_refuses_a_blank_webhook_credential(auth, branch, field):
+    # `required` lets a whitespace-only value through; the start-time guard names the field
+    stored = {'webhookAuth': auth, branch: {field: '   '}}
+    if auth == 'header':
+        stored[branch]['webhookHeaderValue'] = 'v'
+    with pytest.raises(ValueError, match=field):
+        _begin(stored)
+
+
+@pytest.mark.parametrize('base_url', ['   ', '/'])
+def test_begin_global_refuses_a_base_url_that_strips_to_empty(base_url):
+    # minLength counts whitespace; the start-time guard refuses what strips to ''
+    with pytest.raises(ValueError, match='baseUrl must not be blank'):
+        _begin({'baseUrl': base_url})
+
+
+def test_begin_global_rejects_a_timeout_outside_the_schema():
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError, match='"sync.syncTimeout"'):
+        _begin({'sync': {'syncTimeout': 0}})
 
 
 # ---------------------------------------------------------------------------
@@ -480,22 +571,32 @@ def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
 class _FakeGlobal:
     base_url = 'http://localhost:5678'
     api_key = 'key'
-    default_workflow = 'enrich'
-    mode = 'async'
-    payload_mode = 'simple'
-    sync_timeout = 30
-    async_timeout = 30
-    verify_tls = True
-    read_only = True
     webhook_auth = None
+
+
+#: The run options a test's call starts from (the call's settings).
+_RUN_OPTIONS = {
+    'default_workflow': 'enrich',
+    'mode': 'async',
+    'payload_mode': 'simple',
+    'sync_timeout': 30,
+    'async_timeout': 30,
+    'verify_tls': True,
+    'read_only': True,
+}
 
 
 def _make_instance(**overrides):
     inst = instance_mod.IInstance()
     g = _FakeGlobal()
+    options = dict(_RUN_OPTIONS)
     for key, value in overrides.items():
-        setattr(g, key, value)
+        if key in options:
+            options[key] = value
+        else:
+            setattr(g, key, value)
     inst.IGlobal = g
+    inst._call_options = SimpleNamespace(**options)
     inst._preflight_done = True  # skip the network preflight in unit tests
     return inst
 
@@ -735,7 +836,7 @@ def test_build_payload_structured_preserves_docs():
 def _collect(handler, *args):
     """Call a lane handler that only buffers input; it must end in preventDefault().
 
-    The workflow's result is emitted from closing(), so a normal return would let
+    The workflow's result is emitted from flush(), so a normal return would let
     the engine forward the raw input downstream as well.
 
     Args:
@@ -945,3 +1046,83 @@ def test_clean_execution_adds_deeplink():
 def test_clean_execution_no_url_without_base_or_ids():
     assert 'url' not in client.clean_execution({'id': '7', 'workflowId': 'wf9'})
     assert 'url' not in client.clean_execution({'id': '7'}, base_url='http://x')
+
+
+def test_one_control_serves_two_calls_with_their_own_run_options():
+    """The run options are each call's settings: one control, two calls, each read from its own view."""
+    from .framework.controls import resolved_config
+
+    control = _FakeGlobal()
+    options = []
+    for params in ({}, {'mode': 'async', 'async.asyncTimeout': 45, 'workflow': ' other ', 'readOnly': False}):
+        inst = instance_mod.IInstance()
+        inst.IGlobal = control
+        _bind_settings(inst, resolved_config('tool_n8n').overlay(params))
+        options.append(inst._run_options())
+
+    first, second = options
+    assert (first.mode, first.sync_timeout, first.default_workflow, first.read_only) == ('sync', 30, '', True)
+    assert (second.mode, second.async_timeout, second.default_workflow, second.read_only) == (
+        'async',
+        45,
+        'other',
+        False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The pipeline face's flush may run more than once per object
+# ---------------------------------------------------------------------------
+
+
+def _flushing(**over):
+    """An instance whose workflow runs are recorded, not sent; returns it and the requests each run got."""
+    inst = _bin_inst(**over)
+    inst.instance = _FakeInstance(listeners=('text',))
+    sent = []
+
+    # The webhook call is the seam: record the request and answer like a sync workflow
+    def run(workflow, payload, *, test_mode, files=None):
+        sent.append((payload, files))
+        return {'success': True, 'started': True, 'result': f'run {len(sent)}'}
+
+    inst._run_webhook = run
+    return inst, sent
+
+
+def test_pipeline_flush_twice_triggers_the_workflow_once():
+    """Two flushes in a row run the workflow once; input after them runs it once more, over that input alone."""
+    inst, sent = _flushing(payload_mode='simple')
+
+    # The first flush runs the workflow; the second has nothing new and triggers nothing
+    _collect(inst.writeText, 'first ')
+    inst.flush()
+    inst.flush()
+    assert sent == [({'data': 'first '}, None)]
+    assert inst.instance.calls == [('text', 'run 1')]
+
+    # Later input is sent alone by the next flush
+    _collect(inst.writeText, 'second')
+    inst.flush()
+    assert sent[1] == ({'data': 'second'}, None)
+    assert inst.instance.calls == [('text', 'run 1'), ('text', 'run 2')]
+
+
+def test_pipeline_flush_keeps_a_stream_still_arriving_for_the_next_flush():
+    """A binary stream mid-way at a flush is not sent then; it completes and goes with the next flush."""
+    inst, sent = _flushing()
+
+    # Text completes, an image begins: the flush sends the text only
+    _collect(inst.writeText, 'caption')
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+    _collect(inst.writeImage, A.WRITE, 'image/png', b'ab')
+    inst.flush()
+    assert sent == [({'data': 'caption'}, None)]
+
+    # The image ends after the flush and is sent by the next one, as a file
+    _collect(inst.writeImage, A.WRITE, 'image/png', b'cd')
+    _collect(inst.writeImage, A.END, 'image/png')
+    inst.flush()
+    fields, files = sent[1]
+    assert fields == {}
+    assert files == {'image_0': ('image_0.png', b'abcd', 'image/png')}

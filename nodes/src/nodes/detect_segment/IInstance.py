@@ -22,6 +22,15 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Instance handler for the Segmentation node.
+
+The mask threshold and the inference edge are this call's (``self.settings``):
+one control, whose IGlobal holds the loaded model, serves calls that segment
+at different thresholds and resolutions. The instance passes both to every
+``Segmenter.segment`` of the call.
+"""
+
 import colorsys
 import json
 import time
@@ -72,6 +81,15 @@ class IInstance(IInstanceBase):
         super().__init__(*args, **kwargs)
         self._image_data = None
         self._source_descriptor = None  # stream descriptor parsed on the image BEGIN
+
+    def open(self, object):
+        """Reset the per-object buffers and counters so nothing from a previous object carries over.
+
+        Args:
+            object: The entry being opened (unused; the reset is the point).
+        """
+        self._image_data = None
+        self._source_descriptor = None
 
     def _annotate_instances(self, image, instances):
         """Overlay translucent per-instance colored masks + bbox + label on a copy of ``image``.
@@ -211,6 +229,12 @@ class IInstance(IInstanceBase):
 
         Returns:
             preventDefault() on END to suppress default forwarding; None otherwise.
+
+        Raises:
+            RuntimeError: On END, the frame could not be decoded, processed or written;
+                the message names the cause.
+            Exception: An engine error raised through a lane write, for example by a
+                downstream node, re-raised unchanged with its own code, text and location.
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor (provenance), not image bytes.
@@ -222,12 +246,20 @@ class IInstance(IInstanceBase):
             try:
                 image = ImageProcessor.load_image_from_bytes(self._image_data)
                 t0 = time.perf_counter()
+                # The threshold and the inference edge are this call's
+                settings = self.settings
                 with self.IGlobal.device_lock:
-                    result = self.IGlobal.segmenter.segment(image)
+                    result = self.IGlobal.segmenter.segment(
+                        image, threshold=settings.threshold, max_edge=settings.maxEdge
+                    )
                 debug(f'segment: infer={(time.perf_counter() - t0) * 1000:.0f}ms')
                 self._emit(image, result)
             except Exception as exc:
-                warning(f'detect_segment: dropping frame due to inference error: {exc}')
+                # A downstream node's engine error: keep its own code, text and location
+                if hasattr(exc, '__formatted'):
+                    raise
+                cause = str(exc) or type(exc).__name__
+                raise RuntimeError(f'detect_segment failed to process the input frame: {cause}') from exc
             finally:
                 self._image_data = None
             return self.preventDefault()

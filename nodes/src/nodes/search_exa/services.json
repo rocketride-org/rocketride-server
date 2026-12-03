@@ -48,12 +48,12 @@
 	//	  The icon is the icon to display in the UI for this node
 	//
 	"icon": "exa.svg",
-	"documentation": "https://docs.rocketride.org/nodes/search_exa",
+	"documentation": "https://docs.rocketride.ai/nodes/search_exa",
 	//
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": ["A direct Exa web search node.", "Accepts user questions and returns Exa's raw search JSON as the answer."],
+	"description": ["A direct Exa web search node.", "Accepts user questions and returns Exa's raw search JSON as the answer.", "The API key is the node's Exa connection's (Agent Connections), which the egress proxy writes into each request."],
 	//
 	// Optional:
 	//		Tile text shown in the node card UI
@@ -68,58 +68,13 @@
 		"questions": ["answers", "text"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration options used by the driver
-	//		itself
-	//
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"model": "exa-search",
-				"modelTotalTokens": 16384,
-				"apikey": "",
-				"type": "auto",
-				"numResults": 5,
-				"includeHighlights": true,
-				"highlightChars": 600
-			}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields defintions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions: the search knobs, each call's. The key
+	//		is the node's connection's (see "credentials"), never its config's.
 	//
-	"fields": {
-		"search_exa.default": {
-			"object": "default",
-			"properties": ["search_exa.type", "search_exa.numResults", "search_exa.includeHighlights", "search_exa.highlightChars"]
-		},
-		"search_exa.profile": {
-			"title": "Profile",
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["search_exa.default"]
-				}
-			]
-		},
-		"search_exa.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Exa API key",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
-		},
+	"propertyDefinitions": {
 		"search_exa.type": {
+			"param": true,
 			"type": "string",
 			"title": "Search Type",
 			"default": "auto",
@@ -130,6 +85,7 @@
 			]
 		},
 		"search_exa.numResults": {
+			"param": true,
 			"type": "integer",
 			"title": "Results",
 			"default": 5,
@@ -137,11 +93,13 @@
 			"maximum": 20
 		},
 		"search_exa.includeHighlights": {
+			"param": true,
 			"type": "boolean",
 			"title": "Include Highlights",
 			"default": true
 		},
 		"search_exa.highlightChars": {
+			"param": true,
 			"type": "integer",
 			"title": "Highlight Chars",
 			"default": 600,
@@ -150,14 +108,41 @@
 		}
 	},
 	//
-	// Optional:
-	//		Shape describes how the node config is grouped in the UI
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in
+	//		order. The model and its context size are pinned: the chat base the
+	//		search client is built on reads them, and Exa has one search model.
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Exa Search",
-			"properties": ["search_exa.apikey", "search_exa.profile"]
-		}
-	]
+	"properties": [
+		"search_exa.type",
+		"search_exa.numResults",
+		"search_exa.includeHighlights",
+		"search_exa.highlightChars",
+		{ "name": "model", "type": "constant", "default": "exa-search" },
+		{ "name": "modelTotalTokens", "type": "constant", "default": 16384 }
+	],
+	//
+	// Optional:
+	//		The connection this node reaches Exa with: a keyring connection of
+	//		the shared "exa" type (core/services.credentials.json), which holds
+	//		the API key. The node's config names none and holds no key: each
+	//		level (a person, a team, the workspace) chooses a connection for the
+	//		node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "exa" },
+	"legacy": {
+		"selector": "profile",
+		"default": "default",
+		"profiles": {
+			"default": {
+				"model": "exa-search",
+				"modelTotalTokens": 16384,
+				"type": "auto",
+				"numResults": 5,
+				"includeHighlights": true,
+				"highlightChars": 600
+			}
+		},
+		"dropped": ["apikey"]
+	}
 }

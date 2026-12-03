@@ -12,69 +12,133 @@ workflow.
 ## Start with `use()`
 
 `use()` starts a pipeline from a file or an in-memory config and returns a dict whose
-`'token'` identifies the running task — every data and control call takes it.
+`'token'` carries the **control id** — every data and control call takes it. The
+task's **address** rides beside it as `'address'`.
 
 ```python
 result = await client.use(filepath='pipeline.pipe')
 token = result['token']
+# token == '=control/1234abcd1234abcd1234abcd1234abcd'   (the control id)
+# result['address'] == 'acme.docBrain.chat_1'             (the address)
 ```
 
-Beyond `filepath`/`pipeline`, `use()` accepts `token` (a custom task token; the
-server generates one when omitted), `source`, `threads`, `use_existing`,
-`args`, `ttl`, `pipelineTraceLevel` (trace verbosity for the
-[run log](/clients/python/logs)), `name` (a display name for the task), and `env`
-(per-run variable overrides). Pass the pipeline config **as-is** — the client sends it
-to the server, which resolves `${ROCKETRIDE_*}` variables from its merged
-environment.
+The control id is an opaque, transient handle: the server mints it when it creates
+the control, it is valid for the life of that control, and it dies with it — a
+`terminate()` ends it, and a `restart()` keeps it. Never persist it (not in a
+file, a database or a URL); hold it in memory and recover it with
+`get_task_token()` after a reload. The address is `developerId.pipelineId[.source]`:
+your organization's developer id, the pipe's `project_id`, and the source
+component, each a single dot-free segment. The server derives it; it is a name,
+not a secret, and it is the stable identity you log, share and resolve by.
+Authority comes from the account on the request: every call carries your `rr_`
+API key (or your session), and the server checks on every call that this account
+owns the control it names (a control id you do not own is `permission_denied`).
 
-**Running the same pipeline more than once at a time.** Without a custom `token`,
-the server names the task after its owner, `project_id` and source, so a second
-`use()` of the same pipe fails with an error that starts
-`Pipeline is already running`. Give each instance its own `token` and they run
-side by side:
+Beyond `filepath`/`pipeline`, `use()` accepts `source`, `threads`, `use_existing`,
+`args`, `ttl`, `pipelineTraceLevel` (trace verbosity for the
+[run log](/clients/python/logs)), `name` (a display name for the task), `env`
+(per-run variable overrides), `app_id` (the app the pipeline is run for, below),
+and `token`, which overrides the pipeline-id segment
+of the address (the pipeline's `project_id`). Pass the pipeline config **as-is** —
+the client sends it to the server, which resolves `${ROCKETRIDE_*}` variables from
+its merged environment. The config's `project_id` is **required**: a spec without
+one is refused with `invalid_argument` naming the field.
+
+`use()` returns once the run has started. A source that runs by itself (a scan,
+such as a folder or object-store reader, or a listener) counts as started when
+its run already finished cleanly before it was seen running, as a scan of a
+small folder does. A request source (webhook, chat, dropper, tools) whose run
+finished before it could take data raises with code `TASK_COMPLETED`, and a run
+that failed raises its own failure.
+
+**Running a pipeline for an app.** Code that runs an app's own pipeline passes
+the app's id as `app_id`: the full registry name, `developerId.slug`. It is
+attribution only: the server checks that the id is well formed
+(`TASK_INVALID_ARGUMENT` otherwise) and stamps the run's usage with it, and you
+pay for the run exactly as without it. The run lives in the **app's** namespace,
+so its `address` begins with the app's developer id and an organization with no
+developer id of its own can run a store app's pipeline. A control started for an
+app is that app's alone: `use_existing` attaches only inside the same app, and
+`get_task_token()` does not find it, so keep the control id or call `use()` again
+with the same `app_id`. `submit()` takes `app_id` for a spec the same way; a name
+call ignores it and lists `appId` in `ignored`.
 
 ```python
-result = await client.use(filepath='pipeline.pipe', token=f'tk_{uuid.uuid4().hex}')
+started = await client.use(pipeline=pipeline, use_existing=True, app_id='acme.brandy')
+# started['address'] == 'acme.<project_id>.<source>'
 ```
 
-The value you choose is the run's
-[private token](/operate/security#endpoint-authentication): full control of
-the run for anyone who presents it. So make it unguessable, and keep the `tk_`
-prefix (without it the token cannot authenticate on webhook or dropper
-endpoints). The server refuses a `tk_` token with fewer than 32 characters
-after the prefix (letters, digits, `-` and `_`). Tokens share one namespace across every user of the server: a
-predictable value collides with other people's tasks: a token that matches
-someone else's task is refused, with or without `use_existing`, and a token
-that matches your own running task attaches to it under `use_existing`.
+**One control per spec.** The server keys your control by `project_id` and the
+resolved configuration. A second `use()` of the same spec while the first is live
+returns the same control id; a spec whose configuration differs under the same
+`project_id` is a new control (on the same engine), and the earlier one lives until
+you stop it or its idle ttl ends. To run two copies of one spec at once, give the
+copy its own pipeline id: either a different `project_id` in the config, or `token`,
+which does the same without editing the config:
 
-What two instances still share:
+```python
+result = await client.use(filepath='pipeline.pipe', token='runB')
+# result['address'] == 'acme.runB.chat_1'
+```
 
-- **The `pk_` public authorization key.** Both get the same one, and a webhook
-  call or dropper upload that uses it always reaches the instance that started
-  first. To send data to one specific instance, use that instance's `tk_` token.
-- **`get_task_token()`**, keyed by the pipe's `project_id` and source, returns only
-  one of them.
-- **The monitor subscription.** Both instances' events arrive in one
-  subscription. Each event carries the emitting run's id in `body.__id` (the
-  first eight characters of the token after `tk_`, plus the source id); it is
-  truncated and can collide, so treat it as a best-effort way to tell them
-  apart. A few minutes after one instance ends, when the server removes it
-  from its registry, the shared subscription is dropped and the surviving
-  instance's events stop arriving; resubscribe.
-- **The run log**, written per identity and not built for two instances at
-  once; treat a forked run's log as unreliable.
+The value is one address segment (letters, digits, `_` and `-`); anything else
+is refused the way an invalid `project_id` is. It is a name inside your own
+namespace, not a credential: the developer id and the owner still come from your
+account, and the returned `token` is the control id as always. Terminate a run you
+started this way when you are done with it. `get_task_token()` returns the
+control id of your running task for a pipe and source (pass `team_id` for the
+team's deployed run). After an override the run's pipeline id is the `token`
+value, so look it up with `project_id='runB'`; the config's original
+`project_id` finds the run started without an override, if any.
 
-**Check `reused` before trusting the result.** `use_existing` returns the
-instance that is already running under that token rather than starting the one
-you submitted, and the result's `reused` flag is `True` when that happened. A
-reused instance keeps the configuration it was created with — the pipeline in
-this call is ignored, edits included — along with whatever state it has
-accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs
-the most. Call `restart()` to apply new configuration to a live token.
+**Check `reused` before trusting the result.** `use_existing` attaches to the
+control already live for that `project_id` whatever its configuration, rather than
+resolving the one you submitted, and the result's `reused` flag is `True` when that
+happened. A reused control keeps the configuration it was created with — the
+pipeline in this call is ignored, edits included — along with whatever state it has
+accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
+most. Call `restart()` to apply new configuration to a running task: it puts the
+pipeline on the same control, so the control id you hold stays valid. Nothing is
+started by the restart: when the new configuration needs another engine, the
+control's next request starts it (or joins it, when it already runs for another
+holder), and requests already open finish on what they
+opened on. Until then the control reads stopped and says why: its status carries
+`awaitingRequestAfterRestart: True`, and `task` listeners get an `apaevt_task`
+`end` with `reason: 'restart'` (see [Watch progress](#watch-progress)). It runs
+with the environment `use()` sends: your client's
+`ROCKETRIDE_*` values, with the call's `env` laid over them. Only the
+restart's own `env` is laid over them: a one-off value you passed to an
+earlier `use()` or `submit()` is not kept, so pass it to
+`restart(env=...)` again, or the restarted run reads that variable from your
+client's values and your account's, if either has it. A `use()` whose
+values differ from the ones your live control runs with is refused with
+`TASK_ENV_CHANGED`, naming the variables in its message and listing them in the
+exception's `names`: restart the task to apply them, or
+pass `use_existing=True` to use it as it runs (`ignored` then lists `env`).
 
-**Why a token:** the server runs each pipeline as a separate task. The token targets
-`send()`, `send_files()`, `pipe()`, `chat()`, `get_task_status()`, and `terminate()`
-at the correct pipeline.
+**Why a control id:** the server runs each control on an engine shared by every
+pipeline of the same shape. The control id targets `send()`, `send_files()`,
+`pipe()`, `chat()`, `get_task_status()`, and `terminate()` at your control, and
+nothing else; the address is what names and resolves the pipe.
+
+The data calls (`send()`, `send_files()`, `pipe()`, `chat()`) also take an
+address in place of the control id. The open resolves it the way `submit()`
+resolves a name, starting a published rung when nothing is live, and answers
+with the control id that every later frame of the pipe names. This is how the
+webhook door and the chat and dropper apps reach a pipe they know only by name.
+The server tells the two apart by form: a control id always starts with
+`=control/`, which no address can.
+
+An address may start with a **root** that names one rung: `@me/acme.docBrain`
+(your personal deployment), `@spec/acme.docBrain` (your own Play'd run),
+`@public/acme.docBrain` (the store), `@Production/acme.docBrain` (a team of
+yours by name, in any case) or `=team/<tid>/acme.docBrain` (by id, which
+survives a rename). A rooted address walks only that rung and never falls
+through: nothing serving there is `TASK_NOT_REGISTERED` naming that one rung.
+A bare address walks the ladder (`@spec`, `@me`, your teams in team order,
+`@public`). There is no per-call `team` option: write the root instead. A
+`:<version>` suffix (`acme.docBrain:12`) and `@org/` parse but are refused as
+not yet supported.
 
 ## Watch progress
 
@@ -85,10 +149,17 @@ Poll `get_task_status(token)` — it returns `completedCount`, `totalCount`,
 while True:
     status = await client.get_task_status(token)
     print(f'Progress: {status.get("completedCount", 0)}/{status.get("totalCount", 0)}')
-    if status.get('completed'):
+    # A control a restart() moved reads completed before its next run has started
+    if status.get('completed') and not status.get('awaitingRequestAfterRestart'):
         break
     await asyncio.sleep(2)
 ```
+
+A control a `restart()` moved to another engine also reads `completed`, with
+`state` CANCELLED and `status` `'Stopped'`, but nothing of it has run yet:
+`status.get('awaitingRequestAfterRestart')` is `True` until its next request
+starts or joins the new engine, so the loop above keeps polling through it.
+The field is absent from every other status.
 
 ### Events
 
@@ -108,6 +179,25 @@ reaches zero. The key is `{'token': ...}` for a running task, or
 `'team_id'` — a team ID addresses that team's deployed run). The older
 `set_events(token, event_types, pipe_id=None)` still works but is deprecated in
 favor of the monitor pair.
+
+To keep a list of running pipelines, subscribe the `task` class on every task
+(`add_monitor({'token': '*'}, ['task'])`): `apaevt_task` sends a `running`
+snapshot, then a `begin` when a control's run begins and an `end` when it
+ends. Each `begin` and `end` carries `name`, `projectId`, `source` and
+`controlId`, the control it is about (the `TASK_EVENT` types do not declare
+`controlId`; read it from the body). Key the list by `controlId`: several
+controls of one `projectId` + `source` can run at once (each person's
+development run, a team's deployed run), so those two name a pipeline, not a
+control. Add the entry on `begin` and drop the one whose `controlId` an `end`
+names, whatever its `reason`, if it has one (such as `'user'`, `'ttl'`, or
+`'restart'` when a restart moved the control off its engine: a restart keeps
+the control id, and the control's next request sends a `begin` for it). The
+`running` snapshot lists
+each active task by `id` (the control's address) with `projectId` and
+`source` and no `controlId`, so its rows cannot be matched to later events: to
+bring a list seeded from it up to date, remove the `task` monitor and add it
+again, which sends a new snapshot (`remove_monitor` unsubscribes a type only
+when its count reaches zero).
 
 ## Validate before you run
 

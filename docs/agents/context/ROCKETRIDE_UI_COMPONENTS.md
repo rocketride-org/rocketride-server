@@ -537,10 +537,12 @@ from starting the pipeline once with `client.use(...)`:
 
 ```tsx
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChatView, useChatMessages, useShellConnection } from 'shell';
+import { ChatView, useChatMessages, useShellConnection, useWorkspace } from 'shell';
 
 function PipelineChat({ pipeline }: { pipeline: object }) {
 	const { client, isConnected } = useShellConnection();
+	// The app's own id rides every spec call (ROCKETRIDE_APPS.md, "Pass your app id")
+	const { activeAppId } = useWorkspace();
 	const [token, setToken] = useState<string | null>(null);
 	const startedRef = useRef(false);
 
@@ -548,10 +550,10 @@ function PipelineChat({ pipeline }: { pipeline: object }) {
 	useEffect(() => {
 		if (!isConnected || !client || startedRef.current) return;
 		startedRef.current = true;
-		client.use({ pipeline, useExisting: true, name: 'My Chat' })
+		client.use({ pipeline, useExisting: true, name: 'My Chat', appId: activeAppId })
 			.then((result) => setToken(result.token))
 			.catch(() => { startedRef.current = false; });
-	}, [isConnected, client]);
+	}, [isConnected, client, activeAppId]);
 
 	const { messages, isTyping, sendMessage } =
 		useChatMessages({ welcomeMessage: 'Hi - ask me anything.' });
@@ -598,7 +600,7 @@ message; `addSystemMessage(text)` appends a system note. Persist only
 (Shell surface export used by ChatView's bot bubbles; also usable directly.)
 Renders markdown/GFM to themed React — the one renderer for chat responses,
 README previews, and pipeline-produced rich text. Props: `content: string`
-(in, req). Verified behavior:
+(in, req); `untrusted?: boolean` (in, default `false`). Verified behavior:
 
 - **GFM** — tables (in a horizontally-scrolling wrapper), task lists,
   strikethrough.
@@ -612,12 +614,24 @@ README previews, and pipeline-produced rich text. Props: `content: string`
   Chart.js config as JSON (stringified function values are stripped; invalid
   configs show an inline error card).
 - **Other fenced code** gets syntax highlighting by language tag.
-- **Links** restricted to `http(s)` / `mailto` / `tel`; open in a new tab
-  with `rel="noopener noreferrer"`.
+- **Links** restricted to `http(s)` / `mailto` and same-origin artifact paths
+  (`/apps/…`, `/pipelines/…`); open in a new tab with
+  `rel="noopener noreferrer"`. Any other scheme (`tel:`, `javascript:`,
+  `data:` …) keeps its text and loses its link.
+- **`untrusted`** — set it for content you do not control (model output,
+  tool or pipeline data). Raw HTML shows as literal text, an image shows
+  as a marked placeholder holding its alt text, or `image` when it has none
+  (no `<img>`, so nothing is fetched), and a ` ```html ` block shows as
+  highlighted code instead of a live frame. A ` ```chartjs ` block still
+  draws: it is JSON on a canvas and cannot fetch. Links still render under
+  the rules above and need a click. The shell's chat (`MessageBubble`) renders
+  an assistant message's text this way; a `body` the host renders itself
+  (`renderBody`) is the host's to make safe.
 
 ```tsx
 import { MarkdownRenderer } from 'shell';
 <MarkdownRenderer content={readmeText} />
+<MarkdownRenderer content={modelReply} untrusted />
 ```
 
 ### Chip / ChipAdd
@@ -1369,7 +1383,7 @@ Event catalog (`out` = the shell emits it; `in` = an app emits it):
 | `shell:appsUpdated` | `{ apps: ShellAppEntry[] }` | out | App catalog changed (full replacement). |
 | `shell:login` / `shell:logout` | `{ user: ConnectResult }` / `void` | out | Authenticated / identity cleared. |
 | `shell:loginRequest` / `shell:logoutRequest` | `{ appId?, register?, auto?, signupProperties?: SignupProperties }` / `void` | in | UI-initiated sign-in / sign-out; `auto` is set only by the shell's auth gate; `signupProperties` is optional consent-gated sign-up credential context. |
-| `shell:switchApp` | `{ appId }` | in | Switch the active app. |
+| `shell:switchApp` | `{ appId, params? }` | in | Switch the active app; `params` (`Record<string, string>`) are written into the URL before the app mounts (an agent tile opens its host with `{ pipe }`). |
 | `shell:openOverlay` | `{ id: 'account' \| 'settings' \| 'environment' }` | in | Open a shell overlay (guarded allowlist). |
 | `shell:subscribe` / `shell:unsubscribe` | `{ app, plan?, promo? }` / `{ appId }` | in | Open checkout for a paid app / subscription cancelled. |
 | `shell:myApps` | `void` | in | Navigate to the My Apps launcher. |

@@ -16,7 +16,8 @@ What the SDK raises, when, and how to catch it.
 | Data-pipe errors (open / write / close) | `PipeException` |
 | `use()` argument problems (neither `filepath` nor `pipeline`; both; bad types) | `ValueError` |
 | `use()` with a missing pipeline file | `FileNotFoundError` |
-| Server rejects a pipeline start or a DAP request | `RuntimeError` |
+| The server refuses a command: `use()`, `validate()`, `convert()`, `restart()`, or any `call()` | `CommandException` (also a `RuntimeError`); `code` says why, when the server sends one |
+| The server refuses a `submit()` | `PipeException` (also a `RuntimeError`), with the server's `code` |
 | `get_service('')` / unknown service name | `ValueError` / `RuntimeError` |
 | `send_files` without an API key, or a missing file | `RuntimeError` / `ValueError` |
 | `Answer.getJson()` on non-JSON content | `ValueError` |
@@ -53,24 +54,37 @@ DAPException                    # Base DAP protocol error (has dap_result dict)
 └── RocketRideException         # Base for all RocketRide errors
     ├── ConnectionException     # Reserved: transport failures raise builtin ConnectionError
     │   └── AuthenticationException  # Bad API key or credentials (actively raised)
+    ├── CommandException        # The server refused a command (also subclasses RuntimeError)
     ├── PipeException           # Data pipe errors (also subclasses RuntimeError)
     ├── ExecutionException      # Reserved: defined but not currently raised
     └── ValidationException     # Reserved: defined but not currently raised
 ```
 
 All exceptions in the hierarchy expose a `dap_result` dict with detailed server
-error context, plus `code` and `hint`:
+error context, plus `code`, `hint` and `names`:
 
 - `code` is the server's machine-readable classification, or `None`. Task
   failures carry one: `TASK_NOT_REGISTERED` (the token names no live task —
   never started, terminated, replaced, or the engine restarted),
-  `TASK_AMBIGUOUS`, `TASK_COMPLETED`, `TASK_STOPPED`; a refused pipe raises
+  `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
+  could be served; a start of a scan or listener source whose run finished
+  cleanly counts as started and raises nothing), `TASK_STOPPED`,
+  `TASK_ENV_CHANGED` (a `use()` of a pipeline already running with other
+  `ROCKETRIDE_*` values: the message names the variables and `names` lists
+  them; restart the task or pass `use_existing=True`);
+  a refused pipe raises
   `PipeException` with `OUT_OF_CREDITS` (the org is out of credit; clears when
-  it tops up). **Classify on `code`, not
+  it tops up), and a published pipe your org has not subscribed to raises
+  `PipeException` with `SUBSCRIPTION_REQUIRED` (from `submit()` too) (the message names the plan and the catalog URL;
+  clears once the org subscribes). **Classify on `code`, not
   on the message text**, which is written for people and may be reworded.
 - `hint` is troubleshooting text the SDK attached for a developer, or `None`.
   It is kept out of `str(e)` so an application can show the message to an end
   user without the developer checklist.
+- `names` is a tuple of the names the error carries, empty when the server sent
+  none. A `TASK_ENV_CHANGED` refusal carries the `ROCKETRIDE_*` variables whose
+  values differ (never a value), so you can list them instead of parsing the
+  message; a server that predates the field sends only the message.
 
 ```python
 except PipeException as e:
@@ -82,11 +96,23 @@ except PipeException as e:
             log.debug(e.hint)         # developer detail
 ```
 
+```python
+from rocketride.core.exceptions import CommandException
+
+try:
+    await client.use(pipeline=pipeline)
+except CommandException as e:
+    if e.code != 'TASK_ENV_CHANGED':
+        raise
+    changed = ', '.join(e.names) or str(e)  # str(e) when the server sent no names
+    print(f'Running with other values of: {changed}')
+```
+
 `PipeException` also subclasses `RuntimeError`, so a broad
 `except RuntimeError` catches pipe failures too.
 
 `ConnectionException`, `ExecutionException`, and `ValidationException` exist in
 `rocketride.core.exceptions` but the SDK does not currently raise them: transport
-failures surface as the builtin `ConnectionError`, and pipeline start and
-validation failures as the built-ins in the table above. Don't write handlers
-that rely on them.
+failures surface as the builtin `ConnectionError`, a refused pipeline start,
+validation or conversion as `CommandException`, and a refused `submit()` as
+`PipeException`. Don't write handlers that rely on them.

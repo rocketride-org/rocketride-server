@@ -24,7 +24,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { DeveloperIdentity, IdentityFeed, LOOKUP_FAILED_MESSAGE, REGISTER_TIMEOUT_MS, STATUS_TIMEOUT_MS, makeRegisterDeveloperHandler, toWizardIdentity } from '../appdev/developerIdentity';
+import { DeveloperIdentity, IdentityFeed, REGISTER_TIMEOUT_MS, STATUS_TIMEOUT_MS, makeRegisterDeveloperHandler, toWizardIdentity } from '../appdev/developerIdentity';
 import type { IDeveloperClient, IDeveloperConnection } from '../appdev/developerIdentity';
 import type { NewAppIdentity } from 'shared/tools/appdev/types';
 
@@ -121,7 +121,7 @@ test('resolve: session claim, different org, is ignored and the server is asked'
 	await identity.register('acme_labs');
 	setOrg('org-2');
 	const r = await identity.resolve();
-	assert.equal(r.developerId, 'local');
+	assert.equal(r.developerId, '');
 	assert.equal(r.canRegisterDeveloper, true);
 	assert.deepEqual(calls, ['register:acme_labs', 'status']);
 });
@@ -142,7 +142,7 @@ test('resolve: a claim made with no org is never reused', async () => {
 	const identity = new DeveloperIdentity(connection);
 	await identity.register('acme_labs');
 	const r = await identity.resolve();
-	assert.equal(r.developerId, 'local');
+	assert.equal(r.developerId, '');
 	assert.deepEqual(calls, ['register:acme_labs', 'status']);
 });
 
@@ -155,39 +155,20 @@ test('resolve: status returns an id', async () => {
 test('resolve: status returns null, so the wizard may register', async () => {
 	const { connection } = fake({ status: null });
 	const r = await new DeveloperIdentity(connection).resolve();
-	assert.deepEqual(r, { developerId: 'local', source: 'default', canRegisterDeveloper: true, lookupFailed: false });
+	assert.deepEqual(r, { developerId: '', source: 'default', canRegisterDeveloper: true, lookupFailed: false });
 });
 
-test('resolve: status throws, so local is shown and the form is hidden', async () => {
-	const why = new Error('timeout');
-	const { connection } = fake({ status: why });
-	const { lookupError, ...r } = await new DeveloperIdentity(connection).resolve();
-	assert.deepEqual(r, { developerId: 'local', source: 'default', canRegisterDeveloper: false, lookupFailed: true });
-	assert.equal(lookupError, why);
+test('resolve: status throws, so no id is shown and the form is hidden', async () => {
+	const { connection } = fake({ status: new Error('timeout') });
+	const r = await new DeveloperIdentity(connection).resolve();
+	assert.deepEqual(r, { developerId: '', source: 'default', canRegisterDeveloper: false, lookupFailed: true });
 });
 
-test('resolve: disconnected falls back to local without a lookup', async () => {
+test('resolve: disconnected shows no id, without a lookup', async () => {
 	const { connection, calls } = fake({ connected: false });
 	const r = await new DeveloperIdentity(connection).resolve();
-	assert.deepEqual(r, { developerId: 'local', source: 'default', canRegisterDeveloper: false, lookupFailed: false });
+	assert.deepEqual(r, { developerId: '', source: 'default', canRegisterDeveloper: false, lookupFailed: false });
 	assert.deepEqual(calls, []);
-});
-
-// ── resolveForScaffold() ─────────────────────────────────────────────────────
-
-test('scaffold rejects when the status lookup fails', async () => {
-	const { connection } = fake({ status: new Error('timeout') });
-	await assert.rejects(new DeveloperIdentity(connection).resolveForScaffold(), { message: LOOKUP_FAILED_MESSAGE });
-});
-
-test('scaffold uses local when disconnected', async () => {
-	const { connection } = fake({ connected: false });
-	assert.equal(await new DeveloperIdentity(connection).resolveForScaffold(), 'local');
-});
-
-test('scaffold uses local when the org has no id', async () => {
-	const { connection } = fake({ status: null });
-	assert.equal(await new DeveloperIdentity(connection).resolveForScaffold(), 'local');
 });
 
 test('resolve: the status lookup passes its time limit to the client', async () => {
@@ -199,21 +180,25 @@ test('resolve: the status lookup passes its time limit to the client', async () 
 
 test('resolve: status hangs, so the lookup times out', async () => {
 	const { connection } = fake({ status: new Promise<string | null>(() => {}) });
+	const lines: string[] = [];
 	const started = Date.now();
-	const { lookupError, ...r } = await new DeveloperIdentity(connection, 20).resolve();
-	assert.deepEqual(r, { developerId: 'local', source: 'default', canRegisterDeveloper: false, lookupFailed: true });
-	assert.match(String(lookupError), /timed out/);
+	const r = await new DeveloperIdentity(connection, 20, (line) => {
+		lines.push(line);
+	}).resolve();
+	assert.deepEqual(r, { developerId: '', source: 'default', canRegisterDeveloper: false, lookupFailed: true });
+	assert.equal(lines.length, 1);
+	assert.match(lines[0], /timed out/);
 	assert.ok(Date.now() - started < 1000);
 });
 
-test('scaffold: a late status reply does not rescue a timed-out scaffold', async () => {
+test('resolve: a late status reply does not change a lookup that timed out', async () => {
 	let reply!: (id: string) => void;
 	const late = new Promise<string | null>((resolve) => (reply = resolve));
 	const { connection } = fake({ status: late });
-	const scaffold = new DeveloperIdentity(connection, 20).resolveForScaffold();
-	await assert.rejects(scaffold, { message: LOOKUP_FAILED_MESSAGE });
+	const resolved = new DeveloperIdentity(connection, 20).resolve();
+	assert.equal((await resolved).lookupFailed, true);
 	reply('acme'); // the server answers after the limit
-	await assert.rejects(scaffold, { message: LOOKUP_FAILED_MESSAGE });
+	assert.equal((await resolved).lookupFailed, true);
 });
 
 // ── host.appdev.registerDeveloper handler ────────────────────────────────────
@@ -237,7 +222,7 @@ test('register: not connected rejects without calling the server', async () => {
 	const h = handler({ connected: false });
 	await assert.rejects(h.run('acme'), { message: 'Not connected to server' });
 	assert.deepEqual(h.calls.filter((c) => c.startsWith('register:')), []);
-	assert.equal(h.broadcasts.at(-1)?.[1].developerId, 'local');
+	assert.equal(h.broadcasts.at(-1)?.[1].developerId, '');
 });
 
 test('register: empty id rejects without calling the server', async () => {
@@ -291,9 +276,9 @@ test('identity feed: a slower older refresh never overwrites a newer one', async
 	);
 	const older = feed.refresh(true); // slow lookup starts first
 	const newer = feed.refresh(true); // e.g. a disconnect, answered at once
-	builds[1]({ developerId: 'local', source: 'default', workspaceOpen: true, existingFolders: [] });
+	builds[1]({ developerId: '', source: 'default', workspaceOpen: true, existingFolders: [] });
 	const n = await newer;
-	builds[0]({ developerId: 'local', source: 'default', workspaceOpen: true, existingFolders: [], lookupFailed: true });
+	builds[0]({ developerId: '', source: 'default', workspaceOpen: true, existingFolders: [], lookupFailed: true });
 	const o = await older;
 	assert.deepEqual(broadcasts, [n], 'only the newest build is pushed');
 	assert.ok((o.revision ?? 0) < (n.revision ?? 0), 'the older build carries the older revision');
@@ -318,53 +303,38 @@ test('identity feed: a pull does not suppress an in-flight push', async () => {
 	assert.ok((pulled.revision ?? 0) > (pushed.revision ?? 0), 'the pulling wizard keeps its newer revision');
 });
 
-// ── P6 / P7: what the form shows is what Create does; failures stay diagnosable ─
+// ── What the wizard shows: the organization's id or none, and why a lookup failed ─
 
-/** Every lookup outcome, each with a fresh identity in that state. */
-async function outcomes(): Promise<[string, DeveloperIdentity][]> {
+/** Every lookup outcome, each with a fresh identity in that state, and the id and source it shows. */
+async function outcomes(): Promise<[string, DeveloperIdentity, string, NewAppIdentity['source']][]> {
 	const claimed = new DeveloperIdentity(fake({ status: null, registerReturns: 'acme_labs' }).connection);
 	await claimed.register('acme_labs');
 	return [
-		['login id', new DeveloperIdentity(fake({ loginId: 'acme' }).connection)],
-		['session claim', claimed],
-		['status id', new DeveloperIdentity(fake({ status: 'acme' }).connection)],
-		['no id', new DeveloperIdentity(fake({ status: null }).connection)],
-		['disconnected', new DeveloperIdentity(fake({ connected: false }).connection)],
-		['lookup failed', new DeveloperIdentity(fake({ status: new Error('500') }).connection)],
+		['login id', new DeveloperIdentity(fake({ loginId: 'acme' }).connection), 'acme', 'organization'],
+		['session claim', claimed, 'acme_labs', 'organization'],
+		['status id', new DeveloperIdentity(fake({ status: 'acme' }).connection), 'acme', 'organization'],
+		['no id', new DeveloperIdentity(fake({ status: null }).connection), '', 'default'],
+		['disconnected', new DeveloperIdentity(fake({ connected: false }).connection), '', 'default'],
+		['lookup failed', new DeveloperIdentity(fake({ status: new Error('500') }).connection), '', 'default'],
 	];
 }
 
-test('shown = done: every lookup outcome', async () => {
+test('shown: every lookup outcome shows the organization id or none, never a default id', async () => {
+	// An app's files carry the slug; the id is attached at deploy, so there is nothing to default to.
 	const workspace = { workspaceOpen: true, existingFolders: [] };
-	for (const [name, identity] of await outcomes()) {
+	for (const [name, identity, developerId, source] of await outcomes()) {
 		const shown = toWizardIdentity(await identity.resolve(), workspace);
-		const created = identity.resolveForScaffold().then(
-			(id) => ({ id }),
-			(err: Error) => ({ error: err.message })
-		);
-		if (shown.lookupFailed) {
-			assert.deepEqual(await created, { error: LOOKUP_FAILED_MESSAGE }, `${name}: a failed lookup is shown, and Create refuses`);
-		} else {
-			assert.deepEqual(await created, { id: shown.developerId }, `${name}: Create uses the id the form shows`);
-		}
+		assert.deepEqual([shown.developerId, shown.source], [developerId, source], name);
+		assert.equal(shown.canRegisterDeveloper, name === 'no id', `${name}: only an organization known to have no id may claim one`);
+		assert.equal(shown.lookupFailed, name === 'lookup failed', name);
 	}
 });
 
-test('shown = done: the wizard identity says when the lookup failed', async () => {
+test('shown: the wizard identity says when the lookup failed', async () => {
 	const failed = await new DeveloperIdentity(fake({ status: new Error('500') }).connection).resolve();
 	const ok = await new DeveloperIdentity(fake({ status: 'acme' }).connection).resolve();
 	assert.equal(toWizardIdentity(failed, { workspaceOpen: true, existingFolders: [] }).lookupFailed, true);
 	assert.equal(toWizardIdentity(ok, { workspaceOpen: true, existingFolders: [] }).lookupFailed, false);
-});
-
-test('scaffold: the lookup error is kept as the cause', async () => {
-	const why = new Error('401 unauthorized');
-	const scaffold = new DeveloperIdentity(fake({ status: why }).connection).resolveForScaffold();
-	await assert.rejects(scaffold, (err: Error) => {
-		assert.equal(err.message, LOOKUP_FAILED_MESSAGE);
-		assert.equal(err.cause, why);
-		return true;
-	});
 });
 
 test('resolve: a failed lookup is logged', async () => {

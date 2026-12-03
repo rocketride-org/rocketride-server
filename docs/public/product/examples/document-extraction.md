@@ -17,6 +17,7 @@ Save this as `extract.pipe`:
 
 ```json
 {
+  "project_id": "extraction-example",
   "source": "source_1",
   "components": [
     {
@@ -90,27 +91,27 @@ Save this as `extract.pipe`:
 Put some PDF invoices in `/data/invoices`, then:
 
 ```bash
-# The engine's key. Replace rr_local with the key your engine was started with.
-# For a local engine started without a key, any non-empty value works.
+# The key the CLI sends. Replace rr_local with the key your engine requires (its
+# RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 export ROCKETRIDE_OPENAI_API_KEY=sk-...
 
 rocketride start --pipeline ./extract.pipe
 ```
 
-`start` prints a task token and exits; the pipeline keeps running on the engine:
+`start` prints the run's token and exits; the pipeline keeps running on the engine:
 
 ```text
 Starting pipeline from ./extract.pipe...
 Pipeline started.
-Token: <task-token>
-Stop it with: rocketride stop --token <task-token>
+Token: =control/1234abcd...
+Stop it with: rocketride stop --token =control/1234abcd...
 ```
 
 The engine scans the directory and processes each file through the pipeline.
 This pipeline sends no reply: `start` exits after it prints the token, and no
 request is made, so nothing comes back to you. To see each file's JSON, use the
-`dropper` variant below: its page shows the result in the Answers and JSON tabs.
+`dropper` variant below: its page shows each file's result.
 `rocketride upload` only reports whether each file was uploaded. The extracted
 JSON for each file has this shape:
 
@@ -147,15 +148,30 @@ Or via the Drag & Drop UI by using the `dropper` provider:
 { "id": "source_1", "provider": "dropper" }
 ```
 
-`start` does not print an address. The page is on the engine port, at
-`http://localhost:5565/dropper?auth=<task token>`, where the task token is the
-one `start` prints. The engine key does not work for uploads: the page opens
-with it, but dropped files fail because it does not identify the task. Drop
-files there and see results in JSON, text, and table tabs.
+The run you started earlier still reads the `filesys` source: editing the file
+does not change it. Save the file, stop that run with the command `start`
+printed, and start the pipeline again:
 
-The task token is private, so do not share this link. A link for other people
-must use the public key (`pk_...`) that the dropper node publishes; the VS Code
-extension shows it.
+```bash
+rocketride stop --token <the token start printed>
+rocketride start --pipeline ./extract.pipe
+```
+
+`start` does not print an address. You drop files in the Playground, the
+platform app `rocketride.playground`: open it from the dropper node in the
+Builder (**Open in Playground**), or by a signed-in deep link on the engine's
+own address:
+
+```text
+http://localhost:5565/?appid=rocketride.playground&pipe=rocketride.extraction-example.source_1
+```
+
+The `pipe` value is the run's address, `developerId.pipelineId.source`: the
+pipeline's `project_id` and source, under your developer id (`rocketride` on a
+local engine). Drop files there to see each file's result.
+
+The link carries no credential: whoever opens it signs in, so it is safe to
+pass on. The token `start` prints is not part of it.
 
 ## Next steps
 

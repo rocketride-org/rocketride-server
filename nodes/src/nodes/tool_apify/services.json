@@ -8,64 +8,79 @@
 	"path": "nodes.tool_apify",
 	"prefix": "apify",
 	"icon": "apify.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_apify",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_apify",
 	"description": ["Exposes Apify Actors as agent tools.", "Provides run_actor (run an Actor and return its dataset) and get_dataset_items."],
 	"tile": [],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Apify",
-				"apikey": ""
-			}
-		}
-	},
-	"fields": {
-		"tool_apify.apikey": {
-			"type": "string",
-			"title": "API Token",
-			"description": "Apify API token",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
-		},
+	//
+	// Optional:
+	//		Local property definitions. The caps bound every agent-driven run.
+	//
+	"propertyDefinitions": {
 		"tool_apify.max_items": {
 			"type": "integer",
 			"title": "Max Items",
 			"description": "Upper cap on items returned per call (agent requests are clamped to this).",
-			"default": 100
+			"default": 100,
+			"minimum": 1,
+			"param": true,
+			"tool": false
 		},
 		"tool_apify.run_timeout_secs": {
 			"type": "integer",
 			"title": "Run Timeout (seconds)",
 			"description": "Max seconds an Actor run may take before it is stopped.",
-			"default": 120
+			"default": 120,
+			"minimum": 1,
+			"param": true,
+			"tool": false
 		},
 		"tool_apify.max_cost_usd": {
 			"type": "number",
 			"title": "Max Cost (USD)",
 			"description": "Spend limit per run for pay-per-event Actors.",
-			"default": 1
+			"default": 1,
+			"minimum": 0,
+			"param": true,
+			"tool": false
 		}
 	},
+	"properties": ["type", "tool_apify.max_items", "tool_apify.run_timeout_secs", "tool_apify.max_cost_usd"],
+	//
+	// Optional:
+	//		The connection this node reaches Apify with: a keyring connection
+	//		of the shared "apify" type (core/services.credentials.json), which
+	//		holds the API token. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its token into each request.
+	//
+	"credentials": { "type": "apify" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them.
+	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy token: the smoke test runs no Actor
+		"connection": { "secretFields": { "apikey": "mock-apify-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
-				"name": "Apify smoke test (placeholder key)",
+				"name": "Apify smoke test (placeholder connection)",
 				"text": "test query"
 			}
 		]
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Apify",
-			"properties": ["type", "tool_apify.apikey", "tool_apify.max_items", "tool_apify.run_timeout_secs", "tool_apify.max_cost_usd"]
-		}
-	]
+	"legacy": {
+		"selector": "profile",
+		"default": "default",
+		"profiles": {
+			"default": {
+				"title": "Apify"
+			}
+		},
+		"dropped": ["apikey"]
+	}
 }

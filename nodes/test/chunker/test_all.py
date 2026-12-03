@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from rocketlib.config import ConfigError
 
 _NODES_SRC = str(Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes')
 # Force the node source to the FRONT of sys.path: this test directory is itself
@@ -36,6 +38,8 @@ from chunker.chunker_strategies import (  # noqa: E402
     SentenceChunker,
     TokenChunker,
 )
+
+from ..framework.controls import assert_config_refuses, bind_call, control_config  # noqa: E402
 
 
 # ===========================================================================
@@ -383,97 +387,101 @@ def _import_schema():
     return Doc, DocMetadata
 
 
-class TestIGlobalLifecycle:
-    """IGlobal strategy selection and validation."""
+def _control(conn_config):
+    """Start the node's IGlobal on a stored config, through the real resolver."""
+    IGlobal, _ = _import_node_classes()
+    iglobal = IGlobal()
+    iglobal.glb = SimpleNamespace(logicalType='chunker', id='node_1', connConfig=conn_config)
+    iglobal.beginGlobal()
+    return iglobal
+
+
+class TestInstanceStrategy:
+    """Each call's strategy, built from its settings through the real resolver (the engine's schema)."""
+
+    @staticmethod
+    def _begin(conn_config, params=None):
+        """Start one call of a control on a stored config and return its instance."""
+        _, IInstance = _import_node_classes()
+        inst = bind_call(IInstance(), _control(conn_config), params)
+        inst.beginInstance()
+        return inst
 
     def test_iglobal_creates_sentence_strategy(self):
-        IGlobal, _ = _import_node_classes()
-        iglobal = IGlobal.__new__(IGlobal)
-        iglobal.strategy = None
-
-        endpoint = MagicMock()
-        endpoint.openMode = 'run'
-        iglobal.IEndpoint = MagicMock()
-        iglobal.IEndpoint.endpoint = endpoint
-
-        glb = MagicMock()
-        glb.logicalType = 'chunker'
-        glb.connConfig = {'strategy': 'sentence', 'chunk_size': '500', 'chunk_overlap': '50'}
-        iglobal.glb = glb
-
-        iglobal.beginGlobal()
+        iglobal = self._begin({'strategy': 'sentence', 'sentence': {'chunk_size': 500, 'chunk_overlap': 50}})
         assert isinstance(iglobal.strategy, SentenceChunker)
         assert iglobal.strategy.chunk_size == 500
         assert iglobal.strategy.chunk_overlap == 50
 
     def test_iglobal_creates_token_strategy(self):
-        IGlobal, _ = _import_node_classes()
-        iglobal = IGlobal.__new__(IGlobal)
-        iglobal.strategy = None
-
-        endpoint = MagicMock()
-        endpoint.openMode = 'run'
-        iglobal.IEndpoint = MagicMock()
-        iglobal.IEndpoint.endpoint = endpoint
-
-        glb = MagicMock()
-        glb.logicalType = 'chunker'
-        glb.connConfig = {
-            'strategy': 'token',
-            'chunk_size': '512',
-            'chunk_overlap': '50',
-            'encoding_name': 'o200k_base',
-        }
-        iglobal.glb = glb
-
-        iglobal.beginGlobal()
+        iglobal = self._begin(
+            {'strategy': 'token', 'token': {'chunk_size': 512, 'chunk_overlap': 50, 'encoding_name': 'o200k_base'}}
+        )
         assert isinstance(iglobal.strategy, TokenChunker)
         assert iglobal.strategy.chunk_size == 512
         assert iglobal.strategy.chunk_overlap == 50
         assert iglobal.strategy.encoding_name == 'o200k_base'
 
-    def test_iglobal_rejects_unknown_strategy(self):
-        IGlobal, _ = _import_node_classes()
-        iglobal = IGlobal.__new__(IGlobal)
-        iglobal.strategy = None
+    def test_each_strategy_keeps_its_own_defaults(self):
+        """The token strategy counts tokens, so its sizes default lower than the sentence strategy's."""
+        sentence = self._begin({})
+        assert isinstance(sentence.strategy, SentenceChunker)
+        assert (sentence.strategy.chunk_size, sentence.strategy.chunk_overlap) == (1000, 200)
 
-        endpoint = MagicMock()
-        endpoint.openMode = 'run'
-        iglobal.IEndpoint = MagicMock()
-        iglobal.IEndpoint.endpoint = endpoint
+        token = self._begin({'strategy': 'token'})
+        assert isinstance(token.strategy, TokenChunker)
+        assert (token.strategy.chunk_size, token.strategy.chunk_overlap) == (512, 50)
+        assert token.strategy.encoding_name == 'cl100k_base'
 
-        glb = MagicMock()
-        glb.logicalType = 'chunker'
-        glb.connConfig = {'strategy': 'recurisve', 'chunk_size': '100', 'chunk_overlap': '0'}
-        iglobal.glb = glb
+    def test_switching_strategies_keeps_the_other_ones_values(self):
+        """A stored value under the strategy that is not selected is kept, not validated, not read."""
+        iglobal = self._begin({'strategy': 'sentence', 'token': {'chunk_size': 64}})
+        assert isinstance(iglobal.strategy, SentenceChunker)
+        assert iglobal.strategy.chunk_size == 1000
 
-        with pytest.raises(ValueError, match='Unknown chunker strategy'):
-            iglobal.beginGlobal()
-
-    def test_iglobal_points_removed_recursive_strategy_at_preprocessor(self):
-        """A stale 'recursive' config names the node that owns that algorithm.
+    @pytest.mark.parametrize('value', ['recurisve', 'recursive'])
+    def test_iglobal_rejects_unknown_strategy(self, value):
+        """A strategy the schema does not list fails loudly and names the two it offers.
 
         Recursive character splitting lives in preprocessor_langchain; this node
-        no longer reimplements it, so the error has to route the author there
-        rather than read as a plain typo.
+        never reimplements it, so 'recursive' is an unknown option like any typo.
         """
-        IGlobal, _ = _import_node_classes()
-        iglobal = IGlobal.__new__(IGlobal)
-        iglobal.strategy = None
+        with pytest.raises(ConfigError, match="not one of its options \\['sentence', 'token'\\]"):
+            self._begin({'strategy': value})
 
-        endpoint = MagicMock()
-        endpoint.openMode = 'run'
-        iglobal.IEndpoint = MagicMock()
-        iglobal.IEndpoint.endpoint = endpoint
+    def test_iglobal_rejects_an_overlap_that_is_not_below_the_size(self):
+        with pytest.raises(ValueError, match='must be less than chunk_size'):
+            self._begin({'sentence': {'chunk_size': 100, 'chunk_overlap': 100}})
 
-        glb = MagicMock()
-        glb.logicalType = 'chunker'
-        glb.connConfig = {'strategy': 'recursive', 'chunk_size': '100', 'chunk_overlap': '0'}
-        iglobal.glb = glb
+    def test_a_stringified_size_is_a_schema_error(self):
+        """The sizes are integers: a quoted number is refused, never silently coerced."""
+        with pytest.raises(ConfigError, match='"sentence.chunk_size" expects integer'):
+            self._begin({'sentence': {'chunk_size': '500'}})
 
-        with pytest.raises(ValueError, match='preprocessor_langchain'):
-            iglobal.beginGlobal()
-        assert iglobal.strategy is None
+    def test_one_control_serves_two_calls_with_their_own_strategy(self):
+        """The strategy and its sizes are per call: one control, no rebuild, one shared tokenizer."""
+        _, IInstance = _import_node_classes()
+        iglobal = _control({})
+        token_params = {'strategy': 'token', 'token.chunk_size': 64, 'token.encoding_name': 'o200k_base'}
+
+        calls = [bind_call(IInstance(), iglobal, params) for params in ({}, token_params, token_params)]
+        for inst in calls:
+            inst.beginInstance()
+
+        sentence, token, again = (inst.strategy for inst in calls)
+        assert isinstance(sentence, SentenceChunker)
+        assert (sentence.chunk_size, sentence.chunk_overlap) == (1000, 200)
+        assert isinstance(token, TokenChunker)
+        assert (token.chunk_size, token.chunk_overlap, token.encoding_name) == (64, 50, 'o200k_base')
+        # The tokenizer is the control's, loaded once for both token calls
+        assert token._encoder is again._encoder is iglobal.encoder_for('o200k_base')
+
+    def test_an_overlap_param_not_below_the_size_fails_the_call(self):
+        with pytest.raises(ValueError, match='must be less than chunk_size'):
+            self._begin({}, {'sentence.chunk_size': 100, 'sentence.chunk_overlap': 100})
+
+    def test_the_control_config_refuses_the_strategy_params(self):
+        assert_config_refuses(control_config('chunker'), ['strategy', 'chunk_size', 'chunk_overlap'])
 
 
 class TestIInstanceWriteDocuments:
@@ -483,9 +491,8 @@ class TestIInstanceWriteDocuments:
     def _make_instance(IInstance, strategy):
         inst = IInstance.__new__(IInstance)
         inst.chunkId = 0
-        iglobal = MagicMock()
-        iglobal.strategy = strategy
-        inst.IGlobal = iglobal
+        # The strategy beginInstance builds from the call's settings
+        inst.strategy = strategy
         inst.instance = MagicMock()
         inst.preventDefault = MagicMock(return_value=None)
         return inst

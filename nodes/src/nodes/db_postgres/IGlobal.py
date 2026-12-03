@@ -21,51 +21,65 @@
 # SOFTWARE.
 # =============================================================================
 
-import urllib.parse
+import os
 from typing import Any, Dict
 
-from ai.common.database import DatabaseGlobalBase
+from depends import depends
+
+# SQLAlchemy loads the psycopg2 driver when the engine connects, so the
+# requirements are installed before that happens. This module is only imported
+# on the run path (config mode imports the validator alone), so the install
+# never runs while a user is merely opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
+
+from ai.common.database import NO_CONNECTION, DatabaseGlobalBase
 
 
 class IGlobal(DatabaseGlobalBase):
-    """PostgreSQL-specific global state.
+    """PostgreSQL-specific global state, for PostgreSQL and the Supabase preset alike.
 
-    Implements the two abstract methods that carry PostgreSQL knowledge:
-    how to read connection params from the node config, and how to
-    build a psycopg2 DSN from those params.  Everything else (schema
-    reflection, type inference, session lifecycle) lives in the base.
+    The node holds no host, user or password: its service declares a
+    ``postgres`` credential, so the server resolves the keyring connection its
+    caller's levels chose, and the base opens the engine on the egress proxy's
+    login lane (``self.server.db_engine``, ``postgresql+psycopg2``) for the
+    node's database. The proxy logs in to PostgreSQL with the connection's own
+    user and password. Everything else (schema reflection, type inference,
+    each pipe's connection and its transactions) lives in the base.
     """
 
     def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:
-        """Map the node's stored config to a flat PostgreSQL connection-params dict."""
-        # Config.getNodeConfig() strips the node namespace prefix before returning;
-        # keys are unprefixed here by design (e.g. 'host', not 'postgresdb.host').
+        """Return the database and the table, from the resolved node config.
+
+        The resolver has applied the schema defaults and flattened the keys to
+        their short names ('database', not 'postgresdb.database'). Where the
+        server is and who logs in are the connection's.
+
+        Args:
+            config: The resolved node config.
+
+        Returns:
+            ``{database, table}``.
+        """
         return {
-            'host': config.get('host', 'localhost').strip(),
-            'user': config.get('user', 'postgres').strip(),
-            'password': config.get('password', ''),  # Do not strip — whitespace is valid in passwords
-            'database': config.get('database', 'postgres').strip(),
-            'table': config.get('table', 'table').strip(),
+            'database': config['database'].strip(),
+            'table': config['table'].strip(),
         }
 
     def _build_connection_url(self, params: Dict[str, str]) -> str:
-        """Build a psycopg2 PostgreSQL DSN from the connection params."""
-        # URL-encode user / password / database so reserved characters
-        # (e.g. @, /, #, :) don't break the SQLAlchemy connection string.
-        # Host may include an explicit port (e.g. localhost:5433); SQLAlchemy
-        # handles host:port in the authority section correctly.
-        user = urllib.parse.quote_plus(params['user'])
-        password = urllib.parse.quote_plus(params['password'])
-        database = urllib.parse.quote_plus(params['database'])
-        return f'postgresql+psycopg2://{user}:{password}@{params["host"]}/{database}'
+        """Refuse: the node has no DSN of its own, only its connection (no config fallback, D4).
+
+        Args:
+            params: The connection params; not read.
+
+        Raises:
+            RuntimeError: Always: the node runs with no connection chosen.
+        """
+        raise RuntimeError(NO_CONNECTION)
 
     def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
-        """Return the EXPLAIN-validation retry count from config (default 5)."""
-        try:
-            return int(config.get('max_attempts', 5))
-        except (ValueError, TypeError):
-            return 5
+        """Return the EXPLAIN-validation retry count; the resolver bounded it to the schema's 1..20."""
+        return config['max_attempts']
 
     def _db_description(self, config: Dict[str, Any]) -> str:
         """Return the user-provided database description (empty string if unset)."""
-        return config.get('db_description', '')
+        return config['db_description'] or ''

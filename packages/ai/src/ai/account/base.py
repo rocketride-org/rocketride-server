@@ -30,11 +30,15 @@
 # import-time error rather than a silent runtime AttributeError.
 # =============================================================================
 
+import asyncio
 import json
 import os
 import re
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, NamedTuple, Optional
+from datetime import datetime
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
+
+from rocketlib import debug
 
 # What clients see in place of a stored environment value. A secret is
 # written once and never read back; sending the mask back keeps the value.
@@ -151,12 +155,45 @@ class OutOfCreditsError(RuntimeError):
     code = 'OUT_OF_CREDITS'
 
 
+class SubscriptionRequiredError(RuntimeError):
+    """
+    The caller has no subscription to a subscription-priced pipe (plan 3.8, 8.4).
+
+    ``code`` is what clients receive. The body of the error rides as
+    attributes, the way ``TaskError`` carries its fields.
+
+    Attributes:
+        address: The address the caller named.
+        plan: The nickname of the listing's first plan ('' when it names none).
+        storeUrl: Where the caller subscribes.
+    """
+
+    code = 'SUBSCRIPTION_REQUIRED'
+
+    def __init__(self, message: str, *, address: str = '', plan: str = '', store_url: str = ''):
+        super().__init__(message)
+        self.address = address
+        self.plan = plan
+        self.storeUrl = store_url
+
+
+class InventoryUnavailableError(RuntimeError):
+    """
+    The caller's app inventory could not be assembled (the publish registry
+    did not answer). Distinct from a genuinely EMPTY inventory on purpose:
+    a desktop is seeded from the inventory on a user's first read, and an
+    outage must never be written down as "this user chose no apps". Callers
+    that decorate catch it and decorate WITHOUT seeding; sign-in catches it
+    and proceeds with no apps.
+    """
+
+
 class AccountBase(ABC):
     """
     Abstract interface for the RocketRide Account facade.
 
     Two concrete implementations exist:
-      - ``account/oss/``  — API-key auth against ROCKETRIDE_APIKEY; all
+      - ``account/oss/``  — API-key auth against RR_APIKEY; all
                             account-management methods raise NotImplementedError.
       - ``extension/saas/`` — Zitadel + DB auth; full account management,
                             billing, and marketplace support.
@@ -200,23 +237,83 @@ class AccountBase(ABC):
     # CONCRETE SHARED — both editions use these; override if needed
     # =========================================================================
 
-    def generate_token(self, content: dict, prefix: str = '') -> str:
+    async def get_developer_id(self, org_id: str) -> Optional[str]:
         """
-        Generate a deterministic SHA-256 token from a content dict.
+        The developer id (address namespace) of an organization.
+
+        Every task address starts with the owning org's developer id, so the
+        trusted deploy-run dispatch — which carries no session — resolves it
+        here. SaaS reads the org row; OSS answers its fixed namespace.
 
         Args:
-            content: JSON-serialisable dict; keys are sorted for determinism.
-            prefix:  Optional string prepended to the 32-char hex digest
-                     (e.g. ``'pk_'``, ``'tk_'``).
+            org_id: The organization id.
 
         Returns:
-            ``f'{prefix}{sha256_hex[:32]}'``
+            The developer id, or ``None`` when the org has not claimed one.
         """
-        import hashlib
-        import json
+        org = await self.get_organization(org_id)
+        return (org or {}).get('developerId') or None
 
-        raw = json.dumps(content, sort_keys=True).encode('utf-8')
-        return f'{prefix}{hashlib.sha256(raw).hexdigest()[:32]}'
+    async def get_org_of_developer_id(self, developer_id: str) -> Optional[str]:
+        """
+        The organization that owns a developer id (the reverse of ``get_developer_id``).
+
+        The pipe resolver (``pipe_deploy.resolve_pins``) needs it for the
+        @public rung, where the address names a namespace in ANOTHER org: the
+        publication and its artifact live under the publisher's org. A
+        caller's own namespace never comes here (its org is on the session).
+        OSS has one org, so every address it can resolve is its own; the
+        default answers that no other org is known. SaaS overrides it with
+        the ``Organization.developer_id`` UNIQUE lookup.
+
+        Args:
+            developer_id: The address namespace.
+
+        Returns:
+            The owning org id, or ``None`` when no other org claims it.
+        """
+        return None
+
+    async def credential_scope_refusal(self, conn, scope_kind: str, scope_id: str) -> Optional[str]:
+        """
+        Why the caller may not add or change a keyring credential at a scope; None when they may.
+
+        ``rrext_credentials`` asks this before a credential is added
+        (``create``), changed (``update``) or deleted (``delete``) for the
+        caller's own scope, home team or org, and for the ``canEdit`` of each
+        credential ``list`` answers: every member's runs may use a team's or
+        org's credential, as they use the team's or org's environment, so the
+        same roles write both. A person's own credential needs no role.
+
+        This default reads the session's roles: ``org.admin`` for the org
+        (``resolve_org_permissions``), ``team.admin`` on the team
+        (``resolve_team_permissions``, which an org admin holds on every team).
+        The SaaS edition overrides it with the live checks its environment
+        writes use, which also refuse a credential that may not act as an
+        admin (a delegated OAuth token, a key pinned elsewhere).
+
+        Args:
+            conn: The ``TaskConn`` of the request (``_account_info`` is the caller).
+            scope_kind: ``user``, ``team`` or ``org``.
+            scope_id: The user's, team's or org's id.
+
+        Returns:
+            The refusal, a sentence for the caller, or None to allow.
+        """
+        from .models import resolve_org_permissions, resolve_team_permissions
+
+        info = getattr(conn, '_account_info', None)
+        if info is None:
+            return 'Not authenticated'
+        if scope_kind == 'org':
+            return None if resolve_org_permissions(info) else 'Only an org admin adds a credential for the whole org'
+        if scope_kind == 'team':
+            try:
+                permissions = resolve_team_permissions(info, scope_id)
+            except PermissionError:
+                permissions = []
+            return None if 'team.admin' in permissions else 'Only a team admin adds a credential for the team'
+        return None
 
     # =========================================================================
     # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides all three
@@ -275,7 +372,7 @@ class AccountBase(ABC):
         pass
 
     def node_index(self) -> dict:
-        """The nodes this server serves: {contract, archive, nodes: {name: {sha256, size, services, icons}}}."""
+        """The nodes this server serves: {contract, archive, nodes: {name: {sha256, services, icons, requires}}}."""
         from ai.common import node_release
 
         return json.loads(node_release.read_index())
@@ -404,13 +501,14 @@ class AccountBase(ABC):
     async def apply_debit(
         self,
         org_id: str,
-        user_id: str,
+        user_id: str | None,
         team_id: str | None,
         resource: str,
         amount: float,
         idempotency_key: str,
         context: dict,
         description: str | None = None,
+        app_id: str | None = None,
     ) -> bool:
         """
         Debit an org's ledger (UPSERT for task usage).
@@ -421,15 +519,25 @@ class AccountBase(ABC):
         The caller passes a **positive** amount; the implementation negates
         it internally.
 
+        A private engine's owner is debited through here
+        (``TaskMetrics._report_to_billing_system``). When that engine's spec
+        run was started for an app (``appId`` on ``use()`` / ``submit()``),
+        the debit names it in ``app_id`` and again in ``context``
+        (``app_id``), exactly as a usage row does (``apply_usage``).
+
         Args:
             org_id:          Organisation to debit.
-            user_id:         User whose task triggered the burn (required for attribution).
-            team_id:         Team the task belongs to (None when task has no team scope).
+            user_id:         User the burn is attributed to, or None for a run with no user (a team- or org-owned run).
+            team_id:         Team the burn is attributed to, or None for a run with no team scope.
             resource:        Billing bucket (e.g. tokens, video, audio).
             amount:          Positive amount to debit (negated internally).
             idempotency_key: Namespaced dedup key (e.g. ``task:abc123:gpu_memory``).
             context:         Human-readable audit context — pipeline name, source, etc.
             description:     Line-item detail (e.g. gpu_memory, cpu_utilization).
+            app_id:          The app the run was started for, or None: what
+                             the caller's client named, its grammar checked
+                             and nothing else. Who is paid from it is this
+                             layer's decision.
 
         Returns:
             True on success, False on duplicate or no-op.
@@ -451,9 +559,91 @@ class AccountBase(ABC):
         """
         return {'balances': {}}
 
+    async def apply_usage(
+        self,
+        org_id: str,
+        user_id: str | None,
+        team_id: str | None,
+        resource: str,
+        amount: float,
+        idempotency_key: str,
+        request_count: int,
+        context: dict,
+        description: str | None = None,
+        increment_id: str = '',
+        app_id: str | None = None,
+    ) -> bool:
+        """
+        Add one increment of named-pipe usage to its ledger row (plan 8.2, S11).
+
+        Unlike ``apply_debit`` (a REPLACING upsert for an owned run's
+        cumulative per-task rows), this is ADDITIVE: the row under
+        ``idempotency_key`` gains ``amount`` and ``request_count``, atomically
+        in the database, so any number of engines and servers may add into one
+        row. The key (``task_metrics.usage_key``) is a hash of the paying
+        unit, the publication that answered, the app a spec run was started
+        for (when there is one) and the resource, with no day in
+        it: one row holds all the usage of that unit through that publication,
+        and the ledger's ``modified_at`` says when it was last charged. OSS
+        keeps no ledger and returns False.
+
+        A row may carry ``app_id``: the app a spec run was started for
+        (``appId`` on ``use()`` / ``submit()``). It is attribution the
+        caller's client supplied: the server checks its grammar and nothing
+        else, so it may name an app that does not exist or that the caller
+        never opened. The payer is unchanged by it: ``org_id``, ``user_id``
+        and ``team_id`` are the caller's, exactly as without an app. It is
+        None for usage through a named pipe (its publication is in
+        ``context``) and for a spec run started for no app. The server
+        decides no payout: whether ``app_id`` names a real app, who earns
+        from it, and that an organization earns nothing from its own usage,
+        belong to the implementation.
+
+        Args:
+            org_id:          The paying org (the caller's).
+            user_id:         The caller, or None for a run with no caller (a schedule, a run-now, a listener).
+            team_id:         The team the usage is attributed to, or None.
+            resource:        Billing bucket (``tokens``, or a custom resource).
+            amount:          Positive tokens to add (negated internally, like a debit).
+            idempotency_key: The row's key (``task_metrics.usage_key``).
+            request_count:   Requests this increment covers.
+            context:         Audit context: ``address``, ``pipe``, ``rung``,
+                             ``team`` (the publication's audience slot),
+                             ``version`` and ``app_id``.
+            description:     Line-item detail (the metric name).
+            increment_id:    This increment's own id: the ledger records it with
+                             the addition in one transaction and refuses a
+                             second write of it, so the sender may retry an
+                             unanswered write without adding twice.
+            app_id:          The app the spec run was started for, or None.
+
+        Returns:
+            True when a row was added to, False on a no-op (a repeated increment included).
+        """
+        return False
+
     async def check_spend(self, org_id: str) -> 'str | None':
         """Why the org may not open a pipe, or None if it may. OSS has no balance, so it always may."""
         return None
+
+    async def has_subscription(self, org_id: str, registry_name: str) -> bool:
+        """
+        Whether the org holds a subscription that grants access to a published name (plan 8.4).
+
+        The access gate of a subscription-priced pipe: the server asks it for
+        a caller outside the publisher's org before a request is served. OSS
+        has no store billing, so every org may call every publication. The
+        SaaS implementation reads ``app_subscriptions`` with the registry
+        name (``developerId.pipeId``) in ``app_id``.
+
+        Args:
+            org_id: The calling org.
+            registry_name: The publication's registry name.
+
+        Returns:
+            True when the org may call the publication.
+        """
+        return True
 
     async def get_transactions(
         self,
@@ -482,6 +672,33 @@ class AccountBase(ABC):
             ``{'transactions': [...], 'total': int, 'page': int, 'pageSize': int}``
         """
         return {'transactions': [], 'total': 0, 'page': page, 'pageSize': page_size}
+
+    async def get_usage_by_publication(
+        self,
+        org_id: str,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> list:
+        """
+        The org's own named-pipe usage grouped by the publication that served it (plan 8.3, B39).
+
+        OSS keeps no ledger (``apply_usage`` is a no-op), so there is no row
+        to group and the answer is an empty list. The SaaS implementation
+        reads only ``org_id``'s usage rows (one per paying unit per
+        publication, the publication readable in the row's context) and groups
+        them by pipe, rung, answering team and version, so a publisher never
+        sees other orgs' calls.
+
+        Args:
+            org_id: Organisation to query (the viewer's org).
+            since:  First UTC day to count, or None.
+            until:  First UTC day not counted, or None.
+
+        Returns:
+            ``[{pipe, rung, team, teamName, version, requestCount,
+            credits: {resource: amount}}, ...]`` ordered by total desc.
+        """
+        return []
 
     # NOTE: fire-time billing resolution (resolve_billing_team) is GONE by
     # doctrine — billing is ABSOLUTE, stamped onto every publish at pointer
@@ -543,8 +760,8 @@ class AccountBase(ABC):
         Default implementation (both editions): call the data-core provisioner
         configured via server-side environment —
 
-            ROCKETRIDE_DB_BROKER_URL    the /provision endpoint URL
-            ROCKETRIDE_DB_BROKER_TOKEN  its Bearer token (from ASM/k8s; never
+            RR_DB_BROKER_URL    the /provision endpoint URL
+            RR_DB_BROKER_TOKEN  its Bearer token (from ASM/k8s; never
                                         hardcoded)
 
         Org scope sends ``{"tenant_id": client_id}`` (unchanged, so existing
@@ -575,14 +792,14 @@ class AccountBase(ABC):
             RuntimeError: the broker rejected the request (HTTP 409: the
                 database is retired or being deleted) or returned no DSN.
         """
-        broker_url = os.environ.get('ROCKETRIDE_DB_BROKER_URL', '').strip()
-        broker_token = os.environ.get('ROCKETRIDE_DB_BROKER_TOKEN', '').strip()
+        broker_url = os.environ.get('RR_DB_BROKER_URL', '').strip()
+        broker_token = os.environ.get('RR_DB_BROKER_TOKEN', '').strip()
         if not broker_url or not broker_token:
             missing = [
                 name
                 for name, value in (
-                    ('ROCKETRIDE_DB_BROKER_URL', broker_url),
-                    ('ROCKETRIDE_DB_BROKER_TOKEN', broker_token),
+                    ('RR_DB_BROKER_URL', broker_url),
+                    ('RR_DB_BROKER_TOKEN', broker_token),
                 )
                 if not value
             ]
@@ -603,10 +820,33 @@ class AccountBase(ABC):
         else:
             raise ValueError(f'unknown database scope: {scope!r}')
         self._check_broker_url(broker_url)
+        # Tenant grant (rocketride-saas #975): the bearer token is shared and
+        # names no tenant, so the account signs what this call is for. Asked
+        # here, after the body is final, so the grant names exactly this body.
+        headers = self.db_broker_headers(body)
 
         import asyncio
 
-        return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body)
+        return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
+
+    def db_broker_headers(self, body: dict) -> dict:
+        """
+        Extra headers for one broker call. Default: none.
+
+        The SaaS edition returns a short-lived tenant grant here
+        (``X-Datacore-Grant``), signed by its control plane, naming the one
+        tenant ``body`` names; the provisioner then serves that tenant and no
+        other. Called by ``resolve_db_dsn`` only after ``authorize_db_target``
+        allowed the target. They cannot replace ``Authorization`` or
+        ``Content-Type``.
+
+        Args:
+            body: The provisioner request body about to be sent.
+
+        Returns:
+            Header name -> value.
+        """
+        return {}
 
     @staticmethod
     def _check_broker_url(url: str) -> None:
@@ -629,12 +869,12 @@ class AccountBase(ABC):
         if scheme == 'http' and host in ('localhost', '127.0.0.1', '::1'):
             return
         raise RuntimeError(
-            f'ROCKETRIDE_DB_BROKER_URL must use https (got {scheme or "no"} scheme): '
+            f'RR_DB_BROKER_URL must use https (got {scheme or "no"} scheme): '
             'the broker token must never travel unencrypted; plain http is allowed only for localhost'
         )
 
     @staticmethod
-    def _call_db_broker(url: str, token: str, body: dict) -> str:
+    def _call_db_broker(url: str, token: str, body: dict, *, extra_headers: dict | None = None) -> str:
         """Blocking POST of ``body`` to the provisioner; runs in a worker thread.
 
         Stdlib-only on purpose: the account layer has no async-HTTP dependency,
@@ -644,10 +884,18 @@ class AccountBase(ABC):
         import urllib.error
         import urllib.request
 
+        # urllib folds header names by case, so a lowercase 'authorization'
+        # from the account would otherwise replace the bearer token
+        extra = {
+            name: value
+            for name, value in (extra_headers or {}).items()
+            if name.lower() not in ('authorization', 'content-type')
+        }
         request = urllib.request.Request(
             url,
             data=json.dumps(body).encode('utf-8'),
             headers={
+                **extra,
                 'Authorization': f'Bearer {token}',
                 'Content-Type': 'application/json',
             },
@@ -659,6 +907,13 @@ class AccountBase(ABC):
         except urllib.error.HTTPError as e:
             # 4xx = unknown/invalid tenant per the broker contract; 5xx = broker fault.
             code, reason = e.code, e.reason
+            if code == 403 and not reason:
+                # HTTP/2 or a proxy can drop the reason phrase; aiohttp repeats
+                # it in the body ("403: tenant grant refused: <reason>").
+                try:
+                    reason = e.read(200).decode('utf-8', 'replace').strip()
+                except Exception:
+                    reason = ''
             e.close()
             if code == 409:
                 # The provisioner refuses a retained or dropping tenant: its
@@ -667,6 +922,12 @@ class AccountBase(ABC):
                 raise RuntimeError(
                     f'this RocketRide cloud database has been retired and cannot be used (HTTP 409: {reason})'
                 ) from e
+            if code == 403:
+                # A tenant grant the provisioner refused (rocketride-saas #975).
+                # Its reason is a fixed code (missing, bad_signature, expired,
+                # env_mismatch, ...), never the grant, and is what an operator
+                # needs to tell a key mismatch from clock skew.
+                raise RuntimeError(f'DB broker refused this database (HTTP 403: {reason})') from e
             raise RuntimeError(f'DB broker rejected provision for this account (HTTP {code})') from e
         except Exception as e:
             raise RuntimeError(f'DB broker unreachable: {e}') from e
@@ -749,6 +1010,236 @@ class AccountBase(ABC):
             org_id, project_id, pipeline, actor, comment, metadata=metadata, state=state
         )
 
+    # =========================================================================
+    # DESKTOP — the per-user desktop list (OSS default; SaaS overrides via
+    # ``app_handler`` over its ``app_desktop`` table)
+    # =========================================================================
+
+    # Cache slot for the lazily-created OSS desktop backend — declared here so
+    # the attribute is part of the documented class state.
+    _desktop_backend_instance = None
+
+    def _desktop_backend(self):
+        """The lazily-created file backend holding the OSS desktop lists."""
+        if self._desktop_backend_instance is None:
+            from .desktop import FileDesktopBackend
+            from .store import Store
+
+            self._desktop_backend_instance = FileDesktopBackend(Store.instance().raw_store())
+        return self._desktop_backend_instance
+
+    def _desktop_lock(self, org_id: str, user_id: str) -> asyncio.Lock:
+        """
+        The per-(org, user) lock every desktop read-modify-write holds.
+
+        The list is one document rewritten whole, with awaits between its
+        read and its write (the seed, the reachability walk, the change), so
+        two concurrent requests for one user would lose an update without it.
+        Same shape as the deployment backend's per-project ``_meta_locks``.
+
+        Args:
+            org_id:  The organization.
+            user_id: The user.
+
+        Returns:
+            The lock for that desktop (created on first use).
+        """
+        locks = self.__dict__.setdefault('_desktop_locks', {})
+        key = f'{org_id}/{user_id}'
+        lock = locks.get(key)
+        if lock is None:
+            lock = locks[key] = asyncio.Lock()
+        return lock
+
+    async def _desktop_ids_unlocked(self, user_id: str, org_id: str, inventory: list) -> list:
+        """``desktop_app_ids`` for a caller already holding ``_desktop_lock``."""
+        backend = self._desktop_backend()
+        ids = await backend.read(org_id, user_id)
+        if ids is None:
+            ids = [app_id for app_id in inventory if app_id]
+            await backend.write(org_id, user_id, ids)
+        return ids
+
+    async def desktop_app_ids(self, user_id: str, org_id: str, inventory: list) -> list:
+        """
+        The user's desktop app ids, seeding the list on the first read.
+
+        A user with no stored desktop gets ``inventory`` — every app the
+        caller can reach today — written as their first desktop, so an
+        existing user's first sign-in after the upgrade shows the same tiles
+        as before (plan 9.1, B41). Later reads return the stored list as is,
+        whether or not an id is still reachable; an existing list, an empty
+        one included, is never re-seeded.
+
+        Args:
+            user_id:   The user.
+            org_id:    The organization.
+            inventory: The reachable app ids, used only as the first desktop.
+
+        Returns:
+            The desktop app ids in stored order.
+        """
+        async with self._desktop_lock(org_id, user_id):
+            return await self._desktop_ids_unlocked(user_id, org_id, inventory)
+
+    async def desktop_mutate(self, user_id: str, org_id: str, inventory: list, mutate: Callable[[list], list]) -> list:
+        """
+        Change the user's desktop list atomically.
+
+        Under the desktop lock: read (seeding from ``inventory`` when the
+        user has no list yet), apply ``mutate`` to a copy, and write the
+        result back when it differs. Callers push the refreshed identity
+        AFTER this returns — the push reads the stored list, so it must see
+        the write.
+
+        Args:
+            user_id:   The user.
+            org_id:    The organization.
+            inventory: The reachable app ids (the seed for a first write).
+            mutate:    The change: takes the current list, returns the new one.
+
+        Returns:
+            The desktop after the change.
+        """
+        async with self._desktop_lock(org_id, user_id):
+            current = await self._desktop_ids_unlocked(user_id, org_id, inventory)
+            changed = list(dict.fromkeys(mutate(list(current))))
+            if changed != current:
+                await self._desktop_backend().write(org_id, user_id, changed)
+            return changed
+
+    async def desktop_app_ids_stored(self, user_id: str, org_id: str) -> list:
+        """
+        The user's stored desktop app ids WITHOUT seeding: ``[]`` when none.
+
+        For callers whose inventory assembly failed (``InventoryUnavailableError``):
+        they still answer from whatever is stored, but must not write a first
+        desktop from an outage.
+
+        Args:
+            user_id: The user.
+            org_id:  The organization.
+
+        Returns:
+            The stored list, or an empty list when the user has none yet.
+        """
+        async with self._desktop_lock(org_id, user_id):
+            return await self._desktop_backend().read(org_id, user_id) or []
+
+    async def decorate_desktop(
+        self, user_id: str, org_id: str, apps: list, inventory: Optional[list] = None, seed: bool = True
+    ) -> list:
+        """
+        Stamp ``appStatus`` and the real ``onDesktop`` on manifest entries.
+
+        The ONE decoration every OSS surface uses — the login assembly,
+        ``rrext_app`` list/get, ``rrext_public_catalog`` and the account push
+        — so the handshake and the catalog can never disagree. There is no
+        billing on a standalone server, so everything reachable is ``free``.
+
+        Args:
+            user_id:   The user.
+            org_id:    The organization.
+            apps:      Manifest entries (mutated in place and returned).
+            inventory: The ids the FIRST desktop is seeded from when the user
+                       has none yet — the caller's whole reachable set. Omitted,
+                       ``apps`` is that set; a caller decorating a SUBSET (the
+                       public catalog) must pass the full inventory, or the
+                       apps outside the subset never reach the seeded desktop.
+            seed:      False when the caller's inventory could not be assembled:
+                       the stored desktop (or nothing) decides membership and
+                       nothing is written.
+
+        Returns:
+            ``apps``, decorated.
+        """
+        if seed:
+            ids = await self.desktop_app_ids(
+                user_id, org_id, inventory if inventory is not None else [a.get('id') for a in apps]
+            )
+        else:
+            ids = await self.desktop_app_ids_stored(user_id, org_id)
+        desktop = set(ids)
+        for entry in apps:
+            entry['appStatus'] = 'free'
+            entry['onDesktop'] = entry.get('id') in desktop
+        return apps
+
+    async def catalog_pipes(self, account_info) -> list:
+        """
+        The listed pipes the caller reaches, as Catalog entries (plan 9.1, Step 6b.4).
+
+        Both editions' ``rrext_public_catalog`` add these to the apps for a
+        signed-in caller, undecorated (``pipe_deploy.catalog_pipe_entries``:
+        ``kind: 'pipe'``, the address in ``pipe``, the host in
+        ``hostAppId``). A publish table that does not answer is logged and
+        lists no agents, so the apps of the Catalog still load.
+
+        Args:
+            account_info: The signed-in caller.
+
+        Returns:
+            The entries, or an empty list when the walk failed.
+        """
+        from .pipe_deploy import catalog_pipe_entries
+
+        try:
+            return await catalog_pipe_entries(self, account_info)
+        except Exception as exc:
+            debug(f'[account] the catalog lists no agents: {exc}')
+            return []
+
+    async def catalog_costs(self, names: list) -> dict:
+        """
+        ``costPer1k`` of catalog entries, by registry name, in one batched call.
+
+        What ``pipe_deploy.stamp_costs`` puts on the entries of
+        ``rrext_public_catalog``: ``{tokens, cents, period}``, the tokens
+        1,000 requests through the name used in the last full month and their
+        price at the floor price of a token.
+
+        OSS default: no billing, so no name has a cost.
+        SaaS override: the billing tables, withheld below the usage
+        thresholds and kept in process for ten minutes.
+
+        Args:
+            names: Registry names (``developerId.pipeId`` or an app id).
+
+        Returns:
+            ``{name: {'tokens': float, 'cents': int, 'period': int}}`` for the
+            names that have a cost; the others are absent.
+        """
+        return {}
+
+    async def desktop_pipe_tiles(self, account_info, desktop_ids: Optional[list] = None) -> list:
+        """
+        The agent tiles of the caller's desktop, for the sign-in payload and its pushes.
+
+        The desktop holds pipe addresses beside app ids; this answers the
+        pipes as the caller reaches them now (``pipe_deploy.desktop_pipe_tiles``),
+        each ``onDesktop`` with the free status an edition overlays. Never
+        raises: a sign-in never fails for its agents (logged, no tiles).
+
+        Args:
+            account_info: The caller.
+            desktop_ids: The desktop as the edition read it (SaaS: its
+                ``app_desktop`` rows). Omitted, the stored OSS list is read
+                and never seeded: the app assembly seeds it.
+
+        Returns:
+            The tiles, in desktop order.
+        """
+        from .pipe_deploy import desktop_pipe_tiles
+
+        try:
+            if desktop_ids is None:
+                user_id = str(getattr(account_info, 'userId', '') or '')
+                desktop_ids = await self.desktop_app_ids_stored(user_id, self._org_id_of(account_info))
+            return await desktop_pipe_tiles(self, account_info, desktop_ids)
+        except Exception as exc:
+            debug(f'[account] the desktop shows no agents: {exc}')
+            return []
+
     async def deployments_deploy(
         self, org_id: str, team_id: str, project_id: str, version: int, actor: dict, billing_team_id: str = ''
     ) -> dict:
@@ -770,9 +1261,17 @@ class AccountBase(ABC):
         version: int,
         snapshot: dict,
         actor: dict,
+        state: str = 'enabled',
     ) -> dict:
-        """Create or repoint one audience's binding (pure pointer, born enabled)."""
-        return await self._deployment_backend().publish_set(org_id, kind, app_id, audience, version, snapshot, actor)
+        """Create or repoint one audience's binding (pure pointer).
+
+        `state` is the binding state the write lands with: 'enabled' (the
+        default; a repoint re-enables) or 'disabled', for a caller that must
+        carry a prior disabled state through a version bump in ONE write.
+        """
+        return await self._deployment_backend().publish_set(
+            org_id, kind, app_id, audience, version, snapshot, actor, state=state
+        )
 
     async def set_artifact_state(self, org_id: str, project_id: str, version: int, new_state: str, actor: dict) -> dict:
         """Transition one deployment's review state (submit/approve/reject)."""
@@ -785,6 +1284,22 @@ class AccountBase(ABC):
     async def deployments_scan_builds(self, statuses: tuple) -> list:
         """Every kind:'app' version whose build status matches (restart requeue)."""
         return await self._deployment_backend().scan_builds(statuses)
+
+    async def deployments_delete_version(self, org_id: str, project_id: str, version: int, actor: dict) -> dict:
+        """Delete ONE registry version's storage (``deploy delete``, plan 2.3).
+
+        Refused (ValueError) while any publish row pins the version, while
+        it is in review, or while its build is queued/running — the one
+        rule ``deployment_backend.delete_block_of`` states for both
+        editions. Otherwise the registry JSON, the whole sibling content
+        dir and the version's registry entry go; the history keeps the
+        deploy line and gains the delete line; the number is never reused.
+        The SaaS override deletes the same files plus the
+        ``deployment_artifacts`` row.
+
+        Returns ``{'projectId', 'version', 'kind', 'sha256', 'deleted'}``.
+        """
+        return await self._deployment_backend().delete_version(org_id, project_id, version, actor)
 
     async def publish_get(self, org_id: str, kind: str, app_id: str, audience: dict) -> dict | None:
         """One audience's publish row of one app, or None."""
@@ -892,7 +1407,7 @@ class AccountBase(ABC):
     async def deployments_list(self, org_id: str, team_id: 'str | None' = None) -> list:
         """Non-removed deployments joined with registry info.
 
-        ``team_id`` scopes to one team (or a ``user~`` personal space);
+        ``team_id`` scopes to one audience (``=team/<tid>``, ``=user/<uid>``, ``@public``);
         None returns the WHOLE org — every team and every personal space.
         Mechanical by design: visibility slicing is the command layer's.
         """
@@ -905,6 +1420,44 @@ class AccountBase(ABC):
     async def deployments_versions(self, org_id: str, project_id: str) -> list:
         """The registry entries for a project, newest first (version strip)."""
         return await self._deployment_backend().versions(org_id, project_id)
+
+    async def deployments_version_entries(self, wanted: list) -> dict:
+        """
+        The registry entries of many versions in one read (the Catalog's listing, R16).
+
+        Args:
+            wanted: ``(org_id, project_id, version)`` triples, of any orgs.
+
+        Returns:
+            ``{(org_id, project_id, version): entry}`` for the versions the
+            registry holds; one it does not hold is absent.
+
+        Raises:
+            Exception: The registry could not be read (never read as "no such version").
+        """
+        return await self._deployment_backend().version_entries(list(wanted))
+
+    async def deployments_kinds(self, org_id: str, project_ids: list) -> dict:
+        """
+        The registry kind of each name that has a name row (plan 9.1, G2).
+
+        A desktop holds apps and pipes alike under their fully qualified
+        names, and the kind is never stored beside them: it is the name
+        row's (``deployment_projects.kind`` on SaaS, the project meta on
+        OSS), fixed at the first deploy (B37). Names without a row are
+        absent from the answer; :func:`desktop_kind` reads such a name as an
+        app.
+
+        Args:
+            org_id: The caller's org (the file edition reads its tree; the DB
+                edition reads every org's rows, the developer-id prefix
+                belonging to one org).
+            project_ids: The names to look up.
+
+        Returns:
+            ``{name: kind}`` for the names that have a row.
+        """
+        return await self._deployment_backend().kinds_of(org_id, list(project_ids))
 
     async def deployments_history(
         self, org_id: str, project_id: str, team_id: 'str | None' = None, list_args: 'dict | None' = None
@@ -973,19 +1526,19 @@ class AccountBase(ABC):
 
     async def handle_app(self, conn, request):
         """
-        Dispatch an app-family DAP command to the app/marketplace handler.
+        Dispatch an app-family DAP command to the app/catalog handler.
 
-        The marketplace READ surface (``rrext_app`` list/get) is served on
-        BOTH editions with one shape, so clients never branch per edition:
-        this base implementation answers from the same scope walk the login
-        assembly uses, decorated exactly as OSS login decorates
-        (``appStatus: 'free'``, ``onDesktop: True`` — the catalog and the
-        handshake can never disagree). The desktop WRITES (``desktop_add`` /
-        ``desktop_remove``) are acknowledged as no-ops: OSS has no desktop
-        concept — every app the operator brought onto the server is
-        implicitly on it, so adding is vacuously satisfied and removing is
-        impossible (the tile stays; a UI should not offer Remove where every
-        entry is on the desktop). The rest of the marketplace
+        The catalog READ surface (``rrext_app`` list/get) is served on BOTH
+        editions with one shape, so clients never branch per edition: this
+        base implementation answers from the same scope walk the login
+        assembly uses, decorated by ``decorate_desktop`` exactly as OSS login
+        decorates (``appStatus: 'free'``, ``onDesktop`` from the user's
+        stored desktop — the catalog and the handshake can never disagree).
+        The desktop WRITES (``desktop_add`` / ``desktop_remove``) change the
+        per-user desktop list and push the refreshed identity to the user's
+        connections, as SaaS does (plan 9.1, B41); either takes an app id or
+        a published pipe's address, the add gated by the name's kind (Step
+        6b.4). The ``list``/``get`` reads stay apps only. The rest of the catalog
         (``list_mine``/``admin_*``/``pricing_*`` — developer rails, the
         review ladder, Stripe) is genuinely SaaS-only and raises
         NotImplementedError. ``rrext_deploy_app`` is
@@ -1029,28 +1582,38 @@ class AccountBase(ABC):
 
             return await handle_deploy_app(conn, request)
 
-        # ── rrext_app: the marketplace surface, OSS emulation ────────────────
+        # ── rrext_app: the catalog surface, OSS ──────────────────────────────
         args = request.get('arguments', {}) or {}
+        info = getattr(conn, '_account_info', None)
+        user_id = getattr(info, 'userId', None) if info else None
+        org_id = self._org_id_of(info)
 
         if sub in ('list', 'get'):
             # The caller's reachable set — the SAME walk the login assembly
             # uses (public + the local team/user rails when authenticated;
             # public only when anonymous), so the picker sees @me/@team rows.
-            info = getattr(conn, '_account_info', None)
-            if info and getattr(info, 'userId', None):
+            if user_id:
                 # AccountInfo carries ONE org (models.py); the walk wants a
                 # list. The OSS override ignores it (registry-only), so this
                 # exists for signature fidelity, not behaviour.
                 org = getattr(info, 'organization', None)
                 orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
-                apps = await self.get_apps_for_user(info.userId, orgs)
+                try:
+                    apps = await self.get_apps_for_user(user_id, orgs)
+                except InventoryUnavailableError:
+                    # The registry did not answer: an empty answer for now,
+                    # and NO first desktop written from the outage.
+                    apps = []
+                # OSS decoration — the login assembly's, so the catalog and
+                # the handshake agree by construction.
+                await self.decorate_desktop(user_id, org_id, apps, seed=bool(apps))
             else:
+                # Anonymous: nothing is on a desktop and every action needs a
+                # sign-in first (the SaaS catalog's anonymous shape).
                 apps = await self.get_public_apps()
-            # OSS decoration — identical to the login assembly's, so the
-            # catalog and the handshake agree by construction.
-            for entry in apps:
-                entry['appStatus'] = 'free'
-                entry['onDesktop'] = True
+                for entry in apps:
+                    entry['appStatus'] = 'auth'
+                    entry['onDesktop'] = False
             # Shell-compatibility narrowing, shape parity with SaaS.
             shell = args.get('shell')
             if shell:
@@ -1066,24 +1629,134 @@ class AccountBase(ABC):
                 return conn.build_response(request, body={'app': entry, 'prices': []})
             return conn.build_response(request, body={'apps': apps})
 
-        if sub == 'desktop_add':
-            # Vacuously satisfied: everything on an OSS server is on the
-            # desktop already. Acknowledged so shared surfaces need no
-            # edition branch; nothing changes, so no account push follows.
-            app_id = args.get('appId', '')
-            if not app_id:
-                return conn.build_error(request, 'appId is required')
-            return conn.build_response(request, body={'added': True, 'appId': app_id})
+        if sub in ('desktop_add', 'desktop_remove'):
+            # The desktop writes: change the user's stored list, then push the
+            # refreshed identity to every connection of the user (the SaaS
+            # handler's shape — ``push_account_update`` after the row change).
+            # ``appId`` is an app id or a pipe's address (plan 9.1): both are
+            # fully qualified names on the one list.
+            from .manifest_push import push_account
+            from .pipe_deploy import desktop_kind, reachable_pipe_entry
 
-        if sub == 'desktop_remove':
-            # Accepted without error by decision (2026-10-19): the desktop IS
-            # the server inventory on OSS — nothing can leave it.
             app_id = args.get('appId', '')
             if not app_id:
                 return conn.build_error(request, 'appId is required')
+            if not user_id:
+                return conn.build_error(request, 'Authentication required')
+            # The gate: anything the caller's reachable catalog returns is
+            # installable (publish visibility IS the access rule). The walk
+            # runs OUTSIDE the desktop lock — on OSS it decorates through
+            # ``desktop_app_ids``, which takes this same non-reentrant lock.
+            # The read, the seed, the change and the write sit under the
+            # lock, so two requests for one user cannot lose an update; the
+            # identity push follows the write.
+            org = getattr(info, 'organization', None)
+            orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
+            try:
+                reachable = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
+            except InventoryUnavailableError:
+                # No gate without the registry — and no first desktop written
+                # from an outage either.
+                return conn.build_error(request, 'The app catalog is unavailable; try again.')
+            if sub == 'desktop_add':
+                # The gate by kind, the name row's answer (G2): a pipe must
+                # serve the caller a listed version through the one resolver;
+                # an app must be in the reachable catalog. Removal needs no
+                # gate: any name leaves the list.
+                try:
+                    kind = desktop_kind(await self.deployments_kinds(org_id, [app_id]), app_id)
+                except Exception as exc:
+                    debug(f'[account] desktop_add: the name rows did not answer: {exc}')
+                    return conn.build_error(request, 'The app catalog is unavailable; try again.')
+                if kind == 'pipe':
+                    if await reachable_pipe_entry(self, info, app_id) is None:
+                        return conn.build_error(request, 'Agent not found')
+                elif app_id not in reachable:
+                    return conn.build_error(request, 'App not found')
+            async with self._desktop_lock(org_id, user_id):
+                desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable)
+                changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
+                changed = list(dict.fromkeys(changed))
+                if changed != desktop:
+                    await self._desktop_backend().write(org_id, user_id, changed)
+            # A removal names what it took off: the push carries a removed
+            # pipe, flagged off the desktop, to every session of the user
+            await push_account(conn._server, user_id, removed=(app_id,) if sub == 'desktop_remove' else ())
+            if sub == 'desktop_add':
+                return conn.build_response(request, body={'added': True, 'appId': app_id})
             return conn.build_response(request, body={'removed': True, 'appId': app_id})
 
-        raise NotImplementedError('App marketplace administration requires SaaS mode')
+        raise NotImplementedError('App catalog administration requires SaaS mode')
+
+    @staticmethod
+    def _org_id_of(info) -> str:
+        """
+        The organization id a session's desktop belongs to.
+
+        Args:
+            info: The connection's ``AccountInfo`` (or None when anonymous).
+
+        Returns:
+            The org id; ``'local'`` when the session carries none (OSS).
+        """
+        org = getattr(info, 'organization', None) if info else None
+        org_id = org.get('id') if isinstance(org, dict) else getattr(org, 'id', None)
+        return str(org_id or 'local')
+
+    @staticmethod
+    def catalog_order(entries: list) -> list:
+        """
+        The Catalog's order: by display name, ascending, whatever the case.
+
+        Both editions' ``rrext_public_catalog`` order the whole list with
+        this before they cut a page, so the pages of one catalog follow one
+        another and a client that shows the list as sent shows it by name.
+        Apps and agents sort as one list. An entry without a name sorts by
+        its id; two entries of one name are ordered by id.
+
+        Args:
+            entries: The catalog entries (apps and ``kind: 'pipe'`` agents).
+
+        Returns:
+            A new list in catalog order; ``entries`` is left as it was.
+        """
+        return sorted(
+            entries,
+            key=lambda e: (str(e.get('name') or e.get('id') or '').lower(), str(e.get('id') or '')),
+        )
+
+    @staticmethod
+    def catalog_filter(entries: list, args: dict) -> list:
+        """
+        The filters ``rrext_public_catalog`` documents: a category, then a search.
+
+        Both editions' ``rrext_public_catalog`` apply this to the whole list
+        before :meth:`catalog_order` and the page cut, so ``total`` counts
+        what the filters kept. Both match by Unicode case folding ('STRASSE'
+        finds 'Straße'). A blank or absent argument filters nothing.
+
+        Args:
+            entries: The catalog entries (apps and ``kind: 'pipe'`` agents).
+            args: The command's arguments: ``category`` keeps an entry that
+                lists that category; ``search`` keeps an entry whose id,
+                name, description or tagline contains the text, inside one
+                of those fields (never across the boundary of two).
+
+        Returns:
+            A new list of the entries kept, in their order; ``entries`` is
+            left as it was.
+        """
+        kept = list(entries)
+        # Step 1: one of the entry's categories
+        category = str(args.get('category') or '').strip().casefold()
+        if category:
+            kept = [e for e in kept if category in [str(c).casefold() for c in e.get('categories') or []]]
+        # Step 2: a substring of one field
+        search = str(args.get('search') or '').strip().casefold()
+        if search:
+            fields = ('id', 'name', 'description', 'tagline')
+            kept = [e for e in kept if any(search in str(e.get(f) or '').casefold() for f in fields)]
+        return kept
 
     async def handle_public(self, conn, request):
         """
@@ -1094,21 +1767,58 @@ class AccountBase(ABC):
         ``PublicCommands``; this method handles ``rrext_public_catalog``
         and any future public commands that need account-layer logic.
 
-        OSS returns the static apps.json catalog.
-        SaaS queries the marketplace DB with pagination and optional
-        subscription overlay for authenticated callers.
+        OSS answers from the public publish rung, decorated for an
+        authenticated caller with ``appStatus`` and the real ``onDesktop``
+        (``decorate_desktop``) so the catalog picker needs no reconciliation;
+        anonymous callers see ``appStatus: 'auth'`` and nothing on a desktop.
+        A signed-in caller's page also lists the agents: every listed pipe
+        they reach, as a ``kind: 'pipe'`` entry (``catalog_pipes``, plan 9.1),
+        decorated the same way. SaaS queries the catalog DB with pagination
+        and optional subscription overlay for authenticated callers. Both
+        editions answer the list by name, ascending (``catalog_order``),
+        sorted before the page is cut.
 
         Args:
             conn:    ``TaskConn`` instance.
             request: Raw DAP request dict.
         """
-        # Default OSS implementation: return public apps from static manifest
         args = request.get('arguments') or {}
         offset = args.get('offset', 0)
         limit = min(args.get('limit', 20), 100)
         apps = await self.get_public_apps()
+        info = getattr(conn, '_account_info', None)
+        user_id = getattr(info, 'userId', None) if info else None
+        if user_id:
+            # The agents beside the apps, signed in only (the pipe feed's
+            # rule). They never seed a first desktop: the seed below is the
+            # app inventory alone.
+            apps = apps + await self.catalog_pipes(info)
+            # The public rung is a SUBSET of what the caller can reach: a
+            # first desktop seeded from it would leave the team-only apps
+            # off, so the seed is the caller's whole reachable inventory.
+            org = getattr(info, 'organization', None)
+            orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
+            try:
+                inventory = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
+                await self.decorate_desktop(user_id, self._org_id_of(info), apps, inventory)
+            except InventoryUnavailableError:
+                # The registry did not answer: membership from the stored
+                # desktop (or none), and no first desktop written.
+                await self.decorate_desktop(user_id, self._org_id_of(info), apps, seed=False)
+        else:
+            for entry in apps:
+                entry['appStatus'] = 'auth'
+                entry['onDesktop'] = False
+        # Shell-compatibility narrowing, shape parity with SaaS.
+        shell = args.get('shell')
+        if shell:
+            apps = [a for a in apps if a.get('shells') is None or shell in (a.get('shells') or [])]
 
-        # Basic client-side pagination for OSS
+        # The filters the command documents (category, search), before the page is cut
+        apps = self.catalog_filter(apps, args)
+
+        # By name, then the page: a page is a slice of the sorted catalog
+        apps = self.catalog_order(apps)
         total = len(apps)
         page = apps[offset : offset + limit]
 

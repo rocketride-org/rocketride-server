@@ -8,7 +8,7 @@
 	"path": "nodes.tool_chartjs",
 	"prefix": "chartjs",
 	"icon": "chartjs.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_chartjs",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_chartjs",
 	"description": ["Generates Chart.js v4 chart configurations from data using the pipeline LLM.", "The agent provides raw data and an optional chart type or description.", "Returns a ```chartjs fenced code block ready for rendering in the chat UI."],
 	"tile": ["Tool: ${parameters.tool_chartjs.serverName}.generate_chart"],
 	"invoke": {
@@ -18,29 +18,29 @@
 		}
 	},
 	"lanes": {},
-	"preconfig": {
+	//
+	// Optional:
+	//		Local property definitions. The server name is a pinned constant (the tool
+	//		namespace); the node has no user-editable configuration.
+	//
+	"propertyDefinitions": {
+		"tool_chartjs.serverName": {
+			"type": "constant",
+			"title": "Server name",
+			"description": "Namespace prefix for the tool: <serverName>.generate_chart",
+			"default": "chartjs"
+		}
+	},
+	"properties": ["type", "tool_chartjs.serverName"],
+	"legacy": {
+		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
 				"title": "Default",
 				"serverName": "chartjs"
 			}
-		}
-	},
-	"fields": {
-		"tool_chartjs.serverName": {
-			"hidden": true,
-			"type": "string",
-			"title": "Server name",
-			"description": "Namespace prefix for the tool: <serverName>.generate_chart",
-			"default": "chartjs"
-		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Chart (Chart.js)",
-			"properties": ["type"]
-		}
-	]
+		},
+		"dropped": []
+	}
 }

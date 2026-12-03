@@ -5,7 +5,7 @@
 
 import json
 
-from rocketlib import IInstanceBase, AVI_ACTION, warning
+from rocketlib import IInstanceBase, AVI_ACTION
 from ai.common.image import ImageProcessor
 from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image
 
@@ -28,6 +28,16 @@ class IInstance(IInstanceBase):
         self._chunk_id = 0
         self._image_data = None
         self._source_descriptor = None  # stream descriptor parsed on the image BEGIN
+
+    def open(self, object):
+        """Reset the per-object buffers and counters so nothing from a previous object carries over.
+
+        Args:
+            object: The entry being opened (unused; the reset is the point).
+        """
+        self._chunk_id = 0
+        self._image_data = None
+        self._source_descriptor = None
 
     def _annotate(self, image, faces):
         """Draw bounding boxes and optional landmark dots onto a copy."""
@@ -73,6 +83,12 @@ class IInstance(IInstanceBase):
 
         Returns:
             preventDefault() on END to suppress default forwarding; None otherwise.
+
+        Raises:
+            RuntimeError: On END, the frame could not be decoded, processed or written;
+                the message names the cause.
+            Exception: An engine error raised through a lane write, for example by a
+                downstream node, re-raised unchanged with its own code, text and location.
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor (provenance), not image bytes.
@@ -85,11 +101,18 @@ class IInstance(IInstanceBase):
         elif action == AVI_ACTION.END:
             try:
                 image = ImageProcessor.load_image_from_bytes(self._image_data)
+                # The threshold picks the control's cached detector; the landmark flag shapes the output
+                settings = self.settings
                 with self.IGlobal.device_lock:
-                    faces = self.IGlobal.detector.detect(image)
+                    detector = self.IGlobal.detector_for(settings.threshold)
+                    faces = detector.detect(image, settings.emit_landmarks)
                 self._emit(image, faces, self._chunk_id)
             except Exception as exc:
-                warning(f'face_detection: dropped frame {self._chunk_id}: {exc}')
+                # A downstream node's engine error: keep its own code, text and location
+                if hasattr(exc, '__formatted'):
+                    raise
+                cause = str(exc) or type(exc).__name__
+                raise RuntimeError(f'face_detection failed to process the input frame: {cause}') from exc
             finally:
                 self._image_data = None
                 self._chunk_id += 1

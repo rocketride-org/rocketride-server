@@ -39,6 +39,13 @@ export interface ChatMessage {
 	queued?: true;
 	/** On a bot row: a card under the bubble, saved with the row. The view shows it; the host's onCardAction handles its links and buttons. */
 	card?: ChatCard;
+	/**
+	 * Host-drawn content inside the bubble (an upload list, a progress line,
+	 * a result layout). Plain JSON data, so a conversation saves verbatim;
+	 * the host draws it through `MessageList`'s `renderBody`. A message whose
+	 * body is not drawn falls back to its `text`.
+	 */
+	body?: ChatMessageBody;
 }
 
 /** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
@@ -57,6 +64,19 @@ export interface ChatCard {
 
 /** A press on a card: one of its file links, or one of its buttons by id. */
 export type ChatCardAction = { kind: 'file'; path: string } | { kind: 'action'; id: string };
+
+/** The data behind a host-drawn bubble body (see {@link ChatMessage.body}). */
+export interface ChatMessageBody {
+	/** What the body is, as the host names it (e.g. 'upload', 'answer'). */
+	kind: string;
+	/** The body's data: plain JSON only, so the message stays serializable. */
+	data?: unknown;
+	/** When true, the bubble takes the thread's full width (tables, galleries). */
+	wide?: boolean;
+}
+
+/** Draws a message's {@link ChatMessage.body}; null falls back to the text. */
+export type ChatMessageBodyRenderer = (message: ChatMessage) => ReactNode;
 
 // =============================================================================
 // VIEW PROPS

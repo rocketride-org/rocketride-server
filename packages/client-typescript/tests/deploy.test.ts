@@ -22,7 +22,7 @@
  * SOFTWARE.
  */
 
-import { RocketRideClient } from '../src/client';
+import { RocketRideClient, registryIdOf } from '../src/client';
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { withTimeoutGuard } from './timeoutGuard';
 
@@ -32,8 +32,8 @@ const TEST_CONFIG = {
 	timeout: 120000,
 };
 
-/** The one team on the OSS test server. */
-const TEAM = 'local';
+/** The one team on the OSS test server, by its audience (a bare team id is no deploy target, plan 2.5). */
+const TEAM = '=team/local';
 
 /** A unique project id per test — registry versions accumulate forever. */
 function freshProject(): string {
@@ -60,6 +60,42 @@ function makePipeline(projectId: string) {
 			},
 		],
 		source: 'webhook_1',
+	};
+}
+
+/**
+ * The source a schedule and a run-now are aimed at. A request source (the
+ * webhook above) is refused both: its callers start it. A scan source drives
+ * itself, so it takes both; this one is given nothing to read.
+ */
+const SCAN_SOURCE = 'files_1';
+
+/** A minimal valid pipeline whose one source is a scan, for schedules and run-now. */
+function makeScanPipeline(projectId: string) {
+	return {
+		project_id: projectId,
+		name: 'SDK deploy scan test',
+		components: [
+			{
+				id: SCAN_SOURCE,
+				provider: 'filesys',
+				name: 'Test files',
+				config: { mode: 'Source', type: 'filesys', include: [] },
+			},
+			{
+				id: 'parse_1',
+				provider: 'parse',
+				config: {},
+				input: [{ lane: 'tags', from: SCAN_SOURCE }],
+			},
+			{
+				id: 'response_1',
+				provider: 'response',
+				config: { lanes: [] },
+				input: [{ lane: 'text', from: 'parse_1' }],
+			},
+		],
+		source: SCAN_SOURCE,
 	};
 }
 
@@ -168,10 +204,15 @@ function makeAppZip(appId: string): Uint8Array {
  */
 describe('Deploy API Integration Tests', () => {
 	let client: RocketRideClient;
+	let developerId: string;
 
 	beforeEach(async () => {
 		client = new RocketRideClient({ auth: TEST_CONFIG.auth, uri: TEST_CONFIG.uri });
-		await client.connect();
+		const connected = await client.connect();
+		// The server composes every registry name from the organization's
+		// developer id and refuses a deploy without one: there is no fallback
+		developerId = connected.organization?.developerId ?? '';
+		if (!developerId) throw new Error('the test organization has no developer id; claim one before running the deploy suite');
 	});
 
 	afterEach(async () => {
@@ -218,7 +259,7 @@ describe('Deploy API Integration Tests', () => {
 			try {
 				const result = await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
 				expect(result.deployment?.teamId).toBe(TEAM);
-				expect(result.deployment?.projectId).toBe(project);
+				expect(result.deployment?.projectId).toBe(registryIdOf(project, developerId));
 				expect(result.deployment?.version).toBe(1);
 				expect(result.deployment?.state).toBe('enabled');
 			} finally {
@@ -232,17 +273,22 @@ describe('Deploy API Integration Tests', () => {
 		'add routes kind:"app" through the app branch',
 		async () => {
 			// Guards kind routing: kind:'app' must reach the server's app
-			// handler (zip transport), NOT the pipe path. The OSS test org owns
-			// no developer namespace, so an app deploy can never mint an
-			// artifact here — but the namespace rejection fires only AFTER the
-			// server has parsed the zip and read its appManifest, which proves
-			// the call landed on the app branch. A routing regression (kind:'app'
-			// mis-sent as a pipe, or `data` dropped) errors elsewhere and never
-			// mentions the developer namespace, so this assertion fails on it.
-			const data = makeAppZip('sdk.app');
-			await expect(
-				client.deploy.add({ kind: 'app', data, metadata: { projectId: freshProject() } })
-			).rejects.toThrow(/developer/i);
+			// handler (zip transport), NOT the pipe path. The deploying
+			// organization names the namespace (registry names are
+			// developerId.slug), so the add answers an APP artifact: one carrying
+			// the manifest's appVersion and a build status, which a pipe artifact
+			// never has. A routing regression (kind:'app' mis-sent as a pipe, or
+			// `data` dropped) errors or answers a pipe-shaped artifact.
+			const project = freshProject();
+			try {
+				const data = makeAppZip(project);
+				const result = await client.deploy.add({ kind: 'app', data, metadata: { projectId: project } });
+				const artifact = result.artifact as Record<string, unknown>;
+				expect(artifact.appVersion).toBe('1.0.0');
+				expect(typeof artifact.buildStatus).toBe('string');
+			} finally {
+				await cleanup(project);
+			}
 		},
 		TEST_CONFIG.timeout
 	);
@@ -290,18 +336,43 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
-				const result = await client.deploy.run(project, 'webhook_1', TEAM);
-				expect(result.token).toBeTruthy();
-				// The UI's stop path: resolve the live task and terminate it.
+				await client.deploy.add({ pipeline: makeScanPipeline(project), deployTo: TEAM });
+				const result = await client.deploy.run(project, SCAN_SOURCE, TEAM);
+				// The control id in the token slot, the address beside it: both required.
+				expect(result.token).toMatch(/^=control\/[0-9a-f]{32}$/);
+				expect(result.address).toBe(`${registryIdOf(project, developerId)}.${SCAN_SOURCE}`);
+				// The UI's stop path: resolve the live control and terminate it.
 				// The lookup is TEAM-scoped — without teamId it would address
 				// the caller's own dev run of this pipeline (and find none).
-				const token = await client.getTaskToken({ projectId: project, source: 'webhook_1', teamId: TEAM });
+				const token = await client.getTaskToken({ projectId: project, source: SCAN_SOURCE, teamId: TEAM });
 				expect(token).toBe(result.token);
 				if (token) await client.terminate(token);
 
+				// A source that takes a run-now, so the refusal is the disabled state's
 				await client.deploy.disable(project, TEAM);
-				await expect(client.deploy.run(project, 'webhook_1', TEAM)).rejects.toThrow();
+				await expect(client.deploy.run(project, SCAN_SOURCE, TEAM)).rejects.toThrow('disabled');
+			} finally {
+				await cleanup(project);
+			}
+		},
+		TEST_CONFIG.timeout
+	);
+
+	it(
+		'a request source takes no schedule or run-now',
+		async () => {
+			const project = freshProject();
+			try {
+				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
+				const refusal = '"Test webhook" is a request source: its callers start it, so it takes no schedule or run-now';
+
+				// Its callers start a webhook: the server refuses a schedule and a run-now of it, naming it
+				await expect(client.deploy.setSchedule(project, 'webhook_1', '0 * * * *', TEAM)).rejects.toThrow(refusal);
+				await expect(client.deploy.run(project, 'webhook_1', TEAM)).rejects.toThrow(refusal);
+
+				// Nothing was stored
+				const dep = await client.deploy.get(project, TEAM);
+				expect(dep.schedules).toEqual({});
 			} finally {
 				await cleanup(project);
 			}
@@ -320,7 +391,7 @@ describe('Deploy API Integration Tests', () => {
 
 				const body = await client.deploy.list();
 				expect(Object.keys(body).sort()).toEqual(['page', 'pageSize', 'rows', 'total']);
-				expect(body.rows.some((d) => d.projectId === project)).toBe(true);
+				expect(body.rows.some((d) => d.projectId === registryIdOf(project, developerId))).toBe(true);
 
 				const page = await client.deploy.list({ teamId: TEAM, pageSize: 1 });
 				expect(page.pageSize).toBe(1);
@@ -339,7 +410,7 @@ describe('Deploy API Integration Tests', () => {
 			try {
 				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
 				const dep = await client.deploy.get(project, TEAM);
-				expect(dep.projectId).toBe(project);
+				expect(dep.projectId).toBe(registryIdOf(project, developerId));
 				expect(dep.sha256).toBeTruthy();
 				expect(dep.schedules).toEqual({});
 			} finally {
@@ -376,7 +447,7 @@ describe('Deploy API Integration Tests', () => {
 			expect(dep.state).toBe('removed');
 
 			const body = await client.deploy.list();
-			expect(body.rows.some((d) => d.projectId === project)).toBe(false);
+			expect(body.rows.some((d) => d.projectId === registryIdOf(project, developerId))).toBe(false);
 
 			const history = await client.deploy.history(project);
 			expect(history.rows.map((h) => h.action)).toContain('remove');
@@ -391,15 +462,15 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
+				await client.deploy.add({ pipeline: makeScanPipeline(project), deployTo: TEAM });
 
-				let dep = await client.deploy.setSchedule(project, 'webhook_1', '0 * * * *', TEAM);
-				expect(dep.schedules?.webhook_1?.cron).toBe('0 * * * *');
-				expect(dep.schedules?.webhook_1?.paused).toBe(false);
+				let dep = await client.deploy.setSchedule(project, SCAN_SOURCE, '0 * * * *', TEAM);
+				expect(dep.schedules?.[SCAN_SOURCE]?.cron).toBe('0 * * * *');
+				expect(dep.schedules?.[SCAN_SOURCE]?.paused).toBe(false);
 
 				// null clears the schedule row entirely.
-				dep = await client.deploy.setSchedule(project, 'webhook_1', null, TEAM);
-				expect(dep.schedules?.webhook_1).toBeUndefined();
+				dep = await client.deploy.setSchedule(project, SCAN_SOURCE, null, TEAM);
+				expect(dep.schedules?.[SCAN_SOURCE]).toBeUndefined();
 			} finally {
 				await cleanup(project);
 			}
@@ -412,19 +483,19 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
-				await client.deploy.setSchedule(project, 'webhook_1', '0 * * * *', TEAM, { ttl: 600 });
+				await client.deploy.add({ pipeline: makeScanPipeline(project), deployTo: TEAM });
+				await client.deploy.setSchedule(project, SCAN_SOURCE, '0 * * * *', TEAM, { ttl: 600 });
 
 				// Pause keeps cron/ttl; a cron edit must not unpause it.
-				let dep = await client.deploy.pauseSchedule(project, 'webhook_1', TEAM);
-				expect(dep.schedules?.webhook_1?.paused).toBe(true);
-				expect(dep.schedules?.webhook_1?.cron).toBe('0 * * * *');
-				expect(dep.schedules?.webhook_1?.ttl).toBe(600);
-				dep = await client.deploy.setSchedule(project, 'webhook_1', '30 * * * *', TEAM);
-				expect(dep.schedules?.webhook_1?.paused).toBe(true);
+				let dep = await client.deploy.pauseSchedule(project, SCAN_SOURCE, TEAM);
+				expect(dep.schedules?.[SCAN_SOURCE]?.paused).toBe(true);
+				expect(dep.schedules?.[SCAN_SOURCE]?.cron).toBe('0 * * * *');
+				expect(dep.schedules?.[SCAN_SOURCE]?.ttl).toBe(600);
+				dep = await client.deploy.setSchedule(project, SCAN_SOURCE, '30 * * * *', TEAM);
+				expect(dep.schedules?.[SCAN_SOURCE]?.paused).toBe(true);
 
-				dep = await client.deploy.resumeSchedule(project, 'webhook_1', TEAM);
-				expect(dep.schedules?.webhook_1?.paused).toBe(false);
+				dep = await client.deploy.resumeSchedule(project, SCAN_SOURCE, TEAM);
+				expect(dep.schedules?.[SCAN_SOURCE]?.paused).toBe(false);
 
 				// Pausing a source with no schedule is an explicit error.
 				await expect(client.deploy.pauseSchedule(project, 'ghost_1', TEAM)).rejects.toThrow();
@@ -440,8 +511,14 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
-				await expect(client.deploy.setSchedule(project, 'webhook_1', 'not-a-cron', TEAM)).rejects.toThrow();
+				// A source that takes a schedule, so the refusal is the cron's
+				await client.deploy.add({ pipeline: makeScanPipeline(project), deployTo: TEAM });
+				const refused = await client.deploy.setSchedule(project, SCAN_SOURCE, 'not-a-cron', TEAM).then(
+					() => null,
+					(err: unknown) => err
+				);
+				expect(refused).toBeInstanceOf(Error);
+				expect((refused as Error).message).not.toContain('request source');
 			} finally {
 				await cleanup(project);
 			}

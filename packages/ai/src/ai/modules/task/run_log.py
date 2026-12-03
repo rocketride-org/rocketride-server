@@ -45,6 +45,7 @@
 import os
 import re
 import json
+import posixpath
 import time
 import shutil
 import asyncio
@@ -69,6 +70,8 @@ from ai.constants import (
     CONST_LOG_KF_OPEN_CEILING,
 )
 
+from ai.account.audience import parse_owner
+from ai.account.roots import format_root
 from ai.account.store import StorageNotFoundError
 
 if TYPE_CHECKING:
@@ -123,71 +126,77 @@ def _sanitize(part: str) -> str:
     return re.sub(r'[^A-Za-z0-9_\-]', '_', part or '')
 
 
-def stream_name(project_id: str, source: str, run_kind: str) -> str:
-    """Build the stream's base name: '{projectId}.{source}.{runKind}'."""
-    return f'{_sanitize(project_id)}.{_sanitize(source)}.{_sanitize(run_kind)}'
+def _version_segment(version: Optional[int]) -> str:
+    """The pinned-version segment of a stream (plan 7.5, C.36): ``.v000012``, or '' for the published version."""
+    return '' if version is None else f'.v{int(version):06d}'
 
 
-def control_store_path(project_id: str, source: str, run_kind: str) -> str:
+def stream_name(project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
+    """Build the stream's base name: '{projectId}.{source}.{runKind}', plus '.v{NNNNNN}' for a pinned version."""
+    return f'{_sanitize(project_id)}.{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}'
+
+
+def control_store_path(project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
     """FileStore-relative path of a stream's control file (per stream)."""
-    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}.json'
+    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}.json'
 
 
-def segment_store_path(project_id: str, source: str, run_kind: str, segment_id: int) -> str:
+def segment_store_path(
+    project_id: str, source: str, run_kind: str, segment_id: int, version: Optional[int] = None
+) -> str:
     """FileStore-relative path of one sealed segment object."""
-    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}.{segment_id:06d}.jsonl'
+    return (
+        f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}'
+        f'{_version_segment(version)}.{segment_id:06d}.jsonl'
+    )
 
 
-# Spool filename pattern (startup sweep) — 6-digit segment id + our runKind
-# token; anchored so the sweep can NEVER touch anything but our own files in
-# the shared temp dir.
-_SPOOL_FILE_RE = re.compile(r'^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*\.(?:dev|deploy)\.\d{6}\.jsonl$')
+# Spool filename pattern (startup sweep) — our runKind token, an optional
+# pinned-version segment, then the 6-digit segment id; anchored so the sweep
+# can NEVER touch anything but our own files in the shared temp dir.
+_SPOOL_FILE_RE = re.compile(r'^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*\.(?:dev|deploy)(?:\.v\d{6})?\.\d{6}\.jsonl$')
 
 
 def spool_path(spool_root: str, scope_id: str, stream: str, segment_id: int) -> str:
     """Flat local spool file for one segment: '{scopeId}.{stream}.{id}.jsonl'.
 
-    The scope id (owner user id for dev, team id for deploy — see
-    scope_paths) qualifies the flat name so equal streams in different
-    scopes never collide on one host.
+    The scope id (the owner's kind and id — see scope_paths) qualifies the
+    flat name so equal streams in different scopes never collide on one host.
     """
     return os.path.join(spool_root, f'{_sanitize(scope_id)}.{stream}.{segment_id:06d}.jsonl')
 
 
-def scope_paths(run_kind: str, client_id: str, team_id: str) -> 'tuple[str, str]':
-    """The continuum's scope: (store path prefix, scope id) — ONE helper.
+def scope_paths(owner: str) -> 'tuple[str, str]':
+    """The continuum's scope: (store path prefix, scope id) — ONE helper, from the run's OWNER (plan 7.5).
 
-    Dev runs live in the OWNER's user tree ('' prefix: the FileStore's
-    client anchor). Deploy runs live in the TEAM tree so teammates can
-    watch/replay — the prefix is the internal-identity scope grammar
-    ('@/Team/=<id>/'), resolved by the store to teams/<id>/files/.
+    A run's log lives in its OWNER's tree: ``=user/<uid>/`` for a user-owned
+    run (a dev run, a personal @me deploy, a caller's own @public run),
+    ``=team/<tid>/`` for a team-owned one (teammates with monitor rights
+    watch and replay it), ``=org/<oid>/`` for an org-owned one (@org, an
+    unattended @public run; the org's admins watch it). The prefix is the
+    owner's id root (plan 2.5), which the internal identity the writer and
+    the reader act through resolves by id. The dev and deploy continua of
+    one owner are told apart by the run kind already in every stream name.
 
-    The scope id qualifies SPOOL filenames and the writer registry so the
-    same stream name in two scopes (Staging vs Production deploying one
-    project) can never collide on one host.
+    The scope id (``<kind>-<id>``) qualifies SPOOL filenames and the writer
+    registry so the same stream name in two scopes (Staging vs Production
+    deploying one project; the OSS user, team and org, all ``local``) can
+    never collide on one host.
 
     Both RunLogWriter and RunLogReader derive their paths from this single
-    function — writer and reader cannot disagree about where a stream lives.
+    function, and a reader of a completed run passes the owner string its
+    task row carried — writer and reader cannot disagree about where a
+    stream lives.
+
+    Args:
+        owner: ``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``.
 
     Raises:
-        ValueError: The team id is not usable as a path segment.
+        ValueError: The text is no owner, or its id is not usable as a path
+            segment (AudienceError and RootError are ValueErrors).
     """
-    if run_kind == 'deploy':
-        # A deploy continuum is team-scoped only when the run is TEAM-owned
-        # (@team). A user-owned deploy (@me) passes team_id='' and lives in
-        # the OWNER's user tree like a dev run — private — distinguished from
-        # the dev continuum by the '.deploy.' segment already in every
-        # stream name and store path.
-        if not team_id:
-            return ('', client_id)
-        # team_id is embedded into the store's id-reference grammar below —
-        # reject anything that could escape the '=<id>' segment (same rule
-        # the deployment backend applies to path-segment ids). Upstream
-        # callers validate membership, so this is defense in depth.
-        if '/' in team_id or '\\' in team_id or team_id in ('.', '..') or team_id.startswith(('@', '=', '.')):
-            raise ValueError(f'team_id contains invalid characters: {team_id!r}')
-        return (f'@/Team/={team_id}/', team_id)
-    return ('', client_id)
+    decoded = parse_owner(owner)
+    return (format_root(decoded.kind, decoded.id, by_id=True) + '/', f'{decoded.kind}-{decoded.id}')
 
 
 def history_seconds(run_kind: str) -> int:
@@ -261,6 +270,34 @@ WRITERS: Dict[str, 'RunLogWriter'] = {}
 def writer_key(scope_id: str, stream: str) -> str:
     """Registry key for an active writer (scope-qualified — see scope_paths)."""
     return f'{scope_id}/{stream}'
+
+
+def live_writer(
+    owner: str, project_id: str, source: str, run_kind: str, version: Optional[int] = None
+) -> 'Optional[RunLogWriter]':
+    """
+    The writer currently open on a control's continuum, whoever opened it, or None.
+
+    A control's continuum has ONE live writer. While the engine a dormant
+    control held is still tearing down, the one started again for it may
+    emit events for the same control; the second engine appends through this
+    writer instead of opening a competitor on the same stream (two writers
+    would rewrite one control record and issue sequences from one stored
+    lastSeq).
+
+    Args:
+        owner: The control's owner string (``scope_paths``).
+        project_id: The control's project.
+        source: The control's source.
+        run_kind: The control's run kind.
+        version: The control's pinned version, or None.
+
+    Returns:
+        The open writer, or None.
+    """
+    _prefix, scope_id = scope_paths(owner)
+    writer = WRITERS.get(writer_key(scope_id, stream_name(project_id, source, run_kind, version)))
+    return writer if writer is not None and (writer.is_live or writer.is_opening) else None
 
 
 # =============================================================================
@@ -394,7 +431,7 @@ class RunLogWriter:
     def __init__(
         self,
         store: 'FileStore',
-        client_id: str,
+        owner: str,
         project_id: str,
         source: str,
         run_kind: str,
@@ -402,8 +439,8 @@ class RunLogWriter:
         raise_seq_floor: Any,
         *,
         team_id: str = '',
-        owner_kind: str = 'team',
         org_id: str = '',
+        version: Optional[int] = None,
         spool_root: Optional[str] = None,
         debug: Any = None,
     ) -> None:
@@ -411,23 +448,22 @@ class RunLogWriter:
         Bind the writer to a task identity and its stamping callbacks.
 
         Args:
-            store: The account-scoped FileStore (Store.get_file_store) — all
-                store paths here are relative ('.logs/…'); the FileStore puts
-                them under the calling user itself.
-            client_id: Owning user id (spool filenames + writer registry —
-                never in store paths; the FileStore owns that scoping).
+            store: An internal-identity FileStore (the run-log writer is the
+                only legal writer of .logs content); every store path here is
+                the owner's id root plus '.logs/…' (``scope_paths``).
+            owner: The run's OWNER (``=user/<uid>``, ``=team/<tid>`` or
+                ``=org/<oid>``): the tree the continuum lives in, the spool
+                filenames and the writer registry.
             project_id: Pipeline project id.
             source: Source component id.
             run_kind: 'dev' or 'deploy' — separate continua per kind.
-            team_id: The run's BILLING/secrets team — recorded verbatim as the
-                control record's team provenance, ALWAYS (even for an @me
-                deploy, whose billing team is real). It does NOT decide where
-                logs live; owner_kind does. Ignored for provenance on dev runs.
-            owner_kind: 'team' | 'user' — the STORAGE scope selector. A
-                team-owned deploy writes the team tree (teammates watch/replay);
-                a user-owned (@me) deploy writes the owner's private user tree.
-                Kept SEPARATE from team_id so a private @me log never lands in
-                the billing team's tree AND its billing provenance is not lost.
+            team_id: The run's LEDGER team — recorded verbatim as the control
+                record's team provenance (the billing stamp of an @me deploy,
+                the serving team of a team run, '' on @org and @public). It
+                does NOT decide where logs live; the owner does.
+            version: The pinned registry version of a pinned run (plan 3.2):
+                its continuum is a stream of its own (``.v{NNNNNN}``), never
+                the published-version run's.
             stamp: Callable(message, *, event_time=None) -> message; the
                 task's stamp_log_event (synthetic events go through it too).
             raise_seq_floor: Callable(int); the task's raise_log_seq_floor —
@@ -436,27 +472,31 @@ class RunLogWriter:
             debug: Optional debug-message callable.
         """
         self._store = store
-        self._client_id = client_id
+        self._owner = owner
         self._project_id = project_id
         self._source = source
         self._run_kind = run_kind
-        # Provenance stamps for the control record (B14): the org+team
-        # context the stream's runs resolve secrets/billing under. team_id is
-        # the REAL billing team for every run kind, including @me deploys.
+        self._version = version
+        # Provenance stamps for the control record (B14): the org and the
+        # ledger team the stream's runs are billed under (plan 8.3).
         self._team_id = team_id
         self._org_id = org_id
         self._stamp = stamp
         self._raise_seq_floor = raise_seq_floor
         self._debug = debug or (lambda _msg: None)
+        # The open in flight: registered in WRITERS before the first storage
+        # await so a second engine joining this continuum finds it and waits
+        # (``wait_opened``) instead of opening a competitor
+        self._opening = False
+        self._opened = asyncio.Event()
 
-        # Identity-derived names/paths. STORAGE scope is chosen by owner_kind,
-        # NOT by the billing team: a team-owned deploy lives in the team tree
-        # (teammates watch/replay); a user-owned (@me) deploy scopes to '' so
-        # its logs stay in the owner's private user tree even though its
-        # billing team above is real. The scope id qualifies spool + registry.
-        scope_team = team_id if owner_kind == 'team' else ''
-        self._scope_prefix, self._scope_id = scope_paths(run_kind, client_id, scope_team)
-        self._stream = stream_name(project_id, source, run_kind)
+        # Identity-derived names/paths. STORAGE scope is the OWNER's tree,
+        # NOT the ledger team's: a team-owned deploy lives in the team tree
+        # (teammates watch/replay), a user-owned run in the owner's private
+        # tree, an org-owned run in the org tree. The scope id qualifies
+        # spool + registry.
+        self._scope_prefix, self._scope_id = scope_paths(owner)
+        self._stream = stream_name(project_id, source, run_kind, version)
         self._spool_root = spool_root or default_spool_root()
 
         # Control state (authoritative in-memory; persisted to the store).
@@ -512,15 +552,42 @@ class RunLogWriter:
 
     def _control_path(self) -> str:
         """Store path of this stream's control file (scope prefix applied)."""
-        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind)
+        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind, self._version)
 
     def _segment_path(self, seg_id: int) -> str:
         """Store path of one sealed segment (scope prefix applied)."""
-        return self._scope_prefix + segment_store_path(self._project_id, self._source, self._run_kind, seg_id)
+        return self._scope_prefix + segment_store_path(
+            self._project_id, self._source, self._run_kind, seg_id, self._version
+        )
 
     # =========================================================================
     # OPEN / RECOVERY
     # =========================================================================
+
+    @property
+    def is_live(self) -> bool:
+        """Whether this writer is open (between ``open`` and ``end_run``)."""
+        return self._open
+
+    @property
+    def is_opening(self) -> bool:
+        """Whether this writer's ``open`` is in flight (registered, storage not yet read)."""
+        return self._opening
+
+    async def wait_opened(self) -> bool:
+        """
+        Wait for an in-flight ``open`` to finish.
+
+        Returns:
+            True when the writer is open; False when its open failed.
+        """
+        await self._opened.wait()
+        return self._open
+
+    @property
+    def last_seq(self) -> int:
+        """The highest ``logSeq`` this continuum has recorded so far."""
+        return int(self._control.get('lastSeq', 0))
 
     async def open(
         self,
@@ -545,6 +612,50 @@ class RunLogWriter:
             pipeline_hash: Hash/version of the pipeline config for the header.
             trace_level: The run's pipeline trace level.
         """
+        # Announce the open BEFORE anything awaits: from here a joining engine
+        # finds this writer in the registry and waits for it
+        key = writer_key(self._scope_id, self._stream)
+        self._opening = True
+        self._opened.clear()
+        WRITERS[key] = self
+        try:
+            await self._open_stream(trigger, user, pipeline_hash, trace_level)
+        except BaseException:
+            self._abandon_open(key)
+            raise
+        finally:
+            self._opening = False
+            self._opened.set()
+
+    def _abandon_open(self, key: str) -> None:
+        """
+        Undo a failed or cancelled ``open``: nothing it set up survives, and the writer reports not open.
+
+        ``_open_stream`` marks the writer open and may have opened the spool
+        file and started the worker before the step that failed; a joining
+        engine waiting on ``wait_opened`` must see False, and a later open of
+        the stream must find no stale registration.
+
+        Args:
+            key: This writer's registry key.
+        """
+        self._open = False
+        if WRITERS.get(key) is self:
+            WRITERS.pop(key, None)
+        worker = self._worker
+        if worker is not None:
+            worker.cancel()
+            self._worker = None
+        active = self._active_file
+        if active is not None:
+            try:
+                active.close()
+            except OSError:
+                pass
+            self._active_file = None
+
+    async def _open_stream(self, trigger: str, user: str, pipeline_hash: str, trace_level: str) -> None:
+        """The body of ``open``: storage recovery, the floor, the run-begin marker, the worker."""
         async with self._lock:
             # Ensure the spool root exists (a custom RR_LOG_SPOOL_ROOT may
             # not; the default system temp dir always does).
@@ -621,8 +732,8 @@ class RunLogWriter:
             self._open = True
             await self._write_control()
 
-            # Register as the stream's live writer (delete coordination + L5
-            # live-tail composition).
+            # The stream's live writer (delete coordination + L5 live-tail
+            # composition): registered at the start of open, confirmed here
             WRITERS[writer_key(self._scope_id, self._stream)] = self
 
             # Background worker: backstop seal + upload drain + retention.
@@ -660,6 +771,10 @@ class RunLogWriter:
                 'projectId': self._project_id,
                 'source': self._source,
                 'runKind': self._run_kind,
+                # The owner whose tree holds the stream (plan 7.5) and the
+                # pinned version of a pinned run's stream (C.36)
+                'owner': self._owner,
+                'version': self._version,
                 # Secret/billing provenance: which org+team context the
                 # stream's runs resolved under (B14) — auditable after an
                 # org switch changes what a re-run would resolve.
@@ -761,9 +876,12 @@ class RunLogWriter:
         #    keyframe written from the CURRENT (pre-event) state.
         self._ensure_active(message)
 
-        # 2. Encode against the state (delta bodies where a same-segment base
-        #    exists) and update the state machine. Codec failures must never
-        #    break logging: fall back to the full event.
+        # 2. Track the continuum from the event AS STAMPED (the codec may move
+        #    a status body under its delta key, where the line writer would not
+        #    see the sequence), then encode against the state (delta bodies
+        #    where a same-segment base exists) and update the state machine.
+        #    Codec failures must never break logging: fall back to the full event.
+        self._track(message)
         seg_id = int(self._control.get('nextSegmentId', 0))
         try:
             encoded = self._kf_process(message, seg_id)
@@ -816,18 +934,21 @@ class RunLogWriter:
             # continuous truth again.
             self._kf_complete = True
 
+    def _track(self, message: Dict[str, Any]) -> None:
+        """Advance the continuum's lastSeq and time span from one stamped event (before encoding)."""
+        body_stamps = message.get('body') or {}
+        self._control['lastSeq'] = max(int(self._control.get('lastSeq', 0)), int(body_stamps.get('logSeq') or 0))
+        self._control['endTime'] = float(body_stamps.get('eventTime') or time.time())
+        if self._control.get('startTime') is None:
+            self._control['startTime'] = self._control['endTime']
+
     def _append_line(self, message: Dict[str, Any]) -> None:
         """Serialize one encoded line, append it, and run the seal check."""
         line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
         self._active_file.write(line)
         self._active_bytes += len(line)
 
-        # Track stream bookkeeping.
-        body_stamps = message.get('body') or {}
-        self._control['lastSeq'] = max(int(self._control.get('lastSeq', 0)), int(body_stamps.get('logSeq') or 0))
-        self._control['endTime'] = float(body_stamps.get('eventTime') or time.time())
-        if self._control.get('startTime') is None:
-            self._control['startTime'] = self._control['endTime']
+        # The chapter marker (the sequence and times were tracked before encoding)
         if message.get('event') == 'apaevt_log_lifecycle' and message.get('body', {}).get('action') == 'run-begin':
             self._active_has_chapter_start = True
 
@@ -1015,7 +1136,7 @@ class RunLogWriter:
         # list truthful so a sparse (touched-based) walk never skips a
         # segment whose only activity for the trace is SSE messages.
         if event == 'apaevt_sse' and isinstance(body, dict):
-            sse_doc = self._kf_docs.get(body.get('pipe_id'))
+            sse_doc = self._kf_docs.get(body.get('pipeId'))
             if sse_doc is not None:
                 sse_doc.setdefault('touched', set()).add(seg_id)
             return msg
@@ -1196,6 +1317,7 @@ class RunLogWriter:
             if not self._open:
                 return
 
+            self._raise_seq_floor(self.last_seq + 1)
             end = self._stamp(
                 _lifecycle_event(
                     'run-end', outcome=outcome, detail=exit_message, **({'reason': reason} if reason else {})
@@ -1230,19 +1352,11 @@ class RunLogWriter:
                 pass
             self._worker = None
 
-        # Deregister as the stream's live writer.
-        WRITERS.pop(writer_key(self._scope_id, self._stream), None)
-
-    def note_restart(self) -> None:
-        """
-        Record a mid-run engine restart in the stream.
-
-        A restart is NOT a new run: the chapter continues and the seq base is
-        already re-anchored by the task's in-memory counter — this marker
-        just makes the restart visible on replay.
-        """
-        if self._open:
-            self._append_event(self._stamp(_lifecycle_event('restart')))
+        # Deregister as the stream's live writer, and only when it is still
+        # this writer: a replacement that registered meanwhile keeps its entry
+        key = writer_key(self._scope_id, self._stream)
+        if WRITERS.get(key) is self:
+            WRITERS.pop(key, None)
 
     # =========================================================================
     # CONTROL FILE
@@ -1296,37 +1410,38 @@ class RunLogReader:
     def __init__(
         self,
         store: 'FileStore',
-        client_id: str,
+        owner: str,
         project_id: str,
         source: str,
         run_kind: str,
         *,
-        team_id: str = '',
+        version: Optional[int] = None,
         spool_root: Optional[str] = None,
     ) -> None:
         """
         Bind the reader to a stream identity.
 
         Args:
-            store: The CALLER's account-scoped FileStore — store paths are
-                relative ('.logs/…'); scoping to the authenticated user is
-                the FileStore's job, never built from input here.
-            client_id: Caller's user id (spool filenames + writer registry).
+            store: An internal-identity FileStore — store paths are the
+                owner's id root plus '.logs/…' (``scope_paths``); the command
+                layer verifies the caller may read the owner's logs first.
+            owner: The run's OWNER (``=user/<uid>``, ``=team/<tid>`` or
+                ``=org/<oid>``), as the task row carried it.
             project_id: Pipeline project id.
             source: Source component id.
             run_kind: 'dev' or 'deploy'.
-            team_id: REQUIRED for deploy streams — reads the TEAM continuum
-                (the command layer verifies team permissions first).
+            version: The pinned version of a pinned run's stream, or None.
             spool_root: Override spool root (tests).
         """
         self._store = store
-        self._client_id = client_id
+        self._owner = owner
         self._project_id = project_id
         self._source = source
         self._run_kind = run_kind
+        self._version = version
         # Same single scope helper as the writer — they cannot diverge.
-        self._scope_prefix, self._scope_id = scope_paths(run_kind, client_id, team_id)
-        self._stream = stream_name(project_id, source, run_kind)
+        self._scope_prefix, self._scope_id = scope_paths(owner)
+        self._stream = stream_name(project_id, source, run_kind, version)
         self._spool_root = spool_root or default_spool_root()
 
     def _spool_path(self, seg_id: int) -> str:
@@ -1335,11 +1450,13 @@ class RunLogReader:
 
     def _control_path(self) -> str:
         """Store path of this stream's control file (scope prefix applied)."""
-        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind)
+        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind, self._version)
 
     def _segment_path(self, seg_id: int) -> str:
         """Store path of one sealed segment (scope prefix applied)."""
-        return self._scope_prefix + segment_store_path(self._project_id, self._source, self._run_kind, seg_id)
+        return self._scope_prefix + segment_store_path(
+            self._project_id, self._source, self._run_kind, seg_id, self._version
+        )
 
     # -------------------------------------------------------------------------
     # CONTROL ACCESS
@@ -1357,14 +1474,40 @@ class RunLogReader:
             FileNotFoundError: If the stream has no control (never logged).
         """
         writer = WRITERS.get(writer_key(self._scope_id, self._stream))
-        if writer is not None:
+        if writer is not None and writer.is_live:
             return writer._control
+        # No live writer (or one still opening, whose catalog is not loaded
+        # yet): the persisted copy is the stream's history
         try:
             raw = await self._store.read(self._control_path())
         except StorageNotFoundError as exc:
             # Only a missing control means never logged; a failed read propagates.
             raise FileNotFoundError(f'No run log for stream {self._stream}') from exc
         return json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+
+    async def pinned_versions(self) -> List[int]:
+        """
+        The pinned versions (C.36) whose stream of this source and run kind was logged in this scope, ascending.
+
+        A pinned run's continuum sits beside the published version's, its
+        control file named with the version's segment (``control_store_path``);
+        this lists that directory by name, without reading any file.
+
+        Returns:
+            The versions; empty when none was logged (or nothing was).
+        """
+        # Step 1: the directory and the base name every control file of this source and run kind starts with
+        published = control_store_path(self._project_id, self._source, self._run_kind)
+        directory = self._scope_prefix + posixpath.dirname(published)
+        pinned = re.compile(re.escape(posixpath.basename(published)[: -len('.json')]) + r'\.v(\d{6})\.json')
+
+        # Step 2: the names that are a pinned version's control file
+        try:
+            listing = await self._store.list_dir(directory, with_info=False)
+        except StorageNotFoundError:
+            return []
+        matches = (pinned.fullmatch(entry['name']) for entry in listing['entries'] if entry['type'] == 'file')
+        return sorted(int(match.group(1)) for match in matches if match)
 
     async def chapters(self) -> Dict[str, Any]:
         """

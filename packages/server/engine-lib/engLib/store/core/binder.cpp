@@ -76,6 +76,32 @@ Error Binder::bind(const std::string &methodName,
 }
 
 /**
+ * @brief RAII nesting counter for Binder::callMethods on one pipe.
+ *
+ * Increments the pipe's bindDepth for the lifetime of one callMethods call
+ * and reports whether this level is past CONST_MAX_BIND_DEPTH. The caller
+ * decides what to do with that; the count is always restored on exit, so a
+ * failed level leaves the pipe ready for the next request.
+ */
+class BindDepthGuard {
+public:
+    explicit BindDepthGuard(std::atomic<int> &depth) noexcept
+        : m_depth(depth), m_level(++depth) {}
+    ~BindDepthGuard() noexcept { --m_depth; }
+
+    BindDepthGuard(const BindDepthGuard &) = delete;
+    BindDepthGuard &operator=(const BindDepthGuard &) = delete;
+
+    bool exceeded() const noexcept {
+        return m_level > filter::pipe::CONST_MAX_BIND_DEPTH;
+    }
+
+private:
+    std::atomic<int> &m_depth;
+    int m_level;
+};
+
+/**
  * @brief Invokes all bound service filter instances for the given method.
  *
  * This function checks whether the instance is in target mode and, if
@@ -100,19 +126,90 @@ Error Binder::callMethods(
         return APERR(Ec::InvalidParam,
                      "This function may only be called when in target mode");
 
+    // The pipe this call runs on - carries the binding's identity and trace
+    // level
+    auto &pipe = pThis->m_pInstance->pipe;
+
+    // Recursion guard: a node that re-enters its own pipe (a sub-pipeline
+    // calling itself) nests here once per level. Past the limit the call
+    // fails like a node error - the entry carries the code so the caller
+    // sees it in the pipe result - and the callback is never invoked.
+    BindDepthGuard depth{pipe->bindDepth};
+    if (depth.exceeded()) {
+        ccode = APERR(Ec::Recursion, "Pipeline binding depth exceeded",
+                      filter::pipe::CONST_MAX_BIND_DEPTH, methodName);
+        if (pThis->m_pInstance->currentEntry
+            && !pThis->m_pInstance->currentEntry->objectFailed())
+            pThis->m_pInstance->currentEntry->completionCode(ccode);
+        return ccode;
+    }
+
+    // A cancelled request fails every lane but close. The flush pass
+    // (closing) is refused like any lane: a node that has not flushed yet
+    // is skipped, since its output would go to a request nobody waits
+    // for. close must still run on every node, so each releases what it
+    // holds and the pipe frees its slot. The entry carries the code, so
+    // the caller sees it in the pipe result, and no node is called - the
+    // pipe is in a stable state between calls, so this is the one place a
+    // cancel can land without node support
+    const bool releasing = methodName == "close";
+    auto cancelledError = [&]() -> Error {
+        auto ccode =
+            APERR(Ec::Cancelled, "Pipeline request cancelled", methodName);
+        if (pThis->m_pInstance->currentEntry
+            && !pThis->m_pInstance->currentEntry->objectFailed())
+            pThis->m_pInstance->currentEntry->completionCode(ccode);
+        return ccode;
+    };
+    if (!releasing && pipe->isCancelled()) return cancelledError();
+
     // If pipeline mode is disabled, directly invoke the next driver
-    if (!pThis->isPipeline()) return callback(pThis->m_pInstance->pDown.get());
+    if (!pThis->isPipeline()) {
+        auto *pDown = pThis->m_pInstance->pDown.get();
+        if (ccode = pDown->bindToGeneration()) return ccode;
+        return callback(pDown);
+    }
 
     // Locate the method in the method map
     auto it = pThis->methodMap.find(methodName);
     if (it == pThis->methodMap.end() || !it->second)
         return {};  // No bound instances, return success
 
-    // Get the trace level
-    auto traceLevel = pThis->m_pInstance->endpoint->config.pipelineTraceLevel;
+    // Get the trace level of this binding
+    auto traceLevel = pipe->traceLevel;
+
+    // The close lane runs on every node, whatever an earlier node's close
+    // answered, so each releases what it holds (R223): its first error is
+    // kept and answered once every node has closed. A real error is kept
+    // over a skip (PreventDefault) that came before it
+    Error firstError;
+    auto keepFirst = [&firstError](const Error &code) {
+        if (!firstError
+            || (firstError.code() == Ec::PreventDefault
+                && code.code() != Ec::PreventDefault))
+            firstError = code;
+    };
 
     // Iterate over bound instances and invoke the callback
     for (auto *pInstance : *(it->second)) {
+        // A cancel that arrived while the previous node ran stops the chain
+        // here, at the node boundary, instead of at the next lane; in the
+        // flush pass that skips the flush of every node still to come
+        if (!releasing && pipe->isCancelled()) return cancelledError();
+
+        // First touch of this instance under the current binding builds
+        // its per-binding state (plan 4.1 rule 2). A failure is a node
+        // error on the entry, exactly like a failing callback below
+        if (ccode = pInstance->bindToGeneration()) {
+            if (pInstance->currentEntry
+                && !pInstance->currentEntry->objectFailed())
+                pInstance->currentEntry->completionCode(ccode);
+            if (!releasing) return ccode;
+            // The close lane goes on to the next node
+            keepFirst(ccode);
+            continue;
+        }
+
         // Build enter trace
         json::Value enterTrace;
         if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
@@ -120,19 +217,11 @@ Error Binder::callMethods(
             serializeTrace(traceLevel, enterTrace["data"]);
         }
 
-        // Signal to the debugger we are entering a level
-        pThis->m_pInstance->pipe->debugger.debugEnter(pInstance, enterTrace);
-
-        // Break if we need to
-        pThis->m_pInstance->pipe->debugger.debugBreak(pThis->m_pInstance,
-                                                      pInstance, methodName);
+        // Trace that we are entering a level
+        pipe->emitTrace("ENTER", pInstance, enterTrace);
 
         // Call the function
         if (ccode = callback(pInstance)) {
-            // If we got an error allow the debugger to handle it
-            pThis->m_pInstance->pipe->debugger.debugError(
-                pThis->m_pInstance, pInstance, methodName, ccode);
-
             // Set the completion code on the entry so the error surfaces
             // in the object result (e.g. dropper UI, failedCount stats).
             // Skip PreventDefault — that's a "skip" signal, not an error.
@@ -157,12 +246,13 @@ Error Binder::callMethods(
                 }
             }
 
-            // Signal to the debugger we are leaving a level
-            pThis->m_pInstance->pipe->debugger.debugLeave(pInstance,
-                                                          leaveTrace);
+            // Trace that we are leaving a level
+            pipe->emitTrace("LEAVE", pInstance, leaveTrace);
 
-            // Stop on the first error
-            break;
+            // Stop on the first error, except on the close lane, which
+            // closes every node and answers the first error after
+            if (!releasing) break;
+            keepFirst(ccode);
         } else {
             // Build leave trace with continue result
             json::Value leaveTrace;
@@ -172,12 +262,11 @@ Error Binder::callMethods(
                 serializeTrace(traceLevel, leaveTrace["data"]);
             }
 
-            // Signal to the debugger we are leaving a level
-            pThis->m_pInstance->pipe->debugger.debugLeave(pInstance,
-                                                          leaveTrace);
+            // Trace that we are leaving a level
+            pipe->emitTrace("LEAVE", pInstance, leaveTrace);
         }
     }
-    return ccode;
+    return releasing ? firstError : ccode;
 }
 
 /**
@@ -667,7 +756,10 @@ Error Binder::writeDocuments(const pybind11::object &documents) noexcept {
 }
 
 /**
- * @brief Calls the closing operation on all bound service filter instances.
+ * @brief Runs the flush pass (closing) on all bound service filter instances.
+ *
+ * Each node finishes producing its output here. Refused, like any lane but
+ * close, once the request was cancelled.
  *
  * @return Error Returns an error code if any instance fails, otherwise success.
  */

@@ -28,7 +28,7 @@ export { TASK_STATE } from 'rocketride';
 
 // Deep import ON PURPOSE — the trace barrel is index.tsx and this file is
 // compiled by the VS Code EXTENSION HOST (no --jsx). types.ts is a pure leaf.
-export type { TraceEvent, TraceRow, TraceLevel } from 'shared/components/trace/types';
+export type { TraceEvent, TraceRow } from 'shared/components/trace/types';
 
 // =============================================================================
 // VIEW TYPES
@@ -57,16 +57,33 @@ export interface ViewState {
 
 /**
  * Top-level document pages (UI direction v5): DESIGN edits the canvas,
- * DEVELOPMENT monitors + replays the dev continuum, DEPLOY the deploy
- * continuum (plus, when the deploy feature lands, its lifecycle card).
- * The former per-view modes (status/tokens/flow/trace/errors) became
- * per-source pills inside each page's SourcePanels.
+ * DEVELOPMENT monitors + replays the dev continuum, PACKAGE describes the
+ * pipeline (Identity, the per-call API Params of plan §5.5, and from Step 6
+ * Assets, Store, Requirements, Review, as side tabs), DEPLOY the deploy
+ * continuum (plus, when the deploy feature lands, its lifecycle card). The
+ * former per-view modes (status/tokens/flow/trace/errors) became per-source
+ * pills inside each page's SourcePanels; the former top-level PARAMS page
+ * is PACKAGE › API Params (decided 2026-11-16).
  */
-export type ProjectViewMode = 'design' | 'development' | 'deploy';
+export type ProjectViewMode = 'design' | 'development' | 'package' | 'deploy';
 
 /** Base view props (for ServerView, WelcomeView, etc.). */
 export interface IViewProps {
 	isConnected: boolean;
 	initialState?: Record<string, unknown>;
 	onStateChange?: (state: Record<string, unknown>) => void;
+}
+
+/**
+ * What the host knows about where and under whose namespace a new pipeline
+ * is born: the New Pipeline form's identity (plan 2.1, 9). A plain type so the
+ * op map (compiled into the VS Code extension host, no JSX) can name it.
+ */
+export interface NewPipelineIdentity {
+	/** The org's developer id ('' when none is claimed yet; the banner above says so). */
+	developerId: string;
+	/** Whether a create target exists (a workspace folder / a connected store). */
+	workspaceOpen: boolean;
+	/** Names already taken under the pipelines directory (folders and pipe stems), for live collision checks. */
+	existingNames: string[];
 }

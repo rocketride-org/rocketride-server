@@ -26,13 +26,78 @@
 namespace engine::store::pythonBase {
 //-------------------------------------------------------------------------
 /// @details
-///		Constructor - creates underlying python objects and binds them
-///		to the handles.
+///		The registry of live node globals the engine-wide sweep walks, and
+///		the one sweep thread
+//-------------------------------------------------------------------------
+std::mutex IPythonGlobalBase::s_registryLock;
+std::condition_variable IPythonGlobalBase::s_registryIdle;
+std::set<IPythonGlobalBase *> IPythonGlobalBase::s_registry;
+Opt<async::Thread> IPythonGlobalBase::s_sweeper;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Imports <path>.<name> from the node package. The file is optional:
+///		an absent file returns an empty handle, while a file that fails
+///		to import is an error.
+///	@param[in]	path
+///		The node package, e.g. nodes.store_qdrant
+///	@param[in]	name
+///		The submodule file name without extension, e.g. IGlobal
+//-------------------------------------------------------------------------
+static ErrorOr<py::object> loadOptionalSubmodule(const Text &path,
+                                                 const char *name) noexcept {
+    py::object pyModule;
+
+    const auto python = localfcn()->Error {
+        const Text moduleName = _ts(path, ".", name);
+
+        // find_spec imports the parent package only, so an absent file costs
+        // nothing more than the (empty) package __init__
+        auto pyUtil = py::module_::import("importlib.util");
+        if (pyUtil.attr("find_spec")(moduleName).is_none()) return {};
+
+        pyModule = py::module_::import(moduleName);
+        return {};
+    };
+
+    if (auto ccode = callPython(python)) return ccode;
+
+    return pyModule;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Constructor - resolves the node package and the class every
+///		control's IGlobal is built from. The node package contract is
+///		file-per-class: <path>.IGlobal is imported when the pipe runs
+///		(falling back to rocketlib.IGlobalBase, so an instance's settings
+///		resolve for a node that ships only IInstance.py), and in CONFIG /
+///		PIPELINE_CONFIG mode only <path>.IValidator (falling back to
+///		rocketlib.IValidatorBase) - IGlobal.py is never imported there.
+///		No IGlobal object is constructed here: each control's is built on
+///		the first binding that touches the node under it (acquireSlot)
 //-------------------------------------------------------------------------
 IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
     : Parent(args) {
     // Define this so we can set a breakpoint if we need to
     auto python = localfcn()->Error {
+        // Get our service definition
+        auto service = IServices::getServiceDefinition(pipeType.logicalType);
+        if (!service) return service.ccode();
+        const auto &serviceDef = **service;
+
+        // Determine the package to import from serviceDef.nodePath, if
+        // specified, or from pipeType.logicalType - otherwise
+        auto servicePath = serviceDef.nodePath
+                               ? _cast<TextView>(serviceDef.nodePath)
+                               : _cast<TextView>(pipeType.logicalType);
+        m_modulePath = _ts(servicePath);
+
+        // The factory kind config.node reports for every control, resolved
+        // here while the service definition is visible
+        if (serviceDef.physicalType)
+            m_physicalType = _ts(_cast<TextView>(serviceDef.physicalType));
+
         // Are we supporting our endpoint?
         if (endpoint->pipeType.logicalType == pipeType.logicalType &&
             endpoint->pipeType.physicalType == pipeType.physicalType) {
@@ -41,29 +106,9 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
             auto &pythonEndpoint =
                 static_cast<IPythonEndpointBase &>(*endpoint);
 
-            // Yes we are, so use the endpoints loaded module
-            m_pyModule = pythonEndpoint.m_pyModule;
+            // Yes we are, so use the endpoints python IEndpoint
             m_pyEndpoint = pythonEndpoint.m_pyEndpoint;
         } else {
-            // Get our service definition
-            auto service =
-                IServices::getServiceDefinition(pipeType.logicalType);
-            if (!service) return service.ccode();
-            const auto &serviceDef = **service;
-
-            // Determine the module to load from serviceDef.nodePath, if
-            // specified, or from pipeType.logicalType - otherwise
-            auto servicePath = serviceDef.nodePath
-                                   ? _cast<TextView>(serviceDef.nodePath)
-                                   : _cast<TextView>(pipeType.logicalType);
-
-            // Load the module
-            auto pyModule = engine::python::loadModule(servicePath, true);
-            if (!pyModule) return pyModule.ccode();
-
-            // Save the module
-            m_pyModule = *pyModule;
-
             // Load our util module so we can setup a dummy IEndpoint
             Text utilName = "rocketlib";
             auto pyUtil = engine::python::loadModule(utilName);
@@ -85,105 +130,278 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
                 py::cast(static_cast<IServiceEndpoint *>(endpoint.get()));
         }
 
-        // If we have an IGlobal class, it is optional, create
-        // the python global data instance
-        if (py::hasattr(m_pyModule, "IGlobal")) {
-            // Create an instance of the IGlobal class
-            m_pyGlobal = m_pyModule.attr("IGlobal")();
+        // Config mode validates: import the validator, never the global
+        const bool configMode = m_openMode == OPEN_MODE::CONFIG ||
+                                m_openMode == OPEN_MODE::PIPELINE_CONFIG;
+        const char *className = configMode ? "IValidator" : "IGlobal";
 
-            // Initialize the python endpoint with this host service
-            m_pyGlobal.attr("IEndpoint") = m_pyEndpoint;
+        // Import <path>.IGlobal / <path>.IValidator - both are optional
+        auto pyModule = loadOptionalSubmodule(m_modulePath, className);
+        if (!pyModule) return pyModule.ccode();
+        m_pyModule = *pyModule;
 
-            // Save the info into pythons IGlobal
-            m_pyGlobal.attr("glb") = this;
+        // The class every object is constructed from
+        py::object pyClass;
+        if (m_pyModule) {
+            // The file is present, so the class is not optional
+            if (!py::hasattr(m_pyModule, className))
+                return APERR(Ec::InvalidModule, "Class", className,
+                             "is missing from", _ts(m_modulePath, ".",
+                                                    className));
+
+            pyClass = m_pyModule.attr(className);
+        } else {
+            // No IValidator.py / IGlobal.py: the framework default. The
+            // validator checks the configuration against the schema; the
+            // global resolves it, so an instance's settings work for a
+            // node that ships only IInstance.py
+            const char *baseName =
+                configMode ? "IValidatorBase" : "IGlobalBase";
+            Text utilName = "rocketlib";
+            auto pyUtil = engine::python::loadModule(utilName);
+            if (!pyUtil) return pyUtil.ccode();
+
+            if (!py::hasattr(*pyUtil, baseName))
+                return APERR(Ec::InvalidModule, "The", baseName,
+                             "template is missing");
+
+            pyClass = pyUtil->attr(baseName);
         }
 
-        // And done
+        if (configMode) {
+            // No control exists in config mode: the one validator reads the
+            // task file's configuration through the same glb an IGlobal does
+            m_pyValidator = pyClass();
+            m_pyValidator.attr("IEndpoint") = m_pyEndpoint;
+            m_pyValidator.attr("glb") =
+                py::cast(makeContext({}, pipeType.connConfig));
+            return {};
+        }
+
+        // The IGlobal class: one object per control, built on first touch
+        m_pyGlobalClass = pyClass;
+
+        // Where this node's configuration sits in the open's config list:
+        // the task file's component order, which is what the server wrote
+        // and reads back (plan 5.3). Outside a pipeline (a filter stack
+        // named by type) it is the stack position
+        m_stackIndex = stackIndex();
         return {};
     };
 
     m_boundError = callPython(python);
+
+    // Config mode has nothing to sweep; a pipe-mode node joins the sweep
+    if (!m_boundError && m_pyGlobalClass) {
+        std::lock_guard<std::mutex> guard(s_registryLock);
+
+        s_registry.insert(this);
+
+        // The first live global starts the one sweep thread. A thread
+        // that did not start is not kept: the next global tries again,
+        // and the ops stream hears why (>ERR)
+        if (!s_sweeper) {
+            s_sweeper.emplace(_location, "IGlobalSweep",
+                              &IPythonGlobalBase::sweepProcess);
+            if (auto ccode = s_sweeper->start()) {
+                s_sweeper.reset();
+                if (::engine::config::monitor())
+                    ::engine::config::monitor()->error(APERR(
+                        ccode, "The IGlobal sweep thread did not start"));
+            }
+        }
+    }
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		Destructor - ends the endpoint. We need to do this here since, if
-///		we just let the IServiceEndpoint do it, it will only clean up
-///		itself, not our allocations. We will also make sure our python
-///		ptrs are clean up properly
+///		Destructor - leaves the sweep (stopping the sweep thread with the
+///		last global, outside the registry lock the thread itself takes)
+///		and drops the Python handles under the GIL. The slots were ended
+///		by endFilterGlobal; whatever is still here is released without
+///		calling into the node
 //-------------------------------------------------------------------------
 IPythonGlobalBase::~IPythonGlobalBase() noexcept {
-    // Clean up python side
-    _block(){engine::python::LockPython lock;
+    // Leave the registry once no sweep holds us (a sweep that snapshotted
+    // us may still be in our sweepIdle); take the thread with us when we
+    // were the last
+    Opt<async::Thread> retire;
+    _block() {
+        std::unique_lock<std::mutex> guard(s_registryLock);
 
-m_pyEndpoint = {};
-m_pyModule = {};
-m_pyGlobal = {};
-}  // namespace engine::store::pythonBase
+        s_registryIdle.wait(guard, [this] { return m_sweepHold == 0; });
+        s_registry.erase(this);
+        if (s_registry.empty()) {
+            retire = _mv(s_sweeper);
+            s_sweeper.reset();
+        }
+    }
+    retire.reset();
+
+    // Clean up python side
+    _block() {
+        engine::python::LockPython lock;
+
+        _block() {
+            std::lock_guard<std::mutex> guard(m_slotsLock);
+            m_slots.clear();
+        }
+        m_pyValidator = {};
+        m_pyGlobalClass = {};
+        m_pyEndpoint = {};
+        m_pyModule = {};
+    }
 }
-;
 
 //-------------------------------------------------------------------------
 /// @details
-///		Within the python model, global data is not necessary as all
-///		values can be stored within the IEndpoint itself
+///		This node's index in the task file's component list - the index
+///		the open's `config` list is addressed by (plan 5.3; the component
+///		order _build_task wrote). A node the component list does not
+///		name (a filter a node inserted while it began) has no index: the
+///		open's list carries nothing for it, so it runs on its own
+///		connConfig rather than on another component's by position. A
+///		stack built without a pipeline (a filter stack named by type)
+///		uses the stack position
+//-------------------------------------------------------------------------
+Opt<size_t> IPythonGlobalBase::stackIndex() noexcept {
+    // Step 1: the pipeline's component order, when there is one
+    auto &components = endpoint->config.pipeline.components();
+    if (components.isArray()) {
+        for (json::Value::ArrayIndex i = 0; i < components.size(); ++i)
+            if (components[i].isObject() &&
+                components[i].lookup<Text>("id", "") == pipeType.id)
+                return i;
+        return {};
+    }
+
+    // Step 2: otherwise the position in the endpoint's stack
+    for (size_t i = 0; i < endpoint->pipeStack.size(); ++i)
+        if (endpoint->pipeStack[i].id == pipeType.id) return i;
+
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The author's display name for this node: the task-file component
+///		entry's `name`, else the component id (what the server labels a
+///		node by). A stack built without a pipeline has only the id
+//-------------------------------------------------------------------------
+Text IPythonGlobalBase::componentName() noexcept {
+    auto &components = endpoint->config.pipeline.components();
+    if (components.isArray()) {
+        for (json::Value::ArrayIndex i = 0; i < components.size(); ++i) {
+            if (!components[i].isObject() ||
+                components[i].lookup<Text>("id", "") != pipeType.id)
+                continue;
+            auto name = components[i].lookup<Text>("name", "");
+            return name.empty() ? pipeType.id : name;
+        }
+    }
+    return pipeType.id;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		One slot's view of this node, as rocketlib reads it through glb:
+///		the identity the reserved `config.node` record carries (plan
+///		5.6.4) and an OWNED python copy of the configuration. controlId is
+///		empty for a slot keyed by a global key, which several controls
+///		share (see GlobalContext). Nothing in it points into engine
+///		memory, so a reference a node keeps past the idle sweep stays
+///		valid. Called with the GIL held.
+///
+///		physicalType is the FACTORY the engine built the node with, the
+///		service definition's `node` ("python" here), as config.node
+///		documents it; the pipe stack's physicalType is the name the
+///		node's factory is registered under (its provider), which is not
+///		that
+//-------------------------------------------------------------------------
+GlobalContext IPythonGlobalBase::makeContext(const Text &controlId,
+                                            const json::Value &connConfig) {
+    // Step 1: the factory kind the constructor resolved, else the stack's own
+    const Text &physicalType =
+        m_physicalType ? m_physicalType : pipeType.physicalType;
+
+    // Step 2: the record, every field an owned copy
+    return GlobalContext{controlId,
+                         pipeType.id,
+                         componentName(),
+                         pipeType.logicalType,
+                         physicalType,
+                         pipeType.capabilities,
+                         engine::python::pyjson::jsonToDict(connConfig)};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Nothing per key is begun with the endpoint: a global key's
+///		IGlobal is built by the first binding under it (acquireSlot)
 //-------------------------------------------------------------------------
 Error IPythonGlobalBase::beginFilterGlobal() noexcept {
     LOGPIPE();
 
     if (m_boundError) return m_boundError;
 
-    // Begin the instance filter
-    auto python = localfcn()->Error {
-        // If we have an end function
-        if (m_pyGlobal && py::hasattr(m_pyGlobal, "beginGlobal"))
-            m_pyGlobal.attr("beginGlobal")();
-        return {};
-    };
-
-    auto ccode = callPython(python);
-
-    return checkCallParent(ccode) ? Parent::beginFilterGlobal() : ccode;
+    return Parent::beginFilterGlobal();
 };
 
 //-------------------------------------------------------------------------
 /// @details
-///		Within the python model, global data is not necessary as all
-///		values can be stored within the IEndpoint itself
+///		Ends every IGlobal still on this node (endGlobal) and
+///		releases the Python handles. A node whose endGlobal fails is
+///		reported after every slot had its turn
 //-------------------------------------------------------------------------
 Error IPythonGlobalBase::endFilterGlobal() noexcept {
     LOGPIPE();
 
     if (m_boundError) return m_boundError;
 
-    // End the instance filter
-    const auto python = localfcn()->Error {
-        // If we have an end function
-        if (m_pyGlobal && py::hasattr(m_pyGlobal, "endGlobal"))
-            m_pyGlobal.attr("endGlobal")();
+    // Take every slot out of the map: nothing can find one from here on
+    std::map<std::string, SlotPtr> slots;
+    _block() {
+        std::lock_guard<std::mutex> guard(m_slotsLock);
+        slots.swap(m_slots);
+    }
 
-        // Release the endpoint, the global and the module
+    // End them one by one, each under its own lock
+    Error ccode;
+    for (auto &[key, slot] : slots) {
+        std::lock_guard<std::mutex> guard(slot->lock);
+
+        slot->retired = true;
+        ccode = endSlot(*slot) || ccode;
+    }
+
+    // Release the endpoint, the class and the module
+    _block() {
+        engine::python::LockPython lock;
+
         m_pyEndpoint = {};
-        m_pyGlobal = {};
+        m_pyGlobalClass = {};
+        m_pyValidator = {};
         m_pyModule = {};
-        return {};
-    };
-
-    auto ccode = callPython(python);
+    }
 
     return checkCallParent(ccode) ? Parent::endFilterGlobal() : ccode;
 };
 
+//-------------------------------------------------------------------------
+/// @details
+///		Config mode: run the node's IValidator over the task file's
+///		configuration
+//-------------------------------------------------------------------------
 Error IPythonGlobalBase::validateConfig() noexcept {
     LOGPIPE();
 
     if (m_boundError) return m_boundError;
 
     const auto python = localfcn()->Error {
-        // If we have an IGlobal
-        if (m_pyGlobal) {
-            if (py::hasattr(m_pyGlobal, "validateConfig"))
-                m_pyGlobal.attr("validateConfig")();
+        // If we have an IValidator
+        if (m_pyValidator) {
+            if (py::hasattr(m_pyValidator, "validateConfig"))
+                m_pyValidator.attr("validateConfig")();
         }
         return {};
     };
@@ -191,6 +409,452 @@ Error IPythonGlobalBase::validateConfig() noexcept {
     auto ccode = callPython(python);
 
     return checkCallParent(ccode) ? Parent::validateConfig() : ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Build one slot's IGlobal: construct it from the node's class,
+///		inject IEndpoint and the glb (the identity and the configuration),
+///		run beginGlobal(). Called with the GIL held and the slot locked.
+///		A build that fails leaves no object behind
+///	@param[in]	slot
+///		The slot to build, keyed by its global key (slot.key)
+///	@param[in]	controlId
+///		What glb.controlId reads: empty for a slot keyed by a global key
+///		(several controls share it), the one control's id otherwise
+///	@param[in]	connConfig
+///		The configuration the IGlobal is built from
+//-------------------------------------------------------------------------
+Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
+                                   json::Value connConfig) noexcept {
+    // The config arrives as the pipeline stores it: a secret leaf rides its
+    // `secureParameters` token (plan 12 F). The task-file launch decoded it
+    // with the deployment secret before any node ran (Pipeline.cpp,
+    // PipelineConfig::decrypt); the same decode runs here, so the node
+    // reads plaintext exactly as it did from the task file
+    if (auto ccode = pipeline::PipelineConfig::decryptSection(connConfig))
+        return APERR(ccode, "IGlobal", slot.key, "config of", pipeType.id,
+                     ccode.message());
+
+    const auto python = localfcn()->Error {
+        // Create the IGlobal of this slot
+        slot.global = m_pyGlobalClass();
+
+        // Initialize it with the host endpoint
+        slot.global.attr("IEndpoint") = m_pyEndpoint;
+
+        // The slot's view of the node: rocketlib resolves self.config from
+        // glb.connConfig, the configuration as an owned copy
+        slot.global.attr("glb") = py::cast(makeContext(controlId, connConfig));
+
+        // Begin it
+        if (py::hasattr(slot.global, "beginGlobal"))
+            slot.global.attr("beginGlobal")();
+        return {};
+    };
+
+    if (auto ccode = callPython(python)) {
+        slot.global = {};
+        return ccode;
+    }
+
+    slot.built = true;
+    LOG(Python, "Built the IGlobal", slot.key, "on", pipeType.id);
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		End one slot's IGlobal: endGlobal() when it was begun, then the
+///		object is dropped under the GIL. Called with the slot locked
+//-------------------------------------------------------------------------
+Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
+    Error ccode;
+
+    if (slot.built) {
+        const auto python = localfcn()->Error {
+            if (py::hasattr(slot.global, "endGlobal"))
+                slot.global.attr("endGlobal")();
+            return {};
+        };
+
+        ccode = callPython(python);
+    }
+
+    // The object goes whether or not endGlobal succeeded
+    _block() {
+        engine::python::LockPython lock;
+
+        slot.global = {};
+    }
+    slot.built = false;
+
+    return ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Bind a binding to the IGlobal of its global key, building it on the
+///		first touch (plan 4.1 rules 1-2)
+//-------------------------------------------------------------------------
+ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
+    const py::object &caller) noexcept {
+    if (m_boundError) return m_boundError;
+
+    if (!m_pyGlobalClass)
+        return APERR(Ec::InvalidCommand, "No IGlobal is built in config mode",
+                     pipeType.id);
+
+    // Step 1: which global key this binding runs under (its control's,
+    // shared by every control of the same resolved configuration), the
+    // control it came through, and the configuration its open carried for
+    // this node (the open only; a write/close/tool finds the slot the open
+    // built)
+    Text globalKey;
+    Text controlId;
+    std::optional<json::Value> config;
+    const auto readCaller = localfcn()->Error {
+        if (!caller || !py::isinstance<py::dict>(caller)) return {};
+        const py::dict dict = py::reinterpret_borrow<py::dict>(caller);
+
+        if (dict.contains("globalKey") && !dict["globalKey"].is_none())
+            globalKey = py::cast<std::string>(dict["globalKey"]);
+
+        if (dict.contains("controlId") && !dict["controlId"].is_none())
+            controlId = py::cast<std::string>(dict["controlId"]);
+
+        if (m_stackIndex && dict.contains("config") &&
+            py::isinstance<py::list>(dict["config"])) {
+            const py::list list = dict["config"];
+            if (*m_stackIndex < list.size() &&
+                py::isinstance<py::dict>(list[*m_stackIndex]))
+                config = engine::python::pyjson::dictToJson(
+                    list[*m_stackIndex].cast<py::dict>());
+        }
+        return {};
+    };
+    if (auto ccode = callPython(readCaller)) return ccode;
+
+    // The slot's key: the global key; a caller without one keeps the slot
+    // of its control id, and no caller the default slot (the empty key). A
+    // slot under a global key serves several controls, so its glb names
+    // none of them
+    const Text key = globalKey.empty() ? controlId : globalKey;
+    const Text contextControlId = globalKey.empty() ? controlId : Text{};
+
+    // Step 2: find or create the slot and claim it. The wait releases the
+    // GIL, so the binding that is building it can run Python meanwhile; a
+    // slot the sweep or a release retired while we waited sends us back for
+    // a new one. A new slot knows its key: a retire that starts from the
+    // slot (its last binding's release) erases it by that key
+    for (;;) {
+        SlotPtr slot;
+        _block() {
+            std::lock_guard<std::mutex> guard(m_slotsLock);
+            auto &entry = m_slots[key];
+            if (!entry) {
+                entry = std::make_shared<GlobalSlot>();
+                entry->key = key;
+            }
+            slot = entry;
+        }
+
+        // The guard unlocks through the slot itself, never through the
+        // handle: `return slot` moves the handle out before the guard runs
+        GlobalSlot &held = *slot;
+        _block() {
+            engine::python::UnlockPython unlock;
+            held.lock.lock();
+        }
+        util::Guard unlockSlot{[] {}, [&held] { held.lock.unlock(); }};
+
+        if (slot->retired) continue;
+
+        // Step 3: the first touch builds it
+        if (!slot->built) {
+            // A control's configuration comes with its open; the default
+            // slot (no caller) and a node the open's list does not address
+            // (no stack index) run on the node's own connConfig
+            json::Value connConfig;
+            if (config)
+                connConfig = _mv(*config);
+            else if (key.empty() || !m_stackIndex)
+                connConfig = pipeType.connConfig;
+
+            Error ccode;
+            if (!config && !key.empty() && m_stackIndex)
+                ccode = APERR(Ec::InvalidCommand, "No configuration for IGlobal",
+                              key, "of control", controlId, "on node",
+                              pipeType.id,
+                              "- the control's open did not reach this engine");
+            else
+                ccode = buildSlot(*slot, contextControlId, _mv(connConfig));
+
+            // A build that failed is not a slot: the next open tries again
+            if (ccode) {
+                slot->retired = true;
+                std::lock_guard<std::mutex> guard(m_slotsLock);
+                if (auto it = m_slots.find(key);
+                    it != m_slots.end() && it->second == slot)
+                    m_slots.erase(it);
+                return ccode;
+            }
+        }
+
+        // Step 4: the binding holds the slot from here to releaseSlot
+        ++slot->bindings;
+        slot->lastTouch = Clock::now();
+        return slot;
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Release a binding's hold and touch the slot. The last binding to
+///		let go of a released slot (releaseGlobals) ends it through the
+///		retire protocol, on this thread. Called with the GIL held: the slot
+///		lock is taken with the GIL released, the order every claim keeps
+///		(acquireSlot)
+///	@param[in,out]	slot
+///		The binding's hold; empty on return
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::releaseSlot(SlotPtr &slot) noexcept {
+    if (!slot) return;
+
+    // Step 1: touch it and drop this binding's hold. The decrement and the
+    // read of `released` after it are sequentially consistent, so a release
+    // racing this one sees either the binding gone or the mark read
+    slot->lastTouch = Clock::now();
+    const bool last = --slot->bindings == 0;
+
+    // Step 2: the last hold on a released slot ends it. The slot is
+    // re-checked under its lock: one retired meanwhile (the sweep, the
+    // release itself) is gone already, and a binding that claimed it
+    // meanwhile keeps it and ends it at its own release
+    if (last && slot->released.load()) {
+        GlobalSlot &held = *slot;
+        _block() {
+            engine::python::UnlockPython unlock;
+            held.lock.lock();
+        }
+        std::lock_guard<std::mutex> guard(held.lock, std::adopt_lock);
+
+        if (!held.retired && held.built.load() && held.bindings.load() == 0)
+            retireSlot(slot, "released");
+    }
+
+    // Step 3: the binding no longer holds it; the slot lock was let go
+    // above, before this handle can be the last one
+    slot.reset();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The keys of the IGlobals built on this node: global keys, the
+///		control id of a caller that carried none, the empty key of the
+///		default slot
+//-------------------------------------------------------------------------
+std::vector<Text> IPythonGlobalBase::globalKeys() noexcept {
+    std::vector<Text> keys;
+
+    std::lock_guard<std::mutex> guard(m_slotsLock);
+    for (auto &[key, slot] : m_slots)
+        if (slot->built.load()) keys.push_back(key);
+    return keys;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The retire protocol, with the slot locked by the caller: the slot
+///		is marked retired, its IGlobal is ended (endGlobal) and only then
+///		is it taken out of the map. A binding arriving meanwhile waits on
+///		the slot lock (GIL released), wakes on the retired slot and builds
+///		a fresh one only after the old global released what it held, so
+///		two IGlobals of one key never overlap on an exclusive resource. An
+///		endGlobal that fails is the ops stream's to know (>ERR); the slot
+///		is gone either way
+///	@param[in]	slot
+///		The slot to retire, locked by the caller
+///	@param[in]	why
+///		What ended it, for the log ("idle", "released")
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
+                                   const char *why) noexcept {
+    // Step 1: retired first: a waiter that wakes on it goes back to the map
+    slot->retired = true;
+
+    // Step 2: end it; a failed endGlobal is reported, and the slot goes
+    // either way
+    if (auto ccode = endSlot(*slot); ccode && ::engine::config::monitor())
+        ::engine::config::monitor()->error(_mv(ccode));
+
+    // Step 3: out of the map only now, with the old global ended; the key
+    // is erased only while it still names this slot
+    _block() {
+        std::lock_guard<std::mutex> mapGuard(m_slotsLock);
+        if (auto it = m_slots.find(slot->key);
+            it != m_slots.end() && it->second == slot)
+            m_slots.erase(it);
+    }
+
+    LOG(Python, "Ended the", why, "IGlobal", slot->key, "on", pipeType.id);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		End and erase every slot of this node idle since `before` with no
+///		open binding. The candidates are picked under the map lock (the
+///		atomics only), then each is re-checked under its own lock: a
+///		binding that claimed it meanwhile keeps it. Each still idle goes
+///		through the retire protocol (retireSlot)
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
+    // Step 1: the idle candidates
+    std::vector<SlotPtr> candidates;
+    _block() {
+        std::lock_guard<std::mutex> guard(m_slotsLock);
+        for (auto &[key, slot] : m_slots)
+            if (slot->built.load() && slot->bindings.load() == 0 &&
+                slot->lastTouch.load() < before)
+                candidates.push_back(slot);
+    }
+
+    // Step 2: end each one that is still idle
+    for (auto &slot : candidates) {
+        std::lock_guard<std::mutex> guard(slot->lock);
+
+        if (slot->retired || !slot->built.load() ||
+            slot->bindings.load() != 0 || slot->lastTouch.load() >= before)
+            continue;
+
+        retireSlot(slot, "idle");
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Release the IGlobal of one global key on this node. The slot is
+///		marked released first and then re-checked under its own lock: with
+///		no binding holding it, it is retired now; with bindings, the last
+///		one to let go retires it (releaseSlot). A binding that claims the
+///		slot after the mark joins it and keeps it until it lets go, so two
+///		IGlobals of one key never overlap. A slot still being built is
+///		claimed by its builder as soon as the build is done, and ends with
+///		that binding. Called without the GIL
+///	@param[in]	globalKey
+///		The key whose slot is released (never the default slot)
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::releaseKey(const Text &globalKey) noexcept {
+    // Step 1: the key's slot on this node, if it has one
+    SlotPtr slot;
+    _block() {
+        std::lock_guard<std::mutex> guard(m_slotsLock);
+        if (auto it = m_slots.find(globalKey); it != m_slots.end())
+            slot = it->second;
+    }
+    if (!slot) return;
+
+    // Step 2: mark it before reading the bindings, so the binding that
+    // holds it last sees the mark (see GlobalSlot::released)
+    slot->released = true;
+
+    // Step 3: no binding holds it: end it now, under its lock, unless the
+    // sweep or the endpoint retired it first. The lock is taken without the
+    // GIL, as the sweep takes it
+    std::lock_guard<std::mutex> guard(slot->lock);
+    if (slot->retired || !slot->built.load() || slot->bindings.load() != 0)
+        return;
+
+    // Step 4: the retire protocol ends and erases it
+    retireSlot(slot, "released");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Visit every live node global, outside the registry lock. The lock
+///		covers the snapshot only: each global is pinned (m_sweepHold)
+///		while it is visited, so its destructor waits for the visit instead
+///		of the visit holding a lock across a node's endGlobal - which may
+///		itself construct or destroy a global (validatePipeline from
+///		Python) and would block on the same, non-recursive, lock. The idle
+///		sweep and a release both walk the globals this way
+///	@param[in]	visit
+///		Called once per global, with no lock held
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::forEachGlobal(
+    const std::function<void(IPythonGlobalBase &)> &visit) noexcept {
+    // Step 1: pin every live global
+    std::vector<IPythonGlobalBase *> globals;
+    _block() {
+        std::lock_guard<std::mutex> guard(s_registryLock);
+        globals.reserve(s_registry.size());
+        for (auto *global : s_registry) {
+            ++global->m_sweepHold;
+            globals.push_back(global);
+        }
+    }
+
+    // Step 2: visit each outside the registry lock, then let it go and
+    // wake a destructor waiting for it
+    for (auto *global : globals) {
+        visit(*global);
+
+        _block() {
+            std::lock_guard<std::mutex> guard(s_registryLock);
+            --global->m_sweepHold;
+        }
+        s_registryIdle.notify_all();
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The engine-wide sweep over every live node global (forEachGlobal)
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
+    // Step 1: a slot last touched before this is idle
+    const auto before = Clock::now() - idle;
+
+    // Step 2: sweep every node global, each pinned while it is swept
+    forEachGlobal(
+        [before](IPythonGlobalBase &node) { node.sweepIdle(before); });
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Release the IGlobals of one global key on every live node global
+///		(forEachGlobal): the walk, the pins and the locks are the sweep's,
+///		so a release never races the sweep, a build or a global's
+///		destructor
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::releaseGlobals(const Text &globalKey) noexcept {
+    // Step 1: the default slot belongs to the task, never to a key
+    if (globalKey.empty()) return;
+
+    // Step 2: release the key's slot on every node global, each pinned
+    // while it is visited
+    forEachGlobal([&globalKey](IPythonGlobalBase &node) {
+        node.releaseKey(globalKey);
+    });
+
+    LOG(Python, "Released the IGlobals", globalKey);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The sweep thread: every CONST_IGLOBAL_SWEEP_SECONDS, end the
+///		controls idle longer than CONST_IGLOBAL_IDLE_SECONDS
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::sweepProcess() noexcept {
+    while (!async::cancelled()) {
+        // Sleep the period in short steps so a stop is prompt
+        for (int tick = 0; tick < CONST_IGLOBAL_SWEEP_SECONDS * 10; ++tick) {
+            if (async::cancelled()) return;
+            async::sleep(100ms);
+        }
+
+        sweepIdleGlobals(std::chrono::seconds(CONST_IGLOBAL_IDLE_SECONDS));
+    }
 }
 
 }  // namespace engine::store::pythonBase

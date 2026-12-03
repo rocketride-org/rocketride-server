@@ -55,13 +55,13 @@ import { RocketRideClientProxy } from './RocketRideClientProxy';
 import { AUTH_REJECTED_MESSAGE, ConnectionFailure } from './errors';
 import { shouldReloadForTokenStorageUpdate } from './tokenStorageUpdate';
 import { createOpBus } from '../ops/busOps';
-import { CLIENT_EVENT_OP } from '../ops/clientOps';
+import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP } from '../ops/clientOps';
 import type { IOpBus, IBusRequestOptions, BusOpHandler } from '../ops/busOps';
 import { createRetainedRegistry, localRetainedPort } from '../ops/retained';
 import type { IRetainedPort, RetainedSubscriber } from '../ops/retained';
-import { isEmbeddedDevShell, isSameOriginEmbed, isDevHooksEnabled, isFramedShell, tokenStore, tabSession, updateTabSession } from '../util/devGate';
+import { isEmbeddedDevShell, isSameOriginEmbed, isDevHooksEnabled, isFramedShell, isLoopbackShell, isRelayBounceTarget, tokenStore, tabSession, updateTabSession } from '../util/devGate';
 import { TelemetryChannel, type TelemetryFact } from '../util/telemetryChannel';
-import { shellReporter } from '../telemetry/host';
+import { dropTelemetryHold, shellReporter } from '../telemetry/host';
 import { AUTH_START_STAMP_KEY, getStoredVerifier, clearStoredVerifier, getStoredRedirectUri, clearStoredRedirectUri } from '../util/pkce';
 import { getAuthPhase, setAuthPhase } from './authPhase';
 import {
@@ -771,7 +771,9 @@ export class ConnectionManager implements IConnectionManager {
 		this.oauthStarted = true;
 		// auth:start is raised after the guard, so a failed start that releases it is reported
 		// again on retry. The embedded flow signs in through the auth popup and is not reported.
-		const startProps: Record<string, unknown> = { register: !!register };
+		// is_authed is pinned to what was true when the fact happened (signed out: a sign-in is starting); the
+		// registered super property would otherwise stamp the replay on the callback page with that load's state.
+		const startProps: Record<string, unknown> = { register: !!register, is_authed: false };
 		const appId = context?.appId || this.getPendingAppId();
 		if (appId) {
 			startProps.app_id = appId;
@@ -873,7 +875,8 @@ export class ConnectionManager implements IConnectionManager {
 			const relayCode = relayParams.get('code') ?? '';
 			if (relayCode && relayState.startsWith('rrdev:')) {
 				const target = relayState.slice('rrdev:'.length).replace(/\/+$/, '');
-				const isLoopback = /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(target);
+				// One definition with devRelayOrigin(), which arms the relay only where this accepts.
+				const isLoopback = isRelayBounceTarget(target);
 				if (isLoopback && target !== window.location.origin) {
 					// replace(), not assign(): the bounce must not linger in
 					// history — Back should land before the sign-in, not here.
@@ -885,12 +888,22 @@ export class ConnectionManager implements IConnectionManager {
 
 		// ── Dev token seeding ─────────────────────────────────────────────
 		// The terminal dev host (`rocketride app dev`) hands the workspace
-		// credential in the URL FRAGMENT — never sent on the wire, stripped
-		// before anything else reads the URL, honored ONLY in a top-level
-		// dev shell (framed previews inherit their embedder's session via
-		// rrdev:auth, and production builds have no dev gate). Seeding goes
+		// credential in the URL FRAGMENT — never sent on the wire; a top-level
+		// shell strips it in this block. Seeding is honoured ONLY in a
+		// top-level dev shell served from a LOOPBACK origin (framed previews
+		// inherit their embedder's session via rrdev:auth; production builds
+		// have no dev gate; and a dev flavor served from a real origin — the
+		// production origin included — must not let a bare link sign the tab
+		// in as a chosen credential: the launcher only ever opens its own
+		// localhost dev server). Seeding goes
 		// through saveToken so the /apps cookie primes exactly like any
 		// other sign-in; the normal stored-token path below then connects.
+		// A REFUSED directive (production build, non-loopback origin) is
+		// never acted on, but a TOP-LEVEL shell still strips the fragment in
+		// every build. This block leaves a FRAMED shell's URL alone (previews
+		// inherit their embedder's session via rrdev:auth and no launcher puts
+		// the directive in a frame URL). Only the exact `#rrtoken=` prefix is
+		// a directive.
 		// The fragment is the LAUNCHER's definitive session directive (the
 		// same vocabulary as the embedded flow's rrdev:auth answer): a
 		// value signs the tab in as that credential; EMPTY (`#rrtoken=`,
@@ -902,7 +915,21 @@ export class ConnectionManager implements IConnectionManager {
 		// is reserved for an explicit logout or an abandoned sign-in. An
 		// ABSENT fragment leaves the tab's own state alone.
 		const bootHash = String(window.location.hash ?? '');
-		if (isDevHooksEnabled() && !isFramedShell() && bootHash.startsWith('#rrtoken=')) {
+		const hasTokenDirective = bootHash.startsWith('#rrtoken=');
+		const framedBoot = isFramedShell();
+		const tokenSeedDirective = hasTokenDirective && isDevHooksEnabled() && !framedBoot;
+		if (hasTokenDirective && !framedBoot && !(tokenSeedDirective && isLoopbackShell())) {
+			if (tokenSeedDirective) {
+				console.warn('[shell] ignoring #rrtoken: dev token seeding is honoured only by a shell served from a loopback dev server');
+			}
+			// Best-effort: rewrites the CURRENT history entry so the fragment
+			// leaves the address bar and Back/Forward history. It cannot remove
+			// a visit the browser already recorded when the page loaded.
+			try {
+				window.history.replaceState({ ...(window.history.state ?? {}) }, '', window.location.pathname + window.location.search);
+			} catch { /* ignore */ }
+		}
+		if (tokenSeedDirective && isLoopbackShell()) {
 			const seeded = decodeURIComponent(bootHash.slice('#rrtoken='.length));
 			// Strip the fragment FIRST (replaceState rewrites the history
 			// entry) so the credential survives in no URL bar, history
@@ -1030,7 +1057,9 @@ export class ConnectionManager implements IConnectionManager {
 					// The shell's own reporter: lands even when NO app ever mounts (a
 				// waitlisted sign-up closing the tab) — the reason the old held
 				// channel and the home remote's ./telemetry expose existed.
-				shellReporter()('auth:complete', { is_new: isNew, waitlisted, source: 'shell', duration_ms: this.takeAuthRoundTripMs() });
+				// is_authed: true pins the fact to its moment (an identity resolved, waitlisted or not),
+				// whatever the super property says on the page load that sends it.
+				shellReporter()('auth:complete', { is_new: isNew, waitlisted, source: 'shell', duration_ms: this.takeAuthRoundTripMs(), is_authed: true });
 				}
 				return completed;
 			} catch (error) {
@@ -1667,12 +1696,14 @@ export class ConnectionManager implements IConnectionManager {
 	}
 
 	/**
-	 * Stow the user token in the ``/apps``-scoped cookie so the browser
-	 * attaches it to MF bundle fetches — SaaS gates each bundle by per-app
-	 * permission (see the server's ``/apps/session`` + ``apps_static``).
+	 * Stow the user token in the artifact cookie (path ``/``) so the browser
+	 * attaches it to MF bundle fetches and to ``/apps/<id>/v<N>/*`` and
+	 * ``/pipelines/<id>/v<N>/*`` asset fetches (store icons, READMEs) — SaaS
+	 * gates each artifact by per-entitlement permission (see the server's
+	 * ``/artifacts/session`` + ``apps_static``).
 	 *
 	 * Same-origin relative POST (the shell is served from the app origin, so
-	 * the cookie lands on the right host), fire-and-forget: the bundle route
+	 * the cookie lands on the right host), fire-and-forget: the artifact route
 	 * re-validates on every serve, so a lost prime is self-correcting. Harmless
 	 * in OSS — the endpoint mints a cookie the OSS serve path ignores.
 	 *
@@ -1681,7 +1712,7 @@ export class ConnectionManager implements IConnectionManager {
 	private primeAppsCookie(token: string): void {
 		if (!token) return;
 		try {
-			void fetch('/apps/session', {
+			void fetch('/artifacts/session', {
 				method: 'POST',
 				headers: { Authorization: `Bearer ${token}` },
 				credentials: 'same-origin',
@@ -1716,7 +1747,10 @@ export class ConnectionManager implements IConnectionManager {
 
 	/**
 	 * Drop the held telemetry facts and, in a tab, their sessionStorage mirror and the round-trip
-	 * stamp (an embedded dev preview holds neither there; see newTelemetryChannel). Never throws.
+	 * stamp (an embedded dev preview holds neither there; see newTelemetryChannel), and the
+	 * telemetry host's capture hold: every caller (sign-out, a rejected credential, another tab's
+	 * sign-out) ends the session, and a capture held for it must never be replayed by a later SDK
+	 * start under the next account. Never throws.
 	 */
 	private dropHeldTelemetry(): void {
 		this.telemetryDrops++;
@@ -1724,6 +1758,11 @@ export class ConnectionManager implements IConnectionManager {
 			this.telemetry.clear();
 			this.mirroredHeldFacts = [];
 			this.publishTelemetrySnapshot(null);
+		} catch {
+			// telemetry must never break the shell
+		}
+		try {
+			dropTelemetryHold();
 		} catch {
 			// telemetry must never break the shell
 		}
@@ -2260,7 +2299,16 @@ export class ConnectionManager implements IConnectionManager {
 			else if (!mirror.connected && wasConnected) this.emit('shell:disconnected', { reason: 'root disconnected', hasError: false } as never);
 		});
 		this.subscribe('shell:account', (snapshot) => {
-			if (!snapshot) return;
+			// No account at the root (signed out, or disconnected): the mirror
+			// holds none either, so getAccountInfo() never answers for a person
+			// the root no longer has. The edge itself (shell:logout) rides
+			// CLIENT_LOGOUT_OP: a null here is also every dropped connection.
+			if (!snapshot) {
+				if (this.client || this.accountInfo === undefined) return;
+				this.accountInfo = undefined;
+				this.seedMirrorClient();
+				return;
+			}
 			this.accountInfo = snapshot as ConnectResult;
 			this.seedMirrorClient();
 			this.emit('shell:accountUpdate', this.accountInfo);
@@ -2306,6 +2354,14 @@ export class ConnectionManager implements IConnectionManager {
 			this.ops().handle(CLIENT_EVENT_OP, (params) => {
 				const { message } = (params ?? {}) as { message?: DAPMessage };
 				if (message) void this.mirrorClient?.receiveEvent(message);
+			});
+			// The root's person signed out: drop the mirrored account and tell
+			// this realm's listeners, as the root's own logout() does (account
+			// cleared first, so a shell:logout listener reads none).
+			this.ops().handle(CLIENT_LOGOUT_OP, () => {
+				this.accountInfo = undefined;
+				this.seedMirrorClient();
+				this.emit('shell:logout', {});
 			});
 		}
 		this.mirrorClient.applyIdentity({

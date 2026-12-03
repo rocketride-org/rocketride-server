@@ -391,8 +391,6 @@ def run():
     """
     Execute the script.
     """
-    import os
-
     # See the module top: a task that should hide its /proc entries and could
     # not must not run pipeline code.
     if _proc_private_error:
@@ -400,8 +398,12 @@ def run():
         warning(message)
         raise TaskNotPrivateError(message)
 
-    # Inject mock modules path if set (for testing)
-    mock_path = os.environ.get('ROCKETRIDE_MOCK')
+    # Inject mock modules path if set (for testing): RR_MOCK, which the server
+    # hands its engines by name. Imported here, not at the top: importing
+    # ai.common resolves its requirements, which this process does later anyway
+    from ai.common.server_env import mocks_path
+
+    mock_path = mocks_path()
     if mock_path:
         sys.path.insert(0, mock_path)
 
@@ -456,6 +458,14 @@ def run():
 
     # This will actually do the dependency loading and start the main process
     from rocketlib import processArguments, monitorStatus
+
+    # The node packages' shared baseline (requests, numpy, ...) installs HERE,
+    # on the engine's run path, never at import: `nodes` is a namespace
+    # package with no `__init__.py`, so a validator import (CONFIG mode,
+    # plan 5.6.6) resolves no pip. Every `nodes` root contributes its own.
+    from ai import install_node_baseline
+
+    install_node_baseline()
 
     # Update the status
     monitorStatus('Loading pipeline')

@@ -41,34 +41,22 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
         // Get the base class - this will throw if not there
         py::object pyBaseClass = pyRocketRide.attr("IInstanceBase");
 
-        // Get the instance class - this will throw if not there
-        py::object pyInstanceClass = m_global.m_pyModule.attr("IInstance");
+        // Import the node's <path>.IInstance submodule and get the class -
+        // both will throw if not there. The CLASS is kept: an instance is
+        // constructed per binding, on the first touch (beginBinding)
+        const Text moduleName = _ts(m_global.m_modulePath, ".IInstance");
+        py::object pyInstanceModule = python::loadModule(moduleName);
+        py::object pyInstanceClass = pyInstanceModule.attr("IInstance");
+        m_pyInstanceClass = pyInstanceClass;
 
-        // Create a new instance
-        m_pyInstance = pyInstanceClass();
-
-        // Save the phython part of the endpoint
-        m_pyInstance.attr("IEndpoint") = m_global.m_pyEndpoint;
-
-        // We may not have an IGlobal
-        if (m_global.m_pyGlobal)
-            m_pyInstance.attr("IGlobal") = m_global.m_pyGlobal;
-
-        // Save the ptr to our functions
-        m_pyInstance.attr("instance") = this;
-
-        // <deprecated>
-        //		This is for compatability but it is ambiguous
-        m_pyInstance.attr("endpoint") = m_global.m_pyEndpoint;
-        // <deprecated>
-
-        // Determine if a function is supported or not
+        // Determine if a function is supported or not - probed on the
+        // class once, never per instance
         auto bindMethod =
             localfcn(PythonMethod pyMethod, const char *pyMethodName) {
             // If this doesn't have it at all, it is not bound - happens if the
             // function is not defined in the IInstance class and it is not
             // derived from IInstanceBase
-            if (!py::hasattr(m_pyInstance, pyMethodName)) return;
+            if (!py::hasattr(pyInstanceClass, pyMethodName)) return;
 
             // If it isn't in the base class then someone forgot to update
             // the defintion in rocketride python interface
@@ -100,8 +88,24 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
         bindMethod(PythonMethod::CheckChanged, "checkChanged");
         bindMethod(PythonMethod::Control, "control");
         bindMethod(PythonMethod::Open, "open");
+        bindMethod(PythonMethod::Flush, "flush");
         bindMethod(PythonMethod::Closing, "closing");
         bindMethod(PythonMethod::Close, "close");
+
+        // The flush pass calls ONE hook: `flush`, or `closing`, its older
+        // name, kept so nodes not yet renamed (and nodes outside this
+        // repo) still flush. Each name counts as defined only when the
+        // node's class overrides rocketlib's base, which defines both. A
+        // node that defines both is flushed through `flush` alone, never
+        // both, and the log says so once per node, not once per pipe
+        if ((m_pyMethods & PythonMethod::Flush) &&
+            (m_pyMethods & PythonMethod::Closing)) {
+            m_pyMethods = m_pyMethods & ~PythonMethod::Closing;
+            if (!m_global.m_flushAndClosingLogged.exchange(true))
+                LOG(Always, "WARNING: node", m_global.m_modulePath,
+                    "defines both flush and closing; the engine calls "
+                    "flush only. Rename closing to flush");
+        }
 
         bindMethod(PythonMethod::WriteTag, "writeTag");
         bindMethod(PythonMethod::WriteText, "writeText");
@@ -139,29 +143,91 @@ IPythonInstanceBase::~IPythonInstanceBase() {
         engine::python::LockPython lock;
 
         m_pyInstance = {};
+        m_pyInstanceClass = {};
+        m_global.releaseSlot(m_slot);
     }
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		Allocates the instance data. We set up the following on the users
-///		IInstance object
+///		The node's IInstance for the current binding. The first call under
+///		a binding constructs it (bindToGeneration -> beginBinding); later
+///		calls return the same object until putPipe() ends the binding.
+///		Called with the GIL held, from inside a callPython lambda or a
+///		pybind getter: a bind failure is thrown as the Error it is
+//-------------------------------------------------------------------------
+py::object &IPythonInstanceBase::boundInstance() {
+    if (m_boundError) throw m_boundError;
+
+    if (auto ccode = bindToGeneration()) throw ccode;
+
+    if (!m_pyInstance)
+        throw APERR(Ec::InvalidCommand, "The node instance is not bound",
+                    pipeType.id);
+
+    return m_pyInstance;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Per-binding constructor (plan 4.1 rule 2). Builds the node's
+///		IInstance and sets up the following on it
 ///
 ///			IEndpoint		contains an object of the users IEndpoint class
-///			IGlobal			contains an object of the users IGlobal class
+///			IGlobal			the users IGlobal object of the binding's
+///							GLOBAL KEY (pipe->caller['globalKey'],
+///							shared by the controls of one resolved
+///							configuration), built by the global on the
+///							first touch
 ///			instance		this IPythonInstanceBase class which allows
-///							access to instance functions
+///							access to instance functions, through a
+///							handle held to this binding (R325)
+///			_caller			the binding's caller context from the pipe,
+///							when the opener set one
 ///
 ///			endpoint		<deprecated> - use IEndpoint.endpoint
 ///
+///		then calls beginInstance() when the node defines it. The caller
+///		context is in place before the node's first line of code runs
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::beginFilterInstance() noexcept {
+Error IPythonInstanceBase::beginBinding() noexcept {
     LOGPIPE();
 
     if (m_boundError) return m_boundError;
 
-    // Calls the begin instance on the python filter
     const auto python = localfcn()->Error {
+        // The IGlobal of this binding's global key (plan 4.1 rule 1): built
+        // by the global on the key's first touch of the node, from the
+        // config the open carried, and held until endBinding
+        auto slot = m_global.acquireSlot(pipe ? pipe->caller : py::object{});
+        if (!slot) return slot.ccode();
+        m_slot = _mv(*slot);
+
+        // Create a new instance
+        m_pyInstance = m_pyInstanceClass();
+
+        // Save the python part of the endpoint
+        m_pyInstance.attr("IEndpoint") = m_global.m_pyEndpoint;
+
+        // The global of the binding's configuration - never one built from
+        // another configuration
+        m_pyInstance.attr("IGlobal") = m_slot->global;
+
+        // Our functions, for this binding only (R325): the slot's filter
+        // instance serves every binding the slot takes, so the IInstance
+        // holds it through a handle that refuses a use once this binding's
+        // pipe is put back or serves another binding
+        m_pyInstance.attr("instance") =
+            makeBoundInstance(this, m_boundGeneration);
+
+        // <deprecated>
+        //		This is for compatability but it is ambiguous
+        m_pyInstance.attr("endpoint") = m_global.m_pyEndpoint;
+        // <deprecated>
+
+        // The binding's caller context, when the opener stamped one
+        if (pipe && pipe->caller) m_pyInstance.attr("_caller") = pipe->caller;
+
         // If it has a begin instance, call it
         if (m_pyMethods & PythonMethod::BeginInstance)
             m_pyInstance.attr("beginInstance")();
@@ -170,33 +236,80 @@ Error IPythonInstanceBase::beginFilterInstance() noexcept {
 
     auto ccode = callPython(python);
 
-    return checkCallParent(ccode) ? Parent::beginFilterInstance() : ccode;
+    // A constructor that failed half way leaves no instance: the binding
+    // stays recorded (putPipe ends it), the node is simply not there, and
+    // the control's global is not held
+    if (ccode) {
+        engine::python::LockPython lock;
+
+        m_pyInstance = {};
+        m_global.releaseSlot(m_slot);
+    }
+
+    return ccode;
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		Releases the instance data
+///		Per-binding destructor (plan 4.1 rule 2): endInstance() when the
+///		node defines it, then the instance is dropped. The handle is
+///		taken off this filter BEFORE endInstance runs, so a node that
+///		fails on its way out still leaves nothing behind
+//-------------------------------------------------------------------------
+Error IPythonInstanceBase::endBinding() noexcept {
+    LOGPIPE();
+
+    const auto python = localfcn()->Error {
+        if (!m_pyInstance) return {};
+
+        auto instance = _mv(m_pyInstance);
+        m_pyInstance = {};
+
+        if (m_pyMethods & PythonMethod::EndInstance)
+            instance.attr("endInstance")();
+        return {};
+    };
+
+    auto ccode = callPython(python);
+
+    // The hold on the control's global ends with the binding, whatever
+    // endInstance did: it touches the slot, so the idle clock starts now
+    _block() {
+        engine::python::LockPython lock;
+
+        m_global.releaseSlot(m_slot);
+    }
+
+    return ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Begins the filter for its slot. Per-binding state is beginBinding's
+//-------------------------------------------------------------------------
+Error IPythonInstanceBase::beginFilterInstance() noexcept {
+    LOGPIPE();
+
+    if (m_boundError) return m_boundError;
+
+    // The node's instance is NOT built here: it is constructed per
+    // binding on the first touch (beginBinding). The filter object itself
+    // stays with the slot
+    return Parent::beginFilterInstance();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Ends the filter for its slot
 //-------------------------------------------------------------------------
 Error IPythonInstanceBase::endFilterInstance() noexcept {
     LOGPIPE();
 
     if (m_boundError) return m_boundError;
 
-    // End the instance filter
-    const auto python = localfcn()->Error {
-        // If we have an instance
-        if (m_pyInstance) {
-            // If it has an end instance method, call it
-            if (m_pyMethods & PythonMethod::EndInstance)
-                m_pyInstance.attr("endInstance")();
-
-            // Clear it
-            m_pyInstance = {};
-        }
-        return {};
-    };
-
-    auto ccode = callPython(python);
+    // A binding still in progress (the endpoint closing under an open
+    // pipe) is ended with the filter
+    auto ccode = releaseBinding();
 
     return checkCallParent(ccode) ? Parent::endFilterInstance() : ccode;
 }

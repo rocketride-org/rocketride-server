@@ -22,95 +22,30 @@
 # =============================================================================
 
 import os
-import re
 from typing import Optional
-from rocketlib import IGlobalBase, warning
-from ai.common.config import Config, warn_if_credential_unresolved
+from rocketlib import IGlobalBase
 from ai.common.chat import ChatBase
 
 
-VALIDATION_PROMPT = 'Hi'
-DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1'
-
-
 class IGlobal(IGlobalBase):
-    """Global handler for the DeepSeek LLM node."""
+    """
+    Global handler for the DeepSeek LLM node.
+
+    The node holds no key: its service declares a ``deepseek`` credential, so
+    the server resolves the connection its caller's levels chose, and the chat
+    reaches the DeepSeek API through the egress proxy, which writes the
+    connection's key into each request.
+    """
 
     chat: Optional[ChatBase] = None
 
-    def validateConfig(self):
-        """Validate only cloud DeepSeek models (API-based) at save time.
-
-        Local/localhost models are not validated here per product decision.
-        """
-        # Load dependencies first
-        from depends import depends  # type: ignore
-
-        requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
-        depends(requirements)
-
-        try:
-            # Import OpenAI SDK (DeepSeek is OpenAI-compatible)
-            from openai import OpenAI
-
-            # Prefer provider-driven exception types over string parsing
-            from openai import APIStatusError, OpenAIError, AuthenticationError, RateLimitError, APIConnectionError
-
-            # Get config
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = config.get('apikey')
-
-            # Do not send a ${...} the engine left unfilled to the provider as the key:
-            # its reply would say the key is wrong, not which variable is missing.
-            if warn_if_credential_unresolved(self.glb.logicalType, 'apikey', apikey, self.glb.connConfig):
-                return
-
-            model = config.get('model')
-
-            # Cloud models we validate: deepseek-reasoner, deepseek-chat
-            if model not in ['deepseek-reasoner', 'deepseek-chat']:
-                # Skip localhost/offline validation per decision
-                return
-
-            # Minimal probe; UI handles missing key prompts
-            try:
-                # Create client and make a 1-token probe
-                client = OpenAI(api_key=apikey, base_url=DEEPSEEK_BASE_URL)
-                client.chat.completions.create(
-                    model=model, messages=[{'role': 'user', 'content': VALIDATION_PROMPT}], max_tokens=1
-                )
-            except APIStatusError as e:
-                # HTTP error with structured body; pull code/type/message
-                status = getattr(e, 'status_code', None) or getattr(e, 'status', None)
-                try:
-                    resp = getattr(e, 'response', None)
-                    data = resp.json() if resp is not None else None
-                    if isinstance(data, dict):
-                        err = data.get('error')
-                        if isinstance(err, dict):
-                            etype = err.get('type')
-                            emsg = err.get('message') or data.get('message')
-                        else:
-                            etype = None
-                            emsg = data.get('message')
-                        message = self._format_error(status, etype, emsg, str(e))
-                    else:
-                        message = self._format_error(status, None, None, str(e))
-                except Exception:
-                    message = self._format_error(status, None, None, str(e))
-                warning(message)
-                return
-            except (AuthenticationError, RateLimitError, APIConnectionError, OpenAIError) as e:
-                # Other OpenAI exceptions; format consistently
-                message = self._format_error(None, None, None, str(e))
-                warning(message)
-                return
-
-        except Exception as e:
-            # Generic fallback - do not alter provider message
-            warning(str(e))
-
     def beginGlobal(self):
+        """
+        Build the control's chat on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         from depends import depends  # type: ignore
 
         # Load the requirements
@@ -122,31 +57,17 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
         # Get this nodes config
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        config = self.config
 
         # Get a chat to interface
-        self._chat = Chat(self.glb.logicalType, config, bag)
+        self._chat = Chat(self.config.node.provider, config, bag, credential)
 
     def endGlobal(self):
-        self._chat = None
-
-    def _format_error(self, status, etype, emsg, fallback: str) -> str:
-        """Compose a user-facing error string.
-
-        - If a numeric HTTP status/code is available, prefix it as "Error <status>:".
-        - Then include provider error type and message when present.
-        - If no structured fields are available, return the fallback message as-is.
-        - Whitespace is normalized to a single line; content is not truncated.
-        """
-        parts: list[str] = []
-        if status is not None:
-            parts.append(f'Error {status}:')
-        if etype:
-            parts.append(str(etype))
-        if emsg:
-            if etype:
-                parts.append('-')
-            parts.append(str(emsg))
-        message = ' '.join(parts) if parts else fallback
-        return re.sub(r'\s+', ' ', message).strip()
+        """Close the chat's clients and let it go."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

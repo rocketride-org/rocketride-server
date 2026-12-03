@@ -21,57 +21,89 @@
 # SOFTWARE.
 # =============================================================================
 
-from typing import List
-from rocketlib import IGlobalBase, OPEN_MODE
-from ai.common.config import Config
+"""
+TwelveLabs node - global (shared) state.
+
+Builds the control's TwelveLabs client on its TwelveLabs connection once,
+making it available to all instances (the instructions are per call).
+
+The node holds no key: its service declares a ``twelvelabs`` credential, so
+the server resolves the connection the caller's levels chose, and the client
+reaches TwelveLabs through the egress proxy, which writes the connection's
+key into each request.
+"""
+
+import os
+from typing import Any
+
+from rocketlib import IGlobalBase
+
+from ai.egress.client import PLACEHOLDER_KEY
+from ai.egress.sdk import sdk_http_client
+
+#: Each request's timeout: the SDK's own default, 600 s, which it reads off an injected client
+#: (base_client.py: httpx_client.timeout.read) and sends with every request (core/http_client.py).
+REQUEST_TIMEOUT = 600.0
+
+#: The environment variable the SDK's wrapper puts in place of an explicit base URL (client.py).
+BASE_URL_ENV = 'TWELVELABS_BASE_URL'
+
+#: Why the node will not start while that variable is set: fixed, it names no value.
+BASE_URL_ENV_REFUSED = (
+    "TWELVELABS_BASE_URL is set in the engine's environment: the TwelveLabs SDK would send this node's "
+    'requests there instead of through its connection. Unset it to run the node.'
+)
 
 
 class IGlobal(IGlobalBase):
     """
-    Global configuration for the TwelveLabs node.
-
-    Loads the API key and instructions from configuration once,
-    making them available to all instances.
+    Global configuration for the TwelveLabs node: the control's client on its connection.
     """
 
-    api_key: str = ''
-    instructions: List[str]
+    client: Any = None
+    _http_client: Any = None
 
     def __init__(self) -> None:
         """
         Initialize the global configuration for the TwelveLabs node.
         """
         super().__init__()
-        self.instructions = []
 
     def beginGlobal(self) -> None:
         """
-        Load the API key and instructions from configuration once,
-        making them available to all instances.
-        """
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        Build the control's TwelveLabs client on the node's connection at the egress proxy.
 
+        Raises:
+            RuntimeError: TWELVELABS_BASE_URL is set, which the SDK would use in place of the connection's URL.
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
         # install requirements
-        import os
         from depends import depends  # type: ignore
 
-        # Load the requirements
         requirements = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt')
         depends(requirements)
 
-        config = Config.getNodeConfig(
-            self.glb.logicalType,
-            self.glb.connConfig,
-        )
+        # The SDK's wrapper overwrites an explicit base_url with this variable, so
+        # while it is set the requests would leave around the proxy: refuse
+        if os.getenv(BASE_URL_ENV):
+            raise RuntimeError(BASE_URL_ENV_REFUSED)
 
-        self.api_key = config.get('apikey') or ''
-        instructions = config.get('instructions') or []
-        self.instructions = [str(instruction) for instruction in instructions]
+        from twelvelabs import TwelveLabs
+
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # The SDK sends through the proxy's httpx client with the placeholder key,
+        # which the proxy replaces with the connection's; the URL ends with the
+        # type's clientBase, /v1.3, the SDK's own API base
+        self._http_client = sdk_http_client(credential, timeout=REQUEST_TIMEOUT)
+        self.client = TwelveLabs(api_key=PLACEHOLDER_KEY, base_url=credential.url, httpx_client=self._http_client)
 
     def endGlobal(self) -> None:
         """
-        Clear the global configuration.
+        Close the client's HTTP client and let the client go.
         """
-        self.api_key = ''
-        self.instructions = []
+        self.client = None
+        http_client, self._http_client = self._http_client, None
+        if http_client is not None:
+            http_client.close()

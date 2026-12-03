@@ -19,7 +19,7 @@ Query:      chat -> embedding -> Qdrant -> prompt -> LLM -> response
 
 The file has two source components, so it names the one that starts by default: `"source": "chat_1"`, the query flow. To run the ingestion flow instead, name its source when you start the pipeline: `client.use(filepath='rag-pipeline.pipe', source='webhook_1')` in Python, or `client.use({ filepath: 'rag-pipeline.pipe', source: 'webhook_1' })` in TypeScript. Ingest documents first, or the query flow has nothing to retrieve.
 
-**Required env vars:** `ROCKETRIDE_OPENAI_KEY`, `ROCKETRIDE_QDRANT_HOST`, `ROCKETRIDE_COLLECTION_NAME`
+**Required env vars:** `ROCKETRIDE_OPENAI_KEY`. The Qdrant server and its key are not in the file: add a Qdrant connection that lists the collection the file names (`documents`), and choose it for the two Qdrant nodes, in Settings > Agent Connections. The collection is written in, never `${...}`: it is the connection's scope, the same for everyone who runs the file.
 
 ---
 
@@ -37,7 +37,7 @@ chat -> agent (Gemini)     ->
 - All answers are collected into a single response for comparison
 - Uses RocketRide, CrewAI, and LangChain agent frameworks
 
-**Required env vars:** `ROCKETRIDE_OPENAI_KEY`, `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GEMINI_KEY`
+**Required connections:** the three LLM nodes hold no key: choose an OpenAI, an Anthropic and a Gemini connection for them in Settings > Agent Connections.
 
 ---
 
@@ -196,6 +196,18 @@ chat -> agent (RocketRide Wave) -> response
 - Each `run_agent` call starts a billed, non-idempotent Guild session; the instructions tell the agent to call it once and not retry blindly
 
 **Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GUILD_KEY_ID`, `ROCKETRIDE_GUILD_KEY_SECRET`, `ROCKETRIDE_GUILD_OWNER`, `ROCKETRIDE_GUILD_WORKSPACE`, `ROCKETRIDE_GUILD_AGENT`
+
+### tool-pipe-nested.pipe and tool-pipe-diamond.pipe
+
+**Agents that call other pipelines as tools**: nested (an inner agent pipeline behind a tool), and diamond-shaped (a tool pipeline whose input splits into two prompt branches that join into one LLM call).
+
+The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or URL. Before running either file:
+
+- add an **OpenAI-compatible** connection in Settings > Agent Connections, with Ollama's OpenAI API base as its URL (`http://localhost:11434/v1`) and any placeholder text as its key (Ollama takes none, but the connection needs one for now);
+- choose it for the files' LLM nodes. A run whose node has no connection chosen is refused (`TASK_AUTH_REQUIRED`);
+- run them where the RocketRide server allows private addresses, since `localhost` is one.
+
+**Required env vars:** `ROCKETRIDE_OLLAMA_MODEL` (the Ollama model the LLM nodes run, e.g. `llama3.1`)
 
 ## Getting Started
 

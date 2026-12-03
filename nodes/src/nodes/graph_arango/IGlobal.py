@@ -37,8 +37,8 @@ from arango import ArangoClient
 from arango.exceptions import ArangoError, ServerConnectionError
 
 from rocketlib import IGlobalBase, debug, error, warning
-from ai.common.config import Config
 
+from .IValidator import open_database
 from .utils import _is_aql_safe, _plan_is_modification
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
@@ -63,56 +63,33 @@ class IGlobal(IGlobalBase):
     #    'graphs': [...], 'views': [...]}
     graph_schema: Dict[str, Any]
 
-    # Unprefixed config values set during beginGlobal.
+    # Unprefixed config values set during beginGlobal. The description, the
+    # retry budget, the row cap and the execute gate are per-call parameters:
+    # the instance reads them from its settings.
     endpoint: str = ''
     database: str = '_system'
-    db_description: str = ''
-    max_validation_attempts: int = 5
-    allow_execute: bool = False
-    max_execute_rows: int = DEFAULT_MAX_EXECUTE_ROWS
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Open the ArangoDB client, verify connectivity, and cache the schema."""
+        """Open the ArangoDB client, verify connectivity, and cache the schema.
+
+        The resolver applied the defaults and flattened the selected
+        authentication branch (user/password or token). Only what opens the
+        verified handle is read here: everything a call decides is a parameter.
+        """
         self.graph_schema = {'collections': {}, 'graphs': [], 'views': []}
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        config = self.config
 
-        self.endpoint = config.get('endpoint', 'http://localhost:8529').strip()
-        self.database = config.get('database', '_system').strip() or '_system'
-        self.db_description = config.get('db_description', '')
-
-        try:
-            # Clamp to the services.json bounds [1, 20]: non-UI configs (pipe JSON,
-            # SDK) bypass the schema, so enforce the limit at runtime too.
-            self.max_validation_attempts = max(1, min(20, int(config.get('max_attempts', 5))))
-        except (ValueError, TypeError):
-            self.max_validation_attempts = 5
-
-        # EXECUTE path is opt-in: a caller passing QuestionType.EXECUTE bypasses
-        # the LLM translation + _is_aql_safe gate, so the node owner must
-        # explicitly enable the capability. Strings like 'false' / '0' must not
-        # be truthy here, so don't use bool() directly.
-        allow_execute = config.get('allow_execute', False)
-        if isinstance(allow_execute, str):
-            self.allow_execute = allow_execute.strip().lower() in {'1', 'true', 'yes', 'on'}
-        else:
-            self.allow_execute = bool(allow_execute)
-
-        try:
-            # Clamp to the services.json bounds [1, 1_000_000] (see note above).
-            self.max_execute_rows = max(
-                1, min(1_000_000, int(config.get('max_execute_rows', DEFAULT_MAX_EXECUTE_ROWS)))
-            )
-        except (TypeError, ValueError):
-            self.max_execute_rows = DEFAULT_MAX_EXECUTE_ROWS
+        self.endpoint = config.endpoint.strip()
+        self.database = config.database.strip()
 
         try:
             self.client = ArangoClient(hosts=self.endpoint)
             # verify=True pings the server and authenticates, raising on failure.
-            self.db = self._open_database(self.client, config, verify=True)
+            self.db = open_database(self.client, config, verify=True)
             # Probe the configured database explicitly so a wrong name or missing
             # permissions fail fast rather than mid-pipeline.
             self.db.aql.execute('RETURN 1')
@@ -139,13 +116,19 @@ class IGlobal(IGlobalBase):
     # ------------------------------------------------------------------
 
     def _run_query(
-        self, aql: str, bind_vars: Optional[Dict] = None, *, max_runtime: float = QUERY_MAX_RUNTIME
+        self,
+        aql: str,
+        bind_vars: Optional[Dict] = None,
+        *,
+        max_rows: int,
+        max_runtime: float = QUERY_MAX_RUNTIME,
     ) -> List[Dict]:
         """Execute a read-only AQL query and return rows as a list of plain dicts.
 
         Args:
             aql (str): The AQL query to execute.
             bind_vars (Optional[Dict]): Bind parameters for the query.
+            max_rows (int): The calling call's row cap (its ``max_execute_rows``).
             max_runtime (float): Maximum seconds the query may run before being aborted.
 
         Returns:
@@ -170,9 +153,8 @@ class IGlobal(IGlobalBase):
             max_runtime=max_runtime,
             memory_limit=self.QUERY_MEMORY_LIMIT,
         )
-        # Result cap: stop at max_execute_rows so a missing or oversized LIMIT can
-        # never stream an unbounded result back through the pipeline.
-        max_rows = self.max_execute_rows
+        # Result cap: stop at the call's max_execute_rows so a missing or
+        # oversized LIMIT can never stream an unbounded result back through the pipeline.
         rows: List[Dict] = []
         for doc in cursor:
             if len(rows) >= max_rows:
@@ -181,18 +163,20 @@ class IGlobal(IGlobalBase):
             rows.append(doc)
         return rows
 
-    def _run_query_raw(self, aql: str, *, max_runtime: float = QUERY_MAX_RUNTIME) -> Dict[str, Any]:
+    def _run_query_raw(self, aql: str, *, max_rows: int, max_runtime: float = QUERY_MAX_RUNTIME) -> Dict[str, Any]:
         """Execute a raw AQL statement without the ``_is_aql_safe`` gate.
 
         Used by the EXECUTE path where the caller has accepted the risk of running
         write AQL directly. Returns ``{'rows': [...], 'affected_rows': N}`` to mirror
         the SQL ``_executeRawQuery`` shape — ``affected_rows`` is derived from the
         cursor statistics when no rows are returned (e.g. INSERT without RETURN).
+        ``max_rows`` is the calling call's ``max_execute_rows``. One statement is
+        one server-side transaction that ends with the call; nothing is held for
+        a later one.
 
         Raises:
             arango.exceptions.ArangoError: Caught at the IInstance handler per precedent.
         """
-        max_rows = self.max_execute_rows
         cursor = self.db.aql.execute(aql, count=False, max_runtime=max_runtime, memory_limit=self.QUERY_MEMORY_LIMIT)
         rows: List[Dict] = []
         for doc in cursor:
@@ -220,36 +204,6 @@ class IGlobal(IGlobalBase):
         if _plan_is_modification(plan):
             return False, 'Query performs data modification; this node is read-only.'
         return True, ''
-
-    def validateConfig(self) -> None:
-        """Test connectivity with a trivial read query; safe to call at save-time.
-
-        Surfaces driver error messages via ``warning()`` so the user sees exactly
-        what went wrong (wrong password, unreachable host, bad database name).
-        """
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        endpoint = config.get('endpoint', 'http://localhost:8529').strip()
-
-        client = None
-        try:
-            client = ArangoClient(hosts=endpoint)
-            db = self._open_database(client, config, verify=True)
-            db.aql.execute('RETURN 1')
-        except ServerConnectionError as e:
-            warning(f'Could not connect to ArangoDB at {endpoint}: {e}')
-            return
-        except ArangoError as e:
-            warning(str(e))
-            return
-        except Exception as e:
-            warning(str(e))
-            return
-        finally:
-            if client is not None:
-                try:
-                    client.close()
-                except Exception:
-                    pass
 
     # ------------------------------------------------------------------
     # Schema reflection
@@ -339,26 +293,6 @@ class IGlobal(IGlobalBase):
         except ArangoError as e:
             warning(f'View reflection failed: {e}')
         return views
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _open_database(client: ArangoClient, config: Dict[str, Any], *, verify: bool = False) -> Any:
-        """Open a database handle, honouring the ``auth_method`` field.
-
-        ``'token'`` → JWT user-token auth, anything else (default ``'userpass'``)
-        → username/password. ``verify=True`` pings the server and authenticates,
-        raising ``ServerConnectionError`` on failure.
-        """
-        database = config.get('database', '_system').strip() or '_system'
-        auth_method = config.get('auth_method', 'userpass').strip()
-        if auth_method == 'token':
-            return client.db(database, user_token=config.get('token', ''), verify=verify)
-        user = config.get('user', 'root').strip() or 'root'
-        password = config.get('password', '')
-        return client.db(database, username=user, password=password, verify=verify)
 
 
 # ---------------------------------------------------------------------------

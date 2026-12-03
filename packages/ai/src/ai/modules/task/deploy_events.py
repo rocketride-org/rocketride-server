@@ -59,23 +59,38 @@ from typing import Any, Dict, List, Optional
 
 from rocketlib import error
 
+from .task_control import DeploymentRef
+
 
 async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, project_id: str, action: str) -> None:
-    """Push the org-scoped ``apaevt_deploy`` invalidation event.
+    """Push the org-scoped ``apaevt_deploy`` invalidation event, for any kind.
 
-    Best-effort by contract: a failed broadcast must never fail the
-    mutation or the scheduler's bookkeeping — the failure is logged and
-    swallowed.
+    First drops the server's own cached serving verdicts for the artifact
+    (shell.py — a session that asked for a version while it was still
+    building or being written would otherwise keep its 404 after the version
+    became servable, #2461; a disable or revocation would wait out the hard
+    expiry). Registry names are ``developerId.<id>`` and a name is fixed in
+    kind, so the id names one artifact: an app's and a pipe's verdicts drop
+    through the one cache alike. Best-effort by contract: a failed drop or
+    broadcast must never fail the mutation or the scheduler's bookkeeping —
+    the failure is logged and swallowed.
 
     Args:
         server: The DAP server (``broadcast_server_event`` provider).
         org_id: The org whose connections receive the event (the scope).
-        team_id: The mutated deployment's team ('' for registry-only
-            actions such as publish).
-        project_id: The mutated deployment's project.
+        team_id: The mutated deployment's audience (plan 2.5; '' for
+            registry-only actions such as publish). It rides the event as
+            ``teamId``, the wire's name for it, and again as ``audience``.
+        project_id: The mutated deployment's registry name.
         action: What changed ('publish', 'deploy', 'run', 'errored',
             a state name, ...) — advisory; receivers re-fetch either way.
     """
+    try:
+        from ai.modules.shell.shell import invalidate_app_serving
+
+        invalidate_app_serving(project_id)
+    except Exception as e:
+        error(f'[DEPLOY] {project_id}: serving-cache invalidation failed: {e}')
     try:
         # Local import: rocketride is the client SDK package — imported
         # lazily so module import never depends on it.
@@ -85,7 +100,13 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
             EVENT_TYPE.DEPLOY,
             {
                 'event': 'apaevt_deploy',
-                'body': {'orgId': org_id, 'teamId': team_id, 'projectId': project_id, 'action': action},
+                'body': {
+                    'orgId': org_id,
+                    'teamId': team_id,
+                    'audience': team_id,
+                    'projectId': project_id,
+                    'action': action,
+                },
             },
             org_id=org_id,
         )
@@ -93,16 +114,41 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
         error(f'[DEPLOY] {team_id}/{project_id}: deploy-change broadcast failed: {e}')
 
 
+#: Deployment states that end every run resolved through the deployment.
+CONST_RELEASING_STATES = frozenset({'disabled', 'removed'})
+
+
+async def release_deployment_holds(server: Any, org_id: str, team_id: str, project_id: str, action: str) -> None:
+    """Release the holds of every run resolved through a disabled or removed deployment.
+
+    The publisher's kill switch (plan 7.2): each control that resolved
+    through the deployment drops its hold, and an engine stops once nobody
+    holds it. A hold of a control that did not resolve through it (the
+    owner's own @spec run of identical content) keeps its engine. Any other
+    action releases nothing. A failure is logged and never fails the state
+    change that triggered it, like every deploy event.
+
+    Args:
+        server: The DAP server (``release_deployment_holds`` provider).
+        org_id: The deployment's org.
+        team_id: The deployment's audience (``=user/<uid>``, ``=team/<tid>``, ``@public``).
+        project_id: The deployed pipeline.
+        action: The state change ('disabled', 'removed', ...).
+    """
+    if action not in CONST_RELEASING_STATES:
+        return
+    try:
+        await server.release_deployment_holds(DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id))
+    except Exception as e:
+        error(f'[DEPLOY] {team_id}/{project_id}: releasing the holds of the deployment failed: {e}')
+
+
 async def broadcast_app_changed(server: Any, org_id: str, app_id: str, action: str) -> None:
     """Announce a change to an APP's deployments (build, binding, review).
 
-    Drops the server's own cached serving verdicts for the app (shell.py —
-    a session that asked for a version while it was still building would
-    otherwise keep its 404 after the version became servable, #2461), then
-    pushes the org-scoped ``apaevt_deploy`` invalidation. App producers
-    only: a PIPELINE's project id is user-chosen, so pipeline events must
-    never reach another tenant's app cache. Best-effort like every deploy
-    event, and a failed drop never costs the org its broadcast.
+    The registry-only form of :func:`broadcast_deploy_changed` (no team
+    slot): the serving-cache drop and the org-scoped ``apaevt_deploy`` push
+    both happen there, for every kind.
 
     Args:
         server: The DAP server (``broadcast_server_event`` provider).
@@ -111,14 +157,9 @@ async def broadcast_app_changed(server: Any, org_id: str, app_id: str, action: s
         action: What changed ('build', 'publish', 'disable', 'remove', a
             review state, ...) — advisory; receivers re-fetch either way.
     """
-    try:
-        from ai.modules.shell.shell import invalidate_app_serving
-
-        invalidate_app_serving(app_id)
-    except Exception as e:
-        error(f'[DEPLOY] {app_id}: serving-cache invalidation failed: {e}')
-    # Publish, unpublish or rung repoint: rebuild the public-page aggregate
-    # (coalesced, in the background; never delays the broadcast).
+    # Publish, unpublish or rung repoint of an app: rebuild the public-page
+    # aggregate (coalesced, in the background; never delays the broadcast).
+    # The serving-cache drop is broadcast_deploy_changed's, for every kind.
     try:
         from ai.modules.shell.public_pages import app_changed
 
@@ -177,10 +218,6 @@ async def broadcast_review_state(
     for conn in list(getattr(server, '_connections', {}).values()):
         info = getattr(conn, '_account_info', None)
         if not info:
-            continue
-        # Task-scoped sockets (pk_/tk_) carry the launching user's identity
-        # but never receive user-facing pushes (mirrors push_org_update).
-        if (getattr(info, 'auth', '') or '').startswith(('pk_', 'tk_')):
             continue
         org = getattr(info, 'organization', None)
         conn_org = (org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')) if org else ''

@@ -58,7 +58,7 @@ import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from ..core import DAPClient, PipeException
-from ..types import PIPELINE_RESULT, UPLOAD_RESULT
+from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 
 # A just-registered pipeline's per-pipe data listener can occasionally still be
 # binding when `open()` reaches it - observed under heavy concurrent load (e.g. many
@@ -94,7 +94,8 @@ class DataMixin(DAPClient):
     and stream large datasets. It handles both simple data sending and complex
     multi-file uploads with progress tracking.
 
-    Data operations work with pipeline tokens - you first start a pipeline with
+    Data operations name a control by its control id (the ``token`` a
+    ``use()``/``submit()`` result returns) - you first start a pipeline with
     client.use(), then send data to it using the methods in this class.
 
     Key Capabilities:
@@ -139,25 +140,42 @@ class DataMixin(DAPClient):
             mime_type: str = None,
             provider: str = None,
             on_sse=None,
+            params: Dict[str, Any] = None,
+            pipeline_trace_level: Optional[PipelineTraceLevel] = None,
         ):
             """
             Create a new data pipe (usually called via client.pipe()).
 
             Args:
                 client: The RocketRide client instance
-                token: Pipeline token for data destination
+                token: The control id (a ``use()``/``submit()`` result's
+                    ``token``) of the control receiving the data, or an
+                    address, bare or rooted (``@<team>/...``,
+                    ``=team/<tid>/...``), the open resolves (its answer's
+                    control id then names the pipe on every later frame)
                 objinfo: Optional metadata about the data
                 mime_type: MIME type of data (e.g., "text/csv", "application/json")
                 provider: Optional provider specification
                 on_sse: Optional async callback(type: str, data: dict) called for each SSE
                         event emitted by the pipeline node for this specific pipe
+                params: Per-call parameter values by public name; they ride
+                        the open, the one door every per-call value enters by
+                pipeline_trace_level: The trace level of this pipe's transaction
+                        (open, writes, close): 'none', 'metadata', 'summary' or
+                        'full'. It rides the open and the engine binds the pipe
+                        at it, so the request's flow events follow it even on an
+                        engine shared by every caller of a published pipeline.
+                        None uses the control's own level
             """
             self._client = client
             self._token = token
+            self._params = dict(params) if params else None
+            self._pipeline_trace_level = pipeline_trace_level
             self._objinfo = objinfo or {}
             self._mime_type = mime_type or 'application/octet-stream'
             self._provider = provider
             self._pipe_id = None
+            self._trace_id = None
             self._opened = False
             self._closed = False
             self._on_sse = on_sse
@@ -169,8 +187,36 @@ class DataMixin(DAPClient):
 
         @property
         def pipe_id(self) -> Optional[int]:
-            """Get the unique ID assigned to this pipe by the server."""
+            """Get the slot the server assigned to this pipe (reused across bindings)."""
             return self._pipe_id
+
+        @property
+        def trace_id(self) -> Optional[str]:
+            """
+            The request tree this pipe started, as the wire names it (``nodeId.engineId.n``).
+
+            Never reused: every event of this request (flow, SSE) carries it.
+            Opaque to callers.
+            """
+            return self._trace_id
+
+        def _binding_args(self) -> Dict[str, Any]:
+            """
+            The binding every frame after the open names: the slot, and the request tree the open answered with.
+
+            The server hands a slot out again once its pipe ends (an idle reap
+            included) and never reuses a tree, so naming the tree makes a frame
+            from a pipe that already ended fail with the server's error instead
+            of reaching the request that took the slot.
+
+            Returns:
+                ``{'pipeId': ..., 'traceId': ...}``; no ``traceId`` before the open answered with one.
+            """
+            # The slot always; the tree once the open answered with it
+            named: Dict[str, Any] = {'pipeId': self._pipe_id}
+            if self._trace_id is not None:
+                named['traceId'] = self._trace_id
+            return named
 
         async def open(self) -> 'DataMixin.DataPipe':
             """
@@ -210,6 +256,12 @@ class DataMixin(DAPClient):
                         'object': self._objinfo,
                         'mimeType': self._mime_type,
                         'provider': self._provider,
+                        **({'params': self._params} if self._params else {}),
+                        **(
+                            {'pipelineTraceLevel': self._pipeline_trace_level}
+                            if self._pipeline_trace_level is not None
+                            else {}
+                        ),
                     },
                     token=self._token,
                 )
@@ -246,13 +298,23 @@ class DataMixin(DAPClient):
                 )
                 raise PipeException(response)
 
-            self._pipe_id = response.get('body', {}).get('pipe_id')
+            body = response.get('body', {})
+            self._pipe_id = body.get('pipeId')
+            self._trace_id = body.get('traceId')
             self._opened = True
 
-            # If an SSE callback was provided, subscribe and register for this pipe
-            if self._on_sse is not None and self._pipe_id is not None:
+            # The open answers with the control it opened on: a pipe opened by
+            # an address names that control's id on every later frame (the
+            # server takes a control id only once the pipe is open)
+            if body.get('controlId'):
+                self._token = body['controlId']
+
+            # If an SSE callback was provided, subscribe (the server narrows by
+            # slot) and register under the request tree: the slot is reused by
+            # the next binding once this pipe closes, the traceId never is
+            if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
                 await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
-                self._client._register_sse_pipe(self._pipe_id, self._on_sse)
+                self._client._register_sse_pipe(self._trace_id, self._on_sse)
 
             return self
 
@@ -286,7 +348,7 @@ class DataMixin(DAPClient):
                 'rrext_process',
                 arguments={
                     'subcommand': 'write',
-                    'pipe_id': self._pipe_id,
+                    **self._binding_args(),
                     'data': buffer,
                 },
                 token=self._token,
@@ -305,13 +367,18 @@ class DataMixin(DAPClient):
             Close the pipe and get the processing results.
 
             Must be called after finishing data transmission to signal
-            completion and retrieve the pipeline's output.
+            completion and retrieve the pipeline's output. After an accepted
+            ``cancel()``, ``close()`` raises ``PipeException`` code
+            ``TASK_CANCELLED`` instead of returning a result; it still releases
+            the pipe.
 
             Returns:
                 Dict: Results from processing the data you sent
 
             Raises:
-                PipeException: If the server reports a failure while finalizing the pipe.
+                PipeException: If the server reports a failure while finalizing
+                    the pipe; ``code`` is ``TASK_CANCELLED`` after an accepted
+                    cancel (the object counts as failed).
 
             Example:
                 pipe = await client.pipe(token, mimetype="text/csv")
@@ -328,7 +395,7 @@ class DataMixin(DAPClient):
                     'rrext_process',
                     arguments={
                         'subcommand': 'close',
-                        'pipe_id': self._pipe_id,
+                        **self._binding_args(),
                     },
                     token=self._token,
                 )
@@ -347,12 +414,82 @@ class DataMixin(DAPClient):
                 self._closed = True
 
                 # Unregister SSE callback and scoped monitor subscription
-                if self._on_sse is not None and self._pipe_id is not None:
-                    self._client._unregister_sse_pipe(self._pipe_id)
+                if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
+                    self._client._unregister_sse_pipe(self._trace_id)
                     try:
                         await self._client.set_events(self._token, [], pipe_id=self._pipe_id)
                     except Exception:
                         pass  # Best-effort cleanup
+
+        async def cancel(self) -> None:
+            """
+            Cancel the request this pipe is running.
+
+            Sets a flag on the pipe inside the engine. The ``write()`` (or
+            ``tool()``) in flight fails at the next node boundary with a
+            ``PipeException`` whose ``code`` is ``TASK_CANCELLED``; a node in
+            the middle of its own work finishes that step first. The pipe
+            stays open: call ``close()`` afterwards to release it. After an
+            accepted cancel, ``close()`` finishes nothing (what the pipe still
+            held is dropped, and no node's close-time work completes the
+            object) and raises a ``PipeException`` whose ``code`` is
+            ``TASK_CANCELLED``. A cancel is accepted until the engine's close
+            pass begins: while ``close()`` frames the end of the object and
+            while the nodes' flush pass runs (where a text body is worked on,
+            and the nodes finish their output), it still lands. A cancel sent
+            once the close pass has begun is refused with a ``PipeException``
+            saying it is too late, because a node may already have committed
+            the object, and ``close()`` then returns the object's result as
+            usual. Work a node finished before the
+            cancel landed is not undone. Cancelling a pipe with nothing in
+            flight makes its next write fail at once. This is how a caller stops a
+            request: neither the SDK nor the server adds a deadline of its own
+            (a ``request_timeout`` configured on the client still applies, as
+            the caller's own bound). Cancellation is cooperative: a node in the
+            middle of its step finishes it first, and a cancel that arrives
+            while the LAST node runs lets that write complete.
+
+            Raises:
+                RuntimeError: If the pipe is not open.
+                PipeException: If the server refuses the cancel, among others
+                    because it is too late: the engine's close pass has begun
+                    (the flush pass before it still takes a cancel).
+
+            Example:
+                async def bounded(pipe, data, seconds):
+                    writer = asyncio.create_task(pipe.write(data))
+                    try:
+                        done, _ = await asyncio.wait({writer}, timeout=seconds)
+                        if not done:
+                            await pipe.cancel()
+                        return await writer
+                    finally:
+                        # The writer is observed on every path, a refused
+                        # cancel included, and the pipe is always closed
+                        if not writer.done():
+                            writer.cancel()
+                        await asyncio.gather(writer, return_exceptions=True)
+                        await pipe.close()
+            """
+            if not self._opened or self._closed:
+                raise RuntimeError('Pipe not opened')
+
+            request = self._client.build_request(
+                'rrext_process',
+                arguments={
+                    'subcommand': 'cancel',
+                    **self._binding_args(),
+                },
+                token=self._token,
+            )
+
+            response = await self._client.request(request)
+
+            if self._client.did_fail(response):
+                msg = response.get('message') or 'Failed to cancel a data pipe.'
+                response = dict(response)
+                response['message'] = msg
+                raise PipeException(response)
 
         async def tool(self, *, tool: str, node_id: str = '', input: dict = None) -> Any:
             """
@@ -383,7 +520,7 @@ class DataMixin(DAPClient):
                     'tool': tool,
                     'nodeId': node_id,
                     'input': input or {},
-                    'pipe_id': self._pipe_id,
+                    **self._binding_args(),
                 },
                 token=self._token,
             )
@@ -392,7 +529,9 @@ class DataMixin(DAPClient):
 
             if self._client.did_fail(response):
                 msg = response.get('message') or f'Tool "{tool}" invocation failed.'
-                raise RuntimeError(msg)
+                response = dict(response)
+                response['message'] = msg
+                raise PipeException(response)
 
             body = response.get('body', {})
             return body.get('result')
@@ -417,7 +556,14 @@ class DataMixin(DAPClient):
         return out
 
     async def pipe(
-        self, token: str, objinfo: Dict[str, Any] = None, mime_type: str = None, provider: str = None, on_sse=None
+        self,
+        token: str,
+        objinfo: Dict[str, Any] = None,
+        mime_type: str = None,
+        provider: str = None,
+        on_sse=None,
+        params: Dict[str, Any] = None,
+        pipeline_trace_level: Optional[PipelineTraceLevel] = None,
     ) -> DataPipe:
         r"""
         Create a data pipe for streaming operations.
@@ -427,10 +573,17 @@ class DataMixin(DAPClient):
         control than the simple send() method.
 
         Args:
-            token: Pipeline token to send data to
+            token: The control id (a ``use()``/``submit()`` result's ``token``) to send data to,
+                or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
+                the open resolves the way ``submit()`` resolves a name
             objinfo: Optional metadata about your data (e.g., {"name": "my_data.csv"})
             mime_type: MIME type of your data (auto-detected if not provided)
             provider: Optional provider specification
+            params: Per-call parameter values by public name (the pipeline's
+                ``parameters`` map); an unknown name is refused by the server
+            pipeline_trace_level: The trace level of the pipe's transaction
+                ('none', 'metadata', 'summary' or 'full'); it rides the open and
+                the engine binds the pipe at it. None uses the control's own level
 
         Returns:
             DataPipe: A pipe object for streaming data
@@ -451,7 +604,16 @@ class DataMixin(DAPClient):
                 results = await pipe.close()
             # Results available after context exits
         """
-        return self.DataPipe(self, token=token, objinfo=objinfo, mime_type=mime_type, provider=provider, on_sse=on_sse)
+        return self.DataPipe(
+            self,
+            token=token,
+            objinfo=objinfo,
+            mime_type=mime_type,
+            provider=provider,
+            on_sse=on_sse,
+            params=params,
+            pipeline_trace_level=pipeline_trace_level,
+        )
 
     async def send(
         self,
@@ -460,6 +622,7 @@ class DataMixin(DAPClient):
         objinfo: Dict[str, Any] = None,
         mimetype: str = None,
         on_sse=None,
+        params: Dict[str, Any] = None,
     ) -> PIPELINE_RESULT:
         """
         Send data to a running pipeline.
@@ -467,15 +630,19 @@ class DataMixin(DAPClient):
         This is the simple way to send data when you have all the data ready
         at once. For streaming or multiple chunks, use pipe() instead.
 
-        The data is sent to the pipeline specified by the token, processed
+        The data is sent to the control named by the control id, processed
         according to the pipeline's configuration, and results are returned.
 
         Args:
-            token: Pipeline token (from client.use()) to send data to
+            token: The control id (a ``use()``/``submit()`` result's ``token``) to send data to,
+                or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
+                the open resolves the way ``submit()`` resolves a name
             data: Your data as string or bytes to process
             objinfo: Optional metadata about the data (e.g., {"name": "data.txt"})
             mimetype: MIME type of the data (auto-detected if not specified)
 
+            params: Per-call parameter values by public name (the pipeline's
+                ``parameters`` map); an unknown name is refused by the server
         Returns:
             Dict: Results from processing your data
 
@@ -512,7 +679,9 @@ class DataMixin(DAPClient):
             raise ValueError('data must be either a string or bytes')
 
         # Create and use a temporary pipe for the data
-        pipe = await self.pipe(token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, on_sse=on_sse)
+        pipe = await self.pipe(
+            token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, on_sse=on_sse, params=params
+        )
 
         try:
             await pipe.open()
@@ -552,7 +721,9 @@ class DataMixin(DAPClient):
 
         Args:
             files: List of files to upload (see formats above)
-            token: Pipeline token to upload files to
+            token: The control id (a ``use()``/``submit()`` result's ``token``) to upload files to,
+                or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
+                the open resolves the way ``submit()`` resolves a name
 
         Returns:
             List[Dict]: Upload results for each file with status, timing, and processing results

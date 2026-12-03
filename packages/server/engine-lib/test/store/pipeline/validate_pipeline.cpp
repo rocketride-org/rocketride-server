@@ -238,7 +238,7 @@ std::vector<Text> reported(json::Value root) {
 json::Value fixture(const char *name, json::Value lanes) {
     json::Value def = R"({
         "register": "filter", "node": "python", "classType": ["text"],
-        "capabilities": [], "fields": {}, "shape": [],
+        "capabilities": [], "propertyDefinitions": {}, "properties": [],
         "icon": "data:image/svg+xml;base64,PHN2Zy8+"
     })"_json;
     def["title"] = name;

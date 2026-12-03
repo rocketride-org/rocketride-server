@@ -40,7 +40,9 @@ import { ConnectionManager } from '../../connection/connection';
 import { HOME_APP_ID, HELLO_APP_ID } from '../../constants';
 import { resetRemote, setDescriptorInvalidator, isDevPreviewPage, previewLockedAppId, waitForDevRemote, isDevRemote, fallbackSkippedRemote, devPreviewHoldRemainingMs, DEV_REMOTE_TIMEOUT_MS } from '../../util/appLoader';
 import { getAppVersionOverride, clearAppVersionOverride } from '../../util/versionOverride';
+import { LAUNCH_PARAMS_STATE_KEY, launchKeysOf, launchSearch } from '../../util/launchParams';
 import { sessionScopedStore } from '../../util/devGate';
+import { awaitsSubscription } from '../../util/appServing';
 import { SHELL_API_VERSION } from '../../apiver';
 
 // =============================================================================
@@ -85,16 +87,24 @@ let _suppressPush = false;
  * Pushes a browser history entry for the given app so that the
  * back/forward buttons navigate between apps.
  *
+ * The entry's URL carries the switch's launch parameters (`shell:switchApp`
+ * `params`, e.g. an agent tile's `?pipe=<address>`), with the keys the
+ * previous switch wrote dropped; the entry's state records the keys written
+ * (see util/launchParams). Called BEFORE the app commits, so the app reads
+ * its parameters from the location when it mounts.
+ *
  * @param appId - The app being navigated to.
+ * @param params - The switch's launch parameters, if any.
  */
-function pushAppHistory(appId: string): void {
+function pushAppHistory(appId: string, params?: Record<string, string>): void {
 	if (_suppressPush) return;
 	try {
+		const { search, keys } = launchSearch(window.location.search, launchKeysOf(window.history.state), params);
 		// `history.state` is SHARED with the home-ui remote, which keeps its own
 		// navigation snapshot under an `rrHome` key. Always MERGE — replacing the
 		// state object wholesale drops `rrHome` and desyncs the URL from the page
 		// the remote renders on back/forward.
-		window.history.pushState({ ...(window.history.state ?? {}), appId }, '', window.location.pathname + window.location.search);
+		window.history.pushState({ ...(window.history.state ?? {}), appId, [LAUNCH_PARAMS_STATE_KEY]: keys }, '', window.location.pathname + search);
 	} catch { /* sandboxed iframe or similar */ }
 }
 
@@ -120,10 +130,14 @@ export interface IWorkspaceContext {
 	/** Update the opaque app-owned state via a functional updater. */
 	updateAppState: (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => void;
 	/**
-	 * Writes the workspace's pending debounced state to disk NOW.
+	 * Starts a best-effort save of the workspace's pending debounced state
+	 * NOW: the timers are cleared and the writes are sent, not awaited, and
+	 * a write the socket drops is not sent again.
 	 *
-	 * Hand this to Documents as `WorkspaceBinding.flushNow` so a page
-	 * teardown cannot strand the last change in a timer that never fires.
+	 * Hand this to Documents as `WorkspaceBinding.flushNow` so a view that
+	 * unmounts while its app stays active cannot strand the last change in
+	 * a timer that never fires. For a live page only: never call it from
+	 * `pagehide`/`beforeunload` (see that binding's doc).
 	 */
 	flushWorkspaceNow: () => void;
 	/** ID of the currently active app. */
@@ -152,9 +166,10 @@ export interface IWorkspaceContext {
 	/**
 	 * Set when a switch-to-app failed to load while another app stayed on
 	 * screen — surfaced by the shell as a modal over the current app.
-	 * Null when no failure is pending.
+	 * Null when no failure is pending. `params` are the launch parameters of
+	 * the switch that failed, so a retry opens what was asked for.
 	 */
-	loadFailure: { appId: string; name: string } | null;
+	loadFailure: { appId: string; name: string; params?: Record<string, string> } | null;
 	/** Dismisses the pending load-failure modal. */
 	dismissLoadFailure: () => void;
 	/**
@@ -410,7 +425,7 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 
 	// A failed switch-to-app while another app stayed on screen — rendered by
 	// ShellLayout as a modal over the current app rather than a page takeover.
-	const [loadFailure, setLoadFailure] = useState<{ appId: string; name: string } | null>(null);
+	const [loadFailure, setLoadFailure] = useState<{ appId: string; name: string; params?: Record<string, string> } | null>(null);
 
 	/** Dismisses the pending load-failure modal. */
 	const dismissLoadFailure = useCallback(() => setLoadFailure(null), []);
@@ -441,6 +456,13 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 		// Find the manifest entry
 		const entry = apps.find((a) => a.id === appId);
 		if (!entry) { return false; }
+
+		// Subscription gate: the server withholds a subscription app's bundle
+		// until the organization subscribes, answering like a missing app. Do
+		// not ask for it: nothing is recorded as failed, the layout opens
+		// checkout, and the load runs when the account push says the app is
+		// served (the auto-load effect re-runs on every manifest change).
+		if (awaitsSubscription(entry)) { return false; }
 
 		// Forward-compat gate: an app stamped with a NEWER shell-api version
 		// than this shell provides would load, then hit undefined API members
@@ -596,6 +618,25 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 		return () => setDescriptorInvalidator(null);
 	}, [invalidateDescriptor]);
 
+	// An app that BECOMES served (the account push after a checkout flips a
+	// subscription app to subscribed) starts clean: a load that failed while
+	// the server was withholding its bundle is forgotten, and the remote's
+	// half-initialized container is torn down, so the auto-load below fetches
+	// it fresh without a page reload. Declared before that effect so it runs
+	// first in the same commit.
+	const withheldRef = useRef<Set<string>>(new Set());
+	useEffect(() => {
+		const withheld = new Set(apps.filter((a) => awaitsSubscription(a)).map((a) => a.id));
+		for (const appId of withheldRef.current) {
+			if (withheld.has(appId)) continue;
+			const entry = apps.find((a) => a.id === appId);
+			if (!entry) continue;
+			if (failedSetRef.current.delete(appId) && entry.moduleId) resetRemote(entry.moduleId);
+			setAppLoadErrors((prev) => { if (!prev[appId]) return prev; const next = { ...prev }; delete next[appId]; return next; });
+		}
+		withheldRef.current = withheld;
+	}, [apps]);
+
 	// Load the active app's descriptor once workspace state is ready
 	// (seeded is enough — don't wait for the full disk load)
 	useEffect(() => {
@@ -612,7 +653,7 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 	useEffect(() => {
 		/** Allows non-React code to switch the active app without having
 		 *  access to WorkspaceContext dispatch. */
-		return ConnectionManager.getInstance().on('shell:switchApp', async ({ appId }) => {
+		return ConnectionManager.getInstance().on('shell:switchApp', async ({ appId, params }) => {
 			// Claim a sequence number FIRST: even an instant (already-loaded)
 			// switch must invalidate any older in-flight load-before-switch.
 			const mySeq = ++switchSeqRef.current;
@@ -626,12 +667,30 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 			}
 			const resolved = known ? target : defaultAppId;
 			const entry = apps.find((a) => a.id === resolved);
+			// The launch parameters belong to the app they were sent for: a
+			// switch that fell back to the default app carries none.
+			const launchParams = resolved === target ? params : undefined;
 
-			// Already loaded → instant switch, exactly as before.
+			// Already loaded → instant switch. The history entry (and with it
+			// the launch parameters in the URL) lands BEFORE the app commits,
+			// so the app reads its parameters when it mounts.
 			if (loadedAppsRef.current[resolved]) {
+				pushAppHistory(resolved, launchParams);
 				switchApp(resolved);
 				persistActiveApp(resolved);
-				pushAppHistory(resolved);
+				return;
+			}
+
+			// A subscription app the organization has not subscribed to has no
+			// bundle to load (the server withholds it). Switch to it anyway:
+			// the layout's subscription gate opens checkout for the active
+			// app, and the app loads when the account push says it is served.
+			// A load-before-switch here could only end in a false "failed to
+			// load".
+			if (awaitsSubscription(entry)) {
+				pushAppHistory(resolved, launchParams);
+				switchApp(resolved);
+				persistActiveApp(resolved);
 				return;
 			}
 
@@ -650,12 +709,13 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 			if (mySeq !== switchSeqRef.current) return;
 
 			if (ok) {
+				pushAppHistory(resolved, launchParams);
 				switchApp(resolved);
 				persistActiveApp(resolved);
-				pushAppHistory(resolved);
 			} else {
 				// Stay on the current app; surface the failure as a modal over it.
-				setLoadFailure({ appId: resolved, name: entry?.name ?? resolved });
+				// The launch parameters are kept for the retry.
+				setLoadFailure({ appId: resolved, name: entry?.name ?? resolved, ...(launchParams ? { params: launchParams } : {}) });
 			}
 		});
 	}, [switchApp, loadDescriptor, apps, defaultAppId]);
@@ -677,6 +737,11 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 		const onPopState = (e: PopStateEvent) => {
 			const appId = e.state?.appId as string | undefined;
 			if (!appId) return;
+
+			// Back (or Forward) supersedes a launch that is still loading: its
+			// sequence goes stale, so the load's completion commits nothing and
+			// the user stays on the entry they navigated to.
+			switchSeqRef.current++;
 
 			// Suppress pushState — we're restoring, not navigating forward
 			_suppressPush = true;

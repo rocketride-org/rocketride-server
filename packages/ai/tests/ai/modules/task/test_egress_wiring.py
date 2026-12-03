@@ -1,0 +1,838 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""The egress proxy wired into the task server (egress proxy plan §2, §3).
+
+The server starts one proxy with itself and stops it on shutdown. Every
+engine launch under spawn registers with it: the proxy mints a per-launch
+token, which the server writes into the task file's ``egress`` block beside
+the proxy's addresses and nowhere else. The launch is known by its engine id,
+minted at every start. Every end of the run revokes the token, a start that
+fails after registering included, and every release of a hold tells the proxy
+to drop what it cached for that control. The proxy's ``holds`` question is
+answered from the engine's live holds.
+
+Most tests drive a recording stand-in for ``EgressService``; the last drives
+the real proxy over loopback, with an engine-side client built from the task
+file's block as rocketlib builds one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock, MagicMock, create_autospec
+
+import pytest
+from rocketride import TASK_STATE
+
+import ai.egress.service
+from ai.egress.http_relay import Traffic
+from ai.egress.identity import Grant
+from ai.egress.keyring import keyring_backend, set_keyring_backend
+from ai.egress.task_identity import KeyringAccountStore
+from ai.egress.usage import Usage
+from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.task_metrics import TaskMetrics
+from ai.modules.task import task_credentials
+from ai.modules.task.task_server import ControlRegistry, EgressStartError, TaskServer
+
+from . import test_task_engine as engine_tests
+
+CONTROL_ID = '=control/' + 'a' * 32
+OTHER_CONTROL_ID = '=control/' + 'b' * 32
+
+
+class _LaunchStop(Exception):
+    """Raised by the stand-in runtime to end a start once it has the launch."""
+
+
+class _Service:
+    """A recording stand-in for ``EgressService``: tokens by engine id, and every call the server made."""
+
+    def __init__(self, *, fail_revoke: bool = False) -> None:
+        self.tokens: Dict[str, str] = {}
+        self.registered: List[str] = []
+        self.revoked: List[str] = []
+        self.forgotten: List[str] = []
+        self.fail_revoke = fail_revoke
+        self._minted = itertools.count(1)
+
+    def register_engine(self, engine_id: str) -> str:
+        token = f'token-{engine_id}-{next(self._minted)}'
+        self.tokens[engine_id] = token
+        self.registered.append(engine_id)
+        return token
+
+    def revoke_engine(self, engine_id: str) -> None:
+        self.revoked.append(engine_id)
+        if self.fail_revoke:
+            raise RuntimeError('the proxy loop is gone')
+        self.tokens.pop(engine_id, None)
+
+    def forget_control(self, control_id: str) -> None:
+        self.forgotten.append(control_id)
+
+    def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
+        if runtime != 'spawn':
+            raise ValueError(f'The {runtime} runtime is not wired to the egress proxy yet; only spawn is')
+        return {'runtime': runtime, 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7489}, 'token': token}
+
+    def recognises(self, token: str) -> Optional[str]:
+        """The engine id a live token proves, or None."""
+        return next((engine_id for engine_id, live in self.tokens.items() if live == token), None)
+
+
+def _server(service: Optional[_Service] = None, config: Optional[Dict[str, Any]] = None) -> TaskServer:
+    """A TaskServer shell with what a launch and the egress proxy consult; ``service`` as its running proxy."""
+    ts = TaskServer.__new__(TaskServer)
+    ts._config = config or {}
+    ts._engine_ids = itertools.count(1)
+    ts._node_id = 1
+    ts._egress_engines = {}
+    # The proxy's account question reads the live controls
+    ts._task_control = ControlRegistry()
+    if service is not None:
+        ts._egress = service
+    return ts
+
+
+def _launchable(ts: TaskServer, *, runtime: str = 'spawn', start=None):
+    """
+    An engine that start_task drives to its runtime, served by ``ts``.
+
+    The runtime is a stand-in: it records the ``LaunchSpec`` and ends the start
+    with ``_LaunchStop`` (or runs ``start``). The run's end is the real
+    ``_terminated``; the teardown behind it is stubbed.
+
+    Args:
+        ts: The server.
+        runtime: The runtime's name.
+        start: The runtime's start, if not the recording one.
+
+    Returns:
+        ``(engine, launches)``: ``launches`` collects each ``LaunchSpec``.
+    """
+    t = engine_tests._task(pipeline={'source': 'src-id', 'components': []})
+    t._server = ts
+    t._holds = {CONTROL_ID: True}
+    t._status = SimpleNamespace(state=TASK_STATE.NONE.value, completed=False, startTime=None)
+    t._launch_args = {}
+    t._check_pipeline = MagicMock()
+    t._is_debugging = MagicMock(return_value=False)
+    t._send_status_update = AsyncMock()
+    t._build_subprocess_env = AsyncMock(return_value={'PATH': '/usr/bin'})
+    t._teardown = AsyncMock()
+    launches: List[Any] = []
+
+    async def record(spec):
+        launches.append(spec)
+        raise _LaunchStop()
+
+    t._launcher = SimpleNamespace(name=runtime, task_data_path=tempfile.gettempdir(), start=start or record)
+    return t, launches
+
+
+# ---------------------------------------------------------------------------
+# The task file of a launch
+# ---------------------------------------------------------------------------
+
+
+async def test_a_spawn_launch_carries_the_proxys_block_with_the_token_it_registered():
+    """The block sits beside the task file's own keys, and its token is the one the proxy minted for this launch."""
+    service = _Service()
+    t, launches = _launchable(_server(service))
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    (spec,) = launches
+    task = json.loads(spec.task_file)
+    assert set(task) == {'config', 'paths', 'nodeId', 'taskId', 'type', 'egress'}
+    block = task['egress']
+    assert block['runtime'] == 'spawn' and block['host'] == '127.0.0.1'
+    # The launch is known by its engine id, minted at this start
+    assert service.registered == [str(t.engine_id)]
+    assert block['token'] == f'token-{t.engine_id}-1'
+    # Only in the task file: not on the command line, in the environment, or on the engine
+    assert not any(block['token'] in arg for arg in spec.args)
+    assert not any(block['token'] in value for value in spec.env.values())
+    assert not any(block['token'] in repr(value) for value in vars(t).values())
+
+
+async def test_every_launch_registers_under_its_own_engine_id():
+    """A relaunch is a new engine id and a new token, so the end of one launch never revokes the next."""
+    service = _Service()
+    ts = _server(service)
+    tokens = []
+    for _ in range(2):
+        t, launches = _launchable(ts)
+        with pytest.raises(_LaunchStop):
+            await TaskEngine.start_task(t)
+        tokens.append(json.loads(launches[0].task_file)['egress']['token'])
+
+    assert service.registered == ['1', '2']
+    assert tokens[0] != tokens[1]
+
+
+@pytest.mark.parametrize(
+    'case',
+    ['no proxy started', 'turned off by the config', 'docker runtime', 'k8s runtime'],
+)
+async def test_no_block_without_a_proxy_or_under_a_runtime_not_wired_yet(monkeypatch, case):
+    """No proxy, or a runtime the proxy does not serve yet: the task file has no egress key and nothing registers."""
+    service = _Service()
+    if case == 'no proxy started':
+        ts = _server()
+    elif case == 'turned off by the config':
+        ts = _server(config={'egress': {'enabled': False}})
+        built = MagicMock()
+        monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+        ts.start_egress()
+        built.assert_not_called()
+    else:
+        ts = _server(service)
+    t, launches = _launchable(ts, runtime=case.split()[0] if case.endswith('runtime') else 'spawn')
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    assert 'egress' not in json.loads(launches[0].task_file)
+    assert service.registered == [] and service.revoked == []
+    assert ts._egress_engines == {}
+
+
+# ---------------------------------------------------------------------------
+# Revocation: every end of the run
+# ---------------------------------------------------------------------------
+
+
+async def test_a_start_that_fails_after_registering_revokes_the_token():
+    """The runtime refused the launch: the start ends the run, and the proxy no longer knows the token."""
+    service = _Service()
+    ts = _server(service)
+    t, launches = _launchable(ts)
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    token = json.loads(launches[0].task_file)['egress']['token']
+    assert service.revoked == [str(t.engine_id)]
+    assert service.recognises(token) is None
+    assert ts._egress_engines == {}
+    t._teardown.assert_awaited_once()
+
+
+async def test_a_start_that_fails_before_the_runtime_revokes_the_token():
+    """A step between the registration and the runtime fails (the environment): the token goes all the same."""
+    service = _Service()
+    ts = _server(service)
+    t, launches = _launchable(ts)
+    t._build_subprocess_env = AsyncMock(side_effect=RuntimeError('the broker is down'))
+
+    with pytest.raises(RuntimeError, match='broker'):
+        await TaskEngine.start_task(t)
+
+    assert launches == []
+    assert service.registered == service.revoked == [str(t.engine_id)]
+    assert service.tokens == {} and ts._egress_engines == {}
+
+
+async def test_the_engines_end_revokes_its_token_once():
+    """The process ended (an exit, a crash or a kill all close its output): the token is revoked, once."""
+    service = _Service()
+    ts = _server(service)
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    token = ts.egress_admit(t, 'spawn')['token']
+    t._terminated_called = False
+    t._teardown_done = asyncio.Event()
+
+    # What the stdout reader calls when the task's output closes
+    await TaskEngine.TaskDbgStdio.on_disconnected(SimpleNamespace(_parent_task=t))
+    await TaskEngine._terminated(t)
+
+    assert service.revoked == [str(t.engine_id)]
+    assert service.recognises(token) is None
+    assert ts._egress_engines == {}
+    t._teardown.assert_awaited_once()
+    assert t._teardown_done.is_set()
+
+
+async def test_a_revoke_that_fails_does_not_stop_the_teardown():
+    """The proxy could not be told: the run still ends, and the server stops asking about the launch."""
+    service = _Service(fail_revoke=True)
+    ts = _server(service)
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    ts.egress_admit(t, 'spawn')
+    t._terminated_called = False
+    t._teardown_done = asyncio.Event()
+
+    await TaskEngine._terminated(t)
+
+    assert service.revoked == [str(t.engine_id)]
+    assert ts._egress_engines == {}
+    assert not ts._egress_holds(str(t.engine_id), CONTROL_ID)
+    t._teardown.assert_awaited_once()
+
+
+def test_forgetting_a_keyring_row_with_no_proxy_running_does_nothing():
+    """OSS without a proxy: a deleted or changed connection has nothing to tell."""
+    _server().egress_forget_row('row-1')
+
+
+def test_forgetting_a_keyring_row_reaches_the_proxy_and_a_failure_is_logged_naming_the_row_and_swallowed(
+    monkeypatch,
+):
+    """The proxy is told the row's id; one that cannot be told is a warning, never a failure of the caller."""
+    told = []
+    service = SimpleNamespace(forget_row=told.append)
+    _server(service).egress_forget_row('row-1')
+    assert told == ['row-1']
+
+    said = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+
+    def failing(row_id):
+        raise TimeoutError('the proxy loop is busy: sk-SECRET-in-text')  # gitleaks:allow (a fixture)
+
+    _server(SimpleNamespace(forget_row=failing)).egress_forget_row('row-2')
+    # its type alone: an error's text could quote what the row held
+    assert len(said) == 1 and 'row-2' in said[0] and 'TimeoutError' in said[0]
+    assert 'sk-SECRET' not in said[0] and 'busy' not in said[0]
+
+
+# ---------------------------------------------------------------------------
+# holds, and the release of a hold
+# ---------------------------------------------------------------------------
+
+
+async def test_holds_answers_from_the_engines_live_holds():
+    """True for a control the launch's engine holds; false for another control, an unknown launch, and after release."""
+    service = _Service()
+    ts = _server(service)
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    ts.egress_admit(t, 'spawn')
+    engine_id = str(t.engine_id)
+
+    assert ts._egress_holds(engine_id, CONTROL_ID)
+    assert not ts._egress_holds(engine_id, OTHER_CONTROL_ID)
+    assert not ts._egress_holds('999', CONTROL_ID)
+
+    # A control that holds nothing here tells the proxy nothing
+    TaskEngine.release(t, OTHER_CONTROL_ID)
+    assert service.forgotten == []
+
+    # The release drops the hold, then the proxy's cache for that control
+    assert TaskEngine.release(t, CONTROL_ID) == 0
+    assert not ts._egress_holds(engine_id, CONTROL_ID)
+    assert service.forgotten == [CONTROL_ID]
+
+
+async def test_holds_is_false_once_the_launch_ended():
+    """An ended launch is no engine's: even a hold that stays (a dormant engine's holders) answers false."""
+    service = _Service()
+    ts = _server(service)
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    ts.egress_admit(t, 'spawn')
+    t._terminated_called = False
+    t._teardown_done = asyncio.Event()
+
+    await TaskEngine._terminated(t)
+
+    assert CONTROL_ID in t.holds
+    assert not ts._egress_holds(str(t.engine_id), CONTROL_ID)
+
+
+# ---------------------------------------------------------------------------
+# Start and stop with the server
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('config', 'host', 'ports'),
+    [
+        ({}, '127.0.0.1', None),
+        ({'egress': {'enabled': True, 'host': '0.0.0.0', 'ports': {'http': 7480}}}, '0.0.0.0', {'http': 7480}),
+    ],
+)
+async def test_the_proxy_starts_with_the_server_and_stops_on_shutdown(monkeypatch, config, host, ports):
+    """Started from the config's egress section (defaults: loopback, ports the system picks) and stopped on shutdown."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    built.assert_called_once()
+    assert built.call_args.kwargs['host'] == host and built.call_args.kwargs['ports'] == ports
+    # holds answers from this server's launches; the meter books on the loop the server started it from
+    assert built.call_args.kwargs['holds'] == ts._egress_holds
+    assert built.call_args.kwargs['meter'] == ts._egress_meter
+    assert ts._egress_loop is asyncio.get_running_loop()
+    service = built.return_value
+    service.start.assert_called_once_with()
+    assert ts._egress is service
+
+    ts._egress_engines['1'] = MagicMock()
+    await ts.shutdown()
+    service.stop.assert_called_once_with()
+    assert ts._egress is None and ts._egress_engines == {}
+
+
+@pytest.mark.parametrize(
+    ('config', 'hosted', 'allowed'),
+    [
+        # Unset, it follows where the server runs: its operator's own network, or the provider's
+        ({}, False, True),
+        ({}, True, False),
+        ({'egress': {'enabled': True}}, False, True),
+        # The operator's setting wins either way
+        ({'egress': {'allow_private': False}}, False, False),
+        ({'egress': {'allow_private': True}}, True, True),
+    ],
+)
+async def test_private_addresses_are_reachable_off_the_hosted_server_and_by_the_operators_setting(
+    monkeypatch, config, hosted, allowed
+):
+    """A local model server or a Qdrant on the LAN is reachable on OSS, never on the hosted server unless set so."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setattr('ai.modules.task.task_server._is_saas_engine', lambda: hosted)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    assert built.call_args.kwargs['allow_private'] is allowed
+    await ts.shutdown()
+
+
+@pytest.mark.parametrize('value', ['yes', 1, 0, 'false', []])
+async def test_an_allow_private_setting_that_is_no_boolean_stops_the_boot(monkeypatch, value):
+    """A typo must not open the provider's network, nor close an operator's without saying: the server does not boot (R344 L11)."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'allow_private': value}})
+
+    with pytest.raises(EgressStartError, match=r'"egress\.allow_private" setting must be true or false'):
+        ts.start_egress()
+
+    built.assert_not_called()
+    assert ts._egress is None
+
+
+@pytest.mark.parametrize(
+    ('config', 'ranges'),
+    [
+        ({}, []),
+        ({'egress': {'refused_ranges': ['10.0.0.0/8', 'fd00::/8']}}, ['10.0.0.0/8', 'fd00::/8']),
+        ({'egress': {'refused_ranges': None}}, []),
+    ],
+)
+async def test_the_operators_refused_ranges_reach_the_service(monkeypatch, config, ranges):
+    """R98 item 32: the cluster's pod and service ranges, from the operator's config, refused on every lane."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    assert built.call_args.kwargs['extra_refused'] == ranges
+    await ts.shutdown()
+
+
+@pytest.mark.parametrize('value', ['10.0.0.0/8', {'a': 1}, 8, '', {}, 0, False])
+async def test_refused_ranges_that_are_no_list_stop_the_boot(monkeypatch, value):
+    """A typo must not leave the cluster reachable without saying: the server does not boot (R344 L11)."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'refused_ranges': value}})
+
+    with pytest.raises(EgressStartError, match=r'"egress\.refused_ranges" setting must be a list of CIDR blocks'):
+        ts.start_egress()
+
+    built.assert_not_called()
+    assert ts._egress is None
+
+
+@pytest.mark.parametrize(
+    ('config', 'cause'),
+    [
+        ({'egress': 'on'}, 'the "egress" setting must be an object, not str'),
+        ({'egress': []}, 'the "egress" setting must be an object, not list'),
+        ({'egress': {'enabled': 'false'}}, 'the "egress.enabled" setting must be true or false'),
+        ({'egress': {'enabled': 0}}, 'the "egress.enabled" setting must be true or false'),
+    ],
+)
+async def test_a_malformed_egress_setting_stops_the_boot_naming_it(monkeypatch, config, cause):
+    # R344 L11: never a log line and a server that refuses every credentialed node
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config=config)
+
+    with pytest.raises(EgressStartError) as stopped:
+        ts.start_egress()
+
+    assert str(stopped.value).startswith(f'The egress proxy cannot start: {cause}.')
+    assert '"egress": {"enabled": false}' in str(stopped.value)
+    built.assert_not_called()
+
+
+async def test_a_proxy_that_fails_to_build_or_start_stops_the_boot_with_its_error(monkeypatch):
+    # A port in use, a library missing: the error's kind and text, never "engines run without it"
+    class _PortInUse:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise OSError(10048, 'only one usage of each socket address is normally permitted')
+
+    monkeypatch.setattr(ai.egress.service, 'EgressService', _PortInUse)
+    ts = _server(config={})
+
+    with pytest.raises(
+        EgressStartError, match=r'cannot start: OSError: .*only one usage of each socket address'
+    ) as stopped:
+        ts.start_egress()
+
+    assert isinstance(stopped.value.__cause__, OSError)
+    assert ts._egress is None
+
+
+async def test_turned_off_by_its_operator_the_server_boots_and_a_credentialed_node_is_refused_naming_the_setting(
+    monkeypatch,
+):
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'enabled': False}})
+
+    ts.start_egress()  # no error: the operator chose it
+
+    built.assert_not_called()
+    assert ts._egress is None and ts._credential_value_of() is None
+    assert task_credentials.EGRESS_OFF == 'egress_off'
+    assert task_credentials.EGRESS_OFF_MESSAGE == (
+        "this server's egress proxy is turned off (egress.enabled is false); nodes that need a credential cannot run here"
+    )
+
+
+async def test_the_hosted_server_without_refused_ranges_says_so(monkeypatch):
+    """The proxy still starts, but the warning names the setting the hosted server must give."""
+    built = MagicMock()
+    said = []
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setattr('ai.modules.task.task_server._is_saas_engine', lambda: True)
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+    ts = _server(config={})
+
+    ts.start_egress()
+
+    built.assert_called_once()
+    assert any('egress.refused_ranges' in line for line in said)
+    await ts.shutdown()
+
+
+async def test_a_proxy_whose_listeners_cannot_bind_stops_the_boot(monkeypatch):
+    """The listeners could not bind: the server does not boot, naming the error (R344 L11; it used to run on without one)."""
+    built = MagicMock()
+    built.return_value.start.side_effect = OSError('address already in use')
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server()
+
+    with pytest.raises(EgressStartError, match='cannot start: OSError: address already in use'):
+        ts.start_egress()
+
+    assert ts._egress is None
+    await ts.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# The meter: usage booked on the calling engine's metrics, on the server's loop
+# ---------------------------------------------------------------------------
+
+GRANT = Grant(CONTROL_ID, 'work', 'openai', 'https://api.openai.com', {'apikey': 'sk-REAL-wiring'})
+
+
+def _metered_launch(ts: TaskServer) -> TaskEngine:
+    """A running launch the proxy knows, holding CONTROL_ID, with recording metrics that note the thread they run on."""
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    ts.egress_admit(t, 'spawn')
+    metrics = create_autospec(TaskMetrics, instance=True)
+    metrics.threads = []
+    metrics.add_control_usage.side_effect = lambda *args, **kwargs: metrics.threads.append(threading.get_ident())
+    t._task_metrics = metrics
+    return t
+
+
+def _traffic(engine: TaskEngine, control_id: str = CONTROL_ID) -> Traffic:
+    """One request of ``control_id`` from ``engine``'s launch, as the relay hands it to the meter."""
+    return Traffic(
+        'openai',
+        200,
+        bytes_out=11,
+        bytes_in=22,
+        usage=Usage('openai', 'gpt-4o', input=7, output=3),
+        engine_id=str(engine.engine_id),
+        control_id=control_id,
+        node_id='work',
+        method='POST',
+        origin='https://api.openai.com',
+        path='/v1/chat/completions',
+        started=time.time(),
+        duration=0.25,
+    )
+
+
+def _from_the_proxy_thread(ts: TaskServer, traffic: Traffic) -> int:
+    """Call the server's meter as the proxy does, on a thread of its own; returns that thread's id once the call returned."""
+    thread = threading.Thread(target=ts._egress_meter, args=(GRANT, traffic))
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive()
+    return thread.ident
+
+
+async def _settle() -> None:
+    """Let the server's loop run what the proxy thread scheduled."""
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+async def test_the_meter_books_on_the_calling_engines_metrics_from_the_servers_loop():
+    """Two launches hold the control: the one that made the request is booked, on the loop, never on the proxy thread."""
+    ts = _server(_Service())
+    ts._egress_loop = asyncio.get_running_loop()
+    first, second = _metered_launch(ts), _metered_launch(ts)
+    traffic = _traffic(second)
+
+    proxy_thread = _from_the_proxy_thread(ts, traffic)
+
+    # The proxy's call only scheduled the booking: nothing is booked until the loop runs it
+    second._task_metrics.add_control_usage.assert_not_called()
+    await _settle()
+    second._task_metrics.add_control_usage.assert_called_once_with(CONTROL_ID, timers=None, counters=traffic.counters())
+    assert second._task_metrics.threads == [threading.get_ident()]
+    assert proxy_thread != threading.get_ident()
+    first._task_metrics.add_control_usage.assert_not_called()
+
+    # The plan's names reach the metrics as the relay counted them
+    assert traffic.counters() == {
+        'llm.input:openai:gpt-4o': 7,
+        'llm.output:openai:gpt-4o': 3,
+        'egress.bytes_out:openai': 11,
+        'egress.bytes_in:openai': 22,
+    }
+
+
+@pytest.mark.parametrize(
+    ('case', 'reason'),
+    [
+        ('released', 'no longer holds'),
+        ('another control', 'no longer holds'),
+        ('ended launch', 'no longer holds'),
+        ('no metrics', 'has no metrics'),
+    ],
+)
+async def test_usage_the_calling_engine_cannot_take_is_dropped_with_a_debug_line(monkeypatch, case, reason):
+    """A control that let go of the engine, a launch that ended, or an engine with no metrics: nothing booked, one debug line."""
+    lines: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.debug', lines.append)
+    ts = _server(_Service())
+    ts._egress_loop = asyncio.get_running_loop()
+    t = _metered_launch(ts)
+    metrics = t._task_metrics
+    traffic = _traffic(t, OTHER_CONTROL_ID if case == 'another control' else CONTROL_ID)
+    if case == 'released':
+        TaskEngine.release(t, CONTROL_ID)
+    elif case == 'ended launch':
+        ts.egress_revoke(t)
+    elif case == 'no metrics':
+        t._task_metrics = None
+
+    _from_the_proxy_thread(ts, traffic)
+    await _settle()
+
+    metrics.add_control_usage.assert_not_called()
+    dropped = [line for line in lines if 'dropped' in line]
+    assert len(dropped) == 1 and traffic.control_id in dropped[0] and reason in dropped[0]
+
+
+async def test_each_request_writes_one_audit_line_with_no_key(monkeypatch):
+    """The audit line is written on the server's loop, once per request, booked or not, and never holds the key."""
+    lines: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.debug', lines.append)
+    ts = _server(_Service())
+    ts._egress_loop = asyncio.get_running_loop()
+    t = _metered_launch(ts)
+
+    _from_the_proxy_thread(ts, _traffic(t))
+    _from_the_proxy_thread(ts, _traffic(t, OTHER_CONTROL_ID))
+    await _settle()
+
+    audit = [line for line in lines if line.startswith('[egress] time=')]
+    assert len(audit) == 2
+    assert all(GRANT.secrets['apikey'] not in line for line in lines)
+    fields = audit[0].split(' ')
+    for field in (f'control={CONTROL_ID}', 'node=work', 'provider=openai', 'status=200', 'duration_ms=250'):
+        assert field in fields
+
+
+async def test_a_meter_with_no_loop_left_returns_quietly():
+    """Before start_egress took the loop, or once the loop has closed: the proxy thread's call returns and books nothing."""
+    ts = _server(_Service())
+    t = _metered_launch(ts)
+    ts._egress_meter(GRANT, _traffic(t))
+
+    closed = asyncio.new_event_loop()
+    closed.close()
+    ts._egress_loop = closed
+    ts._egress_meter(GRANT, _traffic(t))
+
+    t._task_metrics.add_control_usage.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The keyring: the OSS file unless one is registered
+# ---------------------------------------------------------------------------
+
+
+class _FileKeyring:
+    """A stand-in for the OSS keyring file's backend: records the path it was built on."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+
+@pytest.fixture
+def file_keyring(monkeypatch):
+    """``ai.egress.credentials_file`` replaced by the stand-in; no keyring registered after."""
+    monkeypatch.setitem(sys.modules, 'ai.egress.credentials_file', SimpleNamespace(FileKeyringBackend=_FileKeyring))
+    yield
+    set_keyring_backend(None)
+
+
+async def test_the_server_registers_the_keyring_file_beside_its_own_state_and_drops_it_on_shutdown(
+    monkeypatch, file_keyring
+):
+    """No keyring yet: credentials.json in the engine's directory, beside the .env; the proxy's store reads it."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server()
+
+    ts.start_egress()
+
+    backend = keyring_backend()
+    assert isinstance(backend, _FileKeyring)
+    assert backend.path == os.path.join(os.path.dirname(sys.executable), 'credentials.json')
+    assert isinstance(built.call_args.kwargs['accounts'], KeyringAccountStore)
+    await ts.shutdown()
+    assert keyring_backend() is None
+
+
+async def test_a_keyring_already_registered_is_kept_and_outlives_the_shutdown(monkeypatch, file_keyring):
+    """The SaaS extension's keyring is theirs: the server neither replaces it nor removes it."""
+    monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
+    theirs = object()
+    set_keyring_backend(theirs)
+    ts = _server()
+
+    ts.start_egress()
+    assert keyring_backend() is theirs
+    await ts.shutdown()
+    assert keyring_backend() is theirs
+
+
+async def test_a_keyring_module_that_cannot_load_is_a_server_with_no_keyring(monkeypatch):
+    """Every credential then fails closed; the proxy still starts."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setitem(sys.modules, 'ai.egress.credentials_file', None)
+    ts = _server()
+
+    ts.start_egress()
+
+    assert keyring_backend() is None and ts._egress is built.return_value
+    await ts.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# The real proxy
+# ---------------------------------------------------------------------------
+
+
+async def test_the_real_proxy_knows_a_launch_while_it_runs_and_refuses_it_after():
+    """
+    The real proxy, started by the server, over loopback with a client built from the task file's block.
+
+    While the launch runs: the token is recognised and the held control passes,
+    so the only refusal left is that no live control has a credential for
+    the label's node (403 ``no_account``); once the control releases the
+    engine, ``not_held``. Once
+    the run has ended, the token is unknown (401 ``unknown_engine``).
+    """
+    from ai.egress.client import ProxyEndpoints, credential, http_client
+
+    ts = _server()
+    ts.start_egress()
+    assert ts._egress is not None
+    try:
+        answers = []
+        blocks = []
+
+        def ask(block):
+            """One request through the proxy as a node's client makes it; the refusal it gets."""
+            endpoints = ProxyEndpoints.from_task_file(block)
+            value = {'node': 'work', 'control': CONTROL_ID, 'url': f'http://{endpoints.address("http")}/h/openai'}
+            with http_client(credential(endpoints, value), timeout=10) as client:
+                response = client.get('/models')
+            return response.status_code, response.json()['error']
+
+        async def running(spec):
+            """The engine runs: it asks while held, then after its control let go."""
+            block = json.loads(spec.task_file)['egress']
+            blocks.append(block)
+            answers.append(ask(block))
+            TaskEngine.release(t, CONTROL_ID)
+            answers.append(ask(block))
+            raise _LaunchStop()
+
+        t, _ = _launchable(ts, start=running)
+        with pytest.raises(_LaunchStop):
+            await TaskEngine.start_task(t)
+        answers.append(ask(blocks[0]))
+
+        assert answers == [(403, 'no_account'), (403, 'not_held'), (401, 'unknown_engine')]
+    finally:
+        await ts.shutdown()
+    assert ts._egress is None

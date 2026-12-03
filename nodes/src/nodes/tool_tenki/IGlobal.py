@@ -23,27 +23,48 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Tenki Sandbox tool node: config, and the one session every call of the pipeline shares, with its recovery."""
+"""Luxor Sandbox tool node: config, and one request's hold on the caller's session, with its recovery.
+
+The session is the caller's working area: its id is kept in the caller's node
+state, and each request reconnects to it (resuming it when Luxor paused it),
+creates it when it is gone, and holds it for that request only (``CallerSession``).
+Luxor's max_duration and pause retention end a session its caller stopped using.
+"""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
+import socket
 import threading
 import time
 import urllib.parse
 import uuid
+from contextlib import contextmanager
+from typing import Iterator
 
-from ai.common.config import Config
-from ai.common.utils import config_int
-from rocketlib import IGlobalBase, OPEN_MODE, debug, warning
+from rocketlib import IGlobalBase, debug, warning
+from rocketlib.doors import STATE_LOCK_LEASE
 
-from tenki import (
+from depends import depends
+
+# luxor_ai is imported at module scope, so the requirements are installed before
+# that happens. This module is only imported on the run path (config mode
+# imports the validator alone), so the install never runs while a user is merely
+# opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
+
+from luxor_ai import (
     Client,
     CommandTimeoutError,
     FileNotFoundError as TenkiFileNotFoundError,
     InvalidStateError,
+    PauseFailedError,
     PermissionDeniedError,
     QuotaExceededError,
+    ResumeWaitTimeoutError,
     Sandbox,
     SandboxError,
     SessionNotFoundError,
@@ -52,25 +73,28 @@ from tenki import (
     WaitReadyFailedError,
 )
 
-from .sdk_shims import bound_file_calls, stop_keeping_output
+# The Tenki-era names and their warnings live with the validator, which the editor loads without the SDK
+from .IValidator import _effective_base_url, _retired_names
+from .sdk_shims import bound_file_calls, calls_until, reset_data_plane, stop_keeping_output
 
 # The deadline of every control-plane and file call; git clones share it, so it never drops below the exec timeout.
 _MIN_RPC_TIMEOUT_SECS = 60
+# Seconds of a path lock's lease its file calls leave unused: the lease runs on the server from the grant, which this
+# side can only bound by when it asked for the lock, and a call's answer takes time to come back.
+_LEASE_MARGIN_SECS = 5.0
 _READY_WAIT_SECS = 180  # the SDK's own readiness budget
-# Measured 2026-10-05 and 2026-10-09: after a pause Tenki refuses a resume for up to about 48 s ("paused source is still
+_PAUSE_WAIT_SECS = 180  # the SDK's own budget for a pause in flight to land
+# Measured 2026-10-05 and 2026-10-09: after a pause Luxor refuses a resume for up to about 48 s ("paused source is still
 # being torn down", "snapshot not yet durable"), so a refused resume is asked again while the session still waits.
 _RESUME_RETRY_SECS = 120
 _RESUME_RETRY_PAUSE_SECS = 5
 _WARM_UP_TIMEOUT_SECS = 10
 _WARM_UP_WAIT_SECS = 40
-# How long endGlobal waits for a call holding the session lock before it closes the session anyway.
-_END_LOCK_WAIT_SECS = 10
-# Given an empty endpoint the SDK reads TENKI_API_ENDPOINT / TENKI_API_URL, so the default is passed explicitly.
-_DEFAULT_BASE_URL = 'https://api.tenki.cloud'
-# USER_SHUTDOWN is not in Tenki's documented lifecycle, but it is in the protocol.
+# USER_SHUTDOWN is not in Luxor's documented lifecycle, but it is in the protocol.
 _GONE_STATES = frozenset({'TERMINATING', 'TERMINATED', 'USER_SHUTDOWN'})
-_SHUTTING_DOWN = 'tool_tenki: the pipeline is shutting down, so no sandbox session is used'
 TOOL_GROUPS = frozenset({'execution', 'filesystem', 'git'})
+# The longest node state keeps a value: the saved session id lives no longer, whatever the session's own lifetime.
+_STATE_MAX_TTL_SECS = 7 * 24 * 3600
 
 
 class SessionUnavailableError(SandboxError):
@@ -91,13 +115,26 @@ class CommandNotStartedError(SandboxError):
     """The sandbox never confirmed a command's start, so it was cancelled (not the command timing out)."""
 
 
+class FileLockExpiredError(SandboxError):
+    """A file call was not sent: the lock on its file had too little of its lease left for the call to end inside it."""
+
+    def __init__(self, path: str, call: str) -> None:
+        """Say which file and which call, and that nothing of the call reached the sandbox."""
+        # Step 1: the agent's message: what was not sent, why, and what to do before trying again
+        super().__init__(
+            f'the change to {path} was stopped before its {call} call was sent: the calls before it held the lock '
+            'on the file for most of the time the lock lasts, and a call that ran past it could overwrite a change '
+            'another request made meanwhile. Nothing more was sent. Check the file with read_file, then try again.'
+        )
+
+
 # Measured on a paused session: "failed to read vsock CONNECT response ... failed to connect to vsock at
 # .../rootfs.img.vsock: connect: no such file or directory", which the SDK classes as a missing file.
 _VM_LINK_DOWN = re.compile(r'failed to (?:connect to|read) vsock')
 
 
 def about_the_vm_link(error: Exception) -> bool:
-    """Whether a "no such file" error is about Tenki's socket to the VM rather than a path inside it."""
+    """Whether a "no such file" error is about Luxor's socket to the VM rather than a path inside it."""
     return isinstance(error, TenkiFileNotFoundError) and _VM_LINK_DOWN.search(str(error)) is not None
 
 
@@ -113,56 +150,94 @@ def _may_be_paused(error: Exception) -> bool:
     )
 
 
-def _names(raw, field: str) -> list[str]:
-    """The distinct, non-empty entries of a list setting given as a list or a comma-separated string."""
+def _numbered_names(raw, field: str) -> list[tuple[int, str]]:
+    """The distinct, non-empty entries of a list setting, each with its place in the list as configured.
+
+    The place counts every entry, the blank and the repeated ones too, so an error that names "entry 4"
+    points at the fourth line the operator wrote.
+    """
     # Any other shape is refused: an allowlist misread as empty would leave the sandbox's network open.
     if raw is None:
         return []
-    if isinstance(raw, str):
-        raw = raw.split(',')
     if not isinstance(raw, (list, tuple)):
-        raise ValueError(
-            f'tenki.{field} must be a list of names, or one comma-separated string, not a {type(raw).__name__}'
-        )
-    names = []
+        raise ValueError(f'tenki.{field} must be a list of names, not a {type(raw).__name__}')
+    numbered, seen = [], set()
     for position, entry in enumerate(raw, 1):
         if not isinstance(entry, str):
             raise ValueError(f'tenki.{field}: entry {position} is a {type(entry).__name__}, not text')
         name = entry.strip()
-        if name and name not in names:
-            names.append(name)
-    return names
+        if name and name not in seen:
+            seen.add(name)
+            numbered.append((position, name))
+    return numbered
 
 
-# Tenki's rule (measured 2026-10-09): RFC 1123 hostname labels, optionally after one leading "*.".
+def _names(raw, field: str) -> list[str]:
+    """The distinct, non-empty entries of a list setting (the schema types it as an array of strings)."""
+    return [name for _, name in _numbered_names(raw, field)]
+
+
+# Luxor's rule (measured 2026-10-09): RFC 1123 hostname labels, optionally after one leading "*.".
 _DOMAIN = re.compile(r'^(\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$')
 _MAX_DOMAINS = 256
 _MAX_DOMAIN_CHARS = 253
 
 
+def _is_ip_address(host: str) -> bool:
+    """Whether host is an IPv4 address in any form inet_aton reads (0x7f000001, 127.1), or ends in an all-digit label."""
+    if host.rsplit('.', 1)[-1].isdigit():
+        return True
+    try:
+        socket.inet_aton(host)
+    except OSError:
+        return False
+    return True
+
+
 def _allowed_domains(raw) -> list[str]:
-    """The outbound allowlist, lowercase and without a trailing dot as Tenki stores it; any refused entry raises."""
-    domains, refused, positions = [], [], []
-    for position, name in enumerate(_names(raw, 'allow_domains'), 1):
+    """The outbound allowlist, lowercase and without a trailing dot as Luxor stores it; any refused entry raises."""
+    domains, refused, positions, addresses, address_positions = [], [], [], [], []
+    for position, name in _numbered_names(raw, 'allow_domains'):
         domain = name.lower().rstrip('.')
         # ASCII is checked before lowercasing could make it so (the Kelvin sign lowercases to "k").
         if not name.isascii() or len(domain) > _MAX_DOMAIN_CHARS or not _DOMAIN.match(domain):
             # An entry with an "@" may be a URL that carries credentials: say where it is, not what it says.
             refused.append(f'entry {position} (not shown: it may hold a credential)' if '@' in name else name)
             positions.append(str(position))
+        elif _is_ip_address(domain.removeprefix('*.')):  # the wildcard label hides an address from inet_aton
+            addresses.append(domain)  # passes the label rule and the API takes it, but never matches any traffic
+            address_positions.append(str(position))
         elif domain not in domains:
             domains.append(domain)
+    # One error names every kind of refusal, every rule before any entry: the engine cuts a startup error at its
+    # first asterisk, and entries of both kinds may hold one.
+    rules, lists = [], []
     if refused:
-        # The rule before any entry: the engine cuts a startup error at its first asterisk.
         one = len(positions) == 1
-        raise ValueError(
-            f'tenki.allow_domains has {"an entry" if one else "entries"} Tenki refuses '
+        rules.append(
+            f'tenki.allow_domains has {"an entry" if one else "entries"} Luxor refuses '
             f'({"entry" if one else "entries"} {", ".join(positions)}). Use bare hostnames such as pypi.org, '
-            'optionally starting with one wildcard label (an asterisk and a dot), with no scheme, path or port. '
-            f'Refused: {", ".join(refused)}'
+            'optionally starting with one wildcard label (an asterisk and a dot), with no scheme, path or port.'
         )
+        lists.append(f'Refused: {", ".join(refused)}')
+    if addresses:
+        if len(addresses) > 1:
+            noun, entry, label = 'IP addresses', 'entries', 'IP addresses'
+        else:
+            noun, entry, label = 'an IP address', 'entry', 'IP address'
+        if refused:
+            opening = 'It also lists'
+        else:
+            opening, label = 'tenki.allow_domains lists', 'Refused'
+        rules.append(
+            f"{opening} {noun} ({entry} {', '.join(address_positions)}), which the sandbox's egress filter never "
+            'matches: it matches hostnames only, so list the hostname instead.'
+        )
+        lists.append(f'{label}: {", ".join(addresses)}')
+    if rules:
+        raise ValueError(f'{" ".join(rules)} {"; ".join(lists)}')
     if len(domains) > _MAX_DOMAINS:
-        raise ValueError(f'tenki.allow_domains lists {len(domains)} hosts, and Tenki accepts up to {_MAX_DOMAINS}')
+        raise ValueError(f'tenki.allow_domains lists {len(domains)} hosts, and Luxor accepts up to {_MAX_DOMAINS}')
     return domains
 
 
@@ -179,12 +254,13 @@ def _secret_settings(cfg) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return policies, domains
 
 
-# The name Tenki reads after "secrets://" (tenki 1.4.1); any other name would never be substituted.
+# The name Luxor reads after "secrets://" (luxor-ai 1.5.2); any other name would never be substituted.
 _SECRET_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_-]{0,127}')
 # How GitHub, GitLab and Slack tokens begin: no secret's name does.
 _TOKEN_PREFIXES = ('ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_', 'glpat-', 'xoxb-', 'xoxp-')
-# How Tenki, Anthropic, OpenAI and AWS keys begin, but names can too (tk_github_basic), so length and a digit decide.
-_SHARED_PREFIXES = ('tk_', 'sk-', 'AKIA')
+# How Luxor, Tenki, Anthropic, OpenAI and AWS keys begin, but names can too (lx_github_basic), so length and a digit
+# decide.
+_SHARED_PREFIXES = ('lx_', 'tk_', 'sk-', 'AKIA')
 
 
 def _looks_like_a_credential(value: str) -> bool:
@@ -230,23 +306,28 @@ def _git_auth_url(raw: str) -> str:
             'https://github.com/acme/, with no credentials, port, query or fragment (the value is not shown: '
             'it may hold a credential)'
         )
+    if _is_ip_address(host):
+        raise ValueError(
+            f"tenki.git_auth_url is on {host}, an IP address, which tenki.allow_domains cannot list: the sandbox's "
+            "egress filter matches hostnames only, so use the git server's hostname"
+        )
     return f'https://{host}{path if path.endswith("/") else path + "/"}'
 
 
 def _git_auth_settings(cfg, policies: tuple[str, ...], domains: tuple[str, ...]) -> tuple[str, str]:
-    """The URL prefix git_clone authenticates under and the Tenki secret it names, or ('', '') when off."""
+    """The URL prefix git_clone authenticates under and the Luxor secret it names, or ('', '') when off."""
     secret = cfg.get('git_auth_secret')
     if secret is None or (isinstance(secret, str) and not secret.strip()):
         return '', ''
     if isinstance(secret, str) and _looks_like_a_credential(secret.strip()):
         raise ValueError(
             'tenki.git_auth_secret looks like a credential value (it begins the way issued tokens do), not the name '
-            'of a Tenki secret. The node never holds a secret value: create the secret in Tenki '
+            'of a Luxor secret. The node never holds a secret value: create the secret in Luxor '
             'and put its name here. If this is the name of a secret, rename the secret.'
         )
     if not isinstance(secret, str) or not _SECRET_NAME.fullmatch(secret.strip()):
         raise ValueError(
-            'tenki.git_auth_secret must be the name of a Tenki secret, as a placeholder names it: a letter or '
+            'tenki.git_auth_secret must be the name of a Luxor secret, as a placeholder names it: a letter or '
             'underscore, then up to 127 letters, digits, underscores and hyphens'
         )
     raw = cfg.get('git_auth_url')
@@ -255,12 +336,12 @@ def _git_auth_settings(cfg, policies: tuple[str, ...], domains: tuple[str, ...])
     prefix = _git_auth_url((raw or '').strip() or _DEFAULT_GIT_AUTH_URL)
     if not policies:
         raise ValueError(
-            'tenki.git_auth_secret is set but tenki.secret_policies is empty. Tenki adds the secret only to '
+            'tenki.git_auth_secret is set but tenki.secret_policies is empty. Luxor adds the secret only to '
             'requests an attached policy allows: name the policy that covers the repositories under '
             f'{prefix} in tenki.secret_policies.'
         )
     host = urllib.parse.urlsplit(prefix).hostname
-    # Tenki documents that a wildcard entry matches exactly one label: *.example.com covers api.example.com only.
+    # Luxor documents that a wildcard entry matches exactly one label: *.example.com covers api.example.com only.
     if not any(
         domain == host or (domain.startswith('*.') and host.partition('.')[2] == domain[2:]) for domain in domains
     ):
@@ -277,7 +358,7 @@ def _outlives_the_session(exec_timeout_secs: int, max_duration_minutes: int) -> 
         return None
     return (
         f'tool_tenki: exec_timeout_secs ({exec_timeout_secs}s) is not shorter than max_duration_minutes '
-        f'({max_duration_minutes} min). Tenki pauses the session at max_duration and the pause cuts a running '
+        f'({max_duration_minutes} min). Luxor pauses the session at max_duration and the pause cuts a running '
         'command off, so a command that needs the full execution timeout can never finish. Raise '
         'max_duration_minutes or lower exec_timeout_secs.'
     )
@@ -299,60 +380,41 @@ def _label(cfg) -> str:
     return label
 
 
-def _tool_groups(raw) -> tuple[frozenset, list[str]]:
-    """The tool groups to publish (all when none is named) and the named ones this node does not have."""
+def _tool_groups(raw) -> frozenset:
+    """The tool groups to publish: all when none is named or "all" is, else the named ones.
+
+    The schema pins every entry to the groups this node implements (or "all"), so
+    an unknown name never reaches here.
+    """
     names = {name.lower() for name in _names(raw, 'toolGroups')}
-    unknown = sorted(names - TOOL_GROUPS - {'all', '*'})
-    if not names or names & {'all', '*'}:
-        return TOOL_GROUPS, unknown
-    if not names & TOOL_GROUPS:
-        # Not every group: a typo must not publish more than the operator asked for.
-        raise ValueError(
-            f'tenki.toolGroups matched no known tool group: {", ".join(sorted(names))}. Valid groups: '
-            f'{", ".join(sorted(TOOL_GROUPS))}, or "all". Leave the field empty for every group.'
-        )
-    return frozenset(names & TOOL_GROUPS), unknown
+    if not names or 'all' in names:
+        return TOOL_GROUPS
+    return frozenset(names & TOOL_GROUPS)
 
 
-def _size(cfg, key: str, lo: int, hi: int) -> int:
-    """A sizing field clamped to the SDK's range, or 0 when unset, which leaves it to Tenki or the image."""
-    value = config_int(cfg, key, 0)
-    return min(max(value, lo), hi) if value else 0
+def _size(value: int, key: str, lo: int, hi: int) -> int:
+    """A sizing field: 0 leaves it to Luxor or the image, anything else must be in the SDK's range.
 
-
-def _exec_limits(cfg) -> tuple[int, int]:
-    """``exec_timeout_secs`` and ``max_duration_minutes``, clamped."""
-    return (
-        config_int(cfg, 'exec_timeout_secs', 120, min_value=1, max_value=1200),
-        config_int(cfg, 'max_duration_minutes', 60, min_value=1, max_value=1440),
-    )
+    The schema caps the value at ``hi`` and admits 0; the floor between is
+    what the SDK refuses before sending, so it is checked here.
+    """
+    if value and value < lo:
+        raise ValueError(f'tenki.{key} must be 0 (leave it to Luxor) or between {lo} and {hi}; it is {value}')
+    return value
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_tenki."""
+    """Global state for tool_tenki: the client and the session shape this configuration determines.
+
+    It holds no session: a session is the caller's working area, held by the
+    request through a ``CallerSession``.
+    """
 
     client: Client | None = None
-    session: Sandbox | None = None
-    # Guards creating, warming up, recovering and dropping the session: agents send tool calls in parallel.
-    _session_lock: threading.Lock | None = None
-    # How many resumes the node has done, so a call that failed in the same pause as another sees that the other
-    # already resumed the session. Changed under the lock.
-    _resumes: int = 0
-    # The (session id, resume count) of the pause whose resume budget was spent, so calls queued behind it ask once
-    # instead of each waiting out a budget of their own under the lock.
-    _given_up: tuple | None = None
-    # The session the no-op command has run on since its create or last resume (see _warm_up).
-    _warm_id: str | None = None
-    # Set as endGlobal starts: no session is created, resumed or used after that.
-    _ending: bool = False
-    # Unique to this pipeline run and put on each of its sessions, so endGlobal can close any left running.
-    _run_tag: str = ''
-    _create_attempted: bool = False
-    _secrets_refusal_logged: bool = False
-    _quota_refusal_logged: bool = False
-    # One lock per file path (see path_lock).
-    # shortcut: kept for the pipeline's life, about 150 bytes a path; drop unheld ones if pipelines change millions.
-    path_locks: dict | None = None
+    # Names this configuration's session in a caller's node state: a digest of
+    # the account and every creation argument, so a caller's pipelines with the
+    # same settings share one session and different settings never do
+    area: str = ''
 
     rpc_timeout_secs: int = 120
     image: str = ''
@@ -372,81 +434,209 @@ class IGlobal(IGlobalBase):
     tool_groups: frozenset = TOOL_GROUPS
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-        self._session_lock = threading.Lock()
-        self.path_locks = {}
-        self._ending = self._create_attempted = False
-        self._warm_id = None
-        self._run_tag = f'run-{uuid.uuid4().hex[:12]}'
-
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        apikey = str(cfg.get('apikey') or '').strip()
-        # Given an empty key the SDK falls back to TENKI_AUTH_TOKEN / TENKI_API_KEY, letting the engine host's
+        """Read and check the resolved config and build the client; no session is created here."""
+        # Step 1: the resolved config: every integer typed and ranged by the schema, the key a required secret
+        # (a ${ROCKETRIDE_TENKI_KEY} reference resolved per call). What the schema cannot express (the
+        # allowlist grammar, the secret wiring, the label, the sizing floors) is checked below.
+        cfg = self.config
+        apikey = str(cfg.apikey or '').strip()
+        # Given an empty key the SDK falls back to LUXORAI_API_KEY, TENKI_API_KEY and the like, letting the engine host's
         # environment decide which workspace is billed.
         if not apikey:
             raise Exception('tool_tenki: apikey is required')
-        self.tool_groups, unknown = _tool_groups(cfg.get('toolGroups'))
-        if unknown:
-            warning(
-                f'tool_tenki: ignoring unknown tool group(s): {", ".join(unknown)}. '
-                f'Publishing: {", ".join(sorted(self.tool_groups))}'
-            )
-        self.image = str(cfg.get('image') or '').strip()
+        if not apikey.startswith(('lx_', 'tk_')):
+            warning('tool_tenki: apikey must be a Luxor workspace API key, which starts with lx_')
+
+        # Step 2: the tools, the session's shape and its lifetime settings
+        self.tool_groups = _tool_groups(cfg.toolGroups)
+        self.image = str(cfg.image or '').strip()
         self.label = _label(cfg)
         self.secret_policies, self.allow_domains = _secret_settings(cfg)
         self.git_auth_url, self.git_auth_secret = _git_auth_settings(cfg, self.secret_policies, self.allow_domains)
-        self.cpu_cores = _size(cfg, 'cpu_cores', 1, 16)
-        memory_mb = _size(cfg, 'memory_mb', 512, 65536)
-        self.memory_mb = memory_mb - memory_mb % 2  # Tenki requires an even size; both bounds are even
-        self.disk_size_gb = _size(cfg, 'disk_size_gb', 5, 100)
-        self.exec_timeout_secs, self.max_duration_minutes = _exec_limits(cfg)
-        # Tenki refuses 0 and accepted a minute to a year (measured 2026-10-09); its own default is seven days.
-        self.pause_retention_hours = config_int(cfg, 'pause_retention_hours', 24, min_value=1, max_value=8760)
-        self.max_output_chars = config_int(cfg, 'max_output_chars', 50000, min_value=1000, max_value=1000000)
+        self.cpu_cores = _size(cfg.cpu_cores, 'cpu_cores', 1, 16)
+        memory_mb = _size(cfg.memory_mb, 'memory_mb', 512, 65536)
+        self.memory_mb = memory_mb - memory_mb % 2  # Luxor requires an even size; both bounds are even
+        self.disk_size_gb = _size(cfg.disk_size_gb, 'disk_size_gb', 5, 100)
+        self.exec_timeout_secs = cfg.exec_timeout_secs
+        self.max_duration_minutes = cfg.max_duration_minutes
+        # Luxor refuses 0 and accepted a minute to a year (measured 2026-10-09); its own default is seven days.
+        self.pause_retention_hours = cfg.pause_retention_hours
+        self.max_output_chars = cfg.max_output_chars
         outlives = _outlives_the_session(self.exec_timeout_secs, self.max_duration_minutes)
         if outlives:
             warning(outlives)
         self.rpc_timeout_secs = max(self.exec_timeout_secs, _MIN_RPC_TIMEOUT_SECS)
-        base_url = str(cfg.get('base_url') or '').strip() or _DEFAULT_BASE_URL
+
+        # Step 3: the endpoint. The schema's minLength counts whitespace, so a blank value passes it; given an
+        # empty endpoint the SDK reads LUXORAI_API_ENDPOINT, TENKI_API_ENDPOINT and the like, letting the engine
+        # host's environment pick the endpoint.
+        base_url = cfg.base_url.strip()
+        if not base_url:
+            raise Exception('tool_tenki: base_url is required')
+        for retired in _retired_names(apikey, base_url):
+            warning(f'tool_tenki: {retired}')
+        # Swapped, not only warned about: a deployed pipeline shows nobody the warning, and would break on 2027-01-01.
+        base_url = _effective_base_url(base_url)
+
+        # Step 4: the client, and the name a caller's session of this configuration is kept under, hashed so
+        # no key appears in the caller's state
         self.client = Client(auth_token=apikey, base_url=base_url, timeout=self.rpc_timeout_secs)
+        shape = [apikey, base_url, self.create_kwargs()]
+        self.area = hashlib.sha256(json.dumps(shape, sort_keys=True).encode('utf-8')).hexdigest()[:16]
 
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str(cfg.get('apikey') or '').strip()
-            if not apikey:
-                warning('apikey is required')
-            elif not apikey.startswith('tk_'):
-                warning('apikey must be a Tenki workspace API key, which starts with tk_')
-            outlives = _outlives_the_session(*_exec_limits(cfg))
-            if outlives:
-                warning(outlives)
+    def create_kwargs(self) -> dict:
+        """The arguments a caller's new session is created with, all of them this configuration's."""
+        # Step 1: the sizing, sent only when set: with an image Luxor keeps the image's disk unless one is sent
+        # (luxor-ai 1.5.2)
+        sizing = {'cpu_cores': self.cpu_cores, 'memory_mb': self.memory_mb, 'disk_size_gb': self.disk_size_gb}
+        create_kwargs = {
+            **{key: value for key, value in sizing.items() if value},
+            # Luxor has no idle timeout, so this is what stops a session nothing uses any more: Luxor pauses it
+            # then. sticky stays False: a sticky session discards max_duration.
+            'max_duration': self.max_duration_minutes * 60,
+            'pause_retention': self.pause_retention_hours * 3600,
+            'allow_inbound': False,
+            # Explicit: with outbound off Luxor ignores allow_domains, so a changed SDK default would change both.
+            'allow_outbound': True,
+            'tags': ['rocketride'],
+            'metadata': {
+                'created_by': 'rocketride',
+                'node': 'tool_tenki',
+                **({'label': self.label} if self.label else {}),
+            },
+        }
+
+        # Step 2: the image, and policy names only: never secret_files or secret_overrides, which would put the
+        # value inside the VM
+        if self.image:
+            create_kwargs['image'] = self.image
+        if self.secret_policies:
+            create_kwargs['secret_policies'] = list(self.secret_policies)
+        if self.allow_domains:
+            create_kwargs['allow_domains'] = list(self.allow_domains)
+        return create_kwargs
+
+    def session_ttl(self) -> int:
+        """Seconds a caller's saved session id is kept: one running stretch plus the pause retention, at most a week.
+
+        A session runs until max_duration after its creation or resume, then Luxor pauses it and keeps it for the
+        pause retention; every request that uses it, and every resume, saves the id again, so this outlasts the
+        session's own end by at most one running stretch.
+        """
+        return min(self.max_duration_minutes * 60 + self.pause_retention_hours * 3600, _STATE_MAX_TTL_SECS)
+
+    def endGlobal(self) -> None:
+        """Close the client; callers' sessions stay on Luxor for their next request, ended by Luxor's limits."""
+        # Step 1: no request uses the client once its configuration's global ends; a failed close is only logged
+        if self.client is not None:
             try:
-                unknown = _tool_groups(cfg.get('toolGroups'))[1]
-            except ValueError as e:
-                warning(f'The pipeline will fail to start: {e}')
-            else:
-                if unknown:
-                    warning(f'unknown tool group(s): {", ".join(unknown)}')
-            for check in (lambda: _label(cfg), lambda: _git_auth_settings(cfg, *_secret_settings(cfg))):
-                try:
-                    check()
-                except ValueError as e:
-                    warning(f'The pipeline will fail to start: {e}')
-        except Exception as e:
-            warning(str(e))
+                self.client.close()
+            except Exception as e:
+                warning(f'tool_tenki: client close failed: {e}')
+            finally:
+                self.client = None
 
-    def path_lock(self, path: str) -> threading.Lock:
-        """The lock for one normalized path (dict.setdefault is atomic, so concurrent callers get the same one)."""
-        return self.path_locks.setdefault(path, threading.Lock())
+
+class CallerSession:
+    """One request's hold on the caller's Luxor session: found again by its id, resumed, recovered or created.
+
+    The session is the caller's working area and outlives the request: its id
+    is kept in the caller's node state, and each request reconnects to it.
+    Everything here (the handle, the resume bookkeeping) lives for one
+    request, so nothing a caller does stays on the shared IGlobal; the locks
+    that keep two changes of one file apart are the caller's node-state locks
+    (``path_lock``), shared by every request of the caller.
+    """
+
+    def __init__(self, glb: IGlobal, state, key: str) -> None:
+        """Hold nothing yet: the first call that needs the session finds or creates it.
+
+        Args:
+            glb: The configuration's IGlobal: its client and the session shape.
+            state: The request's node state door (the caller's).
+            key: The state key the caller's session id is kept under.
+        """
+        # Step 1: what the configuration gives, and where the caller's session id is kept
+        self._glb = glb
+        self._state = state
+        self._key = key
+
+        # Step 2: this request's handle, and the lock that serializes creating, warming up, recovering and
+        # dropping it: agents send tool calls in parallel. Reentrant, so finding the session holds it through the
+        # recovery that finding starts
+        self.session: Sandbox | None = None
+        self._session_lock = threading.RLock()
+
+        # Step 3: how many resumes the node has done, so a call that failed in the same pause as another sees
+        # that the other already resumed the session; the (session id, resume count) of the pause whose resume
+        # budget was spent, so calls queued behind it ask once instead of each waiting out a budget of their
+        # own; and the session the no-op command has run on since its create or last resume (see _warm_up)
+        self._resumes = 0
+        self._given_up: tuple | None = None
+        self._warm_id: str | None = None
+
+        # Step 4: the refusals this request already logged
+        self._secrets_refusal_logged = False
+        self._quota_refusal_logged = False
+
+    @contextmanager
+    def path_lock(self, session: Sandbox, path: str) -> Iterator[None]:
+        """Hold one file of ``session`` for a change: every request of the caller on that session waits its turn.
+
+        Two requests of one caller reconnect to the one Luxor session, each
+        with a CallerSession of its own, so a lock of this request alone
+        would not keep another request's edit of the same file from
+        interleaving with this one (both read, both write, the later write
+        drops the earlier change). The lock is the caller's node-state lock,
+        named by the session and the normalized path, so every request on any
+        engine that reaches the caller's state takes the same one; nothing is
+        stored under the name, and a lock counts against no key pool.
+
+        The state door grants the lock for ``STATE_LOCK_LEASE`` seconds and
+        never renews it, while a file call may take longer. A holder still
+        calling when the lease runs out would no longer hold the lock, and a
+        write it sent then could overwrite a change the next holder made
+        after this one read the file. So every file call this thread makes
+        inside the block is sent with a deadline that ends before the lease
+        does, and a call with too little of the lease left is not sent at
+        all (``FileLockExpiredError``).
+
+        Args:
+            session: The session the file is in.
+            path: The normalized path.
+        """
+        # Step 1: the lock's name, hashed so no path appears in the caller's state
+        digest = hashlib.sha256(f'{session.id}\0{path}'.encode('utf-8')).hexdigest()[:32]
+
+        # Step 2: the lease starts when the server grants the lock, so counting it from before the lock is asked
+        # for never overstates what is left; the margin covers the answers on their way back
+        asked = time.monotonic()
+        with self._state.lock(f'tool_tenki.file.{digest}'):
+            # Step 3: held for the whole change, read and write alike, each file call ending inside the lease
+            ends = asked + STATE_LOCK_LEASE - _LEASE_MARGIN_SECS
+            with calls_until(session, ends, lambda call: FileLockExpiredError(path, call)):
+                yield
+
+    def release(self) -> None:
+        """Let go of this request's handle: free its local data plane; the session keeps running on Luxor."""
+        # Step 1: take the handle; a request that never needed the session holds none
+        session, self.session = self.session, None
+        if session is None:
+            return
+
+        # Step 2: release it, not close it: closing would end the caller's session for their next request
+        try:
+            session.release()
+        except Exception as e:
+            warning(f'tool_tenki: could not release the handle on session {session.id}: {e}')
 
     def call_with_session(self, fn, events: list, *, replace: bool = True, once=None):
         """``fn(session)``, retried once after a recovery; ``events`` gets created, resumed, replaced or ended."""
+        # Step 1: the call; a SandboxError reaches the tool as it is, a plain SDK failure as a SandboxError
         try:
             return self._call(fn, events, replace, once)
         except SandboxError:
-            raise  # including the SDK errors that are also a plain RuntimeError or TimeoutError (tenki 1.4.1)
+            raise  # including the SDK errors that are also a plain RuntimeError or TimeoutError (luxor-ai 1.5.2)
         except (RuntimeError, TimeoutError) as e:
             # A few SDK failures are plain exceptions (Sandbox.start when the data plane is unreachable).
             warning(f'tool_tenki: sandbox call failed with {type(e).__name__}: {e}')
@@ -454,12 +644,14 @@ class IGlobal(IGlobalBase):
 
     def _call(self, fn, events: list, replace: bool, once):
         """Each event is what this call saw; once ``once.done``, its stop_on recoveries or a failed one end the call."""
+        # Step 1: the call on the caller's session, warmed up once per create or resume
         session = self._get_session(events)
         resumes = self._resumes
         try:
             resumes = self._warm(session)
             return fn(session)
         except Exception as error:
+            # Step 2: a failure that may be a pause or an end is recovered by the session's real state
             if not _may_be_paused(error):
                 raise
             try:
@@ -470,12 +662,13 @@ class IGlobal(IGlobalBase):
             except (SandboxError, RuntimeError, TimeoutError) as failure:
                 if once is not None and once.done:
                     raise once.error(failure) from failure
-                if isinstance(failure, CommandTimeoutError):
-                    # The look at the session ran past its deadline: not this call's own timeout.
+                if isinstance(failure, (CommandTimeoutError, ResumeWaitTimeoutError)):
+                    # The look at the session, or its resume, ran past its deadline: not this call's own timeout.
                     raise SessionUnavailableError(
                         f'the call failed, and recovering the sandbox ran past the deadline: {failure}'
                     ) from failure
                 raise
+            # Step 3: a call already sent is not sent again; one the recovery did not explain fails as it did
             if once is not None and once.done and (event is None or event in once.stop_on):
                 if event is not None:
                     # A dropped session is not replaced for a call that stops here.
@@ -484,35 +677,185 @@ class IGlobal(IGlobalBase):
             if event is None:
                 raise error
             events.append(event)
+
+        # Step 4: the one retry, on the resumed session or a fresh one
         if event == 'replaced':
             session = self._get_session([])
         self._warm(session)
         return fn(session)
 
     def _get_session(self, events: list) -> Sandbox:
-        """The shared session, created on first use."""
+        """The caller's session: the one their state names when Luxor still has it, else a new one, saved."""
         with self._session_lock:
-            if self._ending:
-                raise SessionUnavailableError(_SHUTTING_DOWN)
-            if self.session is None:
-                session = self._create_session()
-                if self._ending:
-                    # endGlobal stopped waiting for this create, so nothing else would close the session.
-                    self._close(session, 'the session created during shutdown')
-                    raise SessionUnavailableError(_SHUTTING_DOWN)
-                self.session = session
-                debug(f'tool_tenki: created session {session.id}')
+            # Step 1: a request that already holds its session keeps it
+            if self.session is not None:
+                return self.session
+
+            # Step 2: reconnect by the id the caller's state keeps; the id is remembered even when its session
+            # is gone, so the claim below knows which saved id it may replace
+            seen = self._state.get(self._key)
+            session = self._reconnect(seen) if seen else None
+
+            # Step 3: none to reconnect to, so create one and save its id; a claim that fails before the id is
+            # saved closes the new session, so it never keeps running and billing unowned
+            if session is None:
+                created = self._create_session()
+                try:
+                    session = self._claim(created, seen, events)
+                except Exception:
+                    self._close_unclaimed(created)
+                    raise
+            self.session = session
+
+            # Step 4: a session Luxor paused at max_duration is resumed now, one it is still pausing is resumed once
+            # the pause lands, and one another request of the caller is resuming is waited for, all through the
+            # recovery every failed call takes, rather than after a warm-up command that cannot start on it. Still
+            # under the lock, so a parallel call of this request waits at step 1 instead of warming up the session
+            # before it runs. Any call may be served by a new session here, as when the reconnect finds the session
+            # ended: this request has used nothing of it yet
+            if session.state in ('PAUSING', 'PAUSED', 'RESUMING'):
+                event = self._recover(session, self._resumes, True)
+                if event is not None:
+                    events.append(event)
+                if event == 'replaced':
+                    return self._get_session(events)
+            return session
+
+    def _reconnect(self, session_id: str, *, locked: bool = False) -> Sandbox | None:
+        """The session ``session_id`` names when Luxor still has it, with its file calls bounded; else None.
+
+        Args:
+            session_id: The saved id to reconnect to.
+            locked: True when the caller already holds the key's state lock (the claim does), so the
+                renewal of the saved id runs inside that read-modify-write instead of taking the lock again.
+        """
+        # Step 1: look it up by id; a session Luxor discarded, or one ending, is no working area
+        try:
+            session = self._glb.client.get(session_id)
+        except SessionNotFoundError:
+            return None
+        if session.state in _GONE_STATES:
+            return None
+
+        # Step 2: every file call gets the deadline, as on a session this node created; a handle this request will
+        # not use is released, the session itself running on
+        try:
+            bound_file_calls(session, self._glb.rpc_timeout_secs)
+        except AttributeError as e:
+            self._release_kept(session)
+            raise SessionUnavailableError(
+                'tool_tenki cannot put a deadline on file calls with this version of the Luxor SDK, '
+                f"so the caller's sandbox session is not used ({e})"
+            ) from e
+
+        # Step 3: the caller uses it again, so its saved id is kept for another lifetime; a renewal that fails
+        # fails the lookup, and the handle it found is released
+        try:
+            self._renew(session.id, locked)
+        except Exception:
+            self._release_kept(session)
+            raise
+        debug(f'tool_tenki: reconnected to session {session.id} ({session.state})')
+        return session
+
+    def _renew(self, session_id: str, locked: bool) -> None:
+        """Keep the saved id for another lifetime, only while it still names ``session_id``.
+
+        The check and the write are one read-modify-write under the key's
+        lock, the one the claim takes, so a renewal that ran late never
+        writes back an id a concurrent request of the caller replaced with
+        its new session's. Called on a reconnect and after a resume; the
+        claim, which reconnects holding that lock already, does not take it
+        twice.
+        """
+        # Step 1: inside the claim's own read-modify-write, the id was just read: the write alone
+        ttl = self._glb.session_ttl()
+        if locked:
+            self._state.put(self._key, session_id, ttl=ttl)
+            return
+
+        # Step 2: otherwise under the lock, and only while the saved id is still this session's
+        with self._state.lock(self._key):
+            if self._state.get(self._key) == session_id:
+                self._state.put(self._key, session_id, ttl=ttl)
+
+    def _close_unclaimed(self, created: Sandbox) -> None:
+        """Close a session this request created and could not claim, unless its id was saved after all.
+
+        A save that raised may still have stored the id (the write went
+        through and its answer was lost), and then another request of the
+        caller may already use the session: it is kept. When the saved id
+        cannot be read either, nothing can tell, so the session is left to
+        its own lifetime. A session left running is not this request's to
+        use (the call failed), so its local handle is released either way.
+        """
+        # Step 1: the id the caller's state names now; unreadable, the session ends by its lifetime
+        try:
+            saved = self._state.get(self._key)
+        except Exception as e:
+            warning(
+                f'tool_tenki: session {created.id} was created but could not be saved for the caller, and whether '
+                f'it was cannot be read ({e}); it ends at the end of its lifetime'
+            )
+            self._release_kept(created)
+            return
+
+        # Step 2: the save landed: the session is the caller's, and stays, without this request's handle on it;
+        # otherwise it is closed now
+        if saved == created.id:
+            self._release_kept(created)
+        else:
+            self._close(created, f'session {created.id}, never saved')
+
+    @staticmethod
+    def _release_kept(session: Sandbox) -> None:
+        """Free this request's local handle on a session that keeps running: its data plane and credential renewal."""
+        # Step 1: release, not close: closing would end a session the caller may still use; a failure is only logged
+        try:
+            session.release()
+        except Exception as e:
+            warning(f'tool_tenki: could not release the handle on session {session.id}: {e}')
+
+    def _claim(self, created: Sandbox, seen: str | None, events: list) -> Sandbox:
+        """Save ``created`` as the caller's session, unless a concurrent request of the caller saved one first.
+
+        The create runs outside the state lock (it waits for the VM to be ready, longer than the lock's lease),
+        so two first requests of one caller can each create a session. The one saved first wins; the other
+        request uses it and closes its own, so the caller has one session billing.
+        """
+        with self._state.lock(self._key):
+            # Step 1: an id saved since this request looked, and not by it, is a concurrent request's
+            saved = self._state.get(self._key)
+            other = self._reconnect(saved, locked=True) if saved and saved not in (seen, created.id) else None
+
+            # Step 2: no live winner: this request's session becomes the caller's
+            if other is None:
+                self._state.put(self._key, created.id, ttl=self._glb.session_ttl())
+                debug(f'tool_tenki: created session {created.id}')
                 events.append('created')
-            return self.session
+                return created
+
+        # Step 3: the other request won: use its session and close this one, so it never bills
+        self._close(created, f'session {created.id}, created alongside {other.id}')
+        return other
 
     def _warm(self, session: Sandbox) -> int:
         """Run the no-op command on ``session`` once per create or resume; return the resume count."""
+        # Step 1: under the lock, so parallel first calls warm it up once
         with self._session_lock:
-            if self._ending:
-                raise SessionUnavailableError(_SHUTTING_DOWN)
             if self.session is session and self._warm_id != session.id:
                 self._warm_up(session)
                 self._warm_id = session.id
+                # A resume of this session given up on has landed after all (it runs): a new running stretch
+                # that no recovery saw, so the id is saved again here, as _wait_resumed saves it (R97)
+                if self._given_up is not None and self._given_up[0] == session.id:
+                    try:
+                        self._renew(session.id, False)
+                    except Exception as e:
+                        warning(
+                            f'tool_tenki: could not keep the id of resumed session {session.id} for its new '
+                            f'lifetime: {e}'
+                        )
                 self._given_up = None  # it runs, however it got there, so a later pause gets a budget of its own
             return self._resumes
 
@@ -542,15 +885,32 @@ class IGlobal(IGlobalBase):
             stop_keeping_output(process)
 
     def _recover(self, session: Sandbox, resumes: int, replace: bool) -> str | None:
-        """Resume or drop a failed call's session by its real state: 'resumed', 'replaced', or None (another cause)."""
+        """Resume, wait for or drop a session by its real state: 'resumed', 'replaced', or None (another cause)."""
         with self._session_lock:
+            # Step 1: another call of this request may have recovered it already
             if self.session is not session:
                 return self._replaced(replace)  # another call dropped it
             if self._resumes != resumes:
                 return 'resumed'  # another call resumed it while this one failed
-            state = self._state(session)
-            if state in ('RUNNING', 'RESUMING') and self._given_up == (session.id, resumes):
-                return self._wait_resumed(session, replace)  # the ask given up on was carried out after all
+
+            # Step 2: the state decides: a pause in flight is waited for and the session then resumed (a pause that
+            # reverts leaves it running, so the call is tried again on it), a resume in flight is waited for, a paused
+            # session is resumed, an ended one dropped
+            state = self._state_of(session)
+            if state == 'PAUSING':
+                state = self._wait_paused(session)
+                if state == 'RUNNING':
+                    # Counted as a resume is, so a parallel call that failed in the same pause sees it at step 1
+                    # and is sent again too
+                    self._resumes += 1
+                    return 'resumed'
+            if state == 'RESUMING' or (state == 'RUNNING' and self._given_up == (session.id, resumes)):
+                # Another request of the caller is resuming it, or the ask given up on was carried out after all.
+                # The SDK resets a handle's data plane only after a resume that returns on that handle, so this one
+                # connects afresh and warms up again, as after such a resume.
+                self._warm_id = None
+                reset_data_plane(session)
+                return self._wait_resumed(session, replace)
             if state == 'PAUSED':
                 # A pause keeps memory and /home/tenki, so a paused session is resumed, never replaced.
                 spent = self._given_up == (session.id, resumes)
@@ -561,21 +921,46 @@ class IGlobal(IGlobalBase):
                 return self._drop(session, state, replace)
             return None
 
+    def _wait_paused(self, session: Sandbox) -> str | None:
+        """Wait for the pause Luxor is putting ``session`` through; return 'PAUSED', 'RUNNING' (it reverted) or the gone state.
+
+        Luxor pauses a session when its max_duration runs out, and a call that lands during the pause fails. The
+        pause keeps memory and /home/tenki, so it is waited for and the session resumed, as one found paused is.
+
+        Raises:
+            SessionUnavailableError: The session was still pausing when the SDK's wait ran out.
+        """
+        # Step 1: the SDK's own wait for a durable pause; a pause that reverts leaves the session running
+        try:
+            session.wait_paused(timeout=_PAUSE_WAIT_SECS)
+            return 'PAUSED'
+        except PauseFailedError:
+            return 'RUNNING'
+        except (SandboxError, RuntimeError, TimeoutError) as e:
+            # Step 2: the SDK's plain errors for "went terminal while waiting" and "never paused": the state decides
+            state = self._state_of(session)
+            if state == 'PAUSING':
+                raise SessionUnavailableError(
+                    f'session {session.id} was still pausing after {_PAUSE_WAIT_SECS}s: {e}'
+                ) from e
+            return state
+
     def _resume(self, session: Sandbox, budget: float) -> str | None:
-        """Ask Tenki to resume ``session`` until it takes; return 'RUNNING', or the gone state (None: unknown)."""
+        """Ask Luxor to resume ``session`` until it takes; return 'RUNNING', or the gone state (None: unknown)."""
+        # Step 1: ask until it takes or the budget is spent; each refusal is judged by the session's state
         self._warm_id = None  # a resume replaces the SDK's data-plane connection
         deadline = time.monotonic() + budget
         while True:
-            if self._ending:
-                raise SessionUnavailableError(_SHUTTING_DOWN)
             try:
                 session.resume()
                 return 'RUNNING'
             except SandboxError as e:
                 refusal = e
+                if isinstance(e, ResumeWaitTimeoutError):
+                    reset_data_plane(session)  # the resume may still land, and the SDK skipped its own reset
             # A refusal does not say whether it is temporary, so the state decides.
             try:
-                state = self._state(session)
+                state = self._state_of(session)
             except SandboxError:
                 raise refusal
             if state == 'RUNNING' or state is None or state in _GONE_STATES:
@@ -591,7 +976,8 @@ class IGlobal(IGlobalBase):
             time.sleep(_RESUME_RETRY_PAUSE_SECS)
 
     def _wait_resumed(self, session: Sandbox, replace: bool) -> str:
-        """Wait until a resumed session runs, and return 'resumed'."""
+        """Wait until a resumed session runs, keep its saved id for a lifetime from now, and return 'resumed'."""
+        # Step 1: count the resume first, so calls that failed in this pause see it; an end while waiting drops it
         self._resumes += 1
         try:
             session.wait_ready(timeout=_READY_WAIT_SECS)
@@ -602,85 +988,76 @@ class IGlobal(IGlobalBase):
             if session.state in _GONE_STATES:
                 return self._drop(session, session.state, replace)
             raise SessionUnavailableError(f'session {session.id} did not finish resuming: {e}') from e
-        if self._ending:
-            raise SessionUnavailableError(_SHUTTING_DOWN)
         debug(f'tool_tenki: resumed paused session {session.id}')
+
+        # Step 2: a resume starts a new running stretch, which would outlive an id last saved when the request began,
+        # so the id is saved again now, only while it still names this session. Every resume passes here: this
+        # request's own, another request's it waited for, and one given up on that a recovery finds landed (one the
+        # next call's warm-up finds running is saved in _warm). A failed save leaves the earlier expiry and the
+        # session in use, so it is logged rather than failing the call
+        try:
+            self._renew(session.id, False)
+        except Exception as e:
+            warning(f'tool_tenki: could not keep the id of resumed session {session.id} for its new lifetime: {e}')
         return 'resumed'
 
     @staticmethod
-    def _state(session: Sandbox) -> str | None:
-        """The session's state now, or None if Tenki no longer knows it."""
+    def _state_of(session: Sandbox) -> str | None:
+        """The session's state now, or None if Luxor no longer knows it."""
         try:
             return session.refresh().state
         except SessionNotFoundError:
             return None
 
     def _drop(self, session: Sandbox, state: str | None, replace: bool) -> str:
-        """Forget an ended session so the next call creates a fresh one."""
-        # Closed even when reported not found: that report can be wrong, and a running VM would bill on.
+        """Forget an ended session so the next call creates a fresh one (and saves its id in place of this one's)."""
+        # Step 1: closed even when reported not found: that report can be wrong, and a running VM would bill on.
         try:
             session.close_if_open()
         except Exception as e:
             debug(f'tool_tenki: could not close dropped session {session.id}: {e}')
+
+        # Step 2: this request lets go of it; the next call reconnects, finds it gone and creates another
         self.session = None
         warning(f'tool_tenki: session {session.id} is {state or "gone"}; the next call starts a new, empty session')
         return self._replaced(replace)
 
     @staticmethod
     def _replaced(replace: bool) -> str:
+        """'replaced' for a call a fresh session can serve; raise SessionEndedError for one it cannot."""
         if not replace:
             raise SessionEndedError()
         return 'replaced'
 
     @staticmethod
     def _close(session: Sandbox, what: str) -> None:
+        """Close (terminate) ``session``; a failure is logged, since nothing more can be done about it here."""
         try:
             session.close()
         except Exception as e:
             warning(f'tool_tenki: could not close {what}: {e}')
 
     def _create_session(self) -> Sandbox:
-        sizing = {'cpu_cores': self.cpu_cores, 'memory_mb': self.memory_mb, 'disk_size_gb': self.disk_size_gb}
-        create_kwargs = {
-            # Only what was set: with an image Tenki keeps the image's disk unless one is sent (tenki 1.4.1).
-            **{key: value for key, value in sizing.items() if value},
-            # Tenki has no idle timeout, so this is what stops a session nothing closes (an engine crash): Tenki
-            # pauses it then. sticky stays False: a sticky session discards max_duration.
-            'max_duration': self.max_duration_minutes * 60,
-            'pause_retention': self.pause_retention_hours * 3600,
-            'allow_inbound': False,
-            # Explicit: with outbound off Tenki ignores allow_domains, so a changed SDK default would change both.
-            'allow_outbound': True,
-            'name': f'rocketride-tool-tenki-{self.label + "-" if self.label else ""}{uuid.uuid4().hex[:8]}',
-            'tags': ['rocketride', self._run_tag],
-            'metadata': {
-                'created_by': 'rocketride',
-                'node': 'tool_tenki',
-                **({'label': self.label} if self.label else {}),
-            },
-        }
-        if self.image:
-            create_kwargs['image'] = self.image
-        # Policy names only: never secret_files or secret_overrides, which would put the value inside the VM.
-        if self.secret_policies:
-            create_kwargs['secret_policies'] = list(self.secret_policies)
-        if self.allow_domains:
-            create_kwargs['allow_domains'] = list(self.allow_domains)
-        self._create_attempted = True
+        """Create a session of the configuration's shape for the caller, its file calls bounded."""
+        # Step 1: the create, with a fresh name; the refusals an operator has to act on are explained to the agent
+        # and logged once per request
+        glb = self._glb
+        create_kwargs = glb.create_kwargs()
+        create_kwargs['name'] = f'rocketride-tool-tenki-{glb.label + "-" if glb.label else ""}{uuid.uuid4().hex[:8]}'
         try:
-            session = self.client.create(**create_kwargs)
+            session = glb.client.create(**create_kwargs)
         except PermissionDeniedError as e:
             # Measured (tenki 1.4.0): "API key requires Secrets access; ..." for a key created without it.
-            if not self.secret_policies or 'Secrets access' not in str(e):
+            if not glb.secret_policies or 'Secrets access' not in str(e):
                 raise
             if not self._secrets_refusal_logged:
                 self._secrets_refusal_logged = True
                 warning(
-                    'tool_tenki: Tenki refused to attach tenki.secret_policies: the API key needs Secrets access, '
+                    'tool_tenki: Luxor refused to attach tenki.secret_policies: the API key needs Secrets access, '
                     f'which is chosen when the key is created ({e})'
                 )
             raise SessionUnavailableError(
-                f'Tenki refused to attach the secret policies named in tenki.secret_policies: {e}. The Tenki '
+                f'Luxor refused to attach the secret policies named in tenki.secret_policies: {e}. The Luxor '
                 'API key this pipeline uses needs Secrets access, which only its operator can grant; '
                 'repeating the call will not help.'
             ) from e
@@ -689,13 +1066,13 @@ class IGlobal(IGlobalBase):
             if not self._quota_refusal_logged:
                 self._quota_refusal_logged = True
                 warning(
-                    f"tool_tenki: Tenki refused to create a sandbox session at the workspace's limit ({e}). Every "
+                    f"tool_tenki: Luxor refused to create a sandbox session at the workspace's limit ({e}). Every "
                     'running session in the workspace counts against it, whichever pipeline started it.'
                 )
             raise SessionUnavailableError(
-                f'Tenki refused to create a sandbox session: {e}. That is a limit of the Tenki workspace this '
+                f'Luxor refused to create a sandbox session: {e}. That is a limit of the Luxor workspace this '
                 'pipeline uses, not of this call: a call works again once another session in the workspace has '
-                'ended, and the operator can raise the limit with Tenki.'
+                'ended, and the operator can raise the limit with Luxor.'
             ) from e
         except (WaitReadyFailedError, TemplateRuntimeFailedError) as e:
             self._close_left_running(e)
@@ -705,12 +1082,14 @@ class IGlobal(IGlobalBase):
         except (RuntimeError, TimeoutError) as e:
             # The readiness wait's plain error for a new sandbox that went straight to a terminal state.
             raise SessionUnavailableError(f'the new sandbox session did not start: {e}') from e
+
+        # Step 2: every file call gets a deadline; a session whose SDK changed shape could hang for good, so it is
+        # closed unused
         try:
-            bound_file_calls(session, self.rpc_timeout_secs)
+            bound_file_calls(session, glb.rpc_timeout_secs)
         except AttributeError as e:
-            # An SDK whose file API changed shape: its file calls could hang for good, so the session is not used.
             message = (
-                'tool_tenki cannot put a deadline on file calls with this version of the Tenki SDK, '
+                'tool_tenki cannot put a deadline on file calls with this version of the Luxor SDK, '
                 'so the new sandbox session was closed without being used'
             )
             warning(f'tool_tenki: {message} ({e})')
@@ -720,57 +1099,17 @@ class IGlobal(IGlobalBase):
 
     def _close_left_running(self, error: Exception) -> None:
         """Close the sandbox a failed create left running, so it stops billing."""
-        # WaitReadyFailedError carries the live handle; TemplateRuntimeFailedError only the info record, or nothing.
+        # Step 1: WaitReadyFailedError carries the live handle; TemplateRuntimeFailedError only the info record,
+        # or nothing
         carried = getattr(error, 'sandbox', None)
         if carried is None:
             return
+
+        # Step 2: close the handle, or one fetched by the record's id; a failure is only logged
         try:
             if callable(getattr(carried, 'close', None)):
                 carried.close()
             elif getattr(carried, 'id', '') and getattr(carried, 'state', '') not in _GONE_STATES:
-                self.client.get(carried.id).close()
+                self._glb.client.get(carried.id).close()
         except Exception as e:
             warning(f'tool_tenki: could not close the sandbox a failed create left running: {e}')
-
-    def _close_tagged_sessions(self) -> None:
-        """Close any session of this run's tag still running: a failed drop or create the node holds no handle for."""
-        if not self._run_tag or not self._create_attempted:
-            return  # nothing can carry the tag, and an unused node shuts down without the network
-        try:
-            leftover = self.client.list(tags=[self._run_tag])
-        except Exception as e:
-            warning(f"tool_tenki: could not list this run's sessions to clean up: {e}")
-            return
-        for sandbox in leftover:
-            if getattr(sandbox, 'state', '') in _GONE_STATES:
-                continue  # almost always the session closed just before, still listed while it terminates
-            try:
-                sandbox.close_if_open()
-                warning(f'tool_tenki: closed session {getattr(sandbox, "id", "?")}, which shutdown had left running')
-            except Exception as e:
-                warning(f'tool_tenki: could not close leftover session {getattr(sandbox, "id", "?")}: {e}')
-
-    def endGlobal(self) -> None:
-        # First, so that no call creates, resumes or uses a session after the close below.
-        self._ending = True
-        # An unclosed session bills until max_duration. A call holding the lock (a create, say) gets a short while to
-        # finish; a resume is not waited out. The client stays open then: closing its channel would cancel a create in
-        # flight, and a create that finishes later closes its own session through it.
-        lock = self._session_lock
-        locked = lock is not None and lock.acquire(timeout=_END_LOCK_WAIT_SECS)
-        try:
-            session, self.session = self.session, None
-            if session is not None:
-                self._close(session, 'the session')
-        finally:
-            if locked:
-                lock.release()
-        if self.client is not None:
-            self._close_tagged_sessions()
-            if locked or lock is None:
-                try:
-                    self.client.close()
-                except Exception as e:
-                    warning(f'tool_tenki: client close failed: {e}')
-                finally:
-                    self.client = None

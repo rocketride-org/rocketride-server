@@ -281,6 +281,13 @@ export interface TeamInfo {
 	 * Examples: `'task.execute'`, `'task.monitor'`, `'store.read'`.
 	 */
 	permissions: string[];
+
+	/**
+	 * The team's audience as the server composes it (`=team/<tid>`): what a
+	 * deploy verb's `teamId` takes for this team. Pass it unchanged; never
+	 * build or parse one.
+	 */
+	audience?: string;
 }
 
 /**
@@ -316,6 +323,13 @@ export interface OrgInfo {
 	 * Each entry includes team-scoped permissions.
 	 */
 	teams: TeamInfo[];
+
+	/**
+	 * The org rung's audience as the server composes it (`=org/<oid>`): the
+	 * target to pass back unchanged to publish to the organisation (org
+	 * admins only). Never parse it.
+	 */
+	audience?: string;
 
 	/**
 	 * Id of the organisation's default development team — the team invites
@@ -379,12 +393,20 @@ export interface ConnectResult {
 	locale: string;
 
 	/**
-	 * ID of the user's development team. It carries NO authorization meaning:
-	 * it is the billing and environment-layer context for dev runs and for
-	 * `@me` publishes. Team-scoped operations always name their team
-	 * explicitly — there is no default-team fallback.
+	 * ID of the user's HOME team (the first of `teamOrder`). It carries NO
+	 * authorization meaning: it is the billing and environment-layer context
+	 * for dev runs and for `@me` publishes. Team-scoped operations always name
+	 * their team explicitly — there is no default-team fallback.
 	 */
 	devTeam: string;
+
+	/**
+	 * The user's TEAM ORDER in the active organization: `@team` name
+	 * resolution walks it first to last, the first team is the home team.
+	 * `account.setTeamOrder()` reorders it. Optional on the type only because
+	 * the frozen 1.x contract floors predate it; every current server sends it.
+	 */
+	teamOrder?: string[];
 
 	/**
 	 * The organisation the authenticated user belongs to, with its own
@@ -418,6 +440,13 @@ export interface ConnectResult {
 	 * Set manually in the database, never via API.
 	 */
 	sysPermissions?: string[];
+
+	/**
+	 * The API key's task-address scope: patterns (`developerId.pipelineId.source`
+	 * or `developerId.pipelineId.*`) the key may send to; null/absent for an
+	 * unscoped key. Enforced server-side where a task address is resolved.
+	 */
+	endpoints?: string[] | null;
 
 	/** Credit wallet balance snapshot — resource→balance pairs. */
 	credits?: Record<string, unknown>;
@@ -525,6 +554,59 @@ export interface AppManifestEntry {
 
 	/** Feature flags enabled by the subscribed plan (only for subscribed paid apps). */
 	features?: string[];
+
+	/**
+	 * The app's settings contribution, in the VS Code `contributes.configuration`
+	 * shape (`{ title, properties }`): a permission-gated desktop app, which
+	 * never appears in the public probe, still delivers its settings schema.
+	 */
+	configuration?: { title?: string; properties: Record<string, unknown> };
+
+	/** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
+	kind?: 'app' | 'pipe';
+
+	/** An agent entry's address `developerId.pipeId`; `id` carries the same name. Absent on an app. */
+	pipe?: string;
+
+	/**
+	 * The app an agent entry opens, bound to it with `?pipe=<address>`;
+	 * `moduleId` is that app's module. Absent on an app.
+	 */
+	hostAppId?: string;
+
+	/** The publisher's developer id, derived by the server from the id's namespace (`acme` for `acme.reports`); never authored. */
+	publisher?: string;
+
+	/** URL of the version's readme (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...` for an agent). Absent when the manifest declares none. */
+	readme?: string;
+
+	/** The shell editions the app serves (`'saas'`, `'oss'`, `'vscode'`). Null or absent: every shell. */
+	shells?: string[] | null;
+
+	/**
+	 * The app's monetization model: `'free'`, `'paywall'` or `'subscription'`
+	 * (absent = free). Distinct from `appStatus`, which is this account's
+	 * relationship to it.
+	 */
+	mode?: string;
+
+	/** The platform permissions a caller must hold, all of them, to be served the app (SaaS enforces them; empty = none). */
+	requiredPermissions?: string[];
+
+	/** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
+	rung?: string;
+
+	/** An agent entry's one-line pitch from its store block. Absent on an app. */
+	tagline?: string;
+
+	/** An agent entry's search tags from its store block. Absent on an app. */
+	tags?: string[];
+
+	/** An agent entry's links from its store block, label to URL. Absent on an app. */
+	links?: Record<string, string>;
+
+	/** The source an agent entry's address names when it names none. Absent on an app. */
+	defaultSource?: string;
 }
 
 /**

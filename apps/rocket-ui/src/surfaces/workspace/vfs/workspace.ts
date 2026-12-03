@@ -112,14 +112,14 @@ let activeScope: WorkspaceScope = { kind: 'user' };
 const SAFE_TEAM_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 /**
- * The physical store-path prefix of a scope: the '@/Team/=<id>/' scope
- * spelling (resolved and authorized server-side by team membership), or ''
+ * The store-path prefix of a scope: the team's id root '=team/<tid>/'
+ * (plan 2.5; resolved and authorized server-side by team membership), or ''
  * for the caller's own tree.
  *
  * @returns The prefix every physical path translation applies.
  */
 function scopePrefix(scope: WorkspaceScope): string {
-	return scope.kind === 'team' ? `@/Team/=${scope.teamId}/` : '';
+	return scope.kind === 'team' ? `=team/${scope.teamId}/` : '';
 }
 
 
@@ -335,7 +335,9 @@ export function storePathToVirtual(storePath: string): string | null {
 	if (prefix) {
 		if (!p.startsWith(prefix)) return null;
 		p = p.slice(prefix.length);
-	} else if (p.startsWith('@/')) {
+	} else if (p.startsWith('@') || p.startsWith('=')) {
+		// Any root ('@me', '@<team>', '=team/<tid>', ...) is another scope:
+		// under the own tree no entry may start with either sigil
 		return null;
 	}
 	for (const root of STORE_ROOTS_DEEPEST_FIRST) {
@@ -719,4 +721,79 @@ export function getWorkspaceVfs(): IWorkspaceFileSystem {
  */
 export function getStagedWorkspace(): StagedFileSystem {
 	return getWorkspace().view;
+}
+
+// =============================================================================
+// BYTES — the raw escape hatch beside the text-only view
+// =============================================================================
+
+/**
+ * Reads one workspace file as bytes, straight from the store: the view's
+ * content contract is text (vfsTypes), so images — icons, README assets —
+ * come through here. Null when the file is absent or over `maxBytes`.
+ *
+ * @param path - The virtual path ('apps/...', 'pipelines/...').
+ * @param maxBytes - The size cap.
+ * @param scope - The scope to read in (default: the active one; a dev session passes its own).
+ * @returns The bytes, or null.
+ */
+export async function readWorkspaceBytes(path: string, maxBytes: number, scope: WorkspaceScope = activeScope): Promise<Uint8Array | null> {
+	// step: the reference root is served from the app, never the store
+	const parsed = parsePath(path);
+	if (parsed.kind === 'reference') return null;
+	const [entry] = await requireClient().fsReadMany([toStorePath(parsed, scope)]);
+	if (!entry?.ok || !entry.data || entry.data.byteLength > maxBytes) return null;
+	return entry.data;
+}
+
+/**
+ * Writes one workspace file as bytes through the store's handle API (the
+ * view stages strings only), records it in the view's inventory so the
+ * Explorer lists it, and announces the change like a view write.
+ *
+ * Bytes bypass staging (stagedFileSystem: binary paths flow through in
+ * write-through mode only), so the write is refused in manual mode: a byte
+ * write there would land in the store at once, where Discard could not
+ * take it back.
+ *
+ * @param path - The virtual path.
+ * @param data - The bytes.
+ * @param origin - The writer's identity for the change notification.
+ */
+export async function writeWorkspaceBytes(path: string, data: Uint8Array, origin?: string): Promise<void> {
+	const wp = writablePath(path);
+	if (!wp.rest) throw new Error(`Cannot write to the ${wp.root}/ root.`);
+	const client = requireClient();
+	// step: the workspace that is current when the write STARTS is the one
+	// the write and the inventory update reach — a scope switch during the
+	// write must not land or list this file in the new scope
+	const { view, policy, scope } = getWorkspace();
+	const storePath = toStorePath(wp, scope);
+	if (policy.getMode() === 'manual') throw new Error(`Cannot write ${path}: binary files are written straight to the store, which manual commit mode cannot stage. Commit or discard pending changes and turn auto-commit on first.`);
+	const { handle } = await client.fsOpen(storePath, 'w');
+	try {
+		await client.fsWrite(handle, data);
+	} finally {
+		await client.fsClose(handle, 'w');
+	}
+	view.invalidate(path);
+	view.upsert(path, 'file');
+	emitFsChange(storePath, origin ?? DEFAULT_WRITE_ORIGIN);
+}
+
+/**
+ * Creates the folder chain above a path when it is not there yet (the
+ * store does not create parents on write), through the view so the
+ * Explorer learns of each folder.
+ *
+ * @param path - The virtual path of the file about to be written.
+ */
+export async function ensureWorkspaceParents(path: string): Promise<void> {
+	const view = getWorkspaceVfs();
+	const segments = path.split('/').filter((s) => s.length > 0);
+	// step: the mount itself always exists; walk the folders under it
+	for (let depth = 2; depth < segments.length; depth++) {
+		const dir = segments.slice(0, depth).join('/');
+		if ((await view.stat(dir)) === null) await view.mkdir(dir);
+	}
 }

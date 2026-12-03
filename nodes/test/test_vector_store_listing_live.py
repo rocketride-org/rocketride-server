@@ -17,7 +17,7 @@ import types
 
 import pytest
 
-from .test_vector_store_writes_live import _doc
+from .test_vector_store_writes_live import _doc, _resolved
 from .test_vector_store_writes_live import store_env as _shared_store_env
 
 # pytest registers a fixture under the name it is bound to in the module, so the
@@ -32,7 +32,7 @@ _EMBEDDING = [1.0, 0.0, 0.0]
 
 
 def _tools(store, allow_write=True):
-    """The store instance base on the real store, the way StoreGlobalBase leaves a node after beginGlobal.
+    """The store instance base on the real store, served to the call the way StoreGlobalBase.store_for does.
 
     The engine's IInstanceBase supplies _collect_tool_methods, so discovery is
     the real thing; no engine wiring beyond IGlobal, as in test_store_base.
@@ -41,13 +41,9 @@ def _tools(store, allow_write=True):
 
     tool = StoreInstanceBase.__new__(StoreInstanceBase)
     tool.IGlobal = types.SimpleNamespace(
-        serverName='rrvector',
-        store=store,
-        embed_query=None,
-        embed_model_name=None,
-        expose_tools=True,
-        allow_write=allow_write,
+        store=store, _stores={}, store_for=lambda settings: store, embed_query=None, embed_model_name=None
     )
+    tool._settings = {'serverName': 'rrvector', 'expose_tools': True, 'allow_write': allow_write}
     return tool
 
 
@@ -293,7 +289,11 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
     store, _, _ = store_env
     _seed(store)
     # A second store on the same table, never written through: model unknown until stats checks.
-    reader = type(store)(store.node if store.node != 'rocketride' else 'rocketride_vector', _reader_config(store), {})
+    # The provider the store was built with is the service's logical type (store_postgres registers as postgres)
+    provider = store.node if store.node != 'rocketride' else 'rocketride_vector'
+    # store_postgres opens the reader on the same connection (self.server) as the first store
+    connection = (store.server,) if store.node == 'postgres' else ()
+    reader = type(store)(provider, _resolved(provider, _reader_config(store)), {}, *connection)
     try:
         assert (reader.modelName, reader.vectorSize) == ('', 0)
         stats = _tools(reader, allow_write=False).stats({})
@@ -305,14 +305,8 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
 
 
 def _reader_config(store):
-    """The connection config a second Store needs to open the same table."""
+    """The config a second Store needs to open the same table: store_postgres's login is its connection's."""
     config = {'collection': store.collection, 'similarity': 'cosine'}
     if store.node == 'postgres':
-        config.update(
-            host=store.host,
-            port=store.port,
-            user=getattr(store, 'user', None),
-            password=getattr(store, 'password', None),
-            database=getattr(store, 'database', None),
-        )
+        config.update(database=store.database)
     return config

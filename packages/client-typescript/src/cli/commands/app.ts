@@ -32,7 +32,7 @@
  * verify` needs no connection. Every other verb is a DEPLOYMENT-TARGET verb
  * (ROCKETRIDE_DEPLOY_* pair, hard stop when absent).
  *
- * `[app]` arguments take an app folder, an app id (`personal.clock`), its
+ * `[app]` arguments take an app folder, an app id (`clock`), its
  * name part (`clock`), its folder name (`clock-ui`), or nothing (the
  * current directory is the app). A lone number is read as the version, so
  * `rocketride app publish 3` works from inside an app folder.
@@ -41,7 +41,7 @@
 import { Command } from 'commander';
 import type { RocketRideClient } from '../../client/client';
 import { parseRegistryVersion, pickPublishVersion } from '../../client/deploy-helpers';
-import { addConnectionOptions, addDeployConnectionOptions, connectClient, connectDeploy, disconnectAll, formatWhen, onInterrupt, runCliCommand } from '../common';
+import { addConnectionOptions, addDeployConnectionOptions, connectClient, connectDeploy, formatWhen, onInterrupt, runCliCommand } from '../common';
 import { openBrowser } from './auth';
 import type { ConnectionOptions } from '../common';
 import type { Output } from '../output';
@@ -55,7 +55,6 @@ import { toHttpBase } from '../../../../client-common/typescript/src/provision';
 export interface AppCreateOptions extends ConnectionOptions {
 	template?: string;
 	name?: string;
-	developer?: string;
 	sidebar?: boolean;
 	statusFooter?: boolean;
 	docTabs?: boolean;
@@ -63,43 +62,6 @@ export interface AppCreateOptions extends ConnectionOptions {
 	install?: boolean;
 }
 
-/**
- * Resolves the app id namespace for `app create` the way the App Builder's
- * New App wizard does: an explicit `--developer` wins; otherwise the
- * development account's `organization.developerId`; otherwise
- * DEFAULT_DEVELOPER_ID with a warning naming both ways out. Scaffolding
- * stays offline-capable — a missing key or an unreachable server is a
- * warning, never a failure.
- *
- * @param options - Parsed command options (`--developer`, dev pair).
- * @param out - Command output (warnings go to stderr).
- * @returns The developer id to scaffold under.
- */
-async function resolveCreateDeveloperId(options: AppCreateOptions, out: Output): Promise<string> {
-	const { DEFAULT_DEVELOPER_ID, resolveDeveloperId } = await import('../../app-pack/index.js');
-	if (options.developer) return options.developer;
-
-	const fallback = (why: string): string => {
-		out.warn(`${why}; using '${DEFAULT_DEVELOPER_ID}' (run 'rocketride login', or pass --developer <id>)`);
-		return DEFAULT_DEVELOPER_ID;
-	};
-
-	// step: no key = no account to ask
-	if (!options.apikey) return fallback('no account credentials (ROCKETRIDE_APIKEY) to read a developer id from');
-
-	// step: the developer id rides the auth response — one connect, no extra
-	// call, closed before the scaffold so no idle socket outlives the read
-	let developerId: string | null;
-	try {
-		developerId = resolveDeveloperId(await connectClient(options));
-	} catch (err) {
-		return fallback(`could not read the developer id from ${options.uri} (${err instanceof Error ? err.message : String(err)})`);
-	} finally {
-		await disconnectAll();
-	}
-	if (!developerId) return fallback('the connected account has no registered developer id');
-	return developerId;
-}
 
 /**
  * The `app create` body: resolve the developer id, scaffold through the
@@ -111,13 +73,11 @@ async function resolveCreateDeveloperId(options: AppCreateOptions, out: Output):
  * @returns The exit code.
  */
 export async function executeAppCreate(slug: string, options: AppCreateOptions, out: Output): Promise<number> {
-	const developerId = await resolveCreateDeveloperId(options, out);
 	const { createAppWorkspace } = await import('../../app-pack/index.js');
 	const serverBaseUrl = options.uri ? toHttpBase(String(options.uri)) : undefined;
 	const created = await createAppWorkspace(options.workspace ?? process.cwd(), slug, {
 		template: options.template as 'Blank' | 'Dashboard' | undefined,
 		displayName: options.name,
-		developerId,
 		sidebar: Boolean(options.sidebar),
 		statusFooter: options.statusFooter !== false,
 		docTabs: Boolean(options.docTabs),
@@ -154,17 +114,22 @@ export function splitAppVersion(app?: string, version?: string): { app?: string;
 }
 
 /**
- * Normalizes a publish target: '@me', '@public', '@team/<name-or-id>'. The
- * leading '@' may be omitted.
+ * A typed publish target as the wire takes it (plan 2.5): '@me', '@<team>'
+ * (a team by name, any case), '=team/<tid>', '@org' (the organisation, org
+ * admins only), '@public', or any audience a row carried. The words 'me',
+ * 'org' and 'public' may be typed without their '@'; every other value
+ * passes through unchanged, for the server to read:
+ * the server owns the grammar and refuses the retired '@team/...' and
+ * '@user' by naming their replacement.
  *
  * @param target - The typed target.
  * @returns The wire target.
- * @throws Error on anything else.
+ * @throws Error when nothing was typed.
  */
 export function normalizePublishTarget(target: string): string {
-	const wire = target.startsWith('@') ? target : `@${target}`;
-	if (wire === '@me' || wire === '@public' || /^@team\/.+/.test(wire)) return wire;
-	throw new Error(`Unknown publish target '${target}' — use @me, @team/<name>, or @public`);
+	const typed = target.trim();
+	if (!typed) throw new Error('A publish target is required: @me, @<team>, =team/<tid>, @org or @public');
+	return typed === 'me' || typed === 'org' || typed === 'public' ? `@${typed}` : typed;
 }
 
 /**
@@ -221,7 +186,7 @@ async function waitForBuild(client: RocketRideClient, appId: string, registryVer
  * @param client - Connected deploy client.
  * @param appId - App id.
  * @param registryVersion - The version to publish.
- * @param target - Wire target ('@me', '@team/<x>', '@public').
+ * @param target - Wire target ('@me', '@<team>', '=team/<tid>', '@org', '@public').
  * @param out - Command output.
  * @returns The binding row.
  */
@@ -609,7 +574,7 @@ export function registerAppCommands(program: Command): void {
 		.addHelpText(
 			'after',
 			`
-[app] is an app folder (apps/clock-ui), an app id (personal.clock), its name
+[app] is an app folder (apps/clock-ui), an app id (clock), its name
 (clock), its folder name (clock-ui), or nothing (the current folder). A lone
 number is read as the version: 'rocketride app publish 3'.
 
@@ -623,7 +588,7 @@ Examples:
   rocketride app verify clock --store                local checks, incl. the store bar
   rocketride app deploy clock --publish @me          deploy, wait for the build, publish
   rocketride app versions clock                      version rail and where each is live
-  rocketride app publish clock 2 --to @team/QA       publish a version to a team
+  rocketride app publish clock 2 --to @QA            publish a version to a team (by name, or =team/<tid>)
   rocketride app unpublish clock --from @me          take it off your desktop
   rocketride app developer status                    your org's developer id
 
@@ -643,7 +608,6 @@ serving the app; a team or @public binding can keep it on your desktop.`,
 		.description('Scaffold a new app under ./apps/<slug>-ui (same scaffold as the App Builder wizard)')
 		.option('--template <name>', 'Template: Blank or Dashboard', 'Blank')
 		.option('--name <text>', 'Display name (default: title-cased slug)')
-		.option('--developer <id>', "Developer id for <developerId>.<slug> (default: the connected account's, else 'local')")
 		.option('--sidebar', 'Two-column layout with a navigation sidebar')
 		.option('--no-status-footer', 'Omit the bottom status bar')
 		.option('--doc-tabs', 'Document tab strip (Documents + DocTabs)')
@@ -690,7 +654,7 @@ serving the app; a team or @public binding can keep it on your desktop.`,
 		.command('deploy [app]')
 		.description("Pack an app's source and deploy it as the next registry version")
 		.option('--comment <text>', 'What-changed note kept in the registry')
-		.option('--publish <target>', 'After the server build finishes, publish to @me, @team/<name>, or @public')
+		.option('--publish <target>', 'After the server build finishes, publish to @me, @<team>, =team/<tid>, or @public')
 		.option('--verbose', 'Narrate every pack step (include checks, per-file adds, totals)')
 		.option(workspaceOption, workspaceHelp)
 		.action(async (app, options) => {
@@ -702,7 +666,7 @@ serving the app; a team or @public binding can keep it on your desktop.`,
 	const publishCmd = appCmd
 		.command('publish [app] [version]')
 		.description('Publish a version to an audience (default: newest version, to @me; waits for its build)')
-		.option('--to <target>', '@me, @team/<name>, or @public', '@me')
+		.option('--to <target>', '@me, @<team>, =team/<tid>, or @public', '@me')
 		.option(workspaceOption, workspaceHelp)
 		.action(async (app, version, options) => {
 			await runCliCommand(options, (out) => executeAppPublish(app, version, options, out));
@@ -717,7 +681,7 @@ serving the app; a team or @public binding can keep it on your desktop.`,
 		const cmd = appCmd
 			.command(`${verb} [app]`)
 			.description(description)
-			.option('--from <target>', '@me, @team/<name>, or @public')
+			.option('--from <target>', '@me, @<team>, =team/<tid>, or @public')
 			.option(workspaceOption, workspaceHelp)
 			.action(async (app, options) => {
 				await runCliCommand(options, (out) => executeAppUnbind(verb, app, options, out));

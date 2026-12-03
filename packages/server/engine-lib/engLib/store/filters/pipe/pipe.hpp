@@ -145,9 +145,159 @@ public:
     SharedPtr<IFilterGlobal> global;
 
     //-----------------------------------------------------------------
-    /// @details
-    ///		Debugger support
+    // Binding identity - set by IServiceEndpoint::getPipe() each time
+    // this pipe is handed out. The slot `pipeId` is reused; the trace
+    // id never is.
     //-----------------------------------------------------------------
-    Debugger debugger;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The request tree this pipe currently serves: minted from the
+    ///		process-wide counter when the pipe starts a tree, or the id of
+    ///		the live tree it joined. Every pipe of one tree carries the
+    ///		same id; 0 when the pipe has never been handed out
+    //-----------------------------------------------------------------
+    uint64_t traceId = 0;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Trace level of the current binding - every trace gate on the
+    ///		pipe reads this, never the endpoint default
+    //-----------------------------------------------------------------
+    PIPELINE_TRACE_LEVEL traceLevel = PIPELINE_TRACE_LEVEL::NONE;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Nesting depth of Binder::callMethods on this pipe - the
+    ///		recursion guard (CONST_MAX_BIND_DEPTH)
+    //-----------------------------------------------------------------
+    std::atomic<int> bindDepth{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The request's cancel state, ONE atomic word holding two bits:
+    ///		REQUEST_CANCELLED once the caller's cancel was accepted, and
+    ///		REQUEST_CLOSING once the pipe's close pass has begun. Both
+    ///		moments change the word with an atomic read-modify-write
+    ///		(requestCancel, beginClosePass), so every cancel is ordered
+    ///		against the start of the close pass: it lands wholly before
+    ///		it (accepted: the flush pass stops at the next node and the
+    ///		object fails before any node's close hook) or wholly after it
+    ///		(too late: nothing changes and the real result is returned).
+    ///		Binder::callMethods refuses every lane but close with
+    ///		Ec::Cancelled once a cancel was accepted. One binding is one
+    ///		request: cleared by getPipe() when the slot is handed out
+    //-----------------------------------------------------------------
+    std::atomic<uint32_t> requestState{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Ask to cancel the request, from any thread
+    ///	@returns
+    ///		true when the request is cancelled (accepted now, or by an
+    ///		earlier cancel); false when the close pass has already begun
+    ///		and the cancel is too late
+    //-----------------------------------------------------------------
+    bool requestCancel() noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Whether a cancel was accepted for the current binding
+    //-----------------------------------------------------------------
+    bool isCancelled() const noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Mark the close pass begun: from here a cancel is refused as
+    ///		too late. Called by close() between the flush pass and the
+    ///		close pass
+    ///	@returns
+    ///		true when a cancel was accepted before this moment
+    //-----------------------------------------------------------------
+    bool beginClosePass() noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Clear the cancel state for a new binding of the slot
+    //-----------------------------------------------------------------
+    void resetRequestState() noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The binding generation: bumped by every getPipe() that hands
+    ///		this pipe out. Each instance of the chain binds to it on its
+    ///		first touch and is ended by putPipe() (plan 4.1 rule 2);
+    ///		0 = never handed out. Atomic: a node's handle (R325) reads
+    ///		it from any thread
+    //-----------------------------------------------------------------
+    std::atomic<uint64_t> generation{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Set by putPipe() once the binding's endInstance pass is done,
+    ///		cleared by the getPipe() that hands the pipe out again: from
+    ///		then on a node's handle refuses a new call (R325)
+    //-----------------------------------------------------------------
+    std::atomic<bool> closing{false};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Calls a node's handle has made into this pipe's instances and
+    ///		not finished (R325): putPipe() waits for them, a bounded time,
+    ///		before the pipe can serve another binding, so a call another
+    ///		thread started during this binding never lands in the next
+    //-----------------------------------------------------------------
+    std::atomic<int> inflight{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The binding's caller context (plan 5.3): set by the opener
+    ///		right after getPipe(), copied into each Python instance of
+    ///		the chain when the binder constructs it, cleared by
+    ///		putPipe(). A null handle means no caller (C++-driven work).
+    ///		Never keyed, never indexed: a node reaches only its own
+    //-----------------------------------------------------------------
+    py::object caller;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Emit one `>DBG` trace line for this binding, gated on
+    ///		traceLevel >= METADATA. Fields, '*'-separated:
+    ///		kind, pipeId, componentId, traceId, trace json. No engine-wide
+    ///		pipe count: a holder of a shared engine must not learn it
+    ///	@param[in]	kind
+    ///		BEGIN / END / ENTER / LEAVE
+    ///	@param[in]	componentId
+    ///		The component the line refers to (the entry name for
+    ///		BEGIN/END)
+    ///	@param[in]	trace
+    ///		The trace payload
+    //-----------------------------------------------------------------
+    void emitTrace(TextView kind, TextView componentId,
+                   const json::Value &trace) noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Emit a trace line for a filter instance: the component field
+    ///		is its stack index (pipeType.stackIndex), or its type for a
+    ///		filter the pipeline does not name
+    //-----------------------------------------------------------------
+    void emitTrace(TextView kind, IServiceFilterInstance *pInstance,
+                   const json::Value &trace) noexcept;
 };
+
+//-------------------------------------------------------------------------
+/// @details
+///		Maximum nesting of Binder::callMethods on one pipe before the
+///		call fails with Ec::Recursion
+//-------------------------------------------------------------------------
+_const int CONST_MAX_BIND_DEPTH = 64;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The bits of IFilterInstance::requestState: the caller's cancel was
+///		accepted, and the close pass has begun
+//-------------------------------------------------------------------------
+_const uint32_t REQUEST_CANCELLED = 0x1;
+_const uint32_t REQUEST_CLOSING = 0x2;
 }  // namespace engine::store::filter::pipe

@@ -64,19 +64,12 @@ def _ensure_ai_common() -> None:
     Deterministic behavior for THIS node is pinned locally after import (see
     below); the fresh stubs never leak thanks to the _saved_core restore.
     """
-    for name in ('ai', 'ai.common', 'ai.common.utils', 'ai.common.config'):
+    for name in ('ai', 'ai.common', 'ai.common.utils'):
         sys.modules[name] = types.ModuleType(name)
     # Mark containers as packages so sub-imports resolve even if not pre-inserted.
     sys.modules['ai'].__path__ = []
     sys.modules['ai.common'].__path__ = []
     sys.modules['ai.common.utils'].normalize_tool_input = _passthrough
-
-    class _Config:
-        @staticmethod
-        def getNodeConfig(*_a, **_k):
-            return {}
-
-    sys.modules['ai.common.config'].Config = _Config
 
 
 def _ensure_requests() -> None:
@@ -117,7 +110,6 @@ _CORE_STUBS = (
     'ai',
     'ai.common',
     'ai.common.utils',
-    'ai.common.config',
     'requests',
     'requests.exceptions',
     'tenacity',
@@ -133,7 +125,8 @@ _ensure_pkg()
 try:
     from tool_xtrace_memory import IInstance as IInstanceMod  # noqa: E402
     from tool_xtrace_memory.IInstance import IInstance, _coerce_messages  # noqa: E402
-    from tool_xtrace_memory.IGlobal import IGlobal, _split_group_ids  # noqa: E402
+    from tool_xtrace_memory.IInstance import split_group_ids as _split_group_ids  # noqa: E402
+    from tool_xtrace_memory.IGlobal import IGlobal  # noqa: E402
 finally:
     for _name, _mod in _saved_core.items():
         if _mod is None:
@@ -152,21 +145,23 @@ IInstanceMod.normalize_tool_input = _passthrough
 
 
 def _make_global(**overrides):
+    """An IGlobal with the test account, carrying the scope and options its calls bind."""
     glb = IGlobal()
-    glb.api_key = 'xtk_test'
-    glb.org_id = 'org_test'
-    glb.base_url = 'https://api.production.xtrace.ai'
-    glb.user_id = 'alice'
-    glb.agent_id = ''
-    glb.app_id = ''
-    glb.group_ids = []
-    glb.wait = True
-    glb.ingest_timeout = 30
-    glb.extract_artifacts = False
-    glb.search_mode = 'compose'
-    glb.search_limit = 10
-    for k, v in overrides.items():
-        setattr(glb, k, v)
+    glb.api_key = overrides.pop('api_key', 'xtk_test')
+    glb.org_id = overrides.pop('org_id', 'org_test')
+    glb.base_url = overrides.pop('base_url', 'https://api.production.xtrace.ai')
+    glb.call_settings = {
+        'user_id': 'alice',
+        'agent_id': '',
+        'app_id': '',
+        'group_ids': [],
+        'wait': True,
+        'ingest_timeout': 30,
+        'extract_artifacts': False,
+        'search_mode': 'compose',
+        'search_limit': 10,
+        **overrides,
+    }
     return glb
 
 
@@ -195,8 +190,53 @@ def captured(monkeypatch):
 def _instance(glb):
     inst = IInstance()
     inst.IGlobal = glb
+    # The scope and the ingest/recall options are the call's settings
+    inst.settings = types.SimpleNamespace(**glb.call_settings)
     inst._conv_id = 'conv_fixed'
     return inst
+
+
+# ---------------------------------------------------------------------------
+# IGlobal: resolved config
+# ---------------------------------------------------------------------------
+
+
+def test_begin_global_reads_the_resolved_config(monkeypatch):
+    """Starting the node copies every schema leaf off ``self.config``: ids stripped, booleans and bounds as typed.
+
+    The resolver itself (defaults, bounds, ``${ROCKETRIDE_XTRACE_APIKEY}``) is
+    rocketlib's contract, covered by its own matrix; this pins what the node
+    does with the resolved view.
+    """
+    resolved = types.SimpleNamespace(
+        api_key=' xtk_resolved ',
+        org_id=' org_1 ',
+        base_url='https://api.production.xtrace.ai/',
+        user_id=' alice ',
+        agent_id='',
+        app_id='',
+        group_ids='grp_a, grp_b',
+        wait=False,
+        ingest_timeout=45,
+        extract_artifacts=True,
+        search_mode='retrieve',
+        search_limit=5,
+    )
+    monkeypatch.setattr(IGlobal, 'config', property(lambda self: resolved), raising=False)
+    glb = IGlobal()
+    glb.beginGlobal()
+    assert (glb.api_key, glb.org_id) == ('xtk_resolved', 'org_1')
+    assert glb.base_url == 'https://api.production.xtrace.ai'
+
+    # The scope and the options are a call's settings, read by the instance
+    inst = IInstance()
+    inst.IGlobal = glb
+    inst.settings = resolved
+    call = inst._call_options()
+    assert call.user_id == 'alice'
+    assert call.group_ids == ['grp_a', 'grp_b']
+    assert (call.wait, call.extract_artifacts) == (False, True)
+    assert (call.ingest_timeout, call.search_mode, call.search_limit) == (45, 'retrieve', 5)
 
 
 # ---------------------------------------------------------------------------
@@ -330,3 +370,20 @@ def test_recall_group_scope_from_args(captured):
     assert p['group_ids'] == ['grp_tokyo']
     assert p['mode'] == 'retrieve'
     assert 'user_id' not in p
+
+
+def test_one_control_serves_two_calls_with_their_own_scope_and_mode(captured):
+    """The default scope and the search options are each call's: one control, two calls, two bodies."""
+    captured['response'] = {'mode': 'compose', 'context': '', 'data': []}
+    glb = _make_global()
+    first = _instance(glb)
+    second = _instance(glb)
+    second.settings = types.SimpleNamespace(
+        **{**glb.call_settings, 'user_id': 'bob', 'search_mode': 'retrieve', 'search_limit': 4}
+    )
+
+    first.recall({'query': 'q'})
+    second.recall({'query': 'q'})
+
+    bodies = [call['payload'] for call in captured['calls']]
+    assert [(p['user_id'], p['mode'], p['limit']) for p in bodies] == [('alice', 'compose', 10), ('bob', 'retrieve', 4)]

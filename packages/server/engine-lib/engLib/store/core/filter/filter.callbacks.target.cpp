@@ -95,8 +95,8 @@ void IServiceFilterInstance::cb_control(std::string &classType,
         throw APERR(Ec::InvalidParam, "No control listeners registered for ",
                     classType);
 
-    // Get the trace level
-    auto traceLevel = endpoint->config.pipelineTraceLevel;
+    // Get the trace level of this binding
+    auto traceLevel = pipe->traceLevel;
 
     // ---- Targeted dispatch: if nodeId is provided, call that node directly
     if (!nodeId.empty()) {
@@ -117,7 +117,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                         control.attr("model_dump")());
             }
 
-            this->pipe->debugger.debugEnter(filter.get(), enterTrace);
+            this->pipe->emitTrace("ENTER", filter.get(), enterTrace);
 
             ccode = filter->control(control);
 
@@ -136,7 +136,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                         control.attr("model_dump")());
             }
 
-            this->pipe->debugger.debugLeave(filter.get(), leaveTrace);
+            this->pipe->emitTrace("LEAVE", filter.get(), leaveTrace);
 
             if (ccode) throw ccode;
             return;
@@ -163,7 +163,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                     control.attr("model_dump")());
         }
 
-        this->pipe->debugger.debugEnter(filter.get(), enterTrace);
+        this->pipe->emitTrace("ENTER", filter.get(), enterTrace);
 
         // Call the control function
         ccode = filter->control(control);
@@ -183,7 +183,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
             }
 
             // And inform we are leaving
-            this->pipe->debugger.debugLeave(filter.get(), leaveTrace);
+            this->pipe->emitTrace("LEAVE", filter.get(), leaveTrace);
             return;
         }
 
@@ -202,7 +202,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
             }
 
             // And inform we are leaving
-            this->pipe->debugger.debugLeave(filter.get(), leaveTrace);
+            this->pipe->emitTrace("LEAVE", filter.get(), leaveTrace);
             continue;
         }
 
@@ -216,7 +216,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
             leaveTrace["error"] = ccode.message();
         }
 
-        this->pipe->debugger.debugLeave(filter.get(), leaveTrace);
+        this->pipe->emitTrace("LEAVE", filter.get(), leaveTrace);
         throw ccode;
     }
 
@@ -672,6 +672,34 @@ void IServiceFilterInstance::cb_writeTagEndObject() noexcept(false) {
         if (auto ccode = binder.writeTag(&objectEnd)) throw ccode;
     }
 };
+
+//-------------------------------------------------------------------------
+/// @details
+///		Cancel the request this pipe serves, from whichever thread asks.
+///		Accepted until the pipe's close pass begins: the write in flight
+///		fails at its next node boundary with Ec::Cancelled, the flush pass
+///		stops at the next node, and the object fails before any node's
+///		close hook. Refused once the close pass has begun: the command is
+///		complete and its real result is returned
+///	@returns
+///		true when the request is cancelled, false when the cancel is too
+///		late
+//-------------------------------------------------------------------------
+bool IServiceFilterInstance::cb_cancel() noexcept(false) {
+    // Check to make sure target mode
+    if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
+        throw APERR(Ec::InvalidParam,
+                    "You must be in target mode to use cancel");
+
+    // A pipe filter that was never put on a stack has no binding to cancel
+    if (!pipe)
+        throw APERR(Ec::NotOpen, "The pipe is not bound; nothing to cancel");
+
+    // One atomic exchange on the pipe's state word, ordered against the
+    // start of the close pass, so the answer is the truth: accepted means
+    // the object will not complete, refused means it closes as it would
+    return pipe->requestCancel();
+}
 
 void IServiceFilterInstance::cb_close() noexcept(false) {
     // Check to make sure target mode

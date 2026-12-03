@@ -35,33 +35,39 @@
 	//
 	// Optional:
 	//		The path is the executable/script code - it is node dependent
-	// 		and is optional for most node
+	//		and is optional for most node
 	//
 	"path": "nodes.llm_openai_api",
 	//
 	// Required:
-	//		The prefix map when added/removed when convertting URLs <=> paths
+	//		The prefix map when added/removed when converting URLs <=> paths
 	//
 	"prefix": "llm",
 	//
 	// Optional:
-	//		Description to of this driver
+	//		Description of this driver
 	//
-	"description": ["A component that connects to any OpenAI-compatible API endpoint for language model ", "inference. Supports custom base URLs for providers like Featherless, Together, Groq, ", "Ollama, LM Studio, and any other OpenAI SDK-compatible service. Configure with your ", "provider's base URL, API key, and model name."],
+	"description": [
+		"A component that connects to any OpenAI-compatible API endpoint for language model ",
+		"inference. Supports custom base URLs for providers like Featherless, Together, Groq, ",
+		"Ollama, LM Studio, vLLM, and any other OpenAI SDK-compatible service, your own server ",
+		"included. Choose an OpenAI-compatible connection (the server's URL and its API key) and ",
+		"set the model name."
+	],
 	//
 	// Optional:
-	//	  The icon is the icon to display in the UI for this node
+	//		The icon is the icon to display in the UI for this node
 	//
 	"icon": "openai.svg",
-	"documentation": "https://docs.rocketride.org/nodes/llm_openai_api",
+	"documentation": "https://docs.rocketride.ai/nodes/llm_openai_api",
 	//
-	//  Optional:
-	//      Rendering hints to the UI which indicate which fields of
+	// Optional:
+	//		Rendering hints to the UI which indicate which fields of
 	//		the configuration should be used to display information
 	//
-	"tile": ["Model: ${parameters.llm_openai_api.profile}"],
+	"tile": ["Model: ${parameters.llm_openai_api.model}"],
 	//
-	//	Optional:
+	// Optional:
 	//		As a pipe component, define what this pipe component takes
 	//		and what it produces
 	//
@@ -69,98 +75,100 @@
 		"questions": ["answers"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		"default": "custom",
-		"profiles": {
-			"custom": {
-				"model": "",
-				"base_url": "",
-				"modelTotalTokens": 32768,
-				"apikey": ""
-			}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The model is a free-text id: this node
+	//		reaches any OpenAI-compatible endpoint, so there is no catalog to
+	//		select from. Every leaf is stored flat. The server's URL and its key
+	//		are the connection's (see "credentials"), not the node's.
 	//
-	"fields": {
-		"model": {
+	"propertyDefinitions": {
+		"llm_openai_api.model": {
+			"param": true,
+			"tool": false,
 			"type": "string",
 			"title": "Model",
-			"description": "Model name (e.g. zai-org/GLM-5, meta-llama/Llama-3-70b)"
+			"description": "Model name (e.g. zai-org/GLM-5, meta-llama/Llama-3-70b)",
+			"required": true
 		},
-		"base_url": {
-			"type": "string",
-			"title": "Base URL",
-			"description": "API base URL (e.g. https://api.featherless.ai/v1)"
-		},
-		"modelTotalTokens": {
-			"type": "number",
-			"title": "Tokens",
-			"description": "Total Tokens"
-		},
-		"modelOutputTokens": {
+		"llm_openai_api.modelTotalTokens": { "param": true, "tool": false, "type": "number", "title": "Tokens", "description": "Total Tokens", "minimum": 1, "default": 32768 },
+		"llm_openai_api.modelOutputTokens": {
+			"param": true,
+			"tool": false,
 			"type": "integer",
 			"title": "Output Tokens",
 			"description": "Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it.",
-			"minimum": 1024,
-			"optional": true
+			"minimum": 1024
 		},
-		"openai_api.custom": {
-			"object": "custom",
-			"properties": ["model", "base_url", "modelTotalTokens", "modelOutputTokens", "llm.cloud.apikey", "llm.cloud.modelSource"]
-		},
-		"openai_api.profile": {
-			"title": "Model",
-			"description": "Profile selection",
-			"type": "string",
-			"default": "custom",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "custom",
-					"properties": ["openai_api.custom"]
-				}
-			]
+		"llm_openai_api.temperature": {
+			"param": true,
+			"type": "number",
+			"title": "Temperature",
+			"description": "Sampling temperature: 0 is generally more deterministic, higher values increase variety. Some models run only at their own default and reject any other value (newer Claude models, OpenAI's reasoning models, and gateways in front of them). The node then sends the request again without a temperature and, if that goes through, warns and leaves it out of that model's requests for the rest of the run.",
+			"default": 0,
+			"minimum": 0,
+			"maximum": 2
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		map be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "OpenAI-Compatible API",
-			"properties": ["openai_api.profile"]
-		}
+	"properties": [
+		"llm_openai_api.model",
+		"llm_openai_api.modelTotalTokens",
+		"llm_openai_api.modelOutputTokens",
+		"llm_openai_api.temperature"
 	],
 	//
 	// Optional:
-	//		Test configuration for automated node testing.
-	//		Runs against a local test server with mocked langchain_openai so no
-	//		real API key is required. ROCKETRIDE_MOCK must point to nodes/test/mocks.
+	//		The connection this node reaches its server with: a keyring
+	//		connection of the shared "openai_compatible" type
+	//		(core/services.credentials.json), which holds the server's URL (its
+	//		OpenAI API base, such as https://api.featherless.ai/v1 or a server of
+	//		your own) and its API key. The node's config names none and holds no
+	//		key: each level (a person, a team, the workspace) chooses a
+	//		connection for the node, and the egress proxy sends each request to
+	//		the connection's URL with its key written in.
+	//
+	"credentials": { "type": "openai_compatible" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. The node has no model
+	//		selector, so "config" names the model. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its fields and secret fields, as rrext_credentials create takes them.
 	//
 	"test": {
 		"profiles": ["custom"],
+		"config": { "model": "mock-model" },
+		// A dummy server and key: the mocked SDK sends nothing
+		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
 				"name": "LLM returns mock response",
 				"text": "What is 2+2?",
 				"expect": {
-					"answers": {
-						"contains": "Mock LLM response"
-					}
+					"answers": { "contains": "Mock LLM response" }
 				}
+			}
+		]
+	},
+	"legacy": {
+		"selector": "profile",
+		"default": "custom",
+		"profiles": {
+			"custom": {
+				"model": "",
+				"modelTotalTokens": 32768
+			}
+		},
+		"dropped": ["apikey", "base_url"],
+		// The server a pipe used is the connection's now: it is named, so the connection is made for it
+		"warn": [
+			{
+				"key": "base_url",
+				"message": "this pipe used the server {value}: choose an OpenAI-compatible connection to that server in Settings > Agent Connections"
 			}
 		]
 	}

@@ -475,7 +475,11 @@ class TestLiveUvicorn:
         assert all('code=[redacted]&state=[redacted]&x=1' in line for line in lines[:3]), lines
         assert all('/task/fetch/[redacted]/remoteEntry.js' in line for line in lines[3:]), lines
         if http == 'h11':  # h11 logs the absolute form, userinfo included; httptools logs the path only
-            assert 'http%3A//[redacted]%40localhost/oauth/callback' in lines[2], lines
+            # uvicorn before 0.55 percent-escapes the absolute form in the access line, 0.55 prints it
+            # as sent; either way the userinfo is redacted (the 'SECRET' checks above cover the rest)
+            escaped = 'http%3A//[redacted]%40localhost/oauth/callback'
+            as_sent = 'http://[redacted]@localhost/oauth/callback'
+            assert escaped in lines[2] or as_sent in lines[2], lines
 
     @pytest.mark.parametrize(
         'ws',
@@ -484,6 +488,16 @@ class TestLiveUvicorn:
             _optional_backend('websockets-sansio', 'websockets'),
             _optional_backend('wsproto', 'wsproto'),
         ],
+    )
+    # The `websockets` case runs uvicorn's legacy backend on purpose: a server
+    # started with `--ws websockets` must hide credentials too. uvicorn and
+    # the websockets package both announce that backend as deprecated; that
+    # is theirs to say and nothing this test can change. When uvicorn drops
+    # the backend, the case goes and these three filters with it.
+    @pytest.mark.filterwarnings(
+        'ignore:websockets.legacy is deprecated:DeprecationWarning',
+        'ignore:The `websockets` implementation is deprecated',
+        'ignore:remove second argument of ws_handler:DeprecationWarning',
     )
     def test_websocket_lines_hide_credentials(self, ws):
         uvicorn = pytest.importorskip('uvicorn')

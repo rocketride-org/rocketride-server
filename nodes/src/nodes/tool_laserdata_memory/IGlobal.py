@@ -4,9 +4,9 @@
 # =============================================================================
 
 """
-LaserData memory node — global (per-pipe) state.
+LaserData memory node - global (per-pipe) state.
 
-Owns the LaserData connection lifecycle and the async→sync bridge. The Laser
+Owns the LaserData connection lifecycle and the async-to-sync bridge. The Laser
 SDK is a native (PyO3) async client whose futures must be created from a
 thread with a running event loop, so this module starts one persistent loop
 in a daemon thread and submits every SDK call to it via
@@ -21,36 +21,30 @@ import asyncio
 import concurrent.futures
 import os
 import threading
+import time
 from typing import Any, Coroutine
 
-from ai.common.config import Config
-from ai.common.utils import config_int
-from rocketlib import IGlobalBase, OPEN_MODE, debug, error, warning
+from rocketlib import IGlobalBase, debug, error, warning
 
-# Defaults / bounds (avoid magic constants scattered in the code).
-_DEFAULT_STREAM = 'rocketride-memory'
-_DEFAULT_RECALL_LIMIT = 10
-_MAX_RECALL_LIMIT = 200
-_DEFAULT_OP_TIMEOUT = 30
-_MIN_OP_TIMEOUT = 5
-_MAX_OP_TIMEOUT = 600
+# Bound the instance applies to the agent's per-call recall limit (the schema
+# bounds the configured default the same way).
+MAX_RECALL_LIMIT = 200
 # endGlobal must not hang a pipe teardown on a wedged connection close.
 _CLOSE_TIMEOUT = 5
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_laserdata_memory."""
+    """Global state for tool_laserdata_memory: the bridge loop and the shared connection.
+
+    The namespace, its override gate, the recall defaults and the operation timeout
+    are each call's settings, read by the instance.
+    """
 
     connection_string: str = ''
-    stream: str = _DEFAULT_STREAM
-    namespace: str = ''
-    allow_namespace_override: bool = True
-    folded: bool = True
-    recall_limit: int = _DEFAULT_RECALL_LIMIT
-    op_timeout: int = _DEFAULT_OP_TIMEOUT
+    stream: str = 'rocketride-memory'
 
     _loop: asyncio.AbstractEventLoop | None = None
-    _loop_thread: threading.Thread | None = None
+    _loop_thread: threading.Thread | None = None  # noqa: TID251 - annotation only; started by self.process.thread
     # Guards lazy connect: agents issue parallel tool calls, and an
     # unsynchronized check-then-act would open two connections and leak one.
     _connect_lock: threading.Lock | None = None
@@ -60,78 +54,73 @@ class IGlobal(IGlobalBase):
     # out their full op_timeout against a stopped loop.
     _closing: bool = False
     _pending: Any = None
+    #: Guards the in-flight set and the open/closing transition (beginGlobal makes one per global)
+    _pending_lock: threading.Lock = threading.Lock()
 
     def beginGlobal(self) -> None:
-        """Validate config and start the bridge loop (once per pipe)."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-
+        """Read the resolved config and start the bridge loop (once per pipe)."""
         # Install the node-local laser-sdk dependency before it is imported
         # (lazily, on the first connect).
         from depends import depends  # type: ignore
 
         depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        # The resolved config: the selected deployment's connection string
+        # flattened beside the shared leaves, bounds and types validated
+        cfg = self.config
 
-        connection_string = str(cfg.get('connection_string') or os.environ.get('LASER_CONNECTION_STRING', '')).strip()
+        # The connection string reaches the node through its config (a
+        # ${ROCKETRIDE_LASERDATA_CONNECTION_STRING} reference resolved per call);
+        # there is no process-env fallback
+        connection_string = str(cfg.connection_string or '').strip()
         if not connection_string:
-            error(
-                'laserdata: connection_string is required — set it in node config or the '
-                'LASER_CONNECTION_STRING env var (user:password@host:port)'
-            )
+            error('laserdata: connection_string is required (user:password@host:port)')
             raise ValueError('laserdata: connection_string is required')
         self.connection_string = connection_string
 
         # The Iggy stream the memory topics live in; the SDK requires a default
         # stream pinned at connect before laser.memory() can be used.
-        self.stream = str(cfg.get('stream') or _DEFAULT_STREAM).strip() or _DEFAULT_STREAM
-
-        self.namespace = str(cfg.get('namespace') or '').strip()
-
-        raw_override = cfg.get('allow_namespace_override', True)
-        self.allow_namespace_override = raw_override if isinstance(raw_override, bool) else True
-
-        raw_folded = cfg.get('folded', True)
-        self.folded = raw_folded if isinstance(raw_folded, bool) else True
-
-        # A malformed or non-positive number (e.g. a stray string from a
-        # hand-edited config, or 0 meaning "use default") falls back to the
-        # default rather than crashing pipe startup.
-        self.recall_limit = config_int(
-            cfg, 'recall_limit', _DEFAULT_RECALL_LIMIT, min_value=1, max_value=_MAX_RECALL_LIMIT
-        )
-        self.op_timeout = config_int(
-            cfg, 'op_timeout', _DEFAULT_OP_TIMEOUT, min_value=_MIN_OP_TIMEOUT, max_value=_MAX_OP_TIMEOUT
-        )
+        self.stream = cfg.stream.strip()
 
         self._closing = False
         self._pending = set()
+        self._pending_lock = threading.Lock()
         self._connect_lock = threading.Lock()
-        self._loop = asyncio.new_event_loop()
-        self._loop_thread = threading.Thread(target=self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
-        self._loop_thread.start()
+        self._loop = self.process.new_event_loop()
+        self._loop_thread = self.process.thread(self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
 
     def _run_loop(self) -> None:
         """Thread body: pin the bridge loop to this thread and run it forever."""
         asyncio.set_event_loop(self._loop)
         self._loop.run_forever()
 
-    def run(self, coro: Coroutine, *, timeout: float | None = None) -> Any:
+    def run(self, coro: Coroutine, *, timeout: float) -> Any:
         """Run an SDK coroutine on the bridge loop and wait for the result.
 
         Called from the engine's synchronous tool-dispatch thread, never from
-        the bridge loop itself (that would deadlock). Timeout defaults to the
-        configured ``op_timeout``.
+        the bridge loop itself (that would deadlock).
+
+        Args:
+            coro: The SDK coroutine.
+            timeout: Seconds to wait: what is left of the calling tool's ``op_timeout``.
         """
-        loop = self._loop
-        if self._closing or loop is None or not loop.is_running():
+        # A budget already spent (the connect used it all) is refused before the
+        # coroutine is submitted: work that has started cannot be undone by
+        # cancelling it, so the caller would see a timeout for a write that ran
+        if timeout <= 0:
             coro.close()
-            raise RuntimeError('laserdata: node is not open')
-        budget = self.op_timeout if timeout is None else timeout
-        future = asyncio.run_coroutine_threadsafe(coro, loop)
-        pending = self._pending
-        if pending is not None:
+            raise RuntimeError("laserdata: operation timed out (the call's op_timeout was spent before it started)")
+        budget = timeout
+        # The open-state check, the scheduling and the registration are one
+        # step under the lock teardown takes to close and snapshot the set,
+        # so a future is never scheduled after the snapshot it is missing from
+        with self._pending_lock:
+            loop = self._loop
+            pending = self._pending
+            if self._closing or loop is None or pending is None or not loop.is_running():
+                coro.close()
+                raise RuntimeError('laserdata: node is not open')
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
             pending.add(future)
         try:
             return future.result(budget)
@@ -139,41 +128,53 @@ class IGlobal(IGlobalBase):
             raise RuntimeError('laserdata: node is closing') from None
         except concurrent.futures.TimeoutError:
             future.cancel()
-            raise RuntimeError(f'laserdata: operation timed out after {budget}s') from None
+            raise RuntimeError(f'laserdata: operation timed out after {budget:.3g}s') from None
         finally:
-            if pending is not None:
+            with self._pending_lock:
                 pending.discard(future)
 
-    def get_laser(self) -> Any:
-        """Return the shared Laser connection, opening it on first use."""
+    def get_laser(self, *, timeout: float) -> Any:
+        """Return the shared Laser connection, opening it on first use.
+
+        A cold call spends its own budget on the connect: the wait for another
+        call's connect in flight and its own connect both end within
+        ``timeout``, so one tool call's ``op_timeout`` bounds its first connect
+        and its operation together.
+
+        Args:
+            timeout: Seconds the calling tool may still wait (what is left of its ``op_timeout``).
+
+        Raises:
+            RuntimeError: The connection did not open within ``timeout``.
+        """
         laser = self._laser
         if laser is None:
-            with self._connect_lock:
+            # Step 1: wait for the connect lock no longer than the caller's budget
+            deadline = time.monotonic() + timeout
+            if not self._connect_lock.acquire(timeout=max(timeout, 0)):
+                raise RuntimeError(f'laserdata: connect timed out after {max(timeout, 0):.3g}s')
+            try:
+                # Step 2: connect in what is left of it, unless the call ahead of us already did
                 if self._laser is None:
-                    self._laser = self.run(_connect(self.connection_string, self.stream))
+                    self._laser = self.run(
+                        _connect(self.connection_string, self.stream), timeout=deadline - time.monotonic()
+                    )
                     debug('laserdata: connected')
                 laser = self._laser
+            finally:
+                self._connect_lock.release()
         return laser
-
-    def validateConfig(self) -> None:
-        """Warn (without raising) when the connection string is missing."""
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            connection_string = str(
-                cfg.get('connection_string') or os.environ.get('LASER_CONNECTION_STRING', '')
-            ).strip()
-            if not connection_string:
-                warning('connection_string is required')
-        except Exception as e:
-            warning(str(e))
 
     def endGlobal(self) -> None:
         """Close the connection, stop the bridge loop, and clear secrets."""
-        self._closing = True
-        laser, self._laser = self._laser, None
-        loop, self._loop = self._loop, None
-        thread, self._loop_thread = self._loop_thread, None
-        pending, self._pending = self._pending, None
+        # The closing transition and the snapshot of in-flight futures happen
+        # under the lock run() registers under (see run)
+        with self._pending_lock:
+            self._closing = True
+            laser, self._laser = self._laser, None
+            loop, self._loop = self._loop, None
+            thread, self._loop_thread = self._loop_thread, None
+            pending, self._pending = self._pending, None
 
         # Fail concurrent in-flight tool calls fast: a cancelled future raises
         # in its waiting thread immediately instead of sitting out op_timeout
@@ -201,7 +202,7 @@ class IGlobal(IGlobalBase):
 async def _connect(connection_string: str, stream: str) -> Any:
     """Open the Laser connection with a pinned default stream (bridge loop).
 
-    laser-sdk is imported here — after ``depends()`` has installed it and only
+    laser-sdk is imported here - after ``depends()`` has installed it and only
     when a tool call actually needs the connection. The default stream must be
     pinned at connect for ``laser.memory(namespace)`` to resolve its topics.
     """

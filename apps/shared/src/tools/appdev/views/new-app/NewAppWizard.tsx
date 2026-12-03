@@ -168,8 +168,8 @@ export const NewAppWizard: React.FC<INewAppWizardProps> = ({ host }) => {
 		[host],
 	);
 
-	/** Claim a developer id from the form; the fresh identity replaces the
-	 *  'local' default. Rejections propagate so the form shows the reason. */
+	/** Claim a developer id from the form; the fresh identity carries it.
+	 *  Rejections propagate so the form shows the reason. */
 	const handleRegister = useCallback(
 		async (developerId: string): Promise<void> => {
 			if (!host.registerDeveloper) return;

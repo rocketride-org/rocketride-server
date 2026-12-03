@@ -21,13 +21,48 @@
 # SOFTWARE.
 # =============================================================================
 
-from typing import Any, Dict, Optional, List
-from ai.common.reader import ReaderBase
-from ai.common.config import Config
+from typing import Any, Dict, Mapping, Optional, List
+
+import httpx
 from rocketlib import debug
 
+from ai.egress.client import PLACEHOLDER_KEY, proxy_refusal
 
-class Parser(ReaderBase):
+#: Each request's timeout: reductoai 0.27's own default (DEFAULT_TIMEOUT), one hour with five seconds to connect.
+REQUEST_TIMEOUT = httpx.Timeout(timeout=3600, connect=5.0)
+
+
+def failure_reason(error: BaseException) -> str:
+    """
+    Why a parse failed, in words a person reads: the egress proxy's own reason, Reducto's status, or the failure's kind.
+
+    Never the error's own text: an SDK error can quote the request it was
+    sent with (the proxy's address among it), and a person can act on none of that.
+
+    Args:
+        error: What the SDK (or the upload) raised. The SDK's errors carry
+            ``response`` and ``status_code`` (``reducto.APIStatusError``);
+            its timeouts and connection errors are named by their class.
+
+    Returns:
+        A short phrase.
+    """
+    response = getattr(error, 'response', None)
+    refused = proxy_refusal(response)
+    if refused:
+        return f'the egress proxy refused it: {refused}'
+    status = getattr(error, 'status_code', None) or getattr(response, 'status_code', None)
+    if isinstance(status, int):
+        return f'Reducto answered HTTP {status}'
+    name = type(error).__name__
+    if 'Timeout' in name:
+        return 'Reducto did not answer in time'
+    if 'Connection' in name:
+        return 'Reducto could not be reached'
+    return name
+
+
+class Parser:
     """Parser class for Reducto document processing.
 
     This class handles the core interaction with Reducto's API endpoints for:
@@ -36,60 +71,70 @@ class Parser(ReaderBase):
     - Table detection and parsing
     """
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Initialize the Reducto parser with provider, connection config, and bag.
+    def __init__(self, provider: str, bag: Dict[str, Any], credential: Any, http_client: Any):
+        """Initialize the Reducto parser on the control's connection at the egress proxy.
+
+        The mode and its options are each call's: ``parse`` takes the call's
+        settings, so one parser (one connection) serves every call.
 
         Args:
             provider: The provider identifier
-            connConfig: Connection configuration dictionary
             bag: Shared resource bag from the endpoint
+            credential: The node's connection at the proxy (``self.server.credential()``)
+            http_client: The control's httpx client carrying the proxy's hooks
+                (``ai.egress.sdk.sdk_http_client``), shared by every parse's client
         """
-        # Init the base
-        super().__init__(provider, connConfig, bag)
-
         # Store the bag explicitly
         self.bag = bag
 
-        # Get the nodes configuration
-        self.config = Config.getNodeConfig(provider, connConfig)
+        # The connection's URL at the proxy and the client the SDK sends through; no key is in either
+        self._credential = credential
+        self._http_client = http_client
 
-        # Check if config has nested structure
-        if 'default' in self.config:
-            debug('Reducto Parser: Found nested config structure, extracting from default profile')
-            self.config = self.config.get('default', {})
-            debug(f'Reducto Parser: Extracted config: {self.config}')
+        debug('Reducto Parser initialized on its connection')
 
-        # Get configuration values
-        self._api_key = self.config.get('api_key')
-        self._parse_mode = self.config.get('parse_mode', False)  # False = Simple, True = Advanced
+    def _client(self) -> Any:
+        """A Reducto client on the connection: its proxy URL, a placeholder key, the proxy's httpx client.
 
-        # Track whether figure summarization was requested for this parser instance
-        self._summarize_text = False
+        The explicit base URL beats REDUCTO_BASE_URL in the engine's environment
+        (reducto/_client.py), and the explicit key beats REDUCTO_API_KEY and the
+        REDUCTO_IDENTITY_* variables. The timeout is the SDK's own default, one
+        hour with five seconds to connect (reducto/_constants.py DEFAULT_TIMEOUT),
+        passed explicitly; the SDK sends it with each request
+        (_base_client.py _build_request: timeout=self.timeout).
+        """
+        from reducto import Reducto
 
-        debug(
-            f'Reducto Parser initialized with parse_mode: {"Advanced" if self._parse_mode else "Simple"}, api_key: {"set" if self._api_key else "not set"}'
+        return Reducto(
+            api_key=PLACEHOLDER_KEY,
+            base_url=self._credential.url,
+            timeout=REQUEST_TIMEOUT,
+            http_client=self._http_client,
         )
 
-    def read(self, file_data: bytes) -> str:
+    def read(self, file_data: bytes, settings: Mapping) -> str:
         """Read and parse document data using Reducto.
 
-        This method is required by ReaderBase.
+        The reader hook the node calls.
 
         Args:
             file_data: Document data in bytes
+            settings: The call's settings (parse_mode and the mode's options)
 
         Returns:
             str: Parsed text content
         """
         debug(f'Reducto read method called with file size: {len(file_data)} bytes')
-        text, _tables = self.parse(file_data)
+        text, _tables = self.parse(file_data, settings)
         return text
 
-    def parse(self, file_data: bytes, file_name: Optional[str] = None) -> tuple[str, List[str]]:
+    def parse(self, file_data: bytes, settings: Mapping, file_name: Optional[str] = None) -> tuple[str, List[str]]:
         """Parse document data using Reducto API.
 
         Args:
             file_data: Document data in bytes
+            settings: The call's settings: parse_mode (False = Simple, True = Advanced)
+                and the mode's switches or option dictionaries
             file_name: Optional file name for better parsing
 
         Returns:
@@ -97,39 +142,33 @@ class Parser(ReaderBase):
         """
         debug(f'Reducto Parser: parse() called with file_size={len(file_data)} bytes, file_name={file_name}')
         try:
-            # Create a new Reducto client per parse to enable safe concurrency
-            from reducto import Reducto
-
-            if not self._api_key:
-                debug('Reducto Parser: ERROR - No API key!')
-                return '', []
-
-            reducto = Reducto(api_key=self._api_key)
+            # Create a new Reducto client per parse to enable safe concurrency (all share one httpx client)
+            reducto = self._client()
             upload = reducto.upload(file=(file_name, file_data))
             debug(f'Reducto Parser: Upload successful, upload object: {type(upload)}')
 
-            # SDK 0.13.0 API: only accepts 'input' and 'enhance' as top-level parameters.
+            # The node sends 'input' and 'enhance' only (reductoai 0.27's parse.run takes both as keywords).
             # All advanced behavior must be expressed via the 'enhance' dictionary.
             enhance_options = {}
 
-            if self._parse_mode:
+            if settings.get('parse_mode'):
                 debug('Reducto Parser: Using Advanced mode configuration')
                 import ast
 
                 # In Advanced mode, user provides raw Python dictionaries which we
                 # merge directly into the enhance_options bag.
-                if self.config.get('options'):
-                    user_options = ast.literal_eval(self.config.get('options'))
+                if settings.get('options'):
+                    user_options = ast.literal_eval(settings.get('options'))
                     if isinstance(user_options, dict):
                         enhance_options.update(user_options)
 
-                if self.config.get('advanced_options'):
-                    user_advanced_options = ast.literal_eval(self.config.get('advanced_options'))
+                if settings.get('advanced_options'):
+                    user_advanced_options = ast.literal_eval(settings.get('advanced_options'))
                     if isinstance(user_advanced_options, dict):
                         enhance_options.update(user_advanced_options)
 
-                if self.config.get('experimental_options'):
-                    user_experimental_options = ast.literal_eval(self.config.get('experimental_options'))
+                if settings.get('experimental_options'):
+                    user_experimental_options = ast.literal_eval(settings.get('experimental_options'))
                     if isinstance(user_experimental_options, dict):
                         enhance_options.update(user_experimental_options)
 
@@ -137,18 +176,16 @@ class Parser(ReaderBase):
                 debug('Reducto Parser: Using Simple mode configuration')
 
                 # 1. OCR settings
-                if self.config.get('Contains_Handwritten_Text'):
+                if settings.get('Contains_Handwritten_Text'):
                     enhance_options['ocr_mode'] = 'agentic'
                     debug('Reducto Parser: Enabled agentic OCR mode for handwritten text')
 
-                if self.config.get('Contains_Non_English_Text'):
+                if settings.get('Contains_Non_English_Text'):
                     enhance_options['ocr_system'] = 'multilingual'
                     debug('Reducto Parser: Enabled multilingual OCR system')
 
                 # 2. AI Figure/Image summarization
-                summarize_text = bool(
-                    self.config.get('Summarize_Text') or self.config.get('reducto.Summarize_Text', False)
-                )
+                summarize_text = bool(settings.get('Summarize_Text'))
                 enhance_options['summarize_figures'] = summarize_text
                 # SDK 0.13.0 doesn't support table summaries effectively, disable it
                 enhance_options['summarize_tables'] = False
@@ -156,11 +193,11 @@ class Parser(ReaderBase):
                 if summarize_text:
                     debug('Reducto Parser: Enabled AI figure/image summarization')
 
-            # Cache what we decided for use in extract_content()
-            self._summarize_text = bool(enhance_options.get('summarize_figures', False))
+            # What we decided, for extract_content() (this call's, never shared state)
+            summarize_figures = bool(enhance_options.get('summarize_figures', False))
 
             # Build the API call parameters
-            debug('Reducto Parser: Calling reducto.parse.run() with SDK 0.13.0 API...')
+            debug('Reducto Parser: Calling reducto.parse.run()...')
 
             # Get file_id from upload object
             file_id = getattr(upload, 'file_id', upload) if hasattr(upload, 'file_id') else upload
@@ -190,24 +227,25 @@ class Parser(ReaderBase):
                 raise
 
             debug('Reducto Parser: Extracting content from API response...')
-            text_content, table_content = self.extract_content(parse_result)
+            text_content, table_content = self.extract_content(parse_result, summarize_figures)
             debug(
                 f'Reducto Parser: extract_content() completed. Text length: {len(text_content)}, Tables: {len(table_content)}'
             )
             return text_content, table_content
 
         except Exception as e:
-            debug(f'Error parsing document with Reducto: {str(e)}')
-            import traceback
+            # Never swallowed (R344): an empty parse used to hide a refusal, a
+            # timeout or a wrong key as a document with no text. The object
+            # fails, naming why (IInstance marks its completion code with it)
+            debug(f'Reducto Parser: the parse failed ({type(e).__name__})')
+            raise RuntimeError(f'Reducto could not parse {file_name or "the document"}: {failure_reason(e)}') from None
 
-            debug(f'Full traceback: {traceback.format_exc()}')
-            return '', []
-
-    def extract_content(self, parse_response: Any) -> tuple[str, List[str]]:
+    def extract_content(self, parse_response: Any, summarize_figures: bool = False) -> tuple[str, List[str]]:
         """Extract text and table content from parse result.
 
         Args:
             parse_response: ParseResponse object from Reducto API
+            summarize_figures: The call asked for figure summaries, which are labelled as such
 
         Returns:
             Tuple containing:
@@ -255,7 +293,7 @@ class Parser(ReaderBase):
                                     block_texts.append(f'\n{content}\n')
                                 # Figure / image summaries provided by Reducto's AI
                                 elif block_type == 'figure' or block_type_raw == 'Figure':
-                                    if self._summarize_text:
+                                    if summarize_figures:
                                         block_texts.append(f'\n[DIAGRAM/IMAGE SUMMARY]: {content}\n')
                                     else:
                                         block_texts.append(f'{content}\n')

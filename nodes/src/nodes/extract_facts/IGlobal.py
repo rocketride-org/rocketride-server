@@ -21,33 +21,15 @@
 # SOFTWARE.
 # =============================================================================
 
-from typing import List
-from rocketlib import IGlobalBase, warning
-from ai.common.config import Config
+"""
+Extract Facts node - global state.
+
+The control holds nothing: the target fields, the validator toggle and the
+provenance toggle are per-call parameters the instance reads from its settings.
+"""
+
+from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
-    fields: List = []
-    validate: bool = True
-    include_provenance: bool = True
-
-    def beginGlobal(self) -> None:
-        # Get the config info
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        # Validator + provenance toggles (see services.json facts.validate / facts.include_provenance)
-        self.validate = bool(config.get('validate', True))
-        self.include_provenance = bool(config.get('include_provenance', True))
-
-        # Filter out fields with empty name or type
-        self.fields = []
-        for field in config.get('fields', []):
-            field_name = field.get('column', '')
-            field_type = field.get('type', '')
-            if not field_name or not field_type:
-                warning(f'Skipping incorrectly defined field with name "{field_name}" and type "{field_type}"')
-                continue
-            self.fields.append(field)
-
-    def endGlobal(self) -> None:
-        pass
+    """Nothing per control: every key of the node is read per call."""

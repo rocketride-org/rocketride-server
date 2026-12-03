@@ -15,7 +15,7 @@ thing.
 > regenerates its parameter tables from `services*.json`. `docs:gather` publishes
 > those READMEs to the site's Nodes section, grouped by `classType`. A second list
 > kept by hand drifts the moment a node is added — the one that used to live here
-> did. Browse the nodes at <https://docs.rocketride.org/nodes>, or read
+> did. Browse the nodes at <https://docs.rocketride.ai/nodes>, or read
 > `nodes/src/nodes/<node>/README.md` directly.
 >
 > For the file format, see [Node Service Definitions](services-schema.md); for the
@@ -74,7 +74,8 @@ on this:
 > A media lane handler receives, per stream, exactly one `BEGIN`, zero or more
 > `WRITE`s, and at most one `END`. That `END` is either the producer's own, passed
 > through exactly as it arrives, or one the base supplies in its place — when the
-> next stream begins on the lane, or as the object closes.
+> next stream begins on the lane, before your `flush` runs, or as the object
+> closes.
 >
 > The base supplies one only for a stream that received every byte its `BEGIN`
 > declared, so the guarantee is this and no more: a stream **displaced by the next
@@ -93,9 +94,17 @@ So a consumer keeps one buffer (or one write handle) per lane, fills it on
 `WRITE`, does its work on `END`, and drops whatever is still pending when a new
 `BEGIN` or an `open()` arrives. It never needs to work out which stream is which
 — the base delivers the `END` a producer failed to send before the next `BEGIN`
-reaches you. A node that holds an operating-system resource, such as an open file
-handle or a decoder, should also release it in `closing()`, which is the last call
-before the instance goes away.
+reaches you. Before each `flush` (or `closing`, its older name), the base
+delivers the `END` of every stream that has received all the bytes it declared
+but no `END`, so the output you write in `flush` includes it; a stream still
+short of its declared size is left alone there, neither ended nor reported,
+because `flush` may run again and the rest may still arrive. A failed object
+gets no `END` at flush. A node that holds an operating-system resource, such as
+an open file handle or a decoder, releases it in `close()`, which runs for every
+object, completed, failed or cancelled. The base delivers the `END` of a
+complete stream that still has none, one that completed after the last flush,
+before your `close()` body runs, and reports any stream that never completed, so
+release only what is left.
 
 Producers are the other half of the contract: **declare the stream's byte count
 on `BEGIN`**, because that is the only signal telling a complete stream from a
@@ -162,64 +171,70 @@ standalone catalog nodes.
 ## Adding a New Node
 
 1. Create a directory in `nodes/src/nodes/<node_name>/`.
-2. Implement the loader contract. The engine imports **one module** — the dotted
-   name in the service definition's `"path"` (`nodes.my_node`), which resolves to
-   the directory's `__init__.py` — and then reads two attributes off it:
+2. Implement the loader contract. The node package is **file-per-class**: the
+   engine takes the dotted package name from the service definition's `"path"`
+   (`nodes.my_node`) and imports each class from its own submodule, by file
+   name. It never reads a class off the package itself, so `__init__.py` carries
+   only the license header — no re-exports, no factories.
 
-   - **`IInstance` is required.** `IPythonInstanceBase` does
-     `m_pyModule.attr("IInstance")` with no guard, so a module that does not
-     export it fails to load
+   - **`<path>.IInstance` is required.** `IPythonInstanceBase` imports
+     `nodes.my_node.IInstance` and reads the `IInstance` class from it; a package
+     without `IInstance.py` fails to load
      (`packages/server/engine-lib/engLib/store/python/python-instance.cpp`).
-   - **`IGlobal` is optional.** `IPythonGlobalBase` guards it with
-     `py::hasattr(m_pyModule, "IGlobal")`. When present the engine instantiates it
-     once per pipeline, injects `IEndpoint` and `glb`, and calls `beginGlobal()` /
-     `endGlobal()` around the run (`python-global.cpp`). After a successful
-     task initialization, teardown runs even when execution fails or is
-     cancelled; an execution error takes precedence over a teardown error.
-     Long-running Python sources must return from `scanObjects` on cancellation:
-     poll `rocketlib.isCancelled()` between bounded waits when no scan callbacks
-     are being emitted. It reports the native engine's global or calling-thread
+   - **`<path>.IGlobal` is optional.** When the pipeline runs, `IPythonGlobalBase`
+     imports `nodes.my_node.IGlobal` if the file exists; an `IGlobal.py` that
+     does not define `IGlobal` is an error. Without the file the engine uses
+     `rocketlib.IGlobalBase`, which still resolves the node's configuration, so
+     `self.settings` works in a node that ships only `IInstance.py`
+     (`python-global.cpp`). The engine instantiates the global once per
+     pipeline, injects `IEndpoint` and `glb`, and calls `beginGlobal()` /
+     `endGlobal()` around the run. After a successful task initialization,
+     teardown runs even when execution fails or is cancelled; an execution
+     error takes precedence over a teardown error. Long-running Python sources
+     must return from `scanObjects` on cancellation: poll
+     `rocketlib.isCancelled()` between bounded waits when no scan callbacks are
+     being emitted. It reports the native engine's global or calling-thread
      cancellation flag. Chat, Webhook, Dropper, and Tools do this automatically.
      Cleanup is bounded by the supervisor's graceful-stop deadline, so external
-     resources should still have vendor-side timeouts for crashes or forced kills.
+     resources should still have vendor-side timeouts for crashes or forced
+     kills.
+   - **`<path>.IValidator` is optional and used only to validate.** When the
+     editor validates a configuration (CONFIG / PIPELINE_CONFIG mode) the engine
+     imports `nodes.my_node.IValidator` and nothing else from the package —
+     `IGlobal.py` and `IInstance.py` are never imported there, so they may import
+     heavy libraries at module top. Without the file the engine uses
+     `rocketlib.IValidatorBase`, which checks the stored configuration against
+     the schema. Add `IValidator.py` only for semantic checks the schema cannot
+     express (a connectivity probe, a JSON block parsed from text); keep it
+     import-light (`rocketlib`, the standard library, light clients).
+   - **`<path>.IEndpoint` is required for a node that registers as an
+     endpoint** (a source); `IPythonEndpointBase` imports it the same way
+     (`python-endpoint.cpp`). Filters do not need one.
 
-   Because the imported module is the package itself, `__init__.py` **must
-   re-export both symbols** — a class sitting in `my_node.py` that `__init__.py`
-   does not surface is invisible to the loader. There is no `process()` entry
-   point and no node class beyond these two.
+   There is no `process()` entry point and no node class beyond these.
 
    ```text
    nodes/src/nodes/my_node/
-   ├── __init__.py        # re-exports IGlobal and IInstance — this is what the engine imports
-   ├── IGlobal.py
-   ├── IInstance.py
+   ├── __init__.py        # license header only
+   ├── IGlobal.py         # optional: per-control caches (clients, models), never state
+   ├── IInstance.py       # required: per-object state
+   ├── IValidator.py      # optional: semantic config checks, import-light
    ├── services.json      # "path": "nodes.my_node"
    ├── my_node.svg
    └── requirements.txt
    ```
 
    ```python
-   # nodes/src/nodes/my_node/__init__.py
-   from .IGlobal import IGlobal
-   from .IInstance import IInstance
-
-   __all__ = ['IGlobal', 'IInstance']
-   ```
-
-   ```python
    # nodes/src/nodes/my_node/IGlobal.py
-   from rocketlib import IGlobalBase, OPEN_MODE
+   from rocketlib import IGlobalBase
 
 
    class IGlobal(IGlobalBase):
-       """Shared state, one per pipeline run."""
+       """Per-control caches, built once from self.config; never state."""
 
        def beginGlobal(self) -> None:
-           # The editor opens nodes in CONFIG mode just to validate settings —
-           # never install dependencies or open connections in that mode.
-           if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-               return
-
+           # Only called when the pipeline runs; validation imports IValidator
+           # instead, so installing dependencies here is safe.
            from depends import load_depends
 
            load_depends(__file__)  # installs this node's requirements.txt
@@ -246,11 +261,28 @@ standalone catalog nodes.
 
        def writeText(self, text: str) -> None:
            self.buffer += text
-           self.preventDefault()  # take the lane over; re-emit at closing
+           self.preventDefault()  # take the lane over; re-emit at flush
 
-       def closing(self) -> None:
-           self.instance.writeText(self.buffer.upper())
+       def flush(self) -> None:
+           text, self.buffer = self.buffer, ''
+           if text:
+               self.instance.writeText(text.upper())
    ```
+
+   **`flush` and `close`.** The engine ends each object in two passes: `flush` on
+   every node, then `close` on every node. `flush` finishes producing output for
+   what arrived so far. It may run more than once between `open` and `close`, so it
+   emits only what arrived since the previous flush, resets that state itself,
+   emits nothing when nothing arrived, and releases nothing. `close` releases what
+   the node holds (files, connections, temp folders, processes) and always runs,
+   including for a cancelled request, which skips the remaining flushes. A `close`
+   that commits checks `self.instance.currentObject.objectFailed` first. A `close`
+   that raises skips its own releases after the raise and fails the object's
+   close (the nodes after it still close, and the first error is the answer), so
+   guard each release and log its failure. `closing` is the older name of `flush`; the engine still
+   calls it, but the node lint refuses it (`closing-hook`), refuses releases in
+   `flush` (`flush-release`; exempt a line with `# flush-release-ok: <why>`), and
+   refuses unguarded releases in `close` (`close-unguarded`).
 
    **Only methods you actually override are bound.** At load time the engine walks
    a fixed list of callbacks and, for each, compares the method on your class with
@@ -258,7 +290,7 @@ standalone catalog nodes.
    unbound and the engine never calls it. Inheriting a method therefore costs
    nothing — but a misspelled method name silently does nothing rather than
    erroring. The bindable set is `beginInstance`, `endInstance`, `checkChanged`,
-   `control`, `open`, `closing`, `close`, `writeTag`, `writeText`, `writeTable`,
+   `control`, `open`, `flush` (or its older name `closing`), `close`, `writeTag`, `writeText`, `writeTable`,
    `writeWords`, `writeJson`, `writeAudio`, `writeVideo`, `writeImage`,
    `writeQuestions`, `writeAnswers`, `writeClassifications`,
    `writeClassificationContext`, `writeDocuments`, `getPermissions`,
@@ -268,10 +300,216 @@ standalone catalog nodes.
    methods with `@tool_function` (or `@invoke_function` for control-plane ops) and
    `IInstanceBase.invoke()` dispatches to them by name.
 
+   **What a node reads, and where it keeps what must survive a call.** The
+   IGlobal holds caches, never state: the balancer sends one pipeline's calls to
+   different replicas and an idle IGlobal is swept, so anything whose loss
+   changes an answer (a rolling window, a session, a counter) never lives on it,
+   at module scope, or on the instance (which lives one call). The doors:
+
+   - `self.config` (IGlobal): the configuration, the same for every call;
+     reading a `param`-flagged key here raises.
+   - `self.settings` (IInstance): this call's configuration, the configuration
+     plus the call's parameters; a selector among them re-resolves which branch
+     applies.
+   - `self.caller` (IInstance): who the call is for, read-only and bound once
+     by the engine. Use it for the node's own decisions and logs, never as a
+     key for anything the node keeps.
+   - `self.state` (IInstance): small JSON values that survive a call —
+     `get`, `put(key, value, ttl=)`, `delete`, `incr`, and
+     `with self.state.lock(key):` around a read-modify-write (a write to the
+     locked key after the lock's lease lapsed is refused, never laid over the
+     next holder's, when it goes through the same door as the lock: the same
+     `at()` scope word, or the default door for both. A write through another
+     word is not fenced, even when both words name one scope, such as `@team`
+     and that team's own name, or the default door and `@me`; lock and write
+     through one door). Rules that bound it:
+     - **Keys are named `<provider>.<key>`.** The server stores a key under
+       the scope it resolves (below) and the key AS THE NODE GIVES IT: no
+       pipeline address and no node id. So one key names one value for every
+       node of every pipeline that reaches the scope, and a node keeps its
+       own by naming its keys after its provider (`anomaly_detector.cpu`,
+       `memory_persistent.sessions`). The node lint refuses a key it can read
+       at build time that does not start with the node's provider
+       (`state-key`). Two nodes that should keep apart compose their keys from
+       what they are about (a configured name, a host, a bucket), never from
+       the component id, which repeats across pipelines (`llm_1` in one,
+       `llm_5` in another).
+     - **One pool of 64 keys per scope.** A scope holds at most 64 live keys,
+       shared by every node of every pipeline that reaches it. A write that
+       would create a 65th is refused with an error naming the limit and the
+       key prefixes holding the most; nothing is evicted. Writing a key the
+       scope already holds always succeeds, and a deleted or expired key frees
+       its slot. A node with many small items (one per series, per session)
+       bounds itself well below the pool, keeps them inside a few values, or
+       deletes what it no longer needs.
+     - **Every value expires, within 7 days.** A `put` or `incr` without a
+       `ttl` takes the pipeline's idle timeout, 7 days at most, and 7 days when
+       the pipeline has none; a `ttl` above 7 days is refused. Each write
+       restarts the expiry, so a value still in use is kept alive by writing
+       it. Never treat state as permanent storage: what must outlive a week of
+       silence belongs in `self.files`.
+   - `self.files` (IInstance; `IEndpoint.files` for a source's own scan): the
+     `.node-storage` folder of the scope's file space, beside `.projects` and
+     `.agents` — `read` (100 MB at most unless the node names `max_size`),
+     `write`, `open_write`/`write_chunk`/`close_write`, `list_dir`, `stat`,
+     `mkdir`, `rename`, `delete`, `put_json`/`get_json`, `create_json` (an
+     atomic create-if-absent), `get_url` (a short expiry by default). Paths are
+     relative to the folder; a node reaches anything inside it and nothing
+     outside it (`..` and every root are refused). The folder is shared by
+     every node that reaches the scope, like one database shared by many
+     tables: a node names its files and folders after its provider
+     (`tool_gcs/...`, `memory_persistent/redis-namespace.json`). People see it
+     in the file browser as `.node-storage`.
+
+   **Whose data a door reaches.** The node never names an identity; the server
+   resolves the scope of every request from its own records, never across an
+   organization:
+
+   - *A request with a caller* (a webhook, a chat, a tool call: any request
+     source), on every rung: the default door is the **caller's own**; `@team`
+     the caller's default team; `@org` the caller's organization; `@<team name>`
+     that team of the caller's organization, for a member only. Two people
+     calling one team deployment each reach their own state and files, and a
+     caller from another organization reaches that organization's, never the
+     publisher's.
+   - *A run with no caller* (a listener or a scan): the rung it was started
+     from: a person's run that person, a team deployment the team, an org
+     deployment the organization. `@team` and `@org` are that rung's where it
+     has them; `@me` only on a person's; a team name never (there is no caller
+     whose membership could resolve it).
+
+   A node picks another scope with `at()`, the same on both doors:
+   `self.state.at('@team').get('provider.key')`,
+   `self.files.at('@org').read('provider/report.txt')`. A files path may begin
+   with the word instead (`self.files.read('@team/provider/x.txt')`), as client
+   paths begin with their root; a door bound with `at()` refuses a path that
+   names a second scope. Choose the narrowest scope that does the job: a
+   conversation, a rate limit or a download is the caller's (the default); a
+   history a whole team watches is `@team`.
+
+   **Where a node's messages go.** An engine can serve many callers, so a
+   node's output takes one of two paths, and they reach different people:
+
+   - *Engine output*: bare `print`, and `rocketlib.debug` / `warning` /
+     `error`, go to the engine log, which names no request. On a private
+     engine (your own run) the engine's own controls receive it. On an
+     engine shared across users it is platform signal: it reaches only the
+     operators' `OPS` stream (`apaevt_ops`, `sys.admin`), never a caller and
+     never the pipe's publisher. Bare print is ops.
+   - *Per-request output*: `self.instance.sendSSE(type, **data)` emits an
+     `apaevt_sse` event tagged with this binding's `pipeId` and `traceId`, so
+     the server delivers it to the control that made the request (its
+     monitors and its run log) and to no other holder of the engine. Anything
+     the caller should see goes this way; so do the `>DBG` flow traces and
+     the data-op results the engine emits for the binding.
+   - *From a worker thread or asyncio task*: take `logger = self.logger()`
+     inside the call and use `logger.sendSSE(...)` from the worker.
+     `self.instance` belongs to the call that built your instance: once that
+     call's pipe is put back, every use of it (an event, a trace line, a
+     write to the next node, `captureBinding`, `getPipe(parent=...)`, even
+     an attribute read) raises `RuntimeError` naming the node, and the
+     engine logs it once. It never reaches the next caller, whose request
+     the slot may be serving by then; the logger keeps the ids it captured.
+     A method you took off `self.instance` during the call is held to the
+     same rule when you call it later. A worker that writes to the next node
+     must finish before your call returns (join it in `close` or
+     `endInstance`). Keeping the ids does not keep the
+     request alive: send before the request's pipe is returned. For
+     `CONST_BINDING_GRACE_SECONDS` (5 seconds) after that, an event still
+     reaches the caller, marked `late: true`; after the grace window the tree
+     has no owner and the event goes the way of engine output: to the
+     engine's own controls on a private engine, and to the operators' `OPS`
+     stream, never the caller, on an engine shared across users. Its
+     `debug` / `warning` / `error` are the engine log, exactly like the
+     module-level functions.
+   - *The engine stamps every event.* The node names an event's type (1 to
+     64 letters, digits, `_`, `.`, `:` or `-`) and its fields; the slot and
+     the request tree come from the engine, never from the node. There is no
+     call that takes a trace id: `rocketlib.monitorSSE` is gone, and
+     `monitorOther` writes only `CHN`, refusing every other tag with
+     `ValueError`, because those lines are the engine's to write. A source
+     publishes its status-panel notes with `monitorUser(notes)` and clears
+     them with `monitorUser()`. A sub-pipe joins a tree only through an
+     instance of it, inside the call: `self.getPipe()` in a node, or
+     `endpoint.getPipe(level, parent=self.instance)`.
+   - *`self.instance` is a handle, not the engine's filter object.* It
+     forwards every attribute and method of the filter instance (`writeText`,
+     `sendSSE`, `hasListener`, `next`, `currentObject`, ...) while your call
+     lasts; `isinstance(self.instance, IFilterInstance)` is False, and
+     `self.instance.next` is a handle held to the same call.
+
+   Debug a node in your own run, where the engine is private and its engine
+   output reaches you.
+
+   **How a node starts processes, threads and event loops.** Only through
+   `self.process`, on the IGlobal, the IInstance (an instance's is its
+   IGlobal's) or the IEndpoint (a listener's connection, a source's scan).
+   Each request is charged for the CPU its own work uses, and
+   `self.process` is how the engine knows which work is whose: every call
+   charges the request current when it is made, and a call made outside any
+   request (a listener's connection loop) charges none. `beginGlobal` and
+   `endGlobal` run as engine work: the IGlobal is built inside whichever
+   request first touches it but serves every control that shares it, so no
+   request is current there, what they start is charged to no request, and
+   their CPU is not the triggering request's.
+
+   | Instead of | Use |
+   |---|---|
+   | `subprocess.run` / `call` / `check_output` | `self.process.run(...)` (the same arguments) |
+   | `subprocess.Popen` | `self.process.popen(...)` |
+   | `threading.Thread(...).start()` | `self.process.thread(fn, *args, name=..., daemon=...)` (started on return) |
+   | a `ThreadPoolExecutor` you shut down | `self.process.new_executor(max_workers=n)` |
+   | "run this on a thread" | `self.process.submit(fn, ...)` or `self.process.executor` |
+   | `asyncio.run` | `self.process.run_async(coro)` |
+   | `asyncio.new_event_loop` | `self.process.new_event_loop()` |
+
+   `asyncio.to_thread` and `loop.run_in_executor(None, ...)` stay as they are:
+   inside `run_async` or a loop from `new_event_loop` they use the metered
+   pool. A helper class that is not the IGlobal or the IInstance takes the
+   `ProcessApi` as a parameter from the node that builds it. A process a
+   request starts is charged to it until it is reaped (its descendants
+   included) and keeps the request open until then; end it where the request
+   ends: `close` for a node with lanes, `endInstance` for one without. What a
+   tool function starts ends inside the call or in `endInstance`: a tool call
+   on a borrowed pipe opens no object, so it never reaches `close`.
+
+   Long-lived processes serving many requests (a pool of workers) live in a
+   pool: `self.process.iglobal.define_pool(name, create, max_items)` in
+   `beginGlobal` for items built from this IGlobal's configuration (IGlobals
+   are shared by every control whose resolved configuration matches, so an
+   item holds nothing of a caller), or `self.process.engine.define_pool(...)`
+   for items shared by every IGlobal on the engine (their `create` is a
+   module-level function that uses nothing of a control's configuration or
+   environment). A request takes an item with `with self.process.iglobal.pool(name) as item:`,
+   or `get`/`put` when a `with` block does not fit, and is charged for what
+   the item's processes use while it holds it. An item holds no request's
+   data between uses (pass `validate` to reset or refuse one as it comes
+   back). Engine pool names are the node type's own: two node types that both
+   name a pool `transcoder` get two pools.
+
+   The node lint refuses the native calls in node code (ruff `TID251`,
+   `nodes/ruff.toml`), naming the `self.process` call to use.
+
+   A model loads only through `ai.common.models`. Its facade (`Detector`,
+   `Whisper`, `Kokoro`, `FaceDetector`, `ImageEmbedding`, …) runs it on the
+   model server when one is configured; otherwise the engine keeps one copy per
+   model, device and options, shared by every control that names it
+   (`ai.common.models.shared`), with one inference lock per copy
+   (`facade.lock`, a no-op under a model server). A node that calls its facade
+   from several threads takes that lock around the call, unless the facade
+   takes it itself. The node lint refuses a model library or tensor runtime
+   imported in node code and a `from_pretrained` on anything but a facade
+   (`model-load`), and an import of another node's code (`other-node-import`):
+   code two nodes share lives in `nodes.core` or `ai.common`.
+
+   The node test framework's two-replica harness (`nodes/test/framework/replicas.py`)
+   runs a node's calls alternately on two independent replicas sharing only the
+   server's state and files, and checks the answers match a single replica's.
+
 3. Add a `services.json` (or `services.<variant>.json`) node definition. This is
    where you declare `classType`, `capabilities`, the `lanes` block (which makes
-   the node wire-compatible with others), and the `fields` / `shape` config schema
-   the canvas renders.
+   the node wire-compatible with others), and the `propertyDefinitions` /
+   `properties` config schema the canvas renders and the engine resolves.
 4. Drop the node icon SVG next to `services.json` and reference it by filename:
 
    ```json
@@ -299,6 +537,36 @@ standalone catalog nodes.
 
 ---
 
+## Converting a Custom Node from 1.x
+
+A node written for a 1.x server does not load on 4.0 until it follows the
+contract above. In order:
+
+1. **Definition.** Run `rocketride node convert nodes/<node>/services*.json`
+   (no connection needed). It rewrites `preconfig` / `fields` / `shape` into
+   `propertyDefinitions` / `properties` and adds the node's `legacy` block,
+   from which the server converts pipelines saved against the old definition.
+   It prints a warning for everything it cannot carry over.
+2. **Layout.** Move each class into its own file (`IGlobal.py`,
+   `IInstance.py`, `IEndpoint.py`, `IValidator.py`) and leave `__init__.py`
+   with the license header only. The converter does not touch Python files.
+3. **Configuration.** Replace `Config.getNodeConfig(...)` and
+   `getMultiProviderConfig(...)` (both deleted) with `self.config` in
+   `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read
+   from `self.settings`; `self.config` refuses it.
+4. **Validation.** Delete the `OPEN_MODE.CONFIG` guards and move semantic
+   checks into an import-light `IValidator.py`. Heavy imports may move to the
+   top of `IGlobal.py` and `IInstance.py`.
+5. **Lifetime.** An `IInstance` lives for one request (one binding), not for
+   the pipe: `beginInstance` and `endInstance` run per request. Move anything
+   that must outlive a request into `self.state` or `self.files`, and keep
+   only caches (never caller data) on `IGlobal`.
+6. **Output.** Send what the caller should see with `self.instance.sendSSE`,
+   or a `self.logger()` taken in the call when a worker thread sends it (see
+   "Where a node's messages go" above).
+
+---
+
 ## Prototyping a Node
 
 Build the node in `nodes/src/nodes/<node>/` and run the engine from this repo.
@@ -314,7 +582,7 @@ Keep that step in the app, or contribute the node to the catalog (below).
 
 ```text
 nodes/src/nodes/my_node/
-├── __init__.py          # required -- exports IGlobal/IInstance (see "Adding a New Node")
+├── __init__.py          # package marker only -- no re-exports (see "Adding a New Node")
 ├── services.json        # "path": "nodes.my_node"
 ├── IGlobal.py
 ├── IInstance.py

@@ -199,7 +199,6 @@ _GENAI_PROVIDERS: Dict[str, str] = {
     'llm_deepseek': 'deepseek',
     'llm_perplexity': 'perplexity',
     'llm_xai': 'x_ai',
-    'llm_ibm_watson': 'ibm.watsonx.ai',
     'embedding_openai': 'openai',
 }
 
@@ -763,7 +762,7 @@ class FlowSpanMapper:
     # ------------------------------------------------------------------
 
     def _handle_sse(self, body: dict) -> None:
-        pipe_id = body.get('pipe_id')
+        pipe_id = body.get('pipeId')
         sse_type = body.get('type') or 'sse'
         run_id = body.get('__id') or ''
         # SSE bodies carry no project_id/source; __id presence is unverified

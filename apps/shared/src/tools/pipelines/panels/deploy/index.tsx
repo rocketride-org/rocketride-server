@@ -24,6 +24,7 @@ import { DeployPanel } from './DeployPanel';
 import type { DeploySnapshot } from './DeployPanel';
 import type { DeployTeamRef, TeamDeployment, TeamDeploymentRow } from './types';
 import type { SchedulePreviewResult } from './DeploymentView';
+import type { SourceKind } from './sourceKind';
 
 // ── The deploy module's own surface (folded in from shared/panels/deploy,
 //    2026-10-22 — the pipeline tool owns its deployment UI) ──────────────────
@@ -37,7 +38,7 @@ export type { ITeamDeploymentRecordPanelProps, ITeamDeploymentRecordData } from 
 export type { IDeploymentRecordPanelProps, IDeploymentRecordData } from './DeploymentRecordPanel';
 export { SchedulePanel, describeCron, describeTtl } from './SchedulePanel';
 export type { ISchedulePanelProps } from './SchedulePanel';
-export type { DeployTeamRef, DeployVersionCard, TeamDeployment, TeamDeploymentSchedule, TeamDeploymentRow, TeamDeploymentSource, DeployHistoryRow, DeployScheduleRow } from './types';
+export type { DeployTeamRef, DeployVersionCard, DeploymentRung, TeamDeployment, TeamDeploymentSchedule, TeamDeploymentRow, TeamDeploymentSource, DeployHistoryRow, DeployScheduleRow } from './types';
 
 // =============================================================================
 // THE CAPABILITY
@@ -72,6 +73,21 @@ export interface IPipelineDeploy {
 	setDisabled?: (teamId: string, disabled: boolean) => Promise<void>;
 	/** Soft-remove one team's deployment from the where-live header. */
 	remove?: (teamId: string) => Promise<void>;
+	/** Delete one deployed version from the server (HARD — its storage goes,
+	 *  the number is never reused). The card offers it only on rows the
+	 *  server marks `deletable`; the server refuses by name otherwise. */
+	deleteVersion?: (version: number) => Promise<void>;
+	/** Submit one deployed version for store review ('private' → 'submit',
+	 *  plan 10.1). Present only where the server runs the review ladder; the
+	 *  card offers it on the newest version that did not fail, while a draft. */
+	submitForReview?: (version: number) => Promise<void>;
+	/** Withdraw a pending review ('submit' → 'private'). Present with
+	 *  {@link submitForReview}; the card offers it on a version in review. */
+	withdrawReview?: (version: number) => Promise<void>;
+	/** Subscribe to this pipeline's deployment changes from ANY session (a
+	 *  reviewer's verdict, a teammate's publish); the page re-fetches on each.
+	 *  Returns the unsubscribe. */
+	subscribeDeployChanged?: (listener: () => void) => () => void;
 	/** Set/clear one source's schedule on a team deployment (where-live pill). */
 	setSchedule?: (teamId: string, sourceId: string, cron: string | null, ttl: number | null) => Promise<void>;
 	/** Pause/resume ONE source's schedule, preserving cron/ttl. */
@@ -101,8 +117,9 @@ export interface IDeployArtifactContext {
 export interface IDeployTabProps {
 	/** The host's deploy capability; absent = the tab is not available here. */
 	deploy?: IPipelineDeploy;
-	/** This pipeline's sources — resolves schedule records to source NAMES. */
-	sources: { id: string; name: string }[];
+	/** This pipeline's sources — resolves schedule records to source NAMES,
+	 *  and each source's kind decides its schedule controls. */
+	sources: { id: string; name: string; kind?: SourceKind }[];
 	/** Rendered on the version strip. */
 	pipelineName: string;
 	/** A readonly host removes the tab and clamps the mode. */
@@ -110,6 +127,8 @@ export interface IDeployTabProps {
 	/** Document state drives publish gating (never-saved blocks; dirty saves). */
 	isDirty: boolean;
 	isNew: boolean;
+	/** The PACKAGE page holds changes its own Save has not written: deploying waits for that Save or its Cancel. */
+	packagePending?: boolean;
 	/** Only needed when `deploy.fetchArtifact` is present. */
 	artifactContext: IDeployArtifactContext;
 }
@@ -127,21 +146,29 @@ export interface IDeployTabProps {
  *
  * @param props - See {@link IDeployTabProps}.
  */
-export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipelineName, isReadonly, isDirty, isNew, artifactContext }) => {
+export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipelineName, isReadonly, isDirty, isNew, packagePending = false, artifactContext }) => {
 	// Source lines = pipeline sources ∪ schedule records (a schedule on a
-	// renamed/removed source still shows, id-named).
+	// renamed/removed source still shows, id-named, with no kind: its
+	// controls stay as they are and the server's refusal is the authority).
 	const rows: TeamDeploymentRow[] = useMemo(() => {
+		// Step 1: the pipeline's sources by id: their names, and the kinds that decide their schedule controls
 		const names = new Map(sources.map((s) => [s.id, s.name]));
+		const kinds = new Map(sources.map((s) => [s.id, s.kind]));
+
+		// Step 2: one row per publication, one line per source it knows
 		return (deploy?.teamDeployments ?? []).map((dep) => {
 			const sourceIds = [...new Set([...names.keys(), ...Object.keys(dep.schedules)])];
 			return {
 				teamId: dep.teamId,
 				teamName: dep.teamName,
+				handle: dep.handle,
+				rung: dep.rung,
 				version: dep.version,
 				state: dep.state,
 				deployedAt: dep.deployedAt,
 				sources: sourceIds.map((sourceId) => {
 					const sched = dep.schedules[sourceId];
+					const kind = kinds.get(sourceId);
 					return {
 						sourceId,
 						sourceName: names.get(sourceId) ?? sourceId,
@@ -150,6 +177,7 @@ export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipeline
 						...(sched?.ttl ? { ttl: sched.ttl } : {}),
 						...(sched?.lastRunAt ? { lastRunAt: sched.lastRunAt } : {}),
 						...(dep.runningSources?.[sourceId] ? { running: true } : {}),
+						...(kind ? { kind } : {}),
 					};
 				}),
 			};
@@ -169,13 +197,17 @@ export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipeline
 			pipelineName={pipelineName}
 			{...(deploy.setDisabled ? { onSetDisabled: deploy.setDisabled } : {})}
 			{...(deploy.remove ? { onRemove: deploy.remove } : {})}
+			{...(deploy.deleteVersion ? { onDeleteVersion: deploy.deleteVersion } : {})}
+			{...(deploy.submitForReview ? { onSubmitForReview: deploy.submitForReview } : {})}
+			{...(deploy.withdrawReview ? { onWithdrawReview: deploy.withdrawReview } : {})}
+			{...(deploy.subscribeDeployChanged ? { subscribeDeployChanged: deploy.subscribeDeployChanged } : {})}
 			{...(deploy.setSchedule ? { onSetSchedule: deploy.setSchedule } : {})}
 			{...(deploy.setSchedulePaused ? { onSetSchedulePaused: deploy.setSchedulePaused } : {})}
 			{...(deploy.fetchArtifact ? { fetchArtifact: deploy.fetchArtifact, servicesJson, handleValidatePipeline, isConnected, isSubscribed, serverHost, ...(onOpenLink ? { onOpenLink } : {}) } : {})}
 			{...(deploy.previewSchedule ? { previewSchedule: deploy.previewSchedule } : {})}
-			canPublish={!isDirty && !isNew}
-			{...(isNew ? { publishDisabledReason: 'Save the pipeline first' } : {})}
-			requiresSave={isDirty && !isNew}
+			canPublish={!isDirty && !isNew && !packagePending}
+			{...(isNew ? { publishDisabledReason: 'Save the pipeline first' } : packagePending ? { publishDisabledReason: 'PACKAGE has unsaved changes: Save or Cancel them first' } : {})}
+			requiresSave={isDirty && !isNew && !packagePending}
 			{...(deploy.saveDocument ? { onSaveDocument: deploy.saveDocument } : {})}
 			onPublish={deploy.publish}
 			onDeploy={deploy.deployVersion}

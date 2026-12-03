@@ -46,7 +46,7 @@ Subscription Model:
     - OUTPUT: Standard output and logging messages
     - FLOW: Pipeline execution flow and component tracking
     - TASK: Task lifecycle events (start, stop, state changes)
-    - ALL: Comprehensive monitoring for administrative tools
+    - ALL: Comprehensive monitoring for administrative tools (every category except OPS)
     - NONE: Unsubscribe from all events
 
 Network Optimization:
@@ -81,6 +81,9 @@ Usage:
 
 from enum import Flag
 from typing import Literal, TypedDict, List, Union
+
+from typing_extensions import NotRequired
+
 from .task import TASK_STATUS
 from .data import PIPELINE_RESULT
 
@@ -97,7 +100,7 @@ class EVENT_TYPE(Flag):
     Event Categories:
     ----------------
     NONE: Unsubscribe from all events (cleanup and disconnection)
-    ALL: Subscribe to all events regardless of category (comprehensive monitoring)
+    ALL: Every category except OPS (comprehensive monitoring; OPS is added explicitly)
     DEBUGGER: Debug-specific events for debugging protocol communication
     DETAIL: Real-time processing events requiring immediate client attention
     SUMMARY: Periodic status summaries suitable for dashboard monitoring
@@ -112,6 +115,8 @@ class EVENT_TYPE(Flag):
 
     ALL: Comprehensive monitoring for administrative clients that need
          complete visibility into task execution and debugging activities.
+         It does not include OPS (1 << 10), the operator-only stream of a shared
+         engine's engine-level output: an operator subscribes ALL | OPS.
 
     DEBUGGER: Debug protocol events including breakpoint hits, variable
               changes, stack traces, and debugging session management.
@@ -144,7 +149,9 @@ class EVENT_TYPE(Flag):
     Different clients can subscribe to different event types simultaneously:
     - Debugging clients: DEBUGGER + DETAIL for comprehensive debugging
     - Monitoring dashboards: SUMMARY for efficient status tracking
-    - Administrative tools: ALL for complete system visibility
+    - Administrative tools: ALL | OPS for complete system visibility (ALL
+      excludes the operator-only OPS stream, which carries a shared engine's
+      errors, crashes and other engine-level output)
     - Log viewers: OUTPUT for message monitoring
     - Pipeline managers: FLOW + TASK for execution tracking
 
@@ -173,8 +180,12 @@ class EVENT_TYPE(Flag):
     DASHBOARD = 1 << 7  # Server-level events - connection added/removed, for admin dashboards
     BILLING = 1 << 8  # Billing ledger events - credit/debit updates, scoped by org
     DEPLOY = 1 << 9  # Deployment change events - pointer/state/schedule/run mutations, scoped by org
+    OPS = (
+        1 << 10
+    )  # Engine-level output of SHARED engines (counts, errors, bare prints, start/stop/crash) - sys.admin only
 
-    # Convenience combination - ALL events except NONE for comprehensive monitoring
+    # Convenience combination - every category except OPS, for comprehensive monitoring
+    # ALL does NOT include OPS: an operator opts in explicitly, and existing ALL subscribers are unaffected
     ALL = DEBUGGER | DETAIL | SUMMARY | OUTPUT | FLOW | TASK | SSE | DASHBOARD | BILLING | DEPLOY
 
 
@@ -219,6 +230,7 @@ class TASK_RUNNING_ENTRY(TypedDict):
     name: str  # Display name of the task (e.g. 'Parser1.Chat')
     projectId: str  # Project identifier
     source: str  # Source component entry point
+    controlId: NotRequired[str]  # The control the row is about: the controlId its later begin, end and restart carry
 
 
 class TASK_EVENT_RUNNING(TypedDict):
@@ -235,24 +247,44 @@ class TASK_EVENT_BEGIN(TypedDict):
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    controlId: NotRequired[str]  # The control whose run began: key a list of running controls by it
 
 
 class TASK_EVENT_END(TypedDict):
-    """A task has completed or been terminated."""
+    """
+    A task has completed or been terminated.
+
+    ``reason`` says why, when the server says: ``'restart'`` when a restart
+    moved the control off its engine (its run ended, its status reads stopped
+    with ``awaitingRequestAfterRestart``, and its next request sends
+    ``begin`` as any engine start does). An engine that stopped for a reason
+    names it too (``'user'``, ``'ttl'``, and ``'restart'`` when a restart let
+    its last hold go). Absent when the run ended on its own.
+    """
 
     action: Literal['end']
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    reason: NotRequired[str]  # Why the run ended: 'restart' for a control a restart moved off its engine
+    controlId: NotRequired[str]  # The control whose run ended: drop the running entry it names, whatever the reason
 
 
 class TASK_EVENT_RESTART(TypedDict):
-    """A task has been restarted."""
+    """
+    A restart put a new spec on a control that runs on.
+
+    The control stays on the engine it was running on, so its run goes on,
+    now with the new spec. A restart that moves the control to another engine
+    sends ``end`` (reason ``'restart'``) instead, and its next request sends
+    ``begin``.
+    """
 
     action: Literal['restart']
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    controlId: NotRequired[str]  # The control that was restarted
 
 
 TASK_EVENT = Union[TASK_EVENT_RUNNING, TASK_EVENT_BEGIN, TASK_EVENT_END, TASK_EVENT_RESTART]

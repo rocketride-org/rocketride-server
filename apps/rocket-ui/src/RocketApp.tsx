@@ -43,7 +43,6 @@ import { createWorkspace, documentsBinding, getWorkspace, resolveWorkspaceScope 
 import { ModeSwitchBlockedError } from 'shared/modules/vfs/commitPolicy';
 import { createDocumentsVfs } from './surfaces/workspace/projectVfs';
 import PipelineProvider from './surfaces/pipelines/PipelineProvider';
-import WebviewProvider from './surfaces/pages/WebviewProvider';
 import SidebarProvider from './surfaces/sidebar/SidebarProvider';
 import WorkspaceExplorerProvider from './surfaces/workspace/WorkspaceExplorerProvider';
 import ScmProvider from './surfaces/workspace/ScmProvider';
@@ -63,6 +62,7 @@ import { AgentSession } from 'shared/modules/agent/agent';
 import { SaveDroppedError, setAgentHost } from 'shared/modules/agent/host';
 import { createRocketAgentHost, feedApprovalSettings } from './agent/agentHost';
 import { saveDocumentEditor } from './agent/editorControls';
+import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
@@ -296,7 +296,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// strictly better than a permanent "No content" pane, and this pass is
 		// what lets persisted-state compat retire on a schedule.
 		{
-			const LIVE_PREFIXES = ['tool:', 'toolreadme:', 'file:', 'diff:', 'intro:', 'html:', 'webview:', 'pipeline:'];
+			const LIVE_PREFIXES = ['tool:', 'toolreadme:', 'file:', 'diff:', 'intro:', 'html:', 'pipeline:'];
 			const state = docs.getState();
 			for (const editor of Object.values(state.editors)) {
 				const uri = editor?.documentUri;
@@ -306,7 +306,10 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 				const live = /^[a-z][a-zA-Z]*:/.test(uri)
 					? LIVE_PREFIXES.some((p) => uri.startsWith(p))
 					: uri === 'desktop' || uri.includes('/') || uri.includes('.');
-				if (!live) docs.discardDocument(uri);
+				// The agent is gated off: its restored tabs would hang on "Loading"
+				// (tool:) or point at an Agent tab that no longer exists (intro:).
+				const hiddenAgent = !AGENT_ENABLED && (uri === 'tool:agent' || uri.startsWith('tool:agent/') || uri === 'intro:agent');
+				if (!live || hiddenAgent) docs.discardDocument(uri);
 			}
 		}
 
@@ -314,7 +317,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// conversation — the startup surface. Only when NO tabs were restored:
 		// an existing session's tabs come back exactly as left.
 		const restored = docs.getState();
-		if (Object.keys(restored.editors).length === 0) {
+		if (AGENT_ENABLED && Object.keys(restored.editors).length === 0) {
 			const session = AgentSession.newSession();
 			docs.openStaticDocument(`tool:agent/${session.sessionId}`, session.title);
 		}
@@ -375,7 +378,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	const scmNode = useMemo(() => <ScmProvider />, []);
 
 	// The workbench rail containers, VS Code's order: Explorer first, then
-	// Source Control, then this platform's modes. Agent carries isDefault —
+	// Source Control, then this platform's modes. Agent carries isDefault
+	// (Apps does while AGENT_ENABLED is off) —
 	// rail POSITION and startup view are independent. The four mode
 	// containers are deliberately WITHOUT content: they share the one
 	// SidebarProvider node above, which mirrors the rail's selection through
@@ -399,8 +403,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		return [
 			{ id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode },
 			{ id: 'scm', title: 'Source Control', icon: <CodiconSourceControl size={20} />, content: scmNode, ...(pendingCount > 0 ? { badge: pendingCount } : {}) },
-			{ id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true },
-			{ id: 'apps', title: 'Apps', icon: <AppsIcon size={20} /> },
+			...(AGENT_ENABLED ? [{ id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true }] : []),
+			{ id: 'apps', title: 'Apps', icon: <AppsIcon size={20} />, ...(AGENT_ENABLED ? {} : { isDefault: true }) },
 			{ id: 'nodes', title: 'Nodes', icon: <CodiconCircuitBoard size={20} /> },
 			{ id: 'pipelines', title: 'Pipelines', icon: <CodiconTypeHierarchy size={20} /> },
 			...toolViews,
@@ -685,6 +689,9 @@ const RocketEditorContent: React.FC<{
 	// tool opened it through DevToolProps.documents).
 	{
 		const tool = parseToolDocUri(uri);
+		// The agent is gated off: anything that still opens tool:agent… gets a
+		// plain message instead of a DevToolMount stuck on "Loading agent…".
+		if (tool && !AGENT_ENABLED && tool.appId === 'agent') return <div style={styles.welcome}>The Agent isn't available yet.</div>;
 		if (tool) return renderToolDocument(tool.appId, tool.docKey || undefined);
 	}
 	// A dev tool's details page (README + Install/Remove).
@@ -693,7 +700,6 @@ const RocketEditorContent: React.FC<{
 	if (uri.startsWith('file:')) return <FileProvider path={uri.slice('file:'.length)} />;
 	// Source Control's unified diff of one pending change.
 	if (uri.startsWith('diff:')) return <DiffProvider path={uri.slice('diff:'.length)} />;
-	if (uri.startsWith('webview:')) return <WebviewProvider uri={uri} />;
 
 	// Content is the pipeline object directly — no parsing needed
 	const pipeline = content as any;

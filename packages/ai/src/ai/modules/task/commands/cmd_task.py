@@ -53,9 +53,17 @@ The actual task execution and management is delegated to the TaskServer.
 
 from typing import TYPE_CHECKING, Dict, Any
 from ai.common.dap import DAPConn, TransportBase
-from ai.account import account
-from ai.account.models import resolve_run_permissions
-from rocketride import TASK_STATE
+from ai.account.app_deploy import _developer_id_of, namespace_of
+from ai.account.audience import deploy_scope_of
+from ai.account.base import AccountBase
+from ai.account.roots import KIND_ME, KIND_TEAM, format_root
+from ai.modules.task.address import build_address
+from ai.account.models import home_team, resolve_run_permissions
+from ..address import in_endpoint_scope, validate_app_id
+from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
+from ..engine_key import key_owner
+from ..task_control import RESOLVE_ATTACH
+from ..types import require_session
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -114,7 +122,7 @@ class TaskCommands(DAPConn):
         """
         pass
 
-    async def on_execute(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def on_execute(self, request: Dict[str, Any], *, apply_env: bool = False) -> Dict[str, Any]:
         """
         Handle DAP 'execute' command to start a task without debugging.
 
@@ -124,33 +132,61 @@ class TaskCommands(DAPConn):
 
         Args:
             request (Dict[str, Any]): Execute request containing:
-                - arguments: Task configuration including apikey for authentication
+                - arguments: Task configuration including apikey for authentication.
+                  ``appId`` (optional) names the app the spec is run for:
+                  attribution only. Its grammar is checked, the run is
+                  stamped with it (its usage rows carry ``app_id``) and
+                  runs in the app's developer namespace instead of the
+                  caller's. The caller pays exactly as without it.
+                  ``app`` (``{appId, pipe, version}``, in place of
+                  ``pipeline``) runs the app's OWN pipe by reference
+                  (R252, ``app_pipe.resolve_app_pipe``): the server loads
+                  it from that version, which must be one it serves the
+                  caller, and the control is marked as the app's
+                  (index key ``...@<appId>#ref.<version>``, connection choices
+                  under ``app:<appId>/<project_id>``). No ``pipeline``,
+                  ``token`` or ``appId`` beside it
+            apply_env: Set by ``submit`` only, never by the DAP dispatch: a
+                live ``@spec`` control of the same spec with other
+                environment values takes the call's values in place
+                (``TaskServer.start_task``)
 
         Returns:
-            Dict[str, Any]: Execute response with task token and initialization event
+            Dict[str, Any]: Execute response with the task address and initialization event
 
         Raises:
+            TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an
+                ``appId`` that is not an app's registry name, and for the
+                by-reference refusals ``resolve_app_pipe`` names
+            PermissionError: ``app`` names a version the caller is not served;
+                ``SessionChanged`` when the session was replaced before the
+                run started (while the org was resolved or the app's pipe
+                loaded)
             Exception: If task creation or execution startup fails
         """
         try:
-            # The run team is ALWAYS the session's DEV TEAM: the team a
-            # development-mode run is billed to and whose environment layer
-            # applies — the user's profile-assigned team for client
-            # connections, or the deployment's team for the trusted
-            # in-process dispatch (which synthesizes an AccountInfo with
-            # devTeam = the run's team). A client-supplied teamId is
-            # IGNORED, never honored — the caller must not be able to pick
-            # the team a run is billed/authorized/secret-resolved under
-            # (same doctrine as the org IDOR fixes).
             args = request.get('arguments') or {}
-            team_id = self._account_info.devTeam
-            # Billing must never guess: no dev team = no dev run.
-            if not team_id:
-                raise PermissionError(_NO_DEV_TEAM_MESSAGE)
 
-            # Verify task.control on the run team BEFORE any secret handling,
-            # since the env merge below pulls that team's secrets.
-            self.verify_team_permission(team_id, 'task.control')
+            # ONE snapshot of the session for the whole handler, with no await
+            # before it: a second `auth` on this connection replaces
+            # _account_info and bumps _session_epoch (TaskConn._end_session),
+            # so every identity below (team, org, user, owner) is this one
+            # session's, and a run refuses before it starts if the session
+            # was replaced while it was prepared (R314)
+            info = self._account_info
+            epoch = getattr(self, '_session_epoch', 0)
+
+            # A deployment run's row of the rung table (plan 8.3) rides ONLY
+            # the trusted in-process dispatch (start_server_task_as_team sets
+            # it on its connection), never DAP arguments, so a remote client
+            # can neither spoof a deploy run nor pick the team, org or user it
+            # is billed under or whose environment it runs with
+            trusted = getattr(self, '_trusted_attribution', None)
+
+            # A deployment run never names an app's pipe (R252): its artifact is the pipe
+            by_reference = None
+            if trusted is not None and args.get(APP_ARGUMENT) is not None:
+                raise ValueError("A deployment run never names an app's pipe")
 
             # Verify required pipeline plans. The check reads the pipeline
             # object's keys, so anything else (missing, or a .pipe path or list
@@ -159,67 +195,132 @@ class TaskCommands(DAPConn):
             pipeline = args.get('pipeline')
             if isinstance(pipeline, dict):
                 # Check that the pipeline's required plan is available for this account.
-                self.verify_plans(self._account_info, pipeline)
+                self.verify_plans(info, pipeline)
+
+            if trusted is not None:
+                # The dispatch computed the whole row: owner, payer, ledger
+                # user and team, environment, caller. Nothing of the caller's
+                # own env rides a name call (plan 1)
+                response = await self._server.start_task(
+                    request,
+                    self,
+                    wait_for_running=True,
+                    client_id=trusted.user_id,
+                    user_id=trusted.user_id,
+                    team_id=trusted.team_id,
+                    org_id=trusted.org_id,
+                    developer_id=_developer_id_of(self) or '',
+                    run_kind='deploy',
+                    owner_kind=trusted.owner_kind,
+                    trigger=getattr(self, '_trusted_trigger', '') or '',
+                    deployment=getattr(self, '_trusted_deployment', None),
+                    deployment_epoch=getattr(self, '_trusted_deployment_epoch', None),
+                    rung=trusted.rung,
+                    version=getattr(self, '_trusted_version', None),
+                    pinned=bool(getattr(self, '_trusted_pinned', False)),
+                    caller_id=trusted.caller_id,
+                    env_team=trusted.env_team,
+                    owner_account=getattr(self, '_trusted_caller_account', None),
+                    # The store listing of that version (plan 8.4)
+                    listing=getattr(self, '_trusted_listing', None),
+                )
+                return self.build_response(request, body=response)
+
+            # A @spec run: the ledger team is the session's HOME team (the
+            # first of its team order, pre-resolved as devTeam; a scoped
+            # key's frozen team). A client-supplied teamId is IGNORED, never
+            # honored — the caller must not be able to pick the team a run is
+            # billed/authorized/secret-resolved under (same doctrine as the
+            # org IDOR fixes). Billing must never guess: no team = no dev run.
+            team_id = info.devTeam
+            if not team_id:
+                raise PermissionError(_NO_DEV_TEAM_MESSAGE)
+            # The session org's developer id, read with the snapshot (no await between)
+            developer_id = _developer_id_of(self) or ''
+
+            # Verify task.control on the run team BEFORE any secret handling,
+            # since the control's environment pulls that team's secrets.
+            self.verify_team_permission(team_id, 'task.control')
 
             # Resolve the org that owns the TARGET team (same resolution as
             # on_launch): members via their own org, sys.admin/internal via
             # the account backend — the task file must never carry an empty
-            # orgId as trusted identity, and the secret merge below must pull
-            # the TARGET team's real org layer.
+            # orgId as trusted identity, and the environment's org layer must
+            # be the TARGET team's real org.
             org_id = await self.resolve_org_for_team(team_id)
 
-            # Build merged environment for pipeline variable resolution.
-            # Combines .env → org → team → user secrets (SaaS) or just .env (OSS).
-            # Security: only accept ROCKETRIDE_* keys from the caller
+            # An app's own pipe, named by reference (R252): the server loads
+            # it from a version it serves the caller, and the call runs it as
+            # if it had sent it, except that the mark of what was loaded
+            # rides the trusted side alone (start_task's by_reference). Its
+            # plans are verified as a sent pipeline's are, above
+            if args.get(APP_ARGUMENT) is not None:
+                pipeline, by_reference = await resolve_app_pipe(self, args)
+                # The load awaited the registry and the store: a session
+                # replaced meanwhile would start the run with this session's
+                # team and org beside the next one's credential, and the
+                # pipe was entitled to this one. Refused, nothing started
+                require_session(self, epoch, "The session changed while the app's pipe was loaded: run it again")
+                request = with_loaded_pipeline(request, pipeline)
+                args = request['arguments']
+                self.verify_plans(info, pipeline)
+
+            # The caller's own ROCKETRIDE_* values: the top layer of the
+            # control's environment chain (plan 6.2), which start_task
+            # resolves once for the control and, for its private engine, at
+            # each (re)start: one chain. Placeholders resolve from saved
+            # org/team/user secrets only; the server's own RR_* settings are
+            # never a layer, sys.admin included.
             raw_env = args.get('env', {})
             caller_env = {k: v for k, v in raw_env.items() if k.startswith('ROCKETRIDE_')}
 
-            # Placeholders resolve from saved org/team/user secrets only. The
-            # server's own RR_* settings are never a layer, sys.admin included:
-            # a pipeline an admin runs could otherwise write them into any node
-            # config.
-            # Run classification comes ONLY from the trusted in-process
-            # dispatch (start_server_task_as_team sets these attributes on
-            # its connection) — never from DAP arguments, so remote clients
-            # cannot spoof a deploy run into the team continuum.
-            run_kind = getattr(self, '_trusted_run_kind', 'dev')
-            trigger = getattr(self, '_trusted_trigger', '') or ''
-            # Owner scope rides the same trusted channel: a TEAM-owned deploy
-            # (@team) or a USER-owned run (an interactive .use, or a personal
-            # @me deploy). Defaults from run_kind when the dispatch didn't set
-            # it (an ordinary .use is user-owned).
-            owner_kind = getattr(self, '_trusted_owner_kind', '') or ('team' if run_kind == 'deploy' else 'user')
+            # The app the spec is run for, when the call names one:
+            # attribution only. Nothing is checked but its grammar: the
+            # caller (user, team, org) pays exactly as without it, so naming
+            # an app grants nothing. The run lives in the APP's namespace, so
+            # a user whose org has claimed no developer id can run a store
+            # app's pipeline; who earns from its usage is the account side's
+            # decision from app_id
+            app_id = ''
+            if args.get('appId') is not None:
+                app_id = validate_app_id(args.get('appId'))
+                developer_id = namespace_of(app_id)
+            # A by-reference run is its pipe's app's, in that app's namespace
+            if by_reference is not None:
+                app_id = by_reference.app_id
+                developer_id = namespace_of(app_id)
 
-            # Layer org → team → user secrets on top. A TEAM-owned run skips the
-            # USER layer deliberately (a @team deployment's config must not
-            # depend on which human deployed it); a USER-owned run — an
-            # interactive .use OR a personal @me deploy — applies its owner's
-            # user layer.
-            env_user_id = '' if owner_kind == 'team' else self._account_info.userId
+            # The org lookup (a team outside the session's own list awaits the
+            # account backend) and an app pipe's load are behind: a session
+            # replaced meanwhile would start a run with this session's team,
+            # org and owner on a connection, and beside a credential, that are
+            # the next one's (R314). Refused, nothing started
+            require_session(self, epoch, 'The session changed while the run was prepared: run it again')
 
-            # Loaded by the task at each (re)start rather than here, so the
-            # decrypted values are not kept on the task while it runs
-            async def env_source() -> Dict[str, str]:
-                merged_env: Dict[str, str] = {}
-                merged_env.update(await account.get_merged_env(user_id=env_user_id, org_id=org_id, team_id=team_id))
-                # Caller-supplied env overrides on top
-                merged_env.update(caller_env)
-                return merged_env
-
-            # Start the task without debugger attachment
+            # Start the task without debugger attachment. The address namespace
+            # is the session org's developer id, or the app's for a run
+            # started for one; start_task refuses a run without one.
             response = await self._server.start_task(
                 request,
                 self,
                 wait_for_running=True,
-                client_id=self._account_info.userId,
-                user_id=self._account_info.userId,
+                client_id=info.userId,
+                user_id=info.userId,
                 team_id=team_id,
                 org_id=org_id,
-                env_source=env_source,
-                run_kind=run_kind,
-                owner_kind=owner_kind,
-                trigger=trigger,
+                developer_id=developer_id,
+                caller_env=caller_env,
+                env_team=home_team(info) or team_id,
+                owner_account=info,
+                apply_env=apply_env,
+                app_id=app_id,
+                by_reference=by_reference,
             )
+
+            # The start awaited (the wait for running can take seconds): the
+            # run is the snapshot session's, and a session that replaced it
+            # meanwhile never receives its control id and address (R314)
+            require_session(self, epoch, "The session changed while the run started: it is the previous session's")
 
             # Confirm successful task execution startup
             return self.build_response(request, body=response)
@@ -238,8 +339,9 @@ class TaskCommands(DAPConn):
         team and its owning org, then delegates to TaskServer.start_task.
 
         Deliberately NOT a wrapper over on_execute — the two differ in three
-        ways that must not converge silently: on_launch resolves no
-        org/team/user secrets, does not wait for the task to reach RUNNING,
+        ways that must not converge silently: on_launch takes no caller env
+        overrides (its control resolves its own chain in start_task), does not
+        wait for the task to reach RUNNING,
         and does not classify the run. See the module history before merging
         them.
 
@@ -260,7 +362,16 @@ class TaskCommands(DAPConn):
             # silently ignored so the caller is never surprised by which team
             # the run was billed/authorized under.
             args = request.get('arguments') or {}
-            team_id = self._account_info.devTeam
+
+            # ONE snapshot of the session, with no await before it (R314):
+            # every identity below (team, org, user, owner, developer id) is
+            # this one session's, and the run refuses before it starts if a
+            # second `auth` replaced the session while the org was resolved
+            info = self._account_info
+            epoch = getattr(self, '_session_epoch', 0)
+            developer_id = _developer_id_of(self) or ''
+
+            team_id = info.devTeam
             # Billing must never guess: no dev team = no dev run.
             if not team_id:
                 raise PermissionError(_NO_DEV_TEAM_MESSAGE)
@@ -278,17 +389,29 @@ class TaskCommands(DAPConn):
             # identity (rejected if the team's org cannot be determined).
             org_id = await self.resolve_org_for_team(team_id)
 
-            # Create and start the new task, obtaining a unique token
+            # The org lookup may have awaited the account backend: a session
+            # replaced meanwhile is refused here, nothing started
+            require_session(self, epoch, 'The session changed while the run was prepared: launch it again')
+
+            # Create and start the new task; the session org's developer id is
+            # the address namespace (start_task refuses a run without one)
             response = await self._server.start_task(
                 request,
                 self,
-                client_id=self._account_info.userId,
-                user_id=self._account_info.userId,
+                client_id=info.userId,
+                user_id=info.userId,
                 team_id=team_id,
                 org_id=org_id,
+                developer_id=developer_id,
+                env_team=home_team(info) or team_id,
+                owner_account=info,
             )
 
-            # Send successful launch response with task token
+            # The run is the snapshot session's: a session that replaced it
+            # while it started never receives its control id and address (R314)
+            require_session(self, epoch, "The session changed while the run started: it is the previous session's")
+
+            # Send successful launch response with the run's address
             await self.send_response(request, body=response)
 
         except Exception as e:
@@ -306,7 +429,7 @@ class TaskCommands(DAPConn):
         disconnect.
 
         Args:
-            request (Dict[str, Any]): Terminate request carrying the task token
+            request (Dict[str, Any]): Terminate request carrying the control id
 
         Returns:
             Dict[str, Any]: Acknowledgment of successful termination
@@ -315,71 +438,67 @@ class TaskCommands(DAPConn):
             Exception: If task termination or cleanup fails
         """
         # Bound before the try so the failure log below can reference it even
-        # when get_task_token itself raises — otherwise the UnboundLocalError
+        # when get_token_slot itself raises — otherwise the UnboundLocalError
         # would replace the real error.
-        token = '<unresolved>'
+        control_id = '<unresolved>'
 
         try:
-            token = self.get_task_token(request)
+            control_id = self.get_token_slot(request)
 
-            # Validate ownership and permissions via get_task
-            self.get_task(request, 'task.control')
+            # The control by its id, re-checked against the caller with task.control
+            control = self.get_control(request, 'task.control')
 
             # Log the termination request
             self.debug_message('Terminating task and cleaning up resources')
 
             # Stop the task and perform resource cleanup
-            await self._server.stop_task(token)
+            await self._server.stop_task(control.key)
 
             # Acknowledge successful termination
             return self.build_response(request)
 
         except Exception as e:
             # Log termination failure with task context
-            self.debug_message(f'Failed to terminate task "{token}": {str(e)}')
+            self.debug_message(f'Failed to terminate task "{control_id}": {str(e)}')
             raise
 
     async def on_restart(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Handle DAP 'restart' command to restart a task.
+        Handle DAP 'restart' command: put a new pipeline on a running control in place.
 
-        Leaves the underlying task execution intact while reinitializing the
-        engine pipeline.
+        The control keeps its id: the reply's ``token`` is the id the request
+        named. Nothing is started and nothing is waited for: when the new
+        spec needs another engine, the control's next request starts or
+        joins it (``TaskServer.restart_task``).
 
         Args:
-            request (Dict[str, Any]): Execute request containing:
-                - arguments: Task configuration including apikey for authentication
+            request (Dict[str, Any]): Restart request whose arguments carry
+                the control id in ``token``, the ``pipeline`` and optionally
+                ``env``, ``ttl`` and ``pipelineTraceLevel``
 
         Returns:
-            Dict[str, Any]: Execute response with task token and initialization event
+            Dict[str, Any]: The control's identity stamps
 
         Raises:
-            Exception: If task creation or execution startup fails
+            Exception: If the restart is refused
         """
         try:
-            # Authorize against the TASK'S team, not the dev team: get_task
-            # resolves the token to its control entry and requires
-            # task.control on that team (sys.admin bypasses). A dev-team
-            # check alone let any task.control holder restart other teams'
-            # token-addressed tasks.
-            task = self.get_task(request, 'task.control')
+            # Authorize against the TASK'S team, not the dev team: get_control
+            # finds the control by its id and requires task.control on that
+            # run (sys.admin bypasses). A dev-team check alone let any
+            # task.control holder restart other teams' tasks.
+            control = self.get_control(request, 'task.control')
 
             # A restart decrypts the team's CURRENT secrets again (the task loads
             # its ${...} values at every start), so re-check access to the team as
-            # on_execute does: get_task gives a run's owner access without asking
-            # whether they are still on the team. pk_/tk_ connections are scoped
-            # to their task already.
-            if self._account_info and not self._account_info.auth.startswith(('pk_', 'tk_')):
-                self.verify_team_permission(task.team_id, 'task.control')
+            # on_execute does: get_control gives a run's owner access without
+            # asking whether they are still on the team.
+            self.verify_team_permission(control.teamId, 'task.control')
 
-            # Start the task without debugger attachment
-            response = await self._server.restart_task(
-                request,
-                self,
-                wait_for_running=True,
-            )
+            # The new spec goes on the control in place; nothing is started
+            response = await self._server.restart_task(request, self)
 
-            # Confirm successful task execution startup
+            # The control's identity, its id unchanged
             return self.build_response(request, body=response)
 
         except Exception as e:
@@ -397,11 +516,11 @@ class TaskCommands(DAPConn):
 
         Args:
             request (Dict[str, Any]): DAP request containing:
-                - apikey (str): API key for authentication
-                - token (str): Task token to query status for
+                - token (str): The control id to query status for
 
         Returns:
             Dict[str, Any]: DAP response with task status in body:
+                - controlId (str): The control's id; address (str): its address
                 - name (str): Task name
                 - state (int): Current execution state
                 - status (str): Human-readable status description
@@ -419,14 +538,25 @@ class TaskCommands(DAPConn):
             Exception: If task retrieval fails or status cannot be obtained
         """
         try:
-            # Get the task instance
-            task = self.get_task(request, 'task.monitor')
+            # Resolve the caller's control
+            control = self.get_control(request, 'task.monitor')
 
-            # Retrieve current task status
-            status = task.get_status()
+            # The engine's status projected to THIS control (plan 7.5): the
+            # engine's availability always, and on a shared engine the
+            # control's own counts in place of the engine-wide ones; a control
+            # a restart moved to another engine reads stopped until its next
+            # request
+            response = control.status_view()
 
-            # Convert status to dictionary format for response
-            response = status.model_dump()
+            # The engine behind the control: 'running', 'starting' (in the
+            # start gate or not yet confirmed running) or 'stopped' (a dormant
+            # control reads 'stopped' until its next request starts it); the
+            # same value as engine.availability, kept for the task-list shape
+            response['engineState'] = control.engine_state
+
+            # The control the body describes: its handle and its address
+            response['controlId'] = control.control_id
+            response['address'] = control.address
 
             # Return successful response with status data
             return self.build_response(request, body=response)
@@ -438,6 +568,80 @@ class TaskCommands(DAPConn):
             # Re-raise to let DAP error handling create proper error response
             raise
 
+    async def on_rrext_engine_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Handle DAP 'rrext_engine_stop': stop an engine outright, whoever holds it.
+
+        The operator's stop (plan 7.2), and the OWNER's (plan 7.1: the verb
+        that frees a GPU). ``sys.admin`` and ``internal`` may stop any engine;
+        anyone else may stop an engine whose key carries their owner id (a
+        ``@spec`` engine, or a published shape that serves one owner): their
+        own user id, or a team they hold ``task.control`` on. A shared engine
+        (a bare key) is nobody's: only an operator stops it, since it serves
+        other callers. The engine stops regardless of holds, and every
+        holder's control is told ``TASK_ENGINE_UNAVAILABLE`` on its next
+        request.
+
+        Args:
+            request (Dict[str, Any]): DAP request whose arguments carry
+                ``engineKey`` and an optional ``reason``.
+
+        Returns:
+            Dict[str, Any]: Acknowledgment.
+
+        Raises:
+            PermissionError: The caller is neither an operator nor the owner
+                the key names.
+            ValueError: ``engineKey`` is missing.
+            TaskError: No engine has that key.
+        """
+        try:
+            # Step 1: the engine key
+            if not self._account_info:
+                raise PermissionError('Not authenticated')
+            args = request.get('arguments') or {}
+            engine_key = args.get('engineKey')
+            if not engine_key or not isinstance(engine_key, str):
+                raise ValueError('engineKey is required')
+
+            # Step 2: an operator, or the owner the key names. A key without
+            # an owner (a shared engine) is an operator's only
+            sys_perms = self._account_info.sysPermissions or []
+            if 'sys.admin' not in sys_perms and 'internal' not in sys_perms:
+                owner = key_owner(engine_key)
+                if not owner:
+                    raise PermissionError('Stopping a shared engine requires sys.admin')
+                if owner != self._account_info.userId:
+                    self.verify_team_permission(owner, 'task.control')
+
+            # Step 3: stop it; its holders learn on their next request
+            await self._server.stop_engine(engine_key, str(args.get('reason') or 'ops'))
+            return self.build_response(request)
+
+        except Exception as e:
+            self.debug_message(f'Failed to stop engine: {str(e)}')
+            raise
+
+    def _reads_source(self, control) -> bool:
+        """
+        Whether this caller may read ``control``'s pipeline source (R176).
+
+        A control's own spec (a dev run, ``deployment`` None) is its caller's
+        to read. A control that serves through a publication runs the
+        publisher's pipeline, and its source is the publisher organization's
+        alone: a caller of another organization's ``@public`` agent monitors
+        its run without reading what the agent is made of.
+
+        Args:
+            control: The control (``TaskControl``) the caller may monitor.
+
+        Returns:
+            True for the caller's own spec, or a publication of the caller's own organization.
+        """
+        if control.deployment is None:
+            return True
+        return control.deployment.org_id == AccountBase._org_id_of(getattr(self, '_account_info', None))
+
     async def on_rrext_get_pipeline(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle DAP 'rrext_get_pipeline' command to retrieve the unresolved pipeline for a task.
@@ -445,9 +649,14 @@ class TaskCommands(DAPConn):
         Returns the original pipeline dict as stored on the task — placeholders such as
         ${ROCKETRIDE_API_KEY} are NOT substituted, so no secrets are exposed.
 
+        A control that serves through a publication runs its publisher's
+        pipeline: its source goes only to the publisher's organization
+        (``_reads_source``). A caller of another organization's agent may
+        monitor its own run of it, never read the pipeline behind it.
+
         Args:
             request (Dict[str, Any]): DAP request containing:
-                - token (str): Task token to query
+                - token (str): The control id to query
 
         Returns:
             Dict[str, Any]: DAP response with pipeline in body:
@@ -455,13 +664,23 @@ class TaskCommands(DAPConn):
 
         Raises:
             Exception: If the task cannot be found or the caller lacks task.monitor permission
+            PermissionError: The control runs another organization's published pipeline
         """
         try:
-            # Step 1: locate the task — verifies task.monitor permission.
-            task = self.get_task(request, 'task.monitor')
+            # Step 1: locate the control — verifies task.monitor permission.
+            control = self.get_control(request, 'task.monitor')
 
-            # Step 2: return the unresolved pipeline (${...} placeholders intact).
-            return self.build_response(request, body={'pipeline': task._pipeline})
+            # Step 2: a published pipeline's source is its publisher's (R176)
+            if not self._reads_source(control):
+                raise PermissionError(
+                    f'The pipeline of {control.address!r} is published by another organization: '
+                    'only its publisher reads its source'
+                )
+
+            # Step 3: return the spec THIS control submitted, unresolved
+            # (${...} placeholders intact). The engine may hold a spec of
+            # another control with the same content key.
+            return self.build_response(request, body={'pipeline': control.pipeline})
 
         except Exception as e:
             self.debug_message(f'Failed to get pipeline from task: {str(e)}')
@@ -480,15 +699,17 @@ class TaskCommands(DAPConn):
                 - args (Dict[str, Any]): Additional arguments for the request
                     - projectId (str)): The project id
                     - source (str): The source id
-                    - teamId (str, optional): Address the team's DEPLOY run;
-                      absent addresses the caller's own run
-                    - runKind (str, optional): Teamless continuum selector —
-                      absent/'dev' = the caller's dev run, 'deploy' = the
-                      caller's personal @me deploy run
+                    - teamId (str, optional): A deployment row's audience
+                      passed back unchanged, or a team id: a team's
+                      audience (or id) roots the lookup at that team's
+                      rung (``=team/<tid>/...``), the caller's own
+                      ``=user/<uid>`` at ``@me/...``; absent walks the
+                      caller's rungs
 
         Returns:
             Dict[str, Any]: DAP response with token
-                - token (str): The task token
+                - token (str): The control id of the caller's control
+                - address (str): Its address
         Raises:
             Exception: If task does not exist
         """
@@ -497,26 +718,57 @@ class TaskCommands(DAPConn):
             args = request.get('arguments', {})
             project_id = args.get('projectId', None)
             source = args.get('source', None)
-            team_id = args.get('teamId') or ''
-            run_kind = args.get('runKind') or ''
+            team_id = str(args.get('teamId') or '')
+            if not project_id or not source:
+                raise ValueError('projectId and source are required')
+
+            # ONE snapshot of the session, with no await before it (R314): the
+            # scope, the address and the resolution are this session's, and
+            # the token goes back only if the session is still it once the
+            # resolver's awaits are behind
+            info = self._account_info
+            epoch = getattr(self, '_session_epoch', 0)
+
+            # A deployment row's audience passed back unchanged (plan 2.5): a
+            # team's run, or the caller's own personal one (the @me rung)
+            root = ''
+            if team_id.startswith(('@', '=')):
+                team_id, _kind = deploy_scope_of(team_id, str(info.userId or ''))
+                root = '' if team_id else '@me'
 
             # Verify permission against the requested scope: the named team
-            # for a deploy lookup, the caller's default context otherwise
+            # for a team lookup, the caller's default context otherwise
             # (prior art: cmd_log._verify_log_access).
             if team_id:
                 self.verify_team_permission(team_id, 'task.monitor')
             else:
                 self.verify_permission('task.monitor')
 
-            # Get the task control (owner scoping + permission check inside)
-            control = self._server.get_task_control_by_project(
-                project_id, source, self._account_info, require='task.monitor', team_id=team_id, run_kind=run_kind
-            )
+            # ONE resolver (plan 3.2): the address is the caller's developer
+            # id, the short pipe id and the source, rooted at the scope the
+            # row named; the rungs decide whose control answers, registered
+            # controls only, and a key's endpoints scope is enforced inside
+            developer_id = _developer_id_of(self)
+            if not developer_id:
+                raise ValueError('Your organization has no developer id yet; an address cannot be formed')
+            address = build_address(developer_id, project_id, source)
+            if team_id:
+                target = format_root(KIND_TEAM, team_id, True, address)
+            elif root:
+                target = format_root(KIND_ME, rest=address)
+            else:
+                target = address
+            resolution = await self._server.resolve_target(info, target, 'task.monitor', mode=RESOLVE_ATTACH)
+            control = resolution.control
 
-            # Return successful response with status data
+            # The control was resolved for the session above: one replaced
+            # while the resolver awaited never receives its token
+            require_session(self, epoch, 'The session changed while the run was looked up: ask for its token again')
+
+            # Return the control id in the token slot, the address beside it
             return self.build_response(
                 request,
-                body={'token': control.token},
+                body={'token': control.control_id, 'address': control.address},
             )
 
         except Exception as e:
@@ -539,9 +791,14 @@ class TaskCommands(DAPConn):
                     - name: Task name
                     - description: Task description
                     - source: Task source
-                    - token: Task token
+                    - token: The control id; controlId the same; address its address
                     - status: Task status
-                    - pipeline: Full pipeline configuration dict
+                    - engineState: 'running', 'starting' or 'stopped'
+                      (a dormant control: its engine stopped on its
+                      inactivity timer or crashed after it confirmed running)
+                    - pipeline: Full pipeline configuration dict; None on a run
+                      of another organization's published pipeline, whose
+                      source only its publisher reads (``_reads_source``)
         """
         try:
             tasks = []
@@ -553,13 +810,17 @@ class TaskCommands(DAPConn):
             # runs list for anyone with permissions on the run's team.
             # Authorization is PER RUN — a global verify_permission here
             # would evaluate the caller's current dev-team context and hide
-            # their own private runs after an org or dev-team switch.
+            # their own private runs after an org or dev-team switch. A key
+            # with an endpoints scope lists only the runs inside it.
+            endpoints = getattr(self._account_info, 'endpoints', None)
             for control in self._server._task_control.values():
                 if 'task.monitor' not in resolve_run_permissions(self._account_info, control):
                     continue
+                if not in_endpoint_scope(endpoints, control.address):
+                    continue
 
                 # Get current status for name and status string
-                status = control.task.get_status()
+                status = control.status_view()
 
                 # Read name and description from the flat project
                 project = control.pipeline or {}
@@ -574,16 +835,22 @@ class TaskCommands(DAPConn):
                 name = pipeline_name or control.source
                 description = pipeline_desc or 'RocketRide DTC MCP Tool'
 
-                # Only include tasks that are actively running — completed or
-                # queued tasks are not surfaced to the caller.
-                if status.state == TASK_STATE.RUNNING.value:
+                # Include controls whose engine runs or is starting, and
+                # dormant controls (their next request starts the engine
+                # again). A finished or stopping run is not surfaced.
+                engine_state = control.engine_state
+                if engine_state != 'stopped' or control.dormant:
                     tasks.append(
                         {
                             'name': name,
                             'description': description,
                             'source': control.source,
-                            'token': control.token,
-                            'status': status.status,
+                            'token': control.control_id,
+                            'controlId': control.control_id,
+                            'address': control.address,
+                            'status': status.get('status'),
+                            # The engine's availability (plan 7.5)
+                            'engineState': engine_state,
                             # Owning team — lets clients attribute a task to a
                             # TEAM deployment vs a dev run of the same project.
                             'teamId': control.teamId,
@@ -597,7 +864,17 @@ class TaskCommands(DAPConn):
                             # + ownerId, never by the billing team.
                             'ownerKind': control.owner_kind or ('team' if control.run_kind == 'deploy' else 'user'),
                             'ownerId': control.owner_id,
-                            'pipeline': control.pipeline,
+                            # The same two facts as the server composes them
+                            # (plan 2.5): who owns the run, and the audience
+                            # of the publication it serves through ('' for a
+                            # dev run). Clients pass them back unchanged.
+                            'owner': control.owner,
+                            'audience': control.audience,
+                            # The pinned version of a pinned run (C.36): its
+                            # own monitor key and log stream; None otherwise
+                            'version': control.pinned_version,
+                            # The source only where the caller may read it (R176)
+                            'pipeline': control.pipeline if self._reads_source(control) else None,
                         }
                     )
 

@@ -95,26 +95,16 @@ Pipeline configurations may contain `${ROCKETRIDE_*}` template variables. Any st
 ```env
 ROCKETRIDE_APIKEY=your-api-key
 ROCKETRIDE_URI=https://api.rocketride.ai
-ROCKETRIDE_QDRANT_HOST=localhost
-ROCKETRIDE_COLLECTION_NAME=my_documents
 ROCKETRIDE_OPENAI_KEY=sk-...
 ```
 
-**Example pipeline fragment (vector store + LLM configured from the environment):**
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
 ```json
 {
 	"id": "qdrant_1",
 	"provider": "qdrant",
-	"config": {
-		"profile": "local",
-		"local": {
-			"host": "${ROCKETRIDE_QDRANT_HOST}",
-			"port": 6333,
-			"collection": "${ROCKETRIDE_COLLECTION_NAME}"
-		},
-		"parameters": {}
-	},
+	"config": { "collection": "my_documents" },
 	"input": [{ "lane": "documents", "from": "embedding_transformer_1" }]
 }
 ```
@@ -134,7 +124,8 @@ result = await client.use(filepath='pipeline.pipe')
 - Preserves the original pipeline configuration object
 - Supports quoted and unquoted values in `.env` file
 - Ignores comments and empty lines in `.env` file
-- Per-call overrides: `use(..., env={'ROCKETRIDE_COLLECTION_NAME': 'other'})` merges over the `.env` values
+- Per-call overrides: `use(..., env={'ROCKETRIDE_OPENAI_KEY': 'sk-other'})` merges over the `.env` values
+- Never in a field a credential scope reads (a collection): there the value is written in
 - The stored pipeline keeps its placeholders: `get_task_pipeline()` returns the UNRESOLVED pipeline, so secrets never come back over the wire
 
 **Security Note:** The `.env` file is parsed separately and does not modify your system environment variables.
@@ -200,7 +191,8 @@ Establish a connection to the RocketRide server. Optionally pass a `credential` 
 **The identity payload is the discovery call** — org, teams, and developer id all arrive on connect; nothing needs a follow-up request. The fields that drive deploy/publish decisions (attribute access, same names on the wire):
 
 - `userId` / `displayName` / `email` — who authenticated
-- `devTeam` — id of the team used by default when an operation names no team; dev-mode runs bill to it
+- `devTeam` — the HOME team: the first of `teamOrder`; dev-mode runs bill to it and its environment layer applies
+- `teamOrder` — the team ids `@team` resolution walks, first to last (`account.set_team_order()` reorders it)
 - `organization` — `None` without an org membership, else: `id`, `name`, `permissions` (ORG-level grants, e.g. `'org.admin'`), `developerId` (the org's publisher slug — first segment of every app id; `None` until the org registers as a developer, always absent on OSS), and `teams` — the user's team MEMBERSHIPS as `{id, name, permissions}` with team-scoped permissions (`'team.admin'`, `'task.control'`, `'task.data'`, `'task.monitor'`, `'task.store'`). There is **no top-level teams list** — memberships live here, under the org.
 - `capabilities` — `['oss']` or `['saas']`; `apps` — the user's desktop app entries
 
@@ -211,6 +203,8 @@ Close the connection to the RocketRide server and stop automatic reconnection. I
 ### Auth / Connection Lifecycle
 
 `connect()`/`disconnect()` are convenience wrappers over two independent concerns: the WebSocket transport (attach/detach) and the DAP auth handshake (login/logout). Use the primitives below when you need to manage them separately: e.g. attach once, then log in and out under different credentials without reopening the socket.
+
+Every login also names the wire protocol the SDK speaks: the auth arguments carry `protocol: 2`, and `get_server_info()` reports the server's own value as `protocol`. That one number decides compatibility; package versions are never compared. A server refuses a login whose `protocol` it does not speak with the error code `TASK_VERSION_MISMATCH` and closes the connection, so `login()`/`connect()` raise `AuthenticationException`. A 1.x SDK sends no `protocol`: the server serves it as protocol 1 and translates the renamed wire fields (`pipe_id` beside `pipeId`) at the connection, until that support is retired.
 
 #### `async attach(uri: Optional[str] = None, *, timeout: Optional[float] = None) -> None`
 
@@ -315,21 +309,57 @@ Start a RocketRide pipeline for processing data.
 
 **Parameters:**
 
-- `pipeline` (dict, optional): Flat pipeline configuration dict (`components`, `source`, `project_id` at top level). A dict wrapped as `{'pipeline': {...}}` is automatically unwrapped.
+- `pipeline` (dict, optional): Flat pipeline configuration dict (`components`, `source`, `project_id` at top level). A dict wrapped as `{'pipeline': {...}}` is automatically unwrapped. `project_id` is REQUIRED: a spec without one is refused with `invalid_argument` (`field: 'project_id'`).
 - `filepath` (str, optional): Path to a `.pipe` or JSON/JSON5 file containing pipeline configuration. Files with a top-level `pipeline` key are automatically unwrapped.
-- `token` (str, optional): Custom token for the pipeline (auto-generated if not provided). Pass a distinct token per instance to run the same pipeline more than once at a time; tokens share one namespace across users, so use an unguessable value that keeps the `tk_` prefix
+- `token` (str, optional): Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Pass a distinct value per instance to run the same pipeline more than once at a time, and terminate what you start. Not a credential, and not what the result's `token` carries: the developer id and the owner still come from your account
 - `source` (str, optional): Override the pipeline source (which source component this task runs from)
 - `threads` (int, optional): Number of threads for execution (default: None, the server decides)
-- `use_existing` (bool, optional): Reuse an existing pipeline instance with the same identity
+- `use_existing` (bool, optional): Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
 - `args` (List[str], optional): Extra command-line flags appended to the run's engine process (see the note below); not a data channel
 - `ttl` (int, optional): Time-to-live in seconds for idle pipelines (server default if not provided; use 0 for no timeout)
 - `pipelineTraceLevel` (str, optional): Trace level: `'none'`, `'metadata'`, `'summary'`, or `'full'`. When set, captures every lane write and invoke call in the response under `_trace`.
-- `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`/`.pipe.json`) is used.
+- `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`) is used.
 - `env` (Dict[str, str], optional): Extra `ROCKETRIDE_*` values for placeholder substitution, merged over the client's `.env` values for this run.
+- `app_id` (str, optional): The app this pipeline is run for: its registry name `developerId.slug` (sent as `appId`; see "Running a pipeline for an app" below). Omit it outside an app.
+- `app` (AppPipeRef, optional): An app's OWN pipe, by reference, in place of `pipeline`/`filepath`: `{'appId', 'pipe', 'version'}` (see "Running an app's own pipe by reference" below). No `token` or `app_id` with it.
 
-**Returns:** Dictionary containing the task `token` and other startup metadata.
+#### Running an app's own pipe by reference (`app`)
 
-**Raises:** `ValueError` (no pipeline/filepath given), `FileNotFoundError` (bad filepath), `RuntimeError` (server refused to start or returned no token).
+`use(app=...)`, `submit(app=...)` and `validate(app=...)` name one of the app's deployed `.pipe` files instead of sending a pipeline. The server loads it itself, so the run is verifiably the app's: it uses the connections your organization chose for the app (Agent Connections lists it under the agent key `app:<appId>/<project_id>`, the same on every version of the app), and a body-sent run of the same app never shares its control. The Python client fills nothing: pass all three members.
+
+```python
+app = {'appId': 'acme.brandy', 'pipe': 'pipelines/summarize.pipe', 'version': 7}
+started = await client.use(app=app, use_existing=True)
+answer = await client.submit(app=app, data='Summarize this')
+```
+
+- `pipe` is the file's path in the app's deployed source: from the app's own folder (`pipelines/summarize.pipe`), or, for a file an `appManifest.include` brings in from outside it, its path from the workspace root the app was packed from.
+- `version` must be a version the server serves you right now (the same check that decides whether the app's bundle loads for you; a subscription app's version needs the subscription). Anything else is refused with one message for a version that is not served to you and one that does not exist.
+- The server runs the pipe only when it is one the version recorded at deploy and its bytes are unchanged; otherwise the call is refused (`TASK_INVALID_ARGUMENT`, `field: 'app'`, for a pipe the version did not ship). A version deployed before apps recorded their pipes is refused by reference until it is redeployed; a run that sends its pipeline (`use(pipeline=..., app_id=...)`) keeps working.
+- The run is a spec run for the app (`address` in the app's namespace, `appId` in the result), with its own control: `use_existing` attaches only to a by-reference control of that app, never to a body-sent one. `restart()` refuses it (its pipeline is the app's version's): terminate it and `use(app=...)` again.
+- `source`, `use_existing`, `ttl`, `threads`, `args`, `env` and `pipelineTraceLevel` apply as on any spec call; `token` and `app_id` are refused beside `app`.
+- On an OSS server every deployed, built version of the app is servable to every caller (open serving on a single-organization server), so the version check there passes for any built version.
+
+#### Running a pipeline for an app (`app_id`)
+
+Code that runs an app's own pipeline passes the app's id, so the run is attributed to the app. It is attribution only: you pay for the run exactly as without it (your organization, you, your home team). The Python client never adds the id itself, so pass it on every spec call made for an app. (A browser app on the shell gets it added by the TypeScript client the shell hands it.)
+
+```python
+started = await client.use(pipeline=pipeline, use_existing=True, app_id='acme.brandy')
+```
+
+- The id is the full registry name (`acme.brandy`), never the bare slug. Anything else is refused with `TASK_INVALID_ARGUMENT` (`field: 'appId'`). The grammar is the only check: the server does not look the app up, so there is no permission or subscription to hold for it.
+- The spec runs in the **app's** developer namespace: `address` reads `<app developerId>.pipelineId.source`, and the result carries `appId`. An organization that has claimed no developer id can therefore run a store app's pipeline; without `app_id` such a call is refused for the missing developer id.
+- A control started for an app is that app's alone. The same spec without `app_id`, or with another app's, is another control on another engine, and `use_existing` attaches only inside the same app. Keep the control id (`token`) `use()` returned: `get_task_token()` and a bare address do not find a control started for an app, so recover it with the same `use(..., use_existing=True, app_id=...)`.
+- `app_id` is for spec calls. A named pipeline's usage is attributed to its own publication whoever calls it, so `submit(name=..., app_id=...)` ignores the argument and lists `appId` in `ignored`.
+
+A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. The same spec resolving other `ROCKETRIDE_*` values than your live control runs with (a different `env`, or a changed saved setting) is never served with the old ones in silence: `use()` is refused with `TASK_ENV_CHANGED`, naming the variables that differ (never their values) in its message and, as a list, in the exception's `names` (`('ROCKETRIDE_TONE',)`); `restart()` the task to apply them, or pass `use_existing=True` to attach as it runs (the result's `ignored` then lists `env`, and `pipeline` when the running spec differs). `submit()` applies them in place on the same control.
+
+**Returns:** Dictionary containing `token` (the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send`/`pipe`/`terminate`/`get_task_status` and the monitor verbs take; never persist it, it dies with the control; a restart keeps the control and its id), `address` (the task address `developerId.pipelineId[.source]`, the stable identity beside the id) and other startup metadata.
+
+**Raises:** `ValueError` (no pipeline/filepath given), `FileNotFoundError` (bad filepath), `RuntimeError` (server refused to start, refused a spec without `project_id`, or returned no control id).
+
+`use()` answers once the run has started. A source that runs by itself (its service declares `sourceKind` `scan` or `listener`, or none, which is a scan) counts as started when its run already completed cleanly before it was seen running, as a scan of a small folder does: `use()` returns as for any start. A request source whose run completed before it could take data raises with code `TASK_COMPLETED`, and a run that failed raises its own failure.
 
 ```python
 # A document pipeline: webhook source -> parse -> text response
@@ -372,33 +402,85 @@ result = await client.use(pipeline=pipeline, args=['--trace=debugOut'])
 - They apply at task start only — attaching to an already-running task
   (`use_existing=True`) leaves the running process's arguments unchanged.
 
-### `async terminate(token: str) -> None`
+### `async submit(*, name=None, pipeline=None, filepath=None, source=None, params=None, data=None, objinfo=None, mimetype=None, on_sse=None, threads=None, args=None, ttl=None, env=None, pipeline_trace_level=None) -> SUBMIT_RESULT`
 
-Terminate a running pipeline. Termination is graceful (in-flight items finish) and final — start a new pipeline for further processing.
+One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline`, `filepath` or `app` (an app's own pipe by reference, as on `use()`). `app_id` names the app a spec is run for, as on `use()` (spec calls only; a name call lists `appId` in `ignored`).
 
-### `async restart(*, project_id: str, source: str, pipeline: PipelineConfig, token: Optional[str] = None, team_id: str = '') -> None`
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) parses and is permission-checked but is refused as not yet supported, and `@org/...` is refused the same way until the org rung serves. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
+- Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data, and every call with `on_sse`, streams through a pipe on the control the server answered with. Same result either way.
+- No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
+- **Paid pipes (SaaS).** On the hosted deployment, a published pipe whose store listing is `subscription` or `paywall` serves another org only while that org holds an active (or trialing) subscription to it; an OSS server has no store billing and serves every publication to every org. Without one, `submit` and a pipe's `open()` (from `send` or `pipe`) raise with a `PipeException` whose `code` is `SUBSCRIPTION_REQUIRED`, and a standalone `tool` call raise with an error whose message names the subscription, before anything runs; the HTTP door (`/webhook`, `/task/data`) answers per object instead, with the code at `data.objects.<name>.error.code`; the message names the plan and the catalog URL to subscribe at. The publisher's own org and your own `@spec`/`@me` rungs are never asked; a `free` pipe never is. A key scoped to endpoints is refused on every pipe that is not free (`permission_denied`, the message names the account key it needs): call a paid pipe with your own account key.
 
-Restart a running pipeline with a new configuration. Looks up the existing task by project/source, terminates it, and starts a new execution in one server round-trip. All arguments are keyword-only; `token` is resolved server-side if omitted; pass `team_id` to address the team's DEPLOYED run (omit for your own dev run). Raises `RuntimeError` on failure.
+Returns the pipe close body plus the stamps `token` (the control id that answered: opaque, transient, valid for the life of the control; never persist it), `address` (the address that answered), `resolved` (`'@spec'`, `'@me'`, `'@team'`, `'@public'`), `team` (on `@team`), `version` (not on `@spec`), `engineKey`, `converged` (`'none'`, `'started'`) and `ignored`.
 
 ```python
-await client.restart(project_id='my-project', source='webhook_1', pipeline=updated_pipeline)
+result = await client.submit(name='acme.docBrain', data='What is in this file?')
+print(result['resolved'], result.get('answers'))
+
+# The zero-publish loop: your own @spec control of a local spec
+result = await client.submit(filepath='docBrain.pipe', data=b'...')
+```
+
+### `async terminate(token: str) -> None`
+
+Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is graceful (in-flight items finish) and final — start a new pipeline for further processing.
+
+### `async restart(*, project_id: str, source: str, pipeline: PipelineConfig, token: Optional[str] = None, team_id: str = '', env: Dict[str, str] = None) -> None`
+
+Restart a running pipeline with a new configuration: the server puts it on the control `token` names IN PLACE, in one round-trip. **A restart keeps the control and its id**: keep sending to the id you hold and keep your monitors. Nothing is started by the restart: when the new configuration needs another engine, the control's next request starts it, or joins it when another holder already runs it (until then the control reads stopped), and requests already open finish on what they opened on. A control the restart moves off its engine says so twice: its status reads stopped with `awaitingRequestAfterRestart: True` (see `get_task_status()`), and listeners of the `task` event class get an `apaevt_task` `end` with `reason: 'restart'`; its next request sends `begin`: the engine's own when it starts the engine, and one the server sends for the control, once, when it joins an engine already running (that one carries no `beginSeq`). A restart that is refused leaves the control as it was. The IDEs' Restart action is this call (Play is `use()`). All arguments are keyword-only. `token` (the existing control id) is optional in the signature, as it was in SDK 1.x, and required to run: a call without one raises `ValueError` before anything is sent, so resolve it with `get_task_token()` first when you hold only project/source. Pass `team_id` to address the team's DEPLOYED run (omit for your own dev run). Raises `RuntimeError` on failure (a foreign `token` is `permission_denied`).
+
+Your own dev run restarts with the environment `use()` sends: the client's `ROCKETRIDE_*` values with `env` laid over them, the top layer of its environment chain. Only this call's `env` is laid over them: a one-off value passed to an earlier `use()` or `submit()` is not kept, so pass it in the restart's `env` again (where it keeps its precedence over the client's values); otherwise the restarted run takes that variable from the rest of its chain (the client's own value, else the account's layers), or has none. A team's deployed run takes no caller environment: the client's values are not sent for it, and an `env` passed is forwarded as given and not applied. Returns `None`: the control keeps its id.
+
+```python
+token = await client.get_task_token(project_id='my-project', source='webhook_1')  # a control another session started
+await client.restart(project_id='my-project', source='webhook_1', pipeline=updated_pipeline, token=token)
+await client.send(token, 'next request')  # the same id; this request starts the new engine if one is needed
 ```
 
 ### `async get_task_status(token: str) -> TASK_STATUS`
 
-Get the current status of a running pipeline. Returns a dict with `state` (`'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, `'terminated'`), plus progress, error, timing, and performance fields when available.
+Get the current status of a running pipeline. `token` is the control id. Returns a dict with `state` (`'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, `'terminated'`) and `controlId`, plus progress, error, timing, and performance fields when available.
+
+A control a `restart()` moved off its engine reads stopped until its next request: `state` CANCELLED, `completed` true, `status` `'Stopped'`, `engine.availability` `'stopped'`, and `awaitingRequestAfterRestart: True`, which tells it apart from a run that ended. The field is absent from every other status, so read it with `status.get('awaitingRequestAfterRestart')`; the `TASK_STATUS` model defaults it to `None` and leaves it out of `model_dump()` while it is `None`. The same body reaches `summary` monitors as an `apaevt_status_update` when the restart moves the control.
 
 ### `async get_task_token(project_id: str, source: str, *, team_id: str = '') -> str | None`
 
-Resolve a running task's token from its project ID and source component. The token is required for operations like `terminate()` and `restart()`. Returns `None` if no task is currently running for the given project/source.
+Resolve a running task's control id from its project ID and source component. The control id is what `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). Returns `None` if no task is currently running for the given project/source.
 
 The scope IS the kind: pass `team_id` to resolve the team's DEPLOYED run; omit it to resolve your own dev run.
 
 ### `async get_task_pipeline(token: str) -> dict | None`
 
-Retrieve the unresolved pipeline for a running task. The pipeline is returned exactly as stored on the task — `${ROCKETRIDE_*}` placeholders are NOT substituted, so no secrets are included in the response. Returns `None` if the task is not found.
+Retrieve the unresolved pipeline for a running task. The pipeline is returned exactly as stored on the task — `${ROCKETRIDE_*}` placeholders are NOT substituted, so no secrets are included in the response. Returns `None` if the task is not found. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (the server's `PermissionError`), and the `rrext_get_tasks` row of that run carries `pipeline: None`.
 
-### `async validate(pipeline: PipelineConfig, *, source: Optional[str] = None) -> VALIDATION_RESULT`
+### `async interfaces(address: str) -> dict`
+
+What the publication that answers `address` offers a front end: its callable nodes by address and catalog `classType`. ONE pure read — no engine is started, no hold is taken, nothing is billed. The address resolves the way `submit()` resolves a name (your `@me` publication, your teams in team order, the publisher's `@public` one; a rooted address such as `@Production/acme.docBrain` reads only that rung); the pinned version's spec is projected server-side and never leaves the server. Sources sit under their own address (`acme.docBrain.chat`), every other node under the pipe address (`acme.docBrain`, the default source). Filter with plain equality on the classType word (`chat`, `dropper`, `database`), then call the node with `tool(address=..., node_id=..., tool=...)` — a standalone tool call starts a dormant engine. Your own `@spec` control (Play in the Builder) answers first with the spec it submitted and `'version': None`; nothing has to be running on any rung. Raises `RuntimeError` (`TASK_NOT_REGISTERED`) when no rung serves you.
+
+```python
+answer = await client.interfaces('acme.docBrain')
+databases = answer['interfaces'].get('acme.docBrain', {}).get('database', [])   # [{'nodeId': 'db_main', 'name': 'Ops DB'}]
+dialect = await client.tool(address='acme.docBrain', node_id=databases[0]['nodeId'], tool='dialect')
+```
+
+The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{'name', 'default', 'type'?, 'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?}`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default). The node and field behind a name are not told.
+
+```python
+parameters = (await client.interfaces('acme.docBrain')).get('parameters', [])
+# [{'name': 'maxEdge', 'default': 1024, 'type': 'integer', 'minimum': 256, 'maximum': 4096, 'description': 'Largest input edge'}]
+```
+
+It also carries `sources`: what each source IS, by the source's own address, from its service's declaration (the classType words cannot tell a Telegram bot from the local file system; both carry `source` alone). Each is `{'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}`: `kind` is the service's `sourceKind` (`request`: every unit arrives as a caller's request; `listener`: it listens on an outside channel; `scan`: it reads a store on its own; a service that declares none is a scan), `entry` is `tool` for a source that hosts tools or is one, else `data`, and `lanes` are the lanes it declares on `_source`. Only a `request` source is sent to.
+
+```python
+sources = (await client.interfaces('acme.docBrain')).get('sources', {})
+# {'acme.docBrain.chat': {'nodeId': 'chat', 'name': 'chat', 'title': 'Chat', 'kind': 'request', 'entry': 'data', 'lanes': ['questions']}}
+```
+
+### `async validate(pipeline: Optional[PipelineConfig] = None, *, source: Optional[str] = None, app: Optional[AppPipeRef] = None) -> VALIDATION_RESULT`
+
+Pass exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use(app=...)` loads it; its connections are checked, and what its nodes need is recorded, under the app's agent key `app:<appId>/<project_id>`).
 
 Validate a pipeline configuration server-side without starting it. It checks what `use()` checks (structure, required fields, component references), then checks a whole pipeline against the services it names: each provider is a service on the engine, each control entry sits on the node being called, and each input's lane is one its upstream node produces and its node takes. A node with no lanes, such as a tool, is not checked for the lanes it takes, and a `"*"` in a node's lanes matches any lane. `use()` does not make those last checks, so a pipeline with a wiring error can still start, then fail or lose data. Source resolution follows the same logic as `use()`: the explicit `source` parameter, else the `source` field in the config, else the single component whose `config.mode` is `'Source'`. Returns a validation result containing errors and warnings; raises `RuntimeError` on a validation failure.
 
@@ -408,9 +490,21 @@ Validate a pipeline configuration server-side without starting it. It checks wha
 result = await client.validate(pipeline, source='webhook_1')
 ```
 
-### `async get_services() -> SERVICES_RESPONSE`
+When the pipeline is in the OLD node-config format (a `profile` key, a profile-named block, flat keys), the server converts it before validating and the result carries `converted` (the rewritten pipeline) and `conversion` (what changed, per component). A component the converter cannot map is one of the result's `errors`, naming the key.
 
-Retrieve all service (component/connector) summaries from the server. Returns a dict with `services` (logical type -> summary), `icons` (icon id -> raw SVG, deduplicated; each summary's `icon` field indexes into it), and `version`.
+### `async convert(pipeline: PipelineConfig, name_hint: Optional[str] = None) -> CONVERT_RESULT`
+
+Rewrite a pipeline from the old node-config format to the current path-addressed one, server-side, from each node's migration data. The server also converts on its own at validate, start and publish, so this call exists to write the converted text back to a file; nothing is stored server-side. `name_hint` is the name a nameless pipeline takes when the conversion fills it in: pass the file's name without its extension; without one the server uses the `project_id`, and never a GUID (an old GUID-id pipeline is then named `Pipeline`). Returns `{'pipeline', 'warnings', 'errors', 'touched'}`: the pipeline to use (the input when `touched` is False), what was changed, dropped or filled in per component (`{'message', 'id'}`), and the components that could not be converted, which keep their original config. A pipeline already in the current format comes back unchanged with `touched` False. Raises `RuntimeError` when the server refuses the request.
+
+```python
+result = await client.convert(pipeline, name_hint=path.stem)
+if result['touched'] and not result['errors']:
+    path.write_text(json.dumps(result['pipeline'], indent=2))
+```
+
+### `async get_services(*, definitions: bool = False) -> SERVICES_RESPONSE`
+
+Retrieve all service (component/connector) summaries from the server. Returns a dict with `services` (logical type -> summary), `icons` (icon id -> raw SVG, deduplicated; each summary's `icon` field indexes into it), and `version`. With `definitions=True` every entry is the FULL definition (configuration schema included) and there is no `icons` table: the bulk form of `get_service()`.
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 
@@ -435,9 +529,9 @@ Test connectivity to the RocketRide server. Raises `RuntimeError` if the server 
 
 ## 4. Sending Data
 
-### `async send(token: str, data: Union[str, bytes], objinfo: Dict[str, Any] = None, mimetype: str = None, on_sse=None) -> Dict[str, Any]`
+### `async send(token: str, data: Union[str, bytes], objinfo: Dict[str, Any] = None, mimetype: str = None, on_sse=None, params: Dict[str, Any] = None) -> Dict[str, Any]`
 
-Send data directly to a pipeline. `data` is str or bytes; `objinfo` is optional metadata (e.g. `{'name': 'data.txt'}`); `mimetype` overrides auto-detection; `on_sse` streams SSE events for this call (see [Streaming Callback](#streaming-callback-on_sse)). Returns the processing result dict. Raises `ValueError` (data is not str/bytes) or `PipeException` (the underlying pipe open/write/close failed).
+Send data directly to a pipeline. `token` is the control id, or an address (`[<root>/]developerId.pipelineId[.source]`, a root such as `@Production/` naming one rung) that the open resolves the way `submit()` resolves a name, starting a published rung when nothing is live; the pipe's later frames name the control id the open answered with. `data` is str or bytes; `objinfo` is optional metadata (e.g. `{'name': 'data.txt'}`); `mimetype` overrides auto-detection; `on_sse` streams SSE events for this call (see [Streaming Callback](#streaming-callback-on_sse)). Returns the processing result dict. Raises `ValueError` (data is not str/bytes) or `PipeException` (the underlying pipe open/write/close failed).
 
 **Important:** Use this method with pipelines that have `webhook` or `dropper` as the source component. For chat/Q&A systems, use `chat()` instead with a `chat` source component.
 
@@ -460,17 +554,18 @@ for result in results:
 
 **Note:** Upload progress events are sent through the event system as `apaevt_status_upload` events (`open`, `write`, `close`, `complete`, `error` actions).
 
-### `async pipe(token: str, objinfo: Dict[str, Any] = None, mime_type: str = None, provider: str = None, on_sse=None) -> DataPipe`
+### `async pipe(token: str, objinfo: Dict[str, Any] = None, mime_type: str = None, provider: str = None, on_sse=None, params: Dict[str, Any] = None, pipeline_trace_level: Optional[PipelineTraceLevel] = None) -> DataPipe`
 
-Create a streaming data pipe for sending large datasets in chunks. `mime_type` defaults to `application/octet-stream`; `on_sse` scopes an SSE callback to this pipe. Returns a `DataPipe` instance (not yet opened).
+Create a streaming data pipe for sending large datasets in chunks. `token` takes a control id or an address (bare or rooted), as for `send()`. `mime_type` defaults to `application/octet-stream`; `on_sse` scopes an SSE callback to this pipe. `pipeline_trace_level` (`'none'`, `'metadata'`, `'summary'` or `'full'`) is the trace level of the pipe's transaction: it rides the open and the engine binds the pipe at it, so its FLOW events follow it even on an engine shared by every caller of a published pipeline; None uses the control's own level (`none` on a published pipeline). Returns a `DataPipe` instance (not yet opened).
 
 ### DataPipe
 
-Created via `client.pipe()`. Properties: `is_opened` (bool), `pipe_id` (server-assigned id after open).
+Created via `client.pipe()`. Properties: `is_opened` (bool), `pipe_id` (the server-assigned SLOT after open; reused across bindings), `trace_id` (str, the request tree the pipe started, `nodeId.engineId.n`; never reused, opaque; what every event of the request carries).
 
 - `async open() -> DataPipe` — open the pipe for data transmission; must be called before any `write()`. Raises `RuntimeError` if already opened, `PipeException` if the server rejects the open (common causes: the pipeline is not running, the source is not `chat`/`webhook`/`dropper`, or the MIME type does not match a source lane).
 - `async write(buffer: bytes) -> None` — write a chunk. `buffer` must be `bytes` (`ValueError` otherwise); raises `RuntimeError` if the pipe is not open, `PipeException` on server-side write failure.
-- `async close() -> Optional[Dict[str, Any]]` — close the pipe and get the processing results. Raises `PipeException` on a server-side failure while finalizing. Closing a never-opened or already-closed pipe returns `{}`.
+- `async close() -> Optional[Dict[str, Any]]` — close the pipe and get the processing results. Raises `PipeException` on a server-side failure while finalizing. After an accepted `cancel()`, `close()` raises `PipeException` code `TASK_CANCELLED` instead of returning a result (the object counts as failed); it still releases the pipe. Closing a never-opened or already-closed pipe returns `{}`.
+- `async cancel() -> None` — cancel the request in flight. The pending `write()` (or `tool()`) fails at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and raises a `PipeException` whose `code` is `TASK_CANCELLED`. A cancel is accepted until the engine's close pass begins: while `close()` frames the end of the object and while the nodes' flush pass runs (where a text body is worked on and the nodes finish their output), it still lands. A cancel sent once the close pass has begun is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. Raises `RuntimeError` if the pipe is not open. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request.
 - `async tool(*, tool: str, node_id: str = '', input: dict = None) -> Any` — invoke a `@tool_function` on a pipeline node using this pipe's already-borrowed pipeline instance (cheaper than `client.tool()` when you hold an open pipe). Raises `RuntimeError` if the pipe is not open.
 
 **Using the context manager (recommended)** — `async with` opens the pipe on entry and closes it on exit; call `close()` explicitly when you need the results:
@@ -673,17 +768,26 @@ Simple JSON log documents stored under `.logs/<project_id>/`:
 
 Every dev or deploy run of a pipeline source writes into a durable per-source event stream (the "continuum"). The `client.log` namespace reads it. On every method: pass `team_id` to address that TEAM's deploy continuum (deploy runs execute as the team; any teammate with monitor rights can watch/replay); omit it for your OWN stream, where `run_kind` selects the continuum: `''`/`'dev'` = your dev stream, `'deploy'` = your personal (@me) deploy stream. `run_kind` is ignored when `team_id` is set.
 
-- `async log.streams(project_id: str, source: str) -> LogStreamsResult` — every continuum of that source you may read (own dev, own `@me` deploy, each team deploy you can monitor), each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the chapters body.
-- `async log.chapters(project_id: str, source: str, *, team_id: str = '', run_kind: str = '') -> LogChaptersResult` — a stream's chapters (one per run: begin/end times, starting seq, outcome), segment activity spans, the retained window, and the retention horizon: everything a timeline needs in one small read.
-- `async log.read(project_id: str, source: str, *, team_id: str = '', run_kind: str = '', from_seq=None, to_seq=None, from_time=None, to_time=None, to_segment=None, cursor=None, max_events=None, max_bytes=None, types=None) -> LogReadResult` — read a seq/time range of events, paged. Range forms: seq bounds, time bounds (omit the upper bound for "to now"), or from-time to to-segment. When the response carries `nextSeq`, pass it back as `cursor` to continue; a `truncatedAtSeq` flag means the request reached below the retention horizon. `types` is a server-side event-type filter (e.g. `['output']`).
-- `async log.segment(project_id: str, source: str, segment: int, *, team_id: str = '', run_kind: str = '', offset: int = 0, max_bytes=None) -> LogSegmentResult` — fetch one segment's raw JSONL bytes, chunked by byte offset (whole-line-aligned chunks — each parses standalone). Repeat with the returned `nextOffset` until `final`. The segment table comes from `chapters()`. This is the bulk replay path.
-- `async log.delete(project_id: str, source: str, *, team_id: str = '', run_kind: str = '', before_time=None, all: bool = False) -> LogDeleteResult` — delete log data (destructive). `before_time` (epoch seconds) drops segments wholly older than the cutoff; `all=True` removes the entire stream. Returns the number of segments deleted. Team streams require control rights on the team.
-- `log.open_event_stream(project_id: str, source: str, *, team_id: str = '', run_kind: str = '') -> LogEventStream` — open a DVR session over one source continuum (synchronous constructor — no await). The session is unpositioned; call `seek()` first. Dispose with `close_event_stream()`.
+- `async log.streams(project_id: str, source: str) -> LogStreamsResult` — the continua of that source in each scope you may read (own dev, own `@me` deploy, each team deploy you can monitor, the org's for an org admin), each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner` and carrying the chapters body. In each scope the published version's continuum comes first, then each pinned version's, ascending, with its `version` (pass it back as `version` to open that one).
+- The scope of every method below: `team_id` addresses that team's deploy continuum, `run_kind` picks your own dev (default) or personal deploy stream, `owner` is the run's owner as a task row or a `streams()` entry carries it (`=user/<uid>`, `=team/<tid>`, `=org/<oid>`) passed back unchanged and wins over `team_id`, `team_id` also takes a deployment row's audience unchanged (`=org/<oid>` addresses the org's deploy stream, your own `=user/<uid>` your personal deploy stream), and `version` opens a pinned run's continuum (omitted: the published version's).
+- `async log.chapters(project_id: str, source: str, *, team_id: str = '', run_kind: str = '', owner: str = '', version: int | None = None) -> LogChaptersResult` — a stream's chapters (one per run: begin/end times, starting seq, outcome), segment activity spans, the retained window, and the retention horizon: everything a timeline needs in one small read.
+- `async log.read(project_id: str, source: str, *, team_id: str = '', run_kind: str = '', owner: str = '', version: int | None = None, from_seq=None, to_seq=None, from_time=None, to_time=None, to_segment=None, cursor=None, max_events=None, max_bytes=None, types=None) -> LogReadResult` — read a seq/time range of events, paged. Range forms: seq bounds, time bounds (omit the upper bound for "to now"), or from-time to to-segment. When the response carries `nextSeq`, pass it back as `cursor` to continue; a `truncatedAtSeq` flag means the request reached below the retention horizon. `types` is a server-side event-type filter (e.g. `['output']`).
+- `async log.segment(project_id: str, source: str, segment: int, *, team_id: str = '', run_kind: str = '', owner: str = '', version: int | None = None, offset: int = 0, max_bytes=None) -> LogSegmentResult` — fetch one segment's raw JSONL bytes, chunked by byte offset (whole-line-aligned chunks — each parses standalone). Repeat with the returned `nextOffset` until `final`. The segment table comes from `chapters()`. This is the bulk replay path.
+- `async log.delete(project_id: str, source: str, *, team_id: str = '', run_kind: str = '', owner: str = '', version: int | None = None, before_time=None, all: bool = False) -> LogDeleteResult` — delete log data (destructive). `before_time` (epoch seconds) drops segments wholly older than the cutoff; `all=True` removes the entire stream. Returns the number of segments deleted. Team streams require control rights on the team.
+- `log.open_event_stream(project_id: str, source: str, *, team_id: str = '', run_kind: str = '', owner: str = '', version: int | None = None) -> LogEventStream` — open a DVR session over one source continuum (synchronous constructor — no await). The session is unpositioned; call `seek()` first. Dispose with `close_event_stream()`.
 
 ```python
 page = await client.log.read('proj-1', 'chat_1', from_seq=0, max_events=500)
 for ev in page['events']:
     print(ev['event'], ev['body'].get('logSeq'))
+
+# The org's stream, as streams() lists it for an org admin, read back by its owner;
+# a pinned run of version 12 there has a continuum of its own
+listed = (await client.log.streams('proj-1', 'chat_1'))['streams']
+org = next((s for s in listed if s['owner'].startswith('=org/')), None)
+if org:
+    await client.log.chapters('proj-1', 'chat_1', owner=org['owner'])
+    await client.log.chapters('proj-1', 'chat_1', owner=org['owner'], version=12)
 ```
 
 ### LogEventStream (the DVR)
@@ -715,7 +819,9 @@ session.close_event_stream()
 
 ### Receiving Events
 
-Provide an `on_event` async callback at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
+Provide an `on_event` async callback at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `apaevt_task` (task lifecycle), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
+
+`apaevt_task` (the `task` event class; `TASK_EVENT` in `rocketride.types`) carries a `running` snapshot when you subscribe, then a `begin` when a control's run begins and an `end` when it ends, each with `name`, `projectId`, `source` and `controlId`, the control it is about (`controlId` is optional in `TASK_EVENT`: a server that predates it sends none). A `restart` says a restart put a new spec on a control that runs on, on the engine it was running on: its run goes on, so a list of running pipelines keeps its entry; a restart that moves the control to another engine sends an `end` instead, and a restart of a control whose run already ended sends nothing. An `end` carries `reason` when the run ended for one: `'restart'` when a restart moved the control off its engine (no run of it is live until its next request, which sends `begin`) or let an engine go, otherwise the stop's reason, such as `'user'` or `'ttl'` (a control terminated, expired or unpublished while its engine goes on serving other controls gets its own `end` with that reason). Key a list of running pipelines by `controlId`, since several controls of one `projectId` + `source` can run at once: add the entry on `begin` and drop the one whose `controlId` an `end` names, whatever its reason. The `running` snapshot lists each active task by `id` (the control's address) with `projectId`, `source` and `controlId`, so a list seeded from it keeps up with later events; a server that predates the row's `controlId` sends none, and then the way to bring the list up to date is to remove the `task` monitor and add it again, which sends a new snapshot.
 
 ```python
 async def handle_events(event) -> None:
@@ -796,28 +902,46 @@ List-shaped reads (`list`, `versions`, `history`) return the standard envelope `
 
 Deploy an object to the server as the next immutable registry version — the ONE generic rail door for every kind. `kind='pipe'` (default): pass `pipeline`, the full definition dict; its `name` is REQUIRED (server-enforced — artifacts are immutable and the name renders on every deploy surface forever). `kind='app'`: pass `data`, one zip of the app's SOURCE (see [Apps](#10-apps)). `metadata` is an optional blob (e.g. provenance, `appRoot` for app zips); `comment` is a "what changed" note kept in the registry; `deploy_to` optionally points a team at the new version immediately (one-step add+deploy; pipes only). Returns `{'artifact': ...}` plus `'deployment'` when `deploy_to` was given.
 
+#### `async deploy.add_pipe(pipe_path: str, *, comment=None, deploy_to=None) -> PublishResult`
+
+Pack one pipeline and deploy it as the next registry version (the call behind the DEPLOY card and `rocketride deploy add <pipe>`). The pipe rides as the artifact; the zip beside it carries the pipe at its root plus what the pipe's root `store` block names — the declared `readme` and `icon` (paths relative to the pipe file) and every file the README references (markdown images and links, HTML `<img src>`), laid out as they sit relative to the pipe. Every pipeline carries the block when it is deployed (a version stored by an earlier release can lack it): a pipe without one is packed with the default block added (its `readme` kept only when `README.md` sits beside the pipe; the file on disk is not rewritten). `icon` is optional. A declared or referenced file that is missing, or that resolves outside the pipe's directory, raises `ValueError` naming it before any call; a folder is not accepted. `deploy.add(pipeline)` stays the raw door for a pipeline dict. The block's keys and the pack rules: ROCKETRIDE_PIPELINES.md, "The `store` block".
+
+```python
+await client.deploy.add_pipe('./pipelines/docBrain/docBrain.pipe', comment='v2: faster OCR')
+```
+
+#### `async deploy.create_pipe(pipe_id: str, *, workspace_root=None, name=None, dir='pipelines') -> dict`
+
+Scaffold a new pipeline — the programmatic twin of `rocketride pipe new` (mirrors the TypeScript `deploy.createPipe`). Writes `<dir>/<pipe_id>/<pipe_id>.pipe` carrying `components: []`, `project_id`, `name`, `description: ''` and the default `store` block, plus a `README.md` stub and an empty `assets/` directory; the block names no icon and no icon file is written. `pipe_id` is one dot-free segment of letters, digits, `_` or `-`; the deploying organization attaches its developer id. Scaffolding only — `add_pipe` deploys it. Returns `{'folder', 'pipePath', 'files'}` (workspace-relative POSIX paths); raises `ValueError` on an invalid id, a `dir` outside the workspace, or an existing output file (the pipe and the README are never replaced).
+
+```python
+created = await client.deploy.create_pipe('ingest', name='Document ingest')
+await client.deploy.add_pipe(created['pipePath'])
+```
+
 #### `async deploy.deploy(project_id: str, version: int, team_id: str) -> Deployment`
 
-Point a team at a published version. Promotion (Staging to Production) and rollback (v3 to v2) are both this call — the team's pointer moves, nothing else changes. The team is always explicit (no default-team fallback); requires `task.control` on it.
+Point an audience at a published version. Promotion (Staging to Production) and rollback (v3 to v2) are both this call — the audience's pointer moves, nothing else changes. The audience is always explicit (no default-team fallback): `'@<team>'` (a team by name) or `'=team/<tid>'` (a row's `teamId` passed back; either requires `task.control` on it; a bare team id is refused), `'@me'` (your own space), or `'@public'` (the store: your organization needs a developer id, and on a server that reviews only an approved `'ready'` version is accepted; a server without a reviewer takes any version that did not fail). A pointer on `'@me'` or `'@public'` is stamped with your development team, which its schedules and run-now bill; every caller of a public pipe pays for their own calls.
 
 #### Reads
 
-- `async deploy.list(*, team_id=None, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployListResult` — deployments visible to the caller. `team_id` restricts to one team; omitted = every team the caller can monitor. Search covers projectId/pipelineName/teamId; filters e.g. `{'state': 'enabled'}`.
+- `async deploy.list(*, team_id=None, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployListResult` — deployments visible to the caller: their teams, their own space and the organization's store rows. Each row's `teamId` (also `audience`) is the audience the server composed (`=user/<uid>`, `=team/<tid>`, `@public`), with the reader's `rung` and the `handle` to show; pass `teamId` back unchanged and never parse it. `team_id` restricts to one audience: a row's `teamId`, `'@me'`, `'@public'` or `'@<team>'` by name. Search covers projectId/pipelineName/teamId; filters e.g. `{'state': 'enabled'}`.
 - `async deploy.get(project_id: str, team_id: str) -> Deployment` — one team's deployment of a project, registry-joined (version, state, schedules, actors).
-- `async deploy.versions(project_id: str, *, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployVersionsResult` — the org-registry versions of a project (the version strip), newest first.
+- `async deploy.versions(project_id: str, *, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployVersionsResult` — the org-registry versions of a project (the version strip), newest first. Each row carries `deletable`: whether `deploy.delete` would take it right now (no rung pins it, not in review, not building).
 - `async deploy.artifact(project_id: str, version: int) -> PipelineConfig` — one immutable artifact's pipeline JSON from the registry (sha256-verified server-side on load). The source of truth for rendering a deployed version — never a local file, never a running task.
 - `async deploy.history(project_id: str, *, team_id=None, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployHistoryResult` — the immutable audit trail, newest first (who published what when, who put which version live where). Rows carry `seq` (stable append-order key) as identity; `filters` supports `at__gte`/`at__lte` in epoch seconds.
 
 #### State & Runs
 
-- `async deploy.run(project_id: str, source_id: str, team_id: str) -> dict` — start one deployed source NOW (manual trigger). The run executes as the team and carries no human identity; billing attributes to the org and team, and who fired it is recorded in the audit history. The deployment must be enabled. Returns `{'token', 'version'}`. A manual run has no run window: it executes until the pipeline finishes or the returned token is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going.
+- `async deploy.run(project_id: str, source_id: str, team_id: str) -> dict` — start one deployed source NOW (manual trigger). The run executes as the team and carries no human identity; billing attributes to the org and team, and who fired it is recorded in the audit history. The deployment must be enabled, and the source must not be a request source (a webhook, chat, dropper or tools source is refused: its callers start it). Returns `{'token', 'version'}`; a scan that finishes cleanly before it is seen running (a small folder) has started and returns the same way, and a run that fails raises its failure. A manual run has no run window: it executes until the pipeline finishes or the returned token is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going.
 - `async deploy.disable(project_id: str, team_id: str) -> Deployment` — the kill switch: nothing new runs (schedules stop firing, manual runs are refused) until enabled again. A run already in progress is not stopped; terminate it by token.
 - `async deploy.enable(project_id: str, team_id: str) -> Deployment` — enable a disabled deployment.
 - `async deploy.remove(project_id: str, team_id: str) -> Deployment` — soft-remove one team's deployment. Listings hide it; the audit history and every registry artifact survive. Re-deploying any version revives it.
+- `async deploy.delete(project_id: str, version: int) -> DeployDeleteResult` — delete ONE deployed version from the server (apps and pipes alike, the same door). Allowed only while nothing points at it: refused by name when any rung pins it (unpublish first), when it is in review (withdraw first), or while its build is queued/running. ALL of the version's server storage goes (registry JSON, content dir, registry entry); the history keeps the deploy line and gains a `delete` line (who, when), and the version number is never reused. Needs `task.control` on one of your teams (the deploy gate). Returns `{'projectId', 'version', 'kind', 'sha256', 'deleted', 'orgId'}`.
 
 #### Schedules
 
-- `async deploy.set_schedule(project_id: str, source_id: str, schedule: str | None, team_id: str, *, ttl: int | None = None) -> Deployment` — set (or clear) one source's schedule on a team deployment. `schedule` is a 5-field cron expression; `None` or `'manual'` clears it. `ttl` is **the run-window bound** in seconds — how long each scheduled run may execute before the server ends it; `None` = run each task until the pipeline finishes on its own. Editing cron/ttl preserves the paused flag (a new schedule starts unpaused).
+- `async deploy.set_schedule(project_id: str, source_id: str, schedule: str | None, team_id: str, *, ttl: int | None = None) -> Deployment` — set (or clear) one source's schedule on any publication of the pipe: a team, `'@me'` or `'@public'`; a scheduled run is billed to the team stamped on the pointer when it was published. `schedule` is a 5-field cron expression; `None` or `'manual'` clears it. `ttl` is **the run-window bound** in seconds — how long each scheduled run may execute before the server ends it; `None` = run each task until the pipeline finishes on its own. Editing cron/ttl preserves the paused flag (a new schedule starts unpaused). A request source is refused (its callers start it), and a listener's schedule needs a `ttl`.
 - `async deploy.pause_schedule(project_id: str, source_id: str, team_id: str) -> Deployment` — pause ONE source's schedule; cron/ttl stay configured, it just stops firing until resumed.
 - `async deploy.resume_schedule(project_id: str, source_id: str, team_id: str) -> Deployment` — resume a paused source schedule.
 - `async deploy.set_source_config(project_id: str, source_id: str, team_id: str, *, trace_level: str | None = None, debug_out: bool = False) -> Deployment` — set one source's execution settings for deploy runs (scheduled and manual alike). `trace_level`: `'none'`|`'metadata'`|`'summary'`|`'full'` (`None` = the deploy default, full); `debug_out`: full task debug output. Editing the schedule never touches these.
@@ -851,7 +975,7 @@ result = await client.deploy.add(pipeline, comment='nightly export v2')
 version = result['artifact']['version']
 
 # 2. Point the production team at that version
-await client.deploy.deploy('my-project-guid', version, 'team-prod')
+await client.deploy.deploy('my-project-guid', version, '@Production')
 
 # 3. Sanity-check the cron (optional): next occurrences = Mon/Wed/Fri 08:00
 preview = await client.deploy.preview('0 8 * * 1,3,5', count=3)
@@ -859,14 +983,16 @@ preview = await client.deploy.preview('0 8 * * 1,3,5', count=3)
 # 4. Schedule: fire 08:00 Mon(1)/Wed(3)/Fri(5); bound each run to 7h (ends by 15:00)
 await client.deploy.set_schedule(
     'my-project-guid',
-    'webhook_1',  # the source the schedule fires
+    'files_1',  # the source the schedule fires: a scan source, not a webhook
     '0 8 * * 1,3,5',
-    'team-prod',
+    '@Production',
     ttl=25200,  # 7 hours * 3600 s = the 08:00-15:00 run window
 )
 ```
 
 If you omit `ttl`, each scheduled run executes until the pipeline finishes on its own — correct for batch jobs that end naturally, wrong for always-on sources that must only occupy a window.
+
+Only a source that drives itself takes a schedule or a run-now. A request source (`webhook`, `chat`, `dropper`, `tools`) is started by its callers, so `set_schedule`, `resume_schedule` and `deploy.run` refuse it with `"<name>" is a request source: its callers start it, so it takes no schedule or run-now` (clearing or pausing a stored schedule is still allowed). A listener (`telegram`, `discord`) never ends by itself, so its schedule needs a `ttl` (without one it is refused with `"<name>" is a listener source: it runs until its run window closes, so its schedule needs a run window`); its run-now runs until terminated. A scan source (`filesys`, object stores, …) and a provider that declares no kind take both. A scheduled fire or run-now of a scan that completes cleanly before it is seen running counts as a run that started, not a failure.
 
 ## 10. Apps
 
@@ -875,8 +1001,9 @@ The app methods are the **automation layer under the App Builder UI** — everyt
 **Scaffolding:** `await client.deploy.create_app(slug, template='Blank', display_name=..., ...)`
 scaffolds a new app under `./apps/<slug>-ui`, the same templates as
 `rocketride app create <slug>` and the App Builder wizard (mirrors the TypeScript
-`deploy.createApp`). `developer_id` defaults to the connected org's developer
-id, else `'local'`. Everything below (pack, deploy, publish, review) has full
+`deploy.createApp`). The files carry the slug alone: the organization that
+deploys the app attaches its developer id. `developer_id` is deprecated and
+ignored. Everything below (pack, deploy, publish, review) has full
 Python parity.
 
 **Packing and uploading:** `deploy.add_app` packs an app folder exactly as
@@ -906,16 +1033,18 @@ with open('my-app-source.zip', 'rb') as f:
     result = await client.deploy.add(kind='app', data=f.read(), comment='v3: new settings panel')
 ```
 
-The zip contains the app's SOURCE (the server owns the build and never trusts client-produced binaries): either `package.json` + `src` at the zip root, or workspace-relative with `metadata={'appRoot': '<app folder>'}`. A new app deployment is born state `'private'` — an `@me`/`@team` binding may serve it immediately; reaching the public store requires review. Audience targets are `'@me'`, `'@team/<name-or-id>'`, or `'@public'` (`'@user'` is a legacy alias for `'@me'`).
+The zip contains the app's SOURCE (the server owns the build and never trusts client-produced binaries): either `package.json` + `src` at the zip root, or workspace-relative with `metadata={'appRoot': '<app folder>'}`. A new app deployment is born state `'private'` — an `@me`/`@team` binding may serve it immediately; reaching the public store requires review. Audience targets are `'@me'`, `'@<team>'` (a team by name), `'@public'`, or a pin's `audience` (`'=team/<tid>'`) passed back unchanged; the retired `'@team/...'` and `'@user'` are refused naming their replacement.
+
+**Manifest check at deploy and publish.** The `appManifest` fields every caller's app entry carries (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, and `configuration`, read from `contributes.configuration` when the manifest has a `contributes` block) are held to their declared types, strictly: a list of strings is a JSON list of strings, a flag is `true` or `false`, and `mode` is `free`, `paywall` or `subscription`. A field set to `null` counts as left out. `deploy.add_app` / `deploy.add(kind='app')` is refused with `package.json appManifest cannot be deployed: appManifest.<field>: <why>; ...`, and `publish_app` of a version deployed before the check with `Version <n> of <appId> cannot be published: ...`, each naming every field that does not fit. A malformed entry already stored is left out of the sign-in of the users it reaches, with a server warning naming the app, instead of failing their sign-in: publish a corrected version.
 
 - `async list_deployments(app_id: str) -> List[Dict[str, Any]]` — the app's deployed versions, newest first (the rail). Answered by role: the developer org sees its FULL rail (published or not); other callers see only versions serving on rows visible to them. Each entry carries its deployment `state`, its `buildStatus` (`'ok'` = servable bytes exist), the `buildPhase` the build reached and `buildEndedAt` (always present: epoch seconds, or `None` until the build ends), and a `rungs` list naming the audiences currently serving that version.
 - `async build_log(app_id: str, registry_version: int) -> Dict[str, Any]` — one version's durable server build log: the full phase-by-phase output of the build worker (error detail never rides the rail rows). Long logs serve their tail; an empty `log` means no log exists for the version. Developer-org gated. Returns `{'appId', 'version', 'log'}`.
-- `async publish_app(app_id: str, registry_version: int, target: str) -> Dict[str, Any]` — bind a deployment to an audience; one verb covers first publish, promote, and rollback (the binding is a pure pointer). `'@public'` requires the deployment be `'ready'` (approved); `'@me'`/`'@team'` accept any non-`'failed'` deployment. Returns the `publish` binding row.
+- `async publish_app(app_id: str, registry_version: int, target: str) -> Dict[str, Any]` — bind a deployment to an audience; one verb covers first publish, promote, and rollback (the binding is a pure pointer). `'@public'` requires the deployment be `'ready'` (approved); `'@me'` and a team accept any non-`'failed'` deployment. Returns the `publish` binding row.
 - `async remove_app_publish(app_id: str, target: str) -> Dict[str, Any]` — remove an audience binding; the app stops serving to that audience. SOFT: registry versions and audit history survive; publishing again revives it.
 - `async disable_app_publish(app_id: str, target: str) -> Dict[str, Any]` — disable an audience binding: serving stops, but the row STAYS in the where-live listing marked `'disabled'` (a visible off switch), unlike remove which hides it. Publishing any version to that audience re-enables it. Returns the `publish` binding row.
-- `async where_app(app_id: str) -> List[Dict[str, Any]]` — the reverse index: which audiences serve which version. Returns pin rows (`{'rung', 'handle', 'version', 'appVersion', 'state', 'deployedAt'}`).
+- `async where_app(app_id: str) -> List[Dict[str, Any]]` — the reverse index: which audiences serve which version. Returns pin rows (`{'rung', 'handle', 'audience', 'version', 'appVersion', 'state', 'deployedAt'}`): show `handle`, pass `audience` back unchanged as the publish/remove target.
 - `async wait_for_app_build(app_id: str, registry_version: int, *, timeout=600.0, interval=3.0, on_status=None) -> Dict[str, Any]` — wait for a version's server build to finish (deploys return at once with `buildStatus: 'queued'`; publish needs `'ok'`). Raises on a failed build, an unknown version, or the timeout
-- Pure helpers exported from `rocketride` (twins of the TypeScript `deploy-helpers`): `parse_registry_version(value)` (positive int; accepts `3`, `'3'`, `'v3'`), `pick_publish_version(rail)` (newest non-failed version), `resolve_deploy_teams(client, deployments)`, `team_name_of(teams, team_id, own_user_id)`, `wire_team_id_of(team_id, own_user_id)`, `resolve_team_arg(value, teams)` ('@me' / name / id → wire id), `pipeline_name_from_path(path)`
+- Pure helpers exported from `rocketride` (twins of the TypeScript `deploy-helpers`): `parse_registry_version(value)` (positive int; accepts `3`, `'3'`, `'v3'`), `pick_publish_version(rail)` (newest non-failed version), `resolve_deploy_teams(client, deployments)`, `team_name_of(teams, team_id, own_user_id)`, `wire_team_id_of(team_id, own_user_id)`, `resolve_team_arg(value, teams)` (passes what was typed through: the server resolves `'@me'`, `'@public'`, `'@<team>'` by name in any case and a row's audience; `team_name_of` and `wire_team_id_of` are deprecated pass-throughs, as rows carry their `handle` and every verb takes a row's `teamId` back unchanged), `pipeline_name_from_path(path)`, `registry_id_of(slug, developer_id)` (the `<developerId>.<slug>` row name; `LOCAL_DEVELOPER_ID` when the org has none)
 - `async developer_status() -> Dict[str, Any]` — the caller org's developer namespace (the `<developerId>` half of its app ids): `{'developerId', 'stripeAccountId', 'stripeAccountStatus'}`, `developerId` None until an org admin registers one
 - `async register_developer(developer_id: str) -> Dict[str, Any]` — claim the org's developer id slug (org.admin, SaaS only)
 - `async submit_app(app_id: str, registry_version: int) -> Dict[str, Any]` — submit a deployed version for store review: flips the deployment `'private'` to `'submit'` (it enters the review queue). Developer-org and developer-namespace gated. Returns the refreshed `artifact` rail entry.
@@ -928,7 +1057,7 @@ latest = rail[0]
 if latest['buildStatus'] != 'ok':
     print((await client.build_log('acme.reports', latest['registryVersion']))['log'])
 else:
-    await client.publish_app('acme.reports', latest['registryVersion'], '@team/qa')
+    await client.publish_app('acme.reports', latest['registryVersion'], '@QA')
     await client.submit_app('acme.reports', latest['registryVersion'])
 ```
 
@@ -942,7 +1071,8 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 - `async get_profile() -> AccountProfile` — fetch the current user's profile.
 - `async update_profile(**fields: str) -> None` — persist profile fields (`displayName`, `givenName`, etc.; all values strings, empty string = no change).
-- `async set_dev_team(team_id: str) -> None` — set the user's DEV team: dev-mode runs bill to it and its environment layer applies.
+- `async set_team_order(order: list[str]) -> None` — set the user's team order in the active org: the first team publishing a name answers `@team` calls; the first team overall is the HOME team (dev-mode runs bill to it, its environment layer applies) and must carry `task.control`. Teams left out follow in membership order.
+- `async set_dev_team(team_id: str) -> None` — make a team the HOME team: move it to the front of the team order.
 - `async delete_account() -> None` — permanently delete the current user's account.
 
 **Organization:**
@@ -953,13 +1083,13 @@ Account management: profile, API keys, organization, members, teams, and server-
 **API keys:**
 
 - `async list_keys() -> list[ApiKeyRecord]`
-- `async create_key(*, name: str, permissions: list[str] | None = None, expires_at: str | None = None, team_id: str | None = None) -> CreateKeyResult` — create a personal access token; returns `{'key': '<raw key>'}` (shown once — store it). With `team_id=None` the key inherits the user's teams and permissions; with `team_id` set, `permissions` must be provided and the key is scoped to that team. Effective permissions are always intersected with the user's at auth time.
+- `async create_key(*, name: str, permissions: list[str] | None = None, expires_at: str | None = None, team_id: str | None = None, endpoints: list[str] | None = None) -> CreateKeyResult` — create a personal access token; returns `{'key': '<raw key>'}` (shown once — store it). With `team_id=None` the key inherits the user's teams and permissions; with `team_id` set, `permissions` must be provided and the key is scoped to that team. `endpoints` scopes the key to task addresses (`developerId.pipelineId.source`, or `developerId.pipelineId.*` for any source of that pipe); a key created with a scoped key inherits that scope and team and may only narrow them. Effective permissions are always intersected with the user's at auth time.
 - `async revoke_key(key_id: str) -> None`
 
 **Members:**
 
 - `async list_members(org_id: str) -> list[MemberRecord]`
-- `async invite(org_id: str, *, email: str, given_name: str, family_name: str, role: str, team_assignments: list[TeamAssignment] | None = None, dev_team_id: str | None = None) -> InvitedMember`: returns `{userId, displayName, email, role, status, devTeamId}`. `dev_team_id` must be one of the `team_assignments` teams that grants `task.control`; when the invitee's `role` is `'admin'` any org team qualifies, a `'member'` invitee still needs that grant on the chosen team. `invite_member` takes the same arguments, returns `None`, and is deprecated.
+- `async invite(org_id: str, *, email: str, given_name: str, family_name: str, role: str, team_assignments: list[TeamAssignment] | None = None, dev_team_id: str | None = None) -> InvitedMember`: returns `{userId, displayName, email, role, status, devTeamId, teamOrder}` (`devTeamId` is the invitee's HOME team, the first of their team order). `dev_team_id` must be one of the `team_assignments` teams that grants `task.control`; when the invitee's `role` is `'admin'` any org team qualifies, a `'member'` invitee still needs that grant on the chosen team. `invite_member` takes the same arguments, returns `None`, and is deprecated.
 - `async update_member_role(org_id: str, user_id: str, role: str) -> None`
 - `async remove_member(org_id: str, user_id: str) -> None`
 
@@ -987,8 +1117,8 @@ await client.account.set_env('team', {'ROCKETRIDE_OPENAI_KEY': 'sk-...'}, scope_
 
 Every operation above is role-checked server-side; an unauthorized call is refused with an explicit error (`'Admin role required ...'`) — nothing fails silently. The split for the documented operations:
 
-- **Any org member**: their own profile (`get_profile`, `update_profile`, `set_dev_team`, `set_default_org`); their OWN API keys (`list_keys`, `create_key`, revoking their own); reading the org (`get_org`); listing members and teams and reading a team's detail; USER-scope environment (`get_env('user')` / `set_env('user')`) and the merged key names (`get_environment_keys`); billing reads (`get_details`, `get_credit_balance`, `get_product_prices`) and promo codes (`validate_promo_code`, `redeem_promo_code`).
-- **Org admin only**: renaming the org (`update_org_name`); member management (`invite`, `invite_member`, `update_member_role`, `remove_member`); revoking ANOTHER member's key (own-org keys only); creating teams (`create_team`); ORG-scope environment — both `get_env('org', ...)` and `set_env('org', ...)` (reads too: the org layer holds shared secrets); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `get_usage_by_user`/`get_usage_by_team`, `get_transactions`, `get_transaction_distinct`.
+- **Any org member**: their own profile (`get_profile`, `update_profile`, `set_team_order`, `set_dev_team`, `set_default_org`); their OWN API keys (`list_keys`, `create_key`, revoking their own); reading the org (`get_org`); listing members and teams and reading a team's detail; USER-scope environment (`get_env('user')` / `set_env('user')`) and the merged key names (`get_environment_keys`); billing reads (`get_details`, `get_credit_balance`, `get_product_prices`) and promo codes (`validate_promo_code`, `redeem_promo_code`).
+- **Org admin only**: renaming the org (`update_org_name`); member management (`invite`, `invite_member`, `update_member_role`, `remove_member`); revoking ANOTHER member's key (own-org keys only); creating teams (`create_team`); ORG-scope environment — both `get_env('org', ...)` and `set_env('org', ...)` (reads too: the org layer holds shared secrets); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `get_usage_by_user`/`get_usage_by_team`/`get_usage_by_publication`, `get_transactions`, `get_transaction_distinct`.
 - **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `delete_team`, `add_team_member`, `update_team_member_perms`, `remove_team_member`, and TEAM-scope `get_env`/`set_env` — both read and write.
 
 ### `client.billing`
@@ -999,7 +1129,8 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 
 - `async get_details(org_id: str) -> list[BillingDetail]` — per-app subscription rows for the org.
 - `async get_product_prices(app_id: str) -> list[AppPrice]` — active plans for an app, month-first, formatted for a plan picker.
-- `async create_checkout_session(org_id: str, app_id: str, price_id: str, promotion_code: str | None = None) -> dict` — create a Stripe subscription; returns `{'clientSecret', 'subscriptionId', 'status'}`. `clientSecret` is `None` when the first invoice is $0 — the subscription is already active.
+- `async create_checkout_session(org_id: str, app_id: str, price_id: str, promotion_code: str | None = None) -> SubscribeResult` — create a Stripe subscription; returns `{'clientSecret', 'subscriptionId', 'status', 'intentType', 'trialDays'}`. `clientSecret` is `None` when the first invoice is $0 — the subscription is already active. `intentType` is `'payment'`, or `'setup'` for a plan with a free trial (the card is saved, nothing is charged yet: confirm a SETUP); `trialDays` is the plan's trial length (0 = none); with a trial and a card on file `clientSecret` is `None` and the trial has started.
+- `async confirm_pending(org_id: str, app_id: str, subscription_id: str) -> dict` — call after the browser confirmed the checkout, before Stripe's webhook lands; the server checks the subscription with Stripe and returns `{'status'}` (`incomplete`, or `active` / `trialing` / `past_due` when Stripe already reports it).
 - `async validate_promo_code(org_id: str, code: str, price_id: str | None = None) -> PromoValidation` — resolve a promo code without side effects; unknown/expired codes return `{'valid': False, 'reason': ...}` and never raise. Pass `price_id` to also get the discounted first-invoice amount.
 - `async redeem_promo_code(org_id: str, code: str) -> PromoRedemption` — redeem a credit-grant code ($0 subscription + immediate credits; `mode: 'credits_only'` when already subscribed). Discount-only codes are rejected — apply those at checkout.
 - `async create_portal_session(org_id: str, return_url: str) -> dict` — Stripe Billing Portal session; returns `{'url'}`.
@@ -1018,6 +1149,15 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 - `async get_transactions(org_id, scope='org', scope_id=None, page=1, page_size=50, since=None, sort=None, filters=None, search=None) -> TransactionsResult` — paginated credit-ledger detail. `scope` is `'org'`, `'team'`, or `'user'` (with `scope_id` for the latter two); `since` is an ISO datetime; `sort`/`filters`/`search` follow the platform list convention (`field__gte`/`field__lte` for ranges).
 - `async get_transaction_distinct(org_id: str, field: str) -> list` — distinct values of one ledger column (e.g. `'type'`) for checklist filters.
 - `async get_usage_by_user(org_id: str)` / `async get_usage_by_team(org_id: str) -> list[UsageRollup]` — per-user / per-team consumption rollups, descending.
+- `async get_lots(org_id: str, resource: str | None = None) -> list[TokenLot]` — the org's token lots (any member): the open ones in the order they are used (`order` 1 is used next), then the ones used up or expired in the last 180 days; each `{id, grantedAt, source, resource, units, remaining, paidCents, expiresAt, order}` (a lot holds ONE resource: `units` and `remaining` are amounts of `resource`, tokens only when it is `"tokens"`; `paidCents` is `None` for a free lot).
+- `async get_usage_day(org_id: str, day: str, group_by: UsageGroupBy) -> UsageDayResult` — one UTC day (`'YYYY-MM-DD'`) of usage, grouped by `'user'`, `'team'`, `'subject'` (the publication), `'app'`, or `'detail'` (one row per user, team, publication and app, with all four ids and their labels); returns `{day, total: {tokens, requests}, rows}`, biggest token use first. Day detail is kept 180 days: an older day answers no rows and `detailUntil`.
+- `async get_usage_days(org_id: str, since: str, until: str) -> UsageDaysResult` — daily totals `{days: [{day, tokens, requests, resources}]}`, oldest first; `since` inclusive, `until` EXCLUSIVE.
+- `async get_usage_month(org_id: str, period_from: int, period_to: int, group_by: UsageGroupBy) -> list[UsageRow]` — usage per month (`YYYYMM`, both inclusive; sent as `from` / `to`) and group, newest month first; monthly totals are kept without limit.
+- `async get_history(org_id: str, cursor: str | None = None, limit: int | None = None) -> BillingHistoryPage` — `{items, next?}`, newest first: payments, token grants and days of usage for the last 180 days, then one `rollup` line per kind (`rollupKind`) per month; each item has a stable `id`.
+- `async get_earnings(org_id: str, period_from: int, period_to: int) -> EarningsResult` — what the org earned as a PUBLISHER: `rows` (one per published name, `kind` `'usage'` | `'subscription'` and month, with `requests`, `units` (what was used through the name, every resource added up), `state` `'accruing'` | `'held'` | `'payable'` | `'paid'` and `payDate`) for the months asked, and all-time `totals` `{earnedCents, paidCents, owedCents}`. Rows never name who paid.
+- `async get_payouts(org_id: str) -> list[Payout]` — the org's monthly payouts as a publisher, newest first.
+- `async get_shares(app_id: str) -> PublicationShares` — the revenue shares in force for a name the caller's org publishes (`{appId, usageSharePct, developerSharePct}`); any member of the publisher org.
+- `async get_usage_by_publication(org_id: str, since: str | None = None, until: str | None = None) -> list[PublicationUsage]` — the org's OWN named-pipe usage per publication served (`pipe`, `rung`, `team`, `teamName`, `version`, `requestCount`, `credits`), descending; `since`/`until` are ISO datetimes bounding the UTC days counted; never other orgs' calls.
 
 ## 12. Dashboard & Tasks
 
@@ -1034,23 +1174,36 @@ print(f'{page["total"]} tasks, showing {len(page["rows"])}')
 
 ## 13. Database
 
-`client.database` issues raw SQL or Cypher directly against a database pipeline node (via the node's tool functions), **bypassing the LLM translation layer** the default `chat()` flow uses — and its safety checks: you are responsible for the statements you pass. On every method, `node_id=''` broadcasts to all tool-lane nodes and the first database node handles it. Empty token/sql/session_id raise `ValueError`; server failures raise `RuntimeError`.
+`client.database` issues raw SQL or Cypher directly against a database pipeline node (via the node's tool functions), **bypassing the LLM translation layer** the default `chat()` flow uses — and its safety checks: you are responsible for the statements you pass. On every method, `node_id=''` broadcasts to all tool-lane nodes and the first database node handles it; a transaction broadcasts only its `begin`, and its later calls go to the node that answered. Empty token/sql raise `ValueError`; server failures raise `RuntimeError` (`PipeException` inside a transaction).
 
-- `async database.query(*, token: str, sql: str, node_id: str = '', session_id: str = '', params: list | dict | None = None) -> Dict[str, Any]` — execute a raw SQL/Cypher statement. `params` binds positional placeholders for SQL nodes (e.g. `[1, 'foo']` for `$1`, `$2`), or named placeholders as a dict for the graph nodes `rocketride_graph`, `graph_neo4j` and `graph_falkordb` (e.g. `{'rows': [...]}` for `UNWIND $rows`; bound values need no escaping and do not count toward `rocketride_graph`'s query-length limit); pass a `session_id` from `begin_transaction` to run inside that transaction. Returns `{'rows': [...], 'affected_rows': int}`; `graph_falkordb` adds `'truncated': True` when it saved a write but cut its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`.
-- `async database.begin_transaction(*, token: str, node_id: str = '') -> Dict[str, Any]` — begin a transaction; returns a dict containing the `session_id` to thread through subsequent `query`/`commit`/`rollback` calls.
-- `async database.commit(*, token: str, session_id: str, node_id: str = '') -> Dict[str, Any]` — commit an open transaction. Returns `{'ok': True}` on success.
-- `async database.rollback(*, token: str, session_id: str, node_id: str = '') -> Dict[str, Any]` — roll back an open transaction, discarding its changes.
+A `query` is a standalone tool call: one statement, committed when it succeeds. A transaction belongs to one pipe: `transaction()` opens a pipe on the control, sends `begin` on it, runs each statement as a tool call on that pipe, and ends with `commit` or `rollback` and the pipe's close. There is no session id: the server refuses `session_id`, and so does the SDK, client-side.
+
+- `async database.query(*, token: str, sql: str, node_id: str = '', session_id: str = '', params: list | dict | None = None) -> Dict[str, Any]` — execute a raw SQL/Cypher statement. `params` binds positional placeholders for SQL nodes (e.g. `[1, 'foo']` for `$1`, `$2`), or named placeholders as a dict for the graph nodes `rocketride_graph`, `graph_neo4j` and `graph_falkordb` (e.g. `{'rows': [...]}` for `UNWIND $rows`; bound values need no escaping and do not count toward `rocketride_graph`'s query-length limit). A non-empty `session_id` raises `ValueError` naming `transaction()`. Returns `{'rows': [...], 'affected_rows': int}`; `graph_falkordb` adds `'truncated': True` when it saved a write but cut its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`.
+- `async database.transaction(*, token: str, node_id: str = '') -> DatabaseTransaction` — begin a transaction on a pipe of its own (`from rocketride.database import DatabaseTransaction`). A refused `begin` (e.g. `allow_execute` off) closes the pipe and raises `PipeException`. With `node_id=''`, `begin` broadcasts to the pipe's tool-lane nodes and the first database node takes it; `begin`'s answer names that node (`nodeId`), and the transaction's later calls go to it instead of being broadcast, so no other node with an `execute` tool runs a statement outside the transaction. A server whose `begin` names no node leaves them broadcast: pin `node_id` then when the pipeline has more than one node with an `execute` tool. The handle:
+  - `async tx.query(*, sql: str, params=None) -> Dict[str, Any]` — run a statement inside the transaction. A failed statement leaves the transaction open, as the node does: roll back, or `ROLLBACK TO SAVEPOINT <name>` after a `SAVEPOINT <name>`, before sending more (PostgreSQL refuses the commit until then)
+  - `async tx.commit() -> Dict[str, Any]` — commit and close the pipe, whatever the commit answers; raises `RuntimeError` once the transaction has ended. A refused commit raises `PipeException` with `code` `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed. Every other failure, an answer that never came (`ConnectionError`, a timeout) included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code
+  - `async tx.rollback() -> Dict[str, Any]` — roll back and close the pipe. Once the transaction has ended it never raises (so a rollback in an `except` never replaces the error it handles): `{'ok': True}` only when it certainly ended without a commit (rolled back, closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`); `{'ok': False}` when it committed or when a commit's outcome is unknown (any other commit failure, the database refusing the COMMIT itself included, or an answer that never came or has not come yet) — the server may have applied it, so do not repeat its work on `{'ok': False}`. A rollback undoes only what the database itself can roll back, though it answers `{'ok': True}`: not work a statement commits by itself (MySQL DDL, which commits the transaction's earlier work too), and not writes to a table engine without transactions (MySQL's MyISAM) or to a database without them (ClickHouse)
+  - `async tx.close() -> None` — close the pipe; an uncommitted transaction is rolled back by the server. Never raises; idempotent
+  - `tx.is_open` — whether it still takes statements
+  - `async with await client.database.transaction(...) as tx:` commits when the block ends and rolls back when it raises (a failing rollback never replaces the block's error); the pipe is closed either way
+  - **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back; like `tx.rollback()`, that undoes only what the database itself can roll back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next call fails with the server's error
+  - **The insert lanes join it; a generated query is refused.** Nothing on the pipe waits for the transaction to end: the node's insert lanes run inside the open transaction and see its uncommitted writes, each batch in a savepoint released when the whole batch succeeds and rolled back to when it fails, which undoes what the database itself can roll back (as for `tx.rollback()`). The node's generated-query tools (`get_data`, `get_sql`) and its questions lane are refused while the transaction is open, on every database, before the LLM is asked: send the transaction's SQL with `tx.query()`, or commit or roll back first. After a failed statement has aborted the transaction, nothing more runs in it until you roll back
+- `async database.begin_transaction(...)`, `async database.commit(*, token, session_id, ...)`, `async database.rollback(*, token, session_id, ...)` — **removed**: kept so old calls get a clear answer; each raises `ValueError` naming `transaction()`, `tx.commit()` and `tx.rollback()`, and sends nothing.
 - `async database.dialect(*, token: str, node_id: str = '') -> DatabaseDialect` — discover the underlying engine: `POSTGRES` (`'postgres'`), `MYSQL` (`'mysql'`), or `NEO4J` (`'neo4j'`). Raises `ValueError` when the node reports no dialect (i.e. it is not a database node).
 
 ```python
-tx = await client.database.begin_transaction(token=token)
-session = tx['session_id']
+async with await client.database.transaction(token=token, node_id='db_postgres_1') as tx:
+    await tx.query(sql='INSERT INTO t (a) VALUES ($1)', params=[42])
+    await tx.query(sql='UPDATE totals SET n = n + 1')
+# committed here; rolled back if the block raised; the pipe is closed either way
+
+# Or by hand: close() in a finally releases the pipe on every path
+tx = await client.database.transaction(token=token, node_id='db_postgres_1')
 try:
-    await client.database.query(token=token, sql='INSERT INTO t (a) VALUES ($1)', params=[42], session_id=session)
-    await client.database.commit(token=token, session_id=session)
-except Exception:
-    await client.database.rollback(token=token, session_id=session)
-    raise
+    await tx.query(sql='INSERT INTO t (a) VALUES ($1)', params=[43])
+    await tx.commit()
+finally:
+    await tx.close()
 ```
 
 **Graph bulk upsert** (`rocketride_graph`, see Pattern 14 in ROCKETRIDE_PIPELINES.md) — named
@@ -1124,7 +1277,7 @@ pipeline = {
 
 ### Task Status
 
-`{'state': str, 'progress': dict, 'error': str, ...}` — `state` is `'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, or `'terminated'`; plus timing/performance fields.
+`{'state': str, 'progress': dict, 'error': str, ...}` — `state` is `'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, or `'terminated'`; plus timing/performance fields. `awaitingRequestAfterRestart` (`True`) appears only on a control a restart moved off its engine, which reads stopped until its next request starts or joins the engine of its new pipeline.
 
 ### List Envelope
 
@@ -1207,6 +1360,22 @@ DAPException                      (base; wraps DAP error responses)
     ├── PipeException             (data-transfer failures; also a RuntimeError)
     ├── ExecutionException        (pipeline execution failures)
     └── ValidationException       (invalid input / pipeline configuration)
+```
+
+Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
+
+- `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, ...), or `None`.
+- `hint`: troubleshooting text the SDK attached for a developer, or `None`.
+- `names`: a tuple of strings the error names, empty when the packet carries none. `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
+
+```python
+from rocketride.core.exceptions import CommandException
+
+try:
+    await client.use(pipeline=pipeline)
+except CommandException as e:
+    if e.code == 'TASK_ENV_CHANGED':
+        print('Changed:', ', '.join(e.names) or str(e))  # an older server sends no names
 ```
 
 ### What Actually Raises What

@@ -23,46 +23,39 @@
 
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict
+from concurrent.futures import as_completed
+from typing import Any, Dict, Mapping
 
 from rocketlib import debug, expand
-from ai.common.config import Config
 from ai.common.models import GLiNER
-from ai.common.models.base import make_device_lock
 from .Ruleparser import RuleParser
 from .anonymize import (
     anonymize as _anonymize,
     anonymize_tokens,
-    clean_entity_types,
     format_token,
 )
 
 
 class GliNERRecognizer:
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, config: Mapping[str, Any], bag: Dict[str, Any], process: Any):
         """
         Initialize the GLiNER Recognizer.
 
         Uses ai.common.models.GLiNER which automatically routes to model server
         if --modelserver flag is present, otherwise runs locally.
+
+        The entity types and the redaction (style and character) are each
+        call's: ``process`` and ``handleClassifications`` take them.
+
+        Args:
+            config: The control's resolved config (the selected profile's model flat).
+            bag: The endpoint's shared runtime state.
+            process: The IGlobal's ``self.process``: ``predict`` runs its chunk workers on a pool from it.
         """
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        # The IGlobal's process API; the recognizer's own process() is the anonymizer
+        self._process = process
 
-        self.model_name = config.get('model', 'xomad/gliner-model-merge-large-v1.0')
-        self.anonymize = config.get('anonymize', True)
-        self.anonymize_char = config.get('anonymizeChar', '\u2588')
-
-        # Redaction style: 'mask' overwrites entities with anonymize_char (\u2588\u2588\u2588\u2588),
-        # 'token' replaces each entity with a labelled placeholder like [PERSON].
-        self.redaction_style = config.get('redactionStyle', 'mask')
-
-        # Entity types to detect. Configurable per pipeline via the `entityTypes`
-        # field; clean_entity_types rejects non-list values, drops blank entries,
-        # and falls back to the common defaults when the result is empty so
-        # detection is never silently disabled.
-        self.labels = clean_entity_types(config.get('entityTypes'))
+        self.model_name = config['model']
 
         enginePath = expand('%execPath%')
         rule_file_path = os.path.join(enginePath, 'nucleuz', 'rulePack.dat')
@@ -75,11 +68,12 @@ class GliNERRecognizer:
         # forward passes: doing so corrupts the CUDA heap and aborts the worker. With
         # --modelserver the forward pass runs in the model server, which has its own
         # workers, so a node-side lock would only hold the chunk workers
-        # below to one request in flight: make_device_lock() is that lock in-process
+        # below to one request in flight: the facade's lock is the shared copy's own lock
+        # in-process (one copy serves every control naming the model: ai.common.models.shared)
         # and a no-op in proxy mode. predict() holds it around the predict_entities
         # call only, so chunking, offset arithmetic and the overlap filter still run
         # concurrently.
-        self._predict_lock = make_device_lock()
+        self._predict_lock = self.model.lock
 
     def extract_keywords_from_xml(self, data):
         """
@@ -189,7 +183,7 @@ class GliNERRecognizer:
             return chunk_results
 
         all_results = []
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with self._process.new_executor(max_workers=4) as executor:
             futures = [executor.submit(process_chunk, index) for index in range(total_chunks)]
 
             completed = 0
@@ -218,7 +212,15 @@ class GliNERRecognizer:
 
         return unique_results
 
-    def process(self, text: str, labels: list, existing_matches: list = None) -> str:
+    def process(
+        self,
+        text: str,
+        labels: list,
+        existing_matches: list = None,
+        *,
+        redaction_style: str = 'mask',
+        anonymize_char: str = '\u2588',
+    ) -> str:
         """
         Core anonymization method - detects entities using GLiNER and masks them.
 
@@ -226,6 +228,9 @@ class GliNERRecognizer:
             text: The text to anonymize
             labels: Entity labels to detect
             existing_matches: Optional list of (offset, length) tuples from classifications
+            redaction_style: The call's style: 'mask' overwrites entities with
+                ``anonymize_char``, 'token' replaces each with a labelled placeholder like [PERSON].
+            anonymize_char: The call's mask character.
 
         Returns:
             Anonymized text. In 'mask' style detected spans are overwritten with
@@ -240,7 +245,7 @@ class GliNERRecognizer:
 
         debug(f'Anonymize: Detected {len(ner_results)} entities')
 
-        if self.redaction_style == 'token':
+        if redaction_style == 'token':
             token_matches = self.convert_ner_results_to_token_matches(ner_results)
             # Classification matches carry no per-match label -> generic token.
             fallback = [(offset, length, '[REDACTED]') for offset, length in (existing_matches or [])]
@@ -264,14 +269,21 @@ class GliNERRecognizer:
         # Sort by offset and apply masking
         all_matches_sorted = sorted(all_matches, key=lambda x: x[0])
 
-        return _anonymize(text, all_matches_sorted, self.anonymize_char)
+        return _anonymize(text, all_matches_sorted, anonymize_char)
 
     def handleClassifications(
-        self, classifications: dict, target_object_text: str, classificationPolicy: any, classificationRules: any
+        self,
+        classifications: dict,
+        target_object_text: str,
+        classificationPolicy: any,
+        classificationRules: any,
+        *,
+        redaction_style: str = 'mask',
+        anonymize_char: str = '\u2588',
     ):
         """
         Handle classifications from upstream classifier - extracts labels and matches,
-        then delegates to core anonymize method.
+        then delegates to core anonymize method with the call's redaction.
         """
         text_matches = classifications.get('textMatches', '')
 
@@ -294,4 +306,10 @@ class GliNERRecognizer:
             (m['offset'], m['length']) for m in ((m.get('location', {}).get('inChars') or m) for m in text_matches)
         )
 
-        return self.process(target_object_text, labels, existing_matches)
+        return self.process(
+            target_object_text,
+            labels,
+            existing_matches,
+            redaction_style=redaction_style,
+            anonymize_char=anonymize_char,
+        )

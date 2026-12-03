@@ -79,15 +79,22 @@ class CrewRunner:
     coroutines interleave at await points and never step on CrewAI's globals.
     """
 
-    def __init__(self) -> None:
-        """Create the loop and start the daemon thread that runs it forever."""
-        self._loop: asyncio.AbstractEventLoop = asyncio.new_event_loop()
-        self._thread: threading.Thread = threading.Thread(
-            target=self._run_loop,
+    def __init__(self, process: Any) -> None:
+        """Create the loop and start the daemon thread that runs it forever.
+
+        Args:
+            process: The node global's ``self.process``, which makes the loop and starts its thread.
+        """
+        self._loop: asyncio.AbstractEventLoop = process.new_event_loop()
+        # A metered pool of the runner's own for to_thread / run_in_executor:
+        # a crew called as another crew's tool holds a worker while its own
+        # kickoff needs one, so the shared pool could run dry under nesting
+        self._loop.set_default_executor(process.new_executor(thread_name_prefix='crew-kickoff'))
+        self._thread = process.thread(
+            self._run_loop,
             name='CrewKickoffLoop',
             daemon=True,
         )
-        self._thread.start()
 
     def _run_loop(self) -> None:
         """Daemon-thread entry point: bind the loop and run it forever."""
@@ -128,18 +135,23 @@ _shared_runner: Optional[CrewRunner] = None
 _shared_runner_lock = threading.Lock()
 
 
-def get_shared_runner() -> CrewRunner:
+def get_shared_runner(process: Any) -> CrewRunner:
     """
     Return the process-wide `CrewRunner`, creating it lazily on first call.
 
     Also installs the persistent CrewAI event listener (via the lazy import
-    of `crewai_listener.ensure_registered`) so that callers don't need to do
-    both initialization steps separately.  The lazy import avoids the
-    circular dependency that would otherwise exist between this module and
+    of `crewai_listener.ensure_registered`) and the planning patch (via
+    `crewai_base._patch_crewai_planning`, which starts its worker through
+    `process`) so that callers don't need to do these initialization steps
+    separately.  The lazy import of the listener avoids the circular
+    dependency that would otherwise exist between this module and
     `crewai_listener.py` (which imports `crewContext` from here).
 
     Idempotent and thread-safe -- subsequent calls just return the cached
     runner under the fast path.
+
+    Args:
+        process: The calling node global's ``self.process``; the first call starts the runner through it.
     """
     global _shared_runner
     if _shared_runner is None:
@@ -149,5 +161,9 @@ def get_shared_runner() -> CrewRunner:
                 from .crewai_listener import ensure_registered
 
                 ensure_registered()
-                _shared_runner = CrewRunner()
+
+                from .crewai_base import _patch_crewai_planning
+
+                _patch_crewai_planning(process)
+                _shared_runner = CrewRunner(process)
     return _shared_runner

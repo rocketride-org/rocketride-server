@@ -148,6 +148,38 @@ def _build_signal_safe_capture(server: uvicorn.Server):
     return capture_signals
 
 
+def _build_bound_port_publisher(server: uvicorn.Server, on_bound: Callable[[], Any]):
+    """
+    Wrap ``server.startup`` so ``on_bound`` runs as soon as the listening sockets exist.
+
+    uvicorn binds its sockets inside ``Server.startup``, after the lifespan
+    startup hook, so with ``port=0`` the port the OS assigned is unknown until
+    that call returns. Without this, the real port (and ``RR_BASE_URL``, which
+    ``FileStore.get_url`` needs for a local store's fetch links) was resolved
+    only when an HTTP task route happened to call ``WebServer.get_port``; a
+    server driven over DAP alone (the test launchers and the IDE start engines
+    with ``--port=0``) never had it, and every ``files.url`` failed.
+
+    Args:
+        server: The uvicorn server whose ``startup`` is wrapped.
+        on_bound: Called once ``startup`` has bound at least one socket.
+
+    Returns:
+        The replacement coroutine function for ``server.startup``.
+    """
+    startup = server.startup
+
+    async def startup_then_publish(*args, **kwargs):
+        # Step 1: uvicorn's own startup: the lifespan hook, then the bind
+        await startup(*args, **kwargs)
+
+        # Step 2: the sockets exist; a startup that bound none has nothing to publish
+        if getattr(server, 'servers', None):
+            on_bound()
+
+    return startup_then_publish
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     """
@@ -489,7 +521,8 @@ class WebServer:
             if port != 0:
                 os.environ['RR_BASE_URL'] = f'{self._base_url_scheme}://{self._base_url_host}:{port}'
             # When port is 0 the OS assigns the real port at bind time;
-            # RR_BASE_URL will be set lazily by get_port() once resolved.
+            # get_port() publishes RR_BASE_URL once uvicorn has bound (the
+            # startup wrapper below calls it then).
 
         # RR_SIGNING_KEY (the FileStore URL-signing secret) is deliberately
         # NOT provisioned here: the operator sets it in .env/.config like
@@ -523,6 +556,10 @@ class WebServer:
         signal_safe_capture = _build_signal_safe_capture(server)
         if signal_safe_capture is not None:
             server.capture_signals = signal_safe_capture
+
+        # Resolve the bound port (and publish RR_BASE_URL) the moment the
+        # sockets exist, not when the first HTTP task route asks for it
+        server.startup = _build_bound_port_publisher(server, self.get_port)
 
         return server
 
@@ -611,7 +648,7 @@ class WebServer:
         authenticators first, then falls back to the built-in account authenticator.
 
         Authentication Flow:
-        1. Extract authorization from header or query parameter
+        1. Extract authorization from the Authorization header
         2. Try each registered authenticator in order
         3. If all fail, try built-in account authentication
         4. On success: Store account info in request.state and return None
@@ -747,13 +784,13 @@ class WebServer:
         # Step 1: Extract Authorization Credentials
         # ============================================================================
 
-        # Try to get authorization from the Authorization header (standard approach)
+        # The credential rides the Authorization header and NOTHING else: a
+        # query-string credential lands in access logs, browser history and
+        # Referer headers, so ``?auth=`` is not honored on any HTTP door.
+        # (WebSocket clients authenticate with a DAP auth message after
+        # connecting; the shell's one-shot app-page hand-off is consumed
+        # client-side and never reaches a request.)
         authorization = request.headers.get('authorization', '')
-
-        # Fallback: Check query parameters for 'auth' (used by browsers/WebSocket clients
-        # that can't easily set custom headers)
-        if not authorization:
-            authorization = request.query_params.get('auth', None)
 
         # If no authorization credentials provided at all, reject immediately
         if not authorization:
@@ -814,9 +851,11 @@ class WebServer:
         """
         Get the port number on which the server is running.
 
-        Resolved lazily from the bound socket on first use: with port=0 the OS
+        Resolved from the bound socket on first use: with port=0 the OS
         assigns the real port at bind time, which uvicorn does *after* the
-        lifespan startup hook, so self._port is still 0 until a request arrives.
+        lifespan startup hook. The startup wrapper
+        (``_build_bound_port_publisher``) calls this right after the bind, so
+        the port and ``RR_BASE_URL`` are known before the first request.
 
         Returns:
             int: The port number actually bound by uvicorn.
@@ -1043,6 +1082,37 @@ class WebServer:
             # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
             self._compiled_private_paths = None
 
+    def remove_route(self, path: str) -> None:
+        """
+        Undo ``add_route`` for ``path``: its routes, their (method, path) registrations and its public and private entries.
+
+        For a module whose load is refused after it registered a route, so a
+        retry on the same server is not refused by what the first attempt
+        left. Every route at ``path`` goes, so every public and private entry
+        equal to it goes too: one call per method leaves one entry each, and
+        an entry left behind would classify whatever is registered there
+        next. A path with nothing registered is left alone.
+
+        Args:
+            path (str): The path exactly as it was passed to ``add_route``.
+        """
+        # Drop the routes (never the catch-all), then the pairs, so the path can be registered again
+        routes = self.app.router.routes
+        routes[:] = [route for route in routes if route is self._catch_all or getattr(route, 'path', None) != path]
+        if hasattr(self, '_registered_routes'):
+            self._registered_routes = {key for key in self._registered_routes if key[1] != path}
+        self.app.openapi_schema = None
+
+        if path in self._public_paths:
+            self._public_paths[:] = [entry for entry in self._public_paths if entry != path]
+            # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
+            self._compiled_public_paths = None
+
+        if path in self._private_paths:
+            self._private_paths[:] = [entry for entry in self._private_paths if entry != path]
+            # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
+            self._compiled_private_paths = None
+
     def add_catch_all(self, route: BaseRoute) -> None:
         """Register ``route`` to match after every other route, including routes ``add_route`` and ``add_raw_route`` add later.
 
@@ -1078,8 +1148,10 @@ class WebServer:
         # Known gap (tracked in rocketride-org/rocketride-server#3166):
         # a request already judged public on the old table (an unrouted path)
         # is routed on the new one, so for that instant a new private route
-        # can answer it unauthenticated. /use is admin-only; guard private
-        # routes if modules are loaded at runtime in production.
+        # can answer it unauthenticated. /use checks no role, but it exists
+        # only on a server built with standardEndpoints, which no production
+        # server is (eaas.py and node.py pass False); guard private routes
+        # before modules are loaded at runtime in production.
         routes = self.app.router.routes
         routes[:] = [route for route in routes if route is not self._catch_all] + [self._catch_all]
 

@@ -22,18 +22,30 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { GenericEvent, ConnectionState, ConnectionStatus, PIPE_BUILDER_APP_ID } from '../shared/types';
 import { PIPELINE_PARTITION } from 'shared/tools/pipelines/types';
+import { resolveDefaultPipelineDir } from '../shared/util/pipelineSave';
+import { SHORT_ID_PATTERN } from '../shared/util/pipeFileDecision';
 import type { TaskStatus } from 'shared/tools/pipelines/types';
 import { ConnectionManager } from '../connection/connection';
 import { CloudAuthProvider } from '../auth/CloudAuthProvider';
 import { ConfigManager } from '../config';
 import type { PipelineConfig } from 'rocketride';
+import { besidePath } from 'shared/components/assets/assetsModel';
+import { appIconDataUri, MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
+import { hostWorkspaceFs } from './toolhost/hostWorkspaceFs';
+import { packPipe, scaffoldPipe } from 'rocketride/app-pack';
 import { getLogger } from '../shared/util/output';
 // Deep import on purpose — see SidebarProvider: the barrel drags view types
 // into the extension-host compile; parse.ts is pure.
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
+import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
+import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { handleMissingEnvVars } from '../shared/util/envVarCheck';
+import { offerRestartOnEnvChanged } from '../shared/util/envChangedRestart';
+import { offerConnectionsOnAuthRequired } from '../shared/util/authRequiredOffer';
+import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/envChanged';
+import type { IRestartClient } from 'shared/tools/pipelines/envChanged';
 import { isCloudConnectionConfigured as hasCloudConnectionConfigured } from '../shared/util/connectionModeAuth';
 import { savePipelineDocument } from '../shared/util/pipelineSave';
 import { openExternalLink } from './pipeline/externalLink';
@@ -60,13 +72,52 @@ import type { PipelineHostOpMap, PipelineLoadPayload } from 'shared/ops/pipeline
 // the editor re-resolves empty after a restart. Cleared when the editor closes.
 const UNTITLED_BACKUP_PREFIX = 'rocketride.untitledBackup:';
 
-/** Parses a readonly live-task doc (`task:<projectId>.<sourceId>`), else null. */
+/**
+ * Parses a readonly live-task doc (`task:<projectId>.<sourceId>`), else null.
+ *
+ * Splits on the LAST dot: the source is one dot-free component id, so the
+ * segment after the last dot is exactly the source and everything before it
+ * is the project id, whatever that id looks like.
+ */
 function parseTaskDoc(doc: string): { projectId: string; sourceId: string } | null {
 	if (!doc.startsWith('task:')) return null;
 	const rest = doc.slice('task:'.length);
-	const dot = rest.indexOf('.');
-	if (dot <= 0) return null;
+	const dot = rest.lastIndexOf('.');
+	if (dot <= 0 || dot === rest.length - 1) return null;
 	return { projectId: rest.slice(0, dot), sourceId: rest.slice(dot + 1) };
+}
+
+/**
+ * The URI of a file beside a pipeline document, or null when the document
+ * is untitled (no folder yet) or the path leaves the folder (besidePath's
+ * ruling) — the one containment check PACKAGE › Assets' ops share.
+ *
+ * @param document - The open pipeline document.
+ * @param relPath - The requested path, relative to the document's folder.
+ * @returns The target URI, or null to refuse.
+ */
+function besideDocument(document: vscode.TextDocument, relPath: string): vscode.Uri | null {
+	if (document.isUntitled) return null;
+	const rel = besidePath(relPath);
+	return rel ? vscode.Uri.joinPath(document.uri, '..', ...rel.split('/')) : null;
+}
+
+/**
+ * The bytes of a file beside a document: null when it does not exist or is
+ * not a plain file; any other failure rejects.
+ *
+ * @param target - The file URI.
+ * @returns The bytes, or null.
+ */
+async function readBesideFile(target: vscode.Uri): Promise<Uint8Array | null> {
+	try {
+		const stat = await vscode.workspace.fs.stat(target);
+		if ((stat.type & vscode.FileType.File) === 0) return null;
+		return await vscode.workspace.fs.readFile(target);
+	} catch (err) {
+		if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound') return null;
+		throw err;
+	}
 }
 
 // =============================================================================
@@ -80,6 +131,18 @@ interface EditorState {
 	isDisposed: boolean;
 	isReady: boolean;
 	cachedStatuses: Record<string, TaskStatus>;
+	/**
+	 * The realm's content edits being applied to the document, in order.
+	 * The bus runs op handlers concurrently, so a save sent right behind a
+	 * content change waits on this before it saves.
+	 */
+	pendingEdits: Promise<void>;
+	/**
+	 * The realm's last content edit did not reach the document (VS Code
+	 * refused it). The save the realm sent behind that edit is skipped: it
+	 * would write the document from before the change as if it were saved.
+	 */
+	editFailed: boolean;
 }
 
 // =============================================================================
@@ -326,22 +389,44 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 					const saved = await document.save();
 					if (!saved) throw new Error('Save failed; publish cancelled');
 				}
-				const parsed = JSON.parse(document.getText()) as PipelineConfig;
-				// The registry renders pipelineName on every deploy surface;
-				// .pipe JSON rarely carries one (names live in FILENAMES), so the
-				// snapshot takes the file's basename when the JSON has none.
-				const pipeline = {
-					...parsed,
-					name: parsed.name || document.uri.path.split('/').pop()?.replace(/\.pipe(?:\.json)?$/, '') || document.uri.path,
-				};
-				await deployClient.deploy.add({ pipeline, ...(p.comment ? { comment: p.comment } : {}), ...(p.deployTo ? { deployTo: p.deployTo } : {}) });
+				// A pipeline publishes PER PIPE, BY REFERENCE (plan §9): the pipe
+				// file, the readme and icon its `store` block declares, and every
+				// file the readme references. The SDK's packer reads them (the
+				// extension host is Node); a packer error IS the publish failure.
+				const packed = packPipe(document.uri.fsPath);
+				for (const warning of packed.warnings) this.logger.info(`Publish ${vscode.workspace.asRelativePath(document.uri)}: ${warning}`);
+				await deployClient.deploy.add({
+					pipeline: packed.pipeline as unknown as PipelineConfig & { name: string },
+					data: packed.data,
+					...(p.comment ? { comment: p.comment } : {}),
+					...(p.deployTo ? { deployTo: p.deployTo } : {}),
+				});
 			},
 			'host.pipeline.contentSet': async (p) => {
 				const editorState = stateFor(p.doc);
 				const document = editorState.document;
 				if (p.project === undefined || p.project === null) return;
 				const content = typeof p.project === 'string' ? p.project : JSON.stringify(p.project);
-				const { applied } = await this.applyDocumentEdit(document, content);
+				// Edits apply in the order they arrived, and a save that follows
+				// one waits for it (host.pipeline.save reads pendingEdits)
+				const edit = editorState.pendingEdits.then(() => this.applyDocumentEdit(document, content));
+				editorState.pendingEdits = edit.then(
+					(result) => {
+						editorState.editFailed = result.changed && !result.applied;
+					},
+					() => {
+						editorState.editFailed = true;
+					}
+				);
+				const { changed, applied } = await edit;
+				// An edit VS Code refused leaves the realm ahead of the document.
+				// The realm is shown the document as it is, and the author is told:
+				// the change is not in the file and the save behind it will not run.
+				if (changed && !applied) {
+					this.sendCanvasUpdate(document);
+					void vscode.window.showErrorMessage(`RocketRide could not apply your change to ${vscode.workspace.asRelativePath(document.uri)}, so it was not saved. The editor shows the file as it is; make the change again.`);
+					return;
+				}
 				// Auto-backup untitled pipelines so in-progress work survives a
 				// VS Code restart (hot exit does not preserve custom-editor
 				// untitled documents). Cleared when the editor closes.
@@ -381,16 +466,168 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				// Same save flow as the Ctrl+S keybinding: in place for titled
 				// files, the native OS Save dialog for untitled ones. Reveal
 				// first so the revert-and-close inside the untitled branch
-				// targets this editor.
+				// targets this editor. A content change the realm sent just
+				// before the save (the PACKAGE page's Save) lands first; when
+				// that change did not reach the document, this save is the one
+				// that belonged to it and does not run (the failure was reported
+				// where it happened, and the realm shows the document again).
 				const editorState = stateFor(p.doc);
+				await editorState.pendingEdits;
+				const editFailed = editorState.editFailed;
+				editorState.editFailed = false;
+				if (editFailed) return;
 				editorState.webviewPanel.reveal(undefined, false);
 				await savePipelineDocument(editorState.document);
+			},
+			'host.pipeline.revert': async (p) => {
+				// The PACKAGE page's Cancel: VS Code's own Revert File on this
+				// editor, after any content change the realm sent just before.
+				// The TextDocument change it makes reaches the realm as every
+				// other document change does. An untitled document has no
+				// saved state to go back to.
+				const editorState = stateFor(p.doc);
+				await editorState.pendingEdits;
+				editorState.editFailed = false;
+				if (editorState.document.isUntitled) return;
+				editorState.webviewPanel.reveal(undefined, false);
+				await vscode.commands.executeCommand('workbench.action.files.revert');
 			},
 			'host.pipeline.missingEnv': async (p) => {
 				if (p.keys?.length) await handleMissingEnvVars(p.keys);
 			},
 			'host.pipeline.openLink': (p) => {
-				if (p.url) openExternalLink(p.url, p.displayName, p.browser);
+				if (p.url) openExternalLink(p.url);
+			},
+			// The node's front end (plan 3.6): the app's dev-tool panel bound to
+			// the running control's address and the node — the same command the
+			// bus peer's summon and the sidebar use (DevToolPanelProvider.show),
+			// opened BESIDE the pipeline so the canvas stays in view (W2); an
+			// open panel is revealed where it is.
+			'host.pipeline.openTool': async (p) => {
+				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId), true);
+			},
+			// The endpoint modal's Create API key: the webview holds no client,
+			// so the extension mints on its behalf with the shared minter (one
+			// shape for every host: task.data, this address, the home team).
+			'host.pipeline.createEndpointKey': async (p) => {
+				const client = this.connectionManager.getClient();
+				if (!client) throw new Error('Not connected to server');
+				return mintEndpointKey(client, p.address);
+			},
+			// Developer-id onboarding (plan §2.1): the webview has no shell
+			// identity, so the extension answers the org's id and the claim.
+			'host.pipeline.developerId': async () => {
+				const client = this.connectionManager.getClient();
+				if (!client) throw new Error('Not connected to server');
+				const status = await client.developerStatus();
+				return { developerId: status.developerId ?? '' };
+			},
+			'host.pipeline.registerDeveloper': async (p) => {
+				const client = this.connectionManager.getClient();
+				if (!client) throw new Error('Not connected to server');
+				const res = await client.registerDeveloper(p.developerId);
+				return { developerId: typeof res.developerId === 'string' ? res.developerId : p.developerId };
+			},
+			// The New Pipeline form (plan §2.1, §9): the untitled document asks
+			// the name (the pipeline's id); the extension scaffolds
+			// `<pipelines dir>/<name>/` (the pipe with its store block, icon,
+			// README, assets/) through the SDK and swaps the documents.
+			'host.pipeline.newIdentity': async () => {
+				const folder = vscode.workspace.workspaceFolders?.[0];
+				const developerId = this.connectionManager.getClient()?.getAccountInfo()?.organization?.developerId ?? '';
+				if (!folder) return { developerId, workspaceOpen: false, existingNames: [] };
+				const dir = resolveDefaultPipelineDir();
+				const dirUri = dir ? vscode.Uri.joinPath(folder.uri, ...dir.split('/')) : folder.uri;
+				let existingNames: string[] = [];
+				try {
+					existingNames = (await vscode.workspace.fs.readDirectory(dirUri)).map(([name, type]) => (type === vscode.FileType.Directory ? name : name.replace(/\.pipe$/i, '')));
+				} catch {
+					existingNames = [];
+				}
+				return { developerId, workspaceOpen: true, existingNames };
+			},
+			'host.pipeline.create': async (p) => {
+				const folder = vscode.workspace.workspaceFolders?.[0];
+				if (!folder) throw new Error('Open a workspace folder first. The pipeline is created in it.');
+				// The name is the id AND two path segments: the grammar is enforced
+				// here, not only in the form (a caller that bypasses the form must
+				// not reach the file system with `..`).
+				if (!SHORT_ID_PATTERN.test(p.name)) throw new Error('A pipeline id is one dot-free segment: letters, digits, _ and - only.');
+				const dir = resolveDefaultPipelineDir();
+				const dirUri = dir ? vscode.Uri.joinPath(folder.uri, ...dir.split('/')) : folder.uri;
+				const pipeDir = vscode.Uri.joinPath(dirUri, p.name);
+				try {
+					await vscode.workspace.fs.stat(pipeDir);
+					throw new Error(`"${vscode.workspace.asRelativePath(pipeDir)}" already exists. Choose another name.`);
+				} catch (error) {
+					if (error instanceof Error && error.message.endsWith('Choose another name.')) throw error;
+				}
+				// Step 1: the SDK scaffold — the same files the CLI writes: the pipe
+				// with its default store block, README.md and assets/.
+				const scaffolded = scaffoldPipe(folder.uri.fsPath, p.name, { name: p.displayName, ...(dir ? { dir } : {}) });
+				const pipeFile = vscode.Uri.file(scaffolded.pipePath);
+				// Step 2: the untitled document's content rides along (its
+				// components stay) on top of the scaffold's identity and block.
+				const base = p.project && typeof p.project === 'object' ? (p.project as Record<string, unknown>) : {};
+				if (Array.isArray(base.components) && base.components.length > 0) {
+					const scaffoldedPipe = JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(pipeFile)).toString('utf8')) as Record<string, unknown>;
+					const content = JSON.stringify({ ...base, ...scaffoldedPipe, components: base.components }, null, 2);
+					await vscode.workspace.fs.writeFile(pipeFile, Buffer.from(`${content}\n`, 'utf8'));
+				}
+				// Step 3: retire the untitled form document and open the file in its place.
+				const editorState = this.findLiveEditorState(p.doc);
+				if (editorState) {
+					editorState.webviewPanel.reveal(undefined, false);
+					await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+				}
+				await vscode.commands.executeCommand('vscode.openWith', pipeFile, 'rocketride.page.project');
+			},
+			'host.pipeline.cancelNew': async (p) => {
+				const editorState = this.findLiveEditorState(p.doc);
+				if (!editorState) return;
+				editorState.webviewPanel.reveal(undefined, false);
+				await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			},
+			// PACKAGE › Assets: the files beside the document's .pipe. A path is
+			// served only when it stays inside the pipe's folder after
+			// normalisation (besidePath); reads answer null for an untitled
+			// document, a missing file, a directory or a refused path and reject
+			// on any other failure; writes and opens reject on all of those.
+			'host.pipeline.readFile': async (p) => {
+				const target = besideDocument(stateFor(p.doc).document, p.relPath);
+				if (!target) return { text: null };
+				const bytes = await readBesideFile(target);
+				return { text: bytes ? Buffer.from(bytes).toString('utf8') : null };
+			},
+			'host.pipeline.readImageDataUri': async (p) => {
+				const target = besideDocument(stateFor(p.doc).document, p.relPath);
+				if (!target) return { dataUri: null };
+				return { dataUri: (await appIconDataUri(hostWorkspaceFs, target.fsPath, MAX_README_IMAGE_BYTES)) ?? null };
+			},
+			'host.pipeline.writeFile': async (p) => {
+				const target = besideDocument(stateFor(p.doc).document, p.relPath);
+				if (!target) throw new Error(`Cannot write ${p.relPath}: the path must stay inside the pipeline's folder.`);
+				await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(target, '..'));
+				const bytes = p.dataB64 !== undefined ? Buffer.from(p.dataB64, 'base64') : Buffer.from(p.text ?? '', 'utf8');
+				await vscode.workspace.fs.writeFile(target, bytes);
+			},
+			'host.pipeline.pickFile': async (p) => {
+				const document = stateFor(p.doc).document;
+				const picked = await vscode.window.showOpenDialog({
+					canSelectMany: false,
+					defaultUri: document.isUntitled ? undefined : vscode.Uri.joinPath(document.uri, '..'),
+					openLabel: 'Select',
+					filters: p.accept === 'image' ? { Images: ['svg', 'png', 'jpg', 'jpeg', 'gif', 'webp'] } : { Markdown: ['md'] },
+				});
+				if (!picked || picked.length === 0) return null;
+				const bytes = await vscode.workspace.fs.readFile(picked[0]);
+				return { name: path.basename(picked[0].fsPath), dataB64: Buffer.from(bytes).toString('base64') };
+			},
+			'host.pipeline.openAsset': async (p) => {
+				const target = besideDocument(stateFor(p.doc).document, p.relPath);
+				if (!target) throw new Error(`Cannot open ${p.relPath}: the path must stay inside the pipeline's folder.`);
+				const textDocument = await vscode.workspace.openTextDocument(target);
+				await vscode.window.showTextDocument(textDocument, vscode.ViewColumn.Beside);
 			},
 		};
 		registerOpHandlers<PipelineHostOpMap>(this.busHost.rootBus, impls);
@@ -400,24 +637,39 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * Run/restart with the host's policy: subscription gate (pushes
 	 * checkout:required to the panel), save-first (untitled documents drive
 	 * the OS Save dialog; cancelling cancels the run), and the save-for-run
-	 * suppression window pipelineFiles.isSaveForRun reads.
+	 * suppression window pipelineFiles.isSaveForRun reads. A Run is Play
+	 * (`use()`); a Restart puts the saved pipeline on the running control in
+	 * place (`restart()`), as the sidebar's restart does.
+	 *
+	 * @returns Whether the action went through: a run started, or a restart
+	 *   reached a running control. False when the connection, the
+	 *   subscription gate, the save (cancelled or failed), the start or the
+	 *   restart stopped it. The canvas's Open in Playground stops waiting on a
+	 *   false.
 	 */
-	private async runFromRealm(editorState: EditorState, _action: 'run' | 'restart', source?: string): Promise<void> {
+	private async runFromRealm(editorState: EditorState, action: 'run' | 'restart', source?: string): Promise<boolean> {
+		// Step 1: the connection both a run and a restart go through
 		const { document, webviewPanel } = editorState;
 		const runClient = this.connectionManager.getClient();
 		if (!runClient) {
 			vscode.window.showErrorMessage('Not connected to server');
-			return;
+			return false;
 		}
+
+		// Step 2: the subscription gate, for a run and a restart alike
 		const sub = isSubscribed(runClient, PIPE_BUILDER_APP_ID);
 		if (!sub) {
 			// A one-shot "open the Subscribe overlay" — a SIGNAL, not state:
 			// replaying it after a later subscribe would reopen the overlay.
 			this.busHost.retained.signal(`pipeline:doc:${document.uri.toString()}:checkout`, { required: true });
-			return;
+			return false;
 		}
+
+		// Step 3: the save this action makes must not prompt the sidebar's
+		// restart-on-save, so the document's URI is marked for the window
 		const uriKey = document.uri.toString();
 		let savedKey: string | undefined;
+		let started = false;
 		this.savesForRun.add(uriKey);
 		try {
 			// Capture the text up front: the untitled save flow below closes
@@ -437,18 +689,28 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				// save-for-run suppression must follow it.
 				savedKey = runTarget.toString();
 				this.savesForRun.add(savedKey);
-				const parsed = JSON.parse(text);
+				// An untitled save stamps the file's name as the id (and may
+				// place it in a bundle), so the run uses what was SAVED, not the
+				// text captured before the save.
+				const savedText = document.isUntitled ? Buffer.from(await vscode.workspace.fs.readFile(runTarget)).toString('utf8') : text;
+				const parsed = JSON.parse(savedText);
 				const pipeName = path.basename(runTarget.fsPath, '.pipe');
-				await this.runPipeline({ pipeline: { ...parsed, source: source ?? parsed.source } }, pipeName);
+				const pipeline = { ...parsed, source: source ?? parsed.source };
+				// A Restart goes on the running control (restart()); only a Run is Play (use())
+				started = action === 'restart' ? await this.restartFromRealm(runClient, pipeline) : await this.runPipeline({ pipeline }, pipeName);
 			}
 		} catch (error: unknown) {
+			// Step 4: a failed save, parse or restart is said in the action's own words
 			const message = error instanceof Error ? error.message : String(error);
-			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
+			vscode.window.showErrorMessage(`Failed to ${action} pipeline: ${message}`);
 		}
+
+		// Step 5: the save's file events have landed by now; the marks go
 		setTimeout(() => {
 			this.savesForRun.delete(uriKey);
 			if (savedKey) this.savesForRun.delete(savedKey);
 		}, 2000);
+		return started;
 	}
 
 	/**
@@ -658,6 +920,8 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			// No handshake: the realm pulls host.pipeline.load when it boots.
 			isReady: true,
 			cachedStatuses: {},
+			pendingEdits: Promise.resolve(),
+			editFailed: false,
 		};
 
 		this.editorStates.set(webviewPanel, editorState);
@@ -820,18 +1084,27 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	// PIPELINE EXECUTION
 	// =========================================================================
 
-	private async runPipeline(document: { pipeline: PipelineConfig }, name?: string): Promise<void> {
+	/**
+	 * Starts the pipeline from its source with the workspace's run settings.
+	 *
+	 * @returns Whether the server started it; a refusal is shown here and answers false.
+	 */
+	private async runPipeline(document: { pipeline: PipelineConfig }, name?: string): Promise<boolean> {
+		// Step 1: the connection; without one there is nothing to start
+		const client = this.connectionManager.getClient();
+		if (!client) {
+			vscode.window.showErrorMessage('Failed to run pipeline: Not connected to server');
+			return false;
+		}
+		const project = document.pipeline;
+
 		try {
-			const client = this.connectionManager.getClient();
-			if (!client) throw new Error('Not connected to server');
-
-			const project = document.pipeline;
-
-			// TTL, trace level, task arguments, and debug output are workspace
-			// settings; the host reads them here and passes them per task to the
-			// engine. There is no per-pipeline override.
+			// Step 2: TTL, trace level, task arguments, and debug output are
+			// workspace settings; the host reads them here and passes them per
+			// task to the engine. There is no per-pipeline override.
 			const cfg = ConfigManager.getInstance().getConfig();
 
+			// Step 3: Play
 			await client.use({
 				pipeline: project,
 				source: project.source,
@@ -841,10 +1114,44 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				// ttl comes straight from settings (0 = no timeout).
 				...(cfg.pipelineTtl !== undefined ? { ttl: cfg.pipelineTtl } : {}),
 			});
+			return true;
 		} catch (error: unknown) {
+			// Step 4: a Play refused because the live control runs with other
+			// environment values offers the restart that applies them; it
+			// starts nothing, so the run still did not start
+			const target = { projectId: project.project_id ?? '', source: project.source ?? '', pipeline: project as unknown as Record<string, unknown>, name: name ?? '' };
+			if (await offerRestartOnEnvChanged(client, error, target)) return false;
+
+			// Step 5: nodes with no connection to use offer Settings where the
+			// connections are chosen; the run did not start
+			if (offerConnectionsOnAuthRequired(error, target.name)) return false;
+
+			// Step 6: any other refusal is reported as it always was
 			const message = error instanceof Error ? error.message : String(error);
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
+			return false;
 		}
+	}
+
+	/**
+	 * The canvas's Restart: the saved pipeline goes on the source's running
+	 * control in place (`restart()`), the same call the sidebar's restart
+	 * makes. Nothing is started: the control's next request starts its engine.
+	 *
+	 * @param client - The connection's client.
+	 * @param pipeline - The pipeline as saved, its `source` the source restarted.
+	 * @returns True when a running control took the pipeline; false when none
+	 *   runs (the user is told) or the restart was refused (shown by the caller).
+	 */
+	private async restartFromRealm(client: IRestartClient, pipeline: Record<string, unknown>): Promise<boolean> {
+		// Step 1: the control the restart goes on is the source's own
+		const projectId = typeof pipeline.project_id === 'string' ? pipeline.project_id : '';
+		const source = typeof pipeline.source === 'string' ? pipeline.source : '';
+
+		// Step 2: put the pipeline on it; with none running, Play is the way on
+		const restarted = await restartSource(client, projectId, source, pipeline);
+		if (!restarted) void vscode.window.showInformationMessage(NOTHING_TO_RESTART);
+		return restarted;
 	}
 
 	private async stopPipeline(componentId: string, document: vscode.TextDocument): Promise<void> {

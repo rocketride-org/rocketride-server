@@ -47,7 +47,7 @@ interface ProviderRow {
 	/** The node. */
 	readonly service: string;
 	readonly title: string;
-	/** The credentials.json `suggests` of the node's llm.apikey field, which the browser cannot read. agent.test.ts fails when they disagree. */
+	/** The Variable the pipeline names the node's key by. */
 	readonly variable: string;
 	/**
 	 * What the picker offers, by the node's profile names. A short list, not the node's catalog: that also holds

@@ -8,15 +8,23 @@ machine. Sources of truth: `.github/workflows/ci.yml`, `.github/workflows/_build
 
 **`CI OK`** (job `ci-ok`) is the *only* job marked required in branch protection.
 It aggregates the results of `init`, `changes`, `build`, `helm-changes`,
-`helm-lint`, `ruff-check`, `gitleaks`, and `shell-contract`, and
+`helm-lint`, `ruff-check`, `eslint-scripts`, `gitleaks`, and `shell-contract`, and
 fails if any of them failed or was cancelled. Jobs that were correctly **skipped**
 do not fail it — which is the whole point: a docs-only PR skips the 90-minute
 three-platform build and still merges.
 
-One job is deliberately **outside** `ci-ok` and cannot block a merge:
+Two jobs are deliberately **outside** `ci-ok` and cannot block a merge:
 
 - `container-scan` — runs on push/schedule only, never on PRs. Adding it to the
   required list would block every merge, since it is always skipped on a PR.
+- `sanitize` — builds the engine, its C++ test programs and the C++ nodes with
+  ASan and UBSan (`.github/workflows/_sanitize.yaml`) and runs `server:test` and
+  `nodes:test` on them. It is opt-in: it runs on a PR that changes C++ code
+  (`cpp` below) and has the `ci:sanitize` label, and on manual runs, never on
+  push. The label is read when the PR is opened or pushed to, so add the label,
+  then push. It reports sanitizer errors in its job summary and fails on any,
+  but it does not block a merge until the known errors are fixed. Local
+  commands: [Sanitizer build](builder/reference.md#sanitizer-build-sanitize).
 
 The doc-schema and docs-site-build checks are not in `ci.yml` at all: they live
 in `.github/workflows/docs-schemas.yml`, which triggers on PRs into `develop`
@@ -30,14 +38,19 @@ this workflow; findings land in the Security tab.
 
 ## What decides which jobs run
 
-The `changes` job (`dorny/paths-filter`) computes a single boolean:
+The `changes` job (`dorny/paths-filter`) computes these booleans:
 
 | Filter | Paths |
 | --- | --- |
-| `code` | `packages/**`, `nodes/**`, `apps/**`, `scripts/**`, `builder`, `builder.cmd`, `.github/workflows/**`, `package.json` |
+| `code` | `packages/**`, `nodes/**`, `apps/**`, `scripts/**`, `builder`, `builder.cmd`, `.github/workflows/**`, `package.json`, `docker/**` |
+| `container` | `docker/**`, `nodes/scripts/tasks.js`, the `requirement*.txt` and `overrides.txt` files under `nodes/` and `packages/ai/`, `packages/server/engine-lib/rocketlib-python/lib/depends.py`, `packages/server/scripts/tasks.js`, `.github/workflows/_build.yaml` |
+| `cpp` | `packages/server/**`, the C/C++ sources and `CMakeLists.txt` files under `nodes/`, `packages/vcpkg/**`, the C++ build scripts (`scripts/build.js`, `scripts/compiler.js`, `scripts/compiler-unix.js`, `scripts/compiler-unix.sh`, `scripts/lib/cmake.js`, `scripts/lib/toolchain.js`, `nodes/scripts/node-build.js`, `nodes/scripts/tasks.js`), `packages/ai/src/ai/modules/task/task_engine.py`, `.github/workflows/_sanitize.yaml`, `scripts/ci/**` |
 
 `code == false` skips `build` (a `build-skip` job reports success under the same
 check names so branch protection stays satisfied) and skips `shell-contract`.
+`container == true` adds the node image test to the Linux build (outside pull
+requests it always runs). `cpp == true` lets a PR with the `ci:sanitize` label
+run `sanitize`.
 
 `helm-changes` is a separate filter on `deploy/helm/**` gating `helm-lint`.
 
@@ -97,8 +110,10 @@ requires a paid licence for org-owned repos. Mirrors the local pre-commit hook.
 ```
 
 `_build.yaml` runs a three-platform matrix (Ubuntu 22.04, Windows Server 2022,
-macOS ARM64), each doing `./builder build` then `./builder test --verbose --sequential`,
-with 90-minute timeouts. The test step boots a local engine on `:5565` and
+macOS ARM64), each doing `./builder build`, then `./builder server:compile-tests` when
+it compiled the engine and its test targets include the C++ tests (`test` or `server:test`;
+so the C++ test programs do not compile while the suites run),
+then `./builder test --verbose` (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with 90-minute timeouts. The test step boots a local engine on `:5565` and
 connects a test client, so both sides need a matching `ROCKETRIDE_APIKEY` — CI
 uses the literal `MYAPIKEY`, the same placeholder as `.env.template`. Ubuntu also
 starts moto (S3), Azurite, and Postgres (pgvector on `:55432`, Apache AGE 1.5.0 on
@@ -129,22 +144,52 @@ node scripts/build.js shell:regen-derived && git diff --exit-code -- \
 ```
 
 `shell:check` fails on a removed or broken frozen export (via per-version tsc
-floors) and on an added export that was never `shell:freeze`d. The second step
+floors), on an added export that was never `shell:freeze`d, and on a changed
+body of an existing exported declaration (for example a new member on an
+interface) that was never frozen. Comments and whitespace are ignored. The
+inlined `RocketRideClient` class is exempt from the body comparison so additive
+SDK method changes don't fail every PR. The second step
 regenerates the floors from the immutable frozen versions and fails on any diff,
 so a floor cannot be hand-edited to launder a removed export past tsc.
 
-The job runs two more gates:
+The job runs two more gates. Locally, on a feature branch, pass the commit the
+branch left its pull request's base branch at (`develop` below; `HEAD^1` there
+is only your previous commit, which may already hold an earlier floor edit):
 
 ```bash
 node scripts/build.js client-typescript:regen && git diff --exit-code -- \
   packages/client-typescript/src/contract-check.generated.ts \
   packages/client-typescript/contract/index.ts \
   packages/client-typescript/contract/latest.ts
-node nodes/scripts/gen-credentials.mjs --check   # ./builder nodes:credentials-check
+git fetch origin develop
+node packages/client-typescript/scripts/freeze-client-api.js \
+  --released "$(git merge-base HEAD origin/develop)"
 ```
 
-The first regen-checks the client-typescript SDK contract floors the same way;
-the second fails if the generated credentials catalog has drifted.
+The first regen-checks the client-typescript SDK's derived contract files the
+same way, after running the floor-scoping tests
+(`scripts/contract-floors.test.js`). It proves the barrels and the conformance
+file match the floors in the tree, not that a floor itself is untouched: a
+floor edited together with the live surface regenerates the same derived
+files. The second closes that gap: every floor the base revision holds must be
+in the tree unchanged, except the in-progress floor keyed to the package's own
+`MAJOR.MINOR`, which a re-freeze may replace, and the package version may not
+be behind any floor. CI checks out with `fetch-depth: 2` and names the base by
+event: `HEAD^1` on a pull request's (or the merge queue's) merge commit, which
+is the base branch; the pre-push tip (`github.event.before`, fetched) on a
+push, which may carry several commits; and `HEAD^1` on a push that creates a
+branch, which has no pre-push tip. Use `HEAD^1` locally only on a checkout of
+a pull request's merge commit. Each type floor also requires the live type to
+keep every key the frozen one declares, so dropping an optional member within
+a major fails as surely as dropping a required one. Unlike the
+shell contract, which is not semver and stays append-only forever, the SDK
+floors are held per major: a 2.x surface is checked against the 2.x floors
+only, and the 1.x floors stay in `contract/versions/` as immutable history. A
+major bump is the one place the SDK surface may narrow, and `regen` fails until
+`./builder client-typescript:freeze` has cut the new major's first floor. The
+frozen floors check out with LF line endings on every platform
+(`.gitattributes`), and both freeze scripts compare them with line endings
+normalized.
 
 ### Helm — `helm-lint` (blocking, `deploy/helm/**` PRs only)
 

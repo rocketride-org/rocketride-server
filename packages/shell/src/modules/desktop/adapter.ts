@@ -16,10 +16,11 @@
 
 import { ConnectionManager } from '../../connection/connection';
 import { getAppVersionOverride, applyAppVersionOverride } from '../../util/versionOverride';
+import { switchAppRequestOf, type LaunchableEntry } from './launch';
 import type { DesktopAdapter, DesktopVersionRow } from './types';
 
 /** Rail rung audience types -> the display handles the drop list shows. */
-const RUNG_LABEL: Record<string, string> = { user: '@me', team: '@team', public: '@public' };
+const RUNG_LABEL: Record<string, string> = { user: '@me', team: '@team', org: '@org', public: '@public' };
 
 // The org's developer id, shared by every card — keyed by ORG: the developer
 // id is an org identity and the active org changes at runtime (org switch),
@@ -96,7 +97,8 @@ export function createShellDesktopAdapter(): DesktopAdapter {
 
 		removeApp(appId: string): void {
 			const client = ConnectionManager.getInstance().getClient();
-			if (client) void client.call('rrext_app', { subcommand: 'desktop_remove', appId }).catch(() => {});
+			// A failed removal leaves the tile; say why rather than drop it
+			if (client) void client.call('rrext_app', { subcommand: 'desktop_remove', appId }).catch((err) => console.log(`[desktop] desktop_remove ${appId} failed:`, err));
 		},
 
 		unsubscribeApp(appId: string): void {
@@ -112,4 +114,13 @@ export function createShellDesktopAdapter(): DesktopAdapter {
  */
 export function defaultLaunch(appId: string): void {
 	ConnectionManager.getInstance().emit('shell:switchApp', { appId });
+}
+
+/**
+ * Open an agent tile: its host app, bound to its address (plan 9.1, G3).
+ *
+ * @param entry - The agent entry (`hostAppId` and `pipe` carry the launch).
+ */
+export function launchAgent(entry: LaunchableEntry): void {
+	ConnectionManager.getInstance().emit('shell:switchApp', switchAppRequestOf(entry));
 }

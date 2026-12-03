@@ -41,11 +41,9 @@
  */
 
 import React, { ReactElement } from 'react';
-import { Tooltip } from '@mui/material';
 import { Settings } from 'lucide-react';
 
 import { Option } from 'shared/types/ui';
-import { sanitizeAndParseHtmlToReact } from '../../../../util/helpers';
 import ConditionalRender from '../../../ConditionalRender';
 import { Icon } from '../../../../util/Icon';
 import MoreMenu from './more-menu';
@@ -93,6 +91,10 @@ interface INodeHeaderProps {
 	documentation?: string;
 	/** When false the settings icon turns red to indicate invalid configuration. */
 	formDataValid?: boolean;
+	/** What the red gear says on hover: the converter's refusal for a node it
+	 *  could not map, or "connect to convert" while no server can be asked
+	 *  (plan §5.6.8). */
+	formDataMessage?: string;
 	/** If set, the node belongs to a group and an "ungroup" option is added. */
 	parentId?: string;
 	/** Optional click handler for the header row. */
@@ -107,6 +109,8 @@ interface INodeHeaderProps {
 	onBadgeClick?: () => void;
 	/** Whether this node's service is flagged as experimental. */
 	isExperimental?: boolean;
+	/** How many of this node's fields are exposed as public parameters (the P·n badge, plan §5.5); 0 or absent shows none. */
+	paramCount?: number;
 }
 
 // =============================================================================
@@ -119,7 +123,7 @@ interface INodeHeaderProps {
  * @param props - Node identity, metadata, and an optional click handler.
  * @returns The fully rendered header bar element.
  */
-export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title, description, documentation, formDataValid, parentId: _parentId, handleClick, classType, errorCount, warningCount, onBadgeClick, isExperimental }: INodeHeaderProps): ReactElement {
+export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title, description, documentation, formDataValid, formDataMessage, parentId: _parentId, handleClick, classType, errorCount, warningCount, onBadgeClick, isExperimental, paramCount }: INodeHeaderProps): ReactElement {
 	// ========================================================================
 	// FlowContext state and actions
 	// ========================================================================
@@ -193,6 +197,9 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 	// Build the subtitle from class type tags (e.g. "AGENT · TOOL")
 	const subtitleText = classType?.length ? classType.join(' · ') : undefined;
 
+	// Plain text of the (HTML) catalog description for the native tooltip
+	const descriptionText = description ? String(description).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() : undefined;
+
 	// Title element — reused in both the tooltip and non-tooltip render paths
 	const titleElement = (
 		<div>
@@ -222,6 +229,11 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 				)}
 			</span>
 			{isExperimental && <span style={styles.experimentalBadge}>EXPERIMENTAL</span>}
+			{paramCount != null && paramCount > 0 && (
+				<span style={styles.paramBadge} title={`${paramCount} public parameter${paramCount === 1 ? '' : 's'} (Params tab)`}>
+					P·{paramCount}
+				</span>
+			)}
 			<ConditionalRender condition={subtitleText}>
 				<span style={styles.subtitle}>{subtitleText}</span>
 			</ConditionalRender>
@@ -244,42 +256,16 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 			{/* Title with optional tooltip showing the HTML description */}
 			<div style={styles.boxLabel}>
 				<ConditionalRender condition={description && !toolchainState.isDragging} fallback={titleElement}>
-					<Tooltip
-						enterDelay={700}
-						arrow
-						placement="top"
-						title={
-							<div
-								style={{
-									fontSize: 'var(--rr-font-size)',
-									fontFamily: 'var(--rr-font-family)',
-									fontWeight: 400,
-									padding: '0.25rem',
-								}}
-							>
-								{sanitizeAndParseHtmlToReact(description)}
-							</div>
-						}
-						slotProps={{
-							tooltip: {
-								sx: {
-									maxWidth: 300,
-									fontWeight: 400,
-									fontFamily: 'var(--rr-font-family)',
-									fontSize: 'var(--rr-font-size)',
-								},
-							},
-						}}
-					>
-						{titleElement}
-					</Tooltip>
+					{/* The catalog description as the native hover tooltip (tags stripped). */}
+					<div title={descriptionText}>{titleElement}</div>
 				</ConditionalRender>
 			</div>
 
 			{/* Settings gear and overflow menu */}
 			<div style={styles.boxEdit}>
 				<ConditionalRender condition={showEdit}>
-					<button aria-label="Edit node" style={{ ...styles.editButton, background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }} onClick={() => onEditNode()}>
+					{/* The red gear's hover text is the converter's word on this node (plan §5.6.8). */}
+					<button aria-label="Edit node" title={formDataValid === false ? formDataMessage : undefined} style={{ ...styles.editButton, background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }} onClick={() => onEditNode()}>
 						<Settings
 							size={16}
 							style={{
@@ -291,7 +277,7 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 					</button>
 				</ConditionalRender>
 				<ConditionalRender condition={options}>
-					<MoreMenu buttonSx={{ padding: 0 }} options={options!} isDisabled={false} />
+					<MoreMenu buttonStyle={{ padding: 0 }} options={options!} isDisabled={false} />
 				</ConditionalRender>
 			</div>
 		</div>
@@ -403,6 +389,18 @@ const styles = {
 		padding: '1px 4px',
 		borderRadius: '3px',
 		backgroundColor: 'var(--rr-color-warning)',
+		color: 'var(--rr-fg-button)',
+		lineHeight: '14px',
+	} as React.CSSProperties,
+	// The P·n badge: this node contributes n public parameters (mockup M-1.1).
+	paramBadge: {
+		display: 'inline-block',
+		fontSize: 'var(--rr-font-size-xs)',
+		fontWeight: 600,
+		padding: '1px 4px',
+		marginLeft: 4,
+		borderRadius: '3px',
+		backgroundColor: 'var(--rr-color-primary)',
 		color: 'var(--rr-fg-button)',
 		lineHeight: '14px',
 	} as React.CSSProperties,

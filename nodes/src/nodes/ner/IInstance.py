@@ -39,7 +39,11 @@ class IInstance(IInstanceBase):
 
     # Current object context
     current_text: str = ''
-    current_entities: List[dict] = []
+    current_entities: List[dict]
+
+    def beginInstance(self):
+        """Start this binding with its own empty accumulator."""
+        self.current_entities = []
 
     def open(self, obj: Entry):
         """Initialize instance for a new object."""
@@ -57,7 +61,7 @@ class IInstance(IInstanceBase):
         self.current_text += text
 
         # Extract entities from the text
-        entities = self.IGlobal.recognizer.extract_entities(text)
+        entities = self.IGlobal.recognizer.extract_entities(text, self.settings.min_confidence)
         self.current_entities.extend(entities)
 
         # Pass through the original text
@@ -78,13 +82,13 @@ class IInstance(IInstanceBase):
 
         for doc in documents:
             # Extract entities from document content
-            entities = self.IGlobal.recognizer.extract_entities(doc.page_content)
+            entities = self.IGlobal.recognizer.extract_entities(doc.page_content, self.settings.min_confidence)
 
             # Create a deep copy to avoid modifying the original
             enriched_doc = doc.model_copy(deep=True)
 
             # Store entities in metadata if configured
-            if self.IGlobal.recognizer.store_in_metadata:
+            if self.settings.store_in_metadata:
                 if enriched_doc.metadata is None:
                     # Build from the instance so objectId, nodeId, parent, permissionId
                     # and signature are inherited from the object being processed. A
@@ -116,8 +120,9 @@ class IInstance(IInstanceBase):
         # Without this downstream also receives the un-enriched originals.
         return self.preventDefault()
 
-    def closing(self):
-        """Called before close, finalize any pending operations."""
+    def flush(self):
+        """Nothing to finish: each write is enriched and forwarded as it arrives, so a flush emits nothing."""
+        # No output is held back between writes, so there is nothing to emit here
         pass
 
     def close(self):

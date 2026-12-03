@@ -10,7 +10,7 @@
 // The extension host's three remaining pipeline-file jobs (discovery and the
 // entry list belong to the webview's PIPELINES CONTROLLER now):
 //
-//   - the project-id STAMPING INVARIANT: every .pipe/.pipe.json carries a
+//   - the project-id STAMPING INVARIANT: every .pipe carries a
 //     unique project_id — created/changed files get one stamped on watch,
 //     duplicates (file copies) are reported, never rewritten unasked
 //     (issue #2466),
@@ -36,8 +36,12 @@ import type { ConnectionManager } from '../../connection/connection';
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import type { ParsedPipelineFile, ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
 import { checkMissingEnvVars } from '../../shared/util/envVarCheck';
+import { offerRestartOnEnvChanged } from '../../shared/util/envChangedRestart';
+import { offerConnectionsOnAuthRequired } from '../../shared/util/authRequiredOffer';
+import { playedSource, restartSource } from 'shared/tools/pipelines/envChanged';
+import type { PipelineConfig } from 'rocketride';
 import { getLogger } from '../../shared/util/output';
-import { decidePipeFile, emptyPipelineSkeleton, readPipeProjectId, withProjectId, EMPTY_FILE_SETTLE_MS } from '../../shared/util/pipeFileDecision';
+import { decidePipeFile, emptyPipelineSkeleton, readPipeProjectId, starterReadme, withProjectId, withStoreBlock, EMPTY_FILE_SETTLE_MS } from '../../shared/util/pipeFileDecision';
 import type { PipeFileEvent } from '../../shared/util/pipeFileDecision';
 import { SerialQueue } from '../../shared/util/serialQueue';
 import { ReloadingCache, isUnderNodeModules } from '../../shared/util/reloadingCache';
@@ -67,8 +71,6 @@ export class PipelineFiles {
 	private createdFileQueue = new SerialQueue();
 	/** Set by the owner disposing the watchers: a settle wait that outlives them must not write. */
 	private disposed = false;
-	/** `<fsPath>\n<project_id>` pairs the duplicate warning was already shown for. */
-	private duplicatePromptsShown = new Set<string>();
 
 	private logger = getLogger();
 
@@ -87,7 +89,7 @@ export class PipelineFiles {
 	// =========================================================================
 
 	/**
-	 * Watches .pipe / .pipe.json create/delete/change events in the workspace
+	 * Watches .pipe create/delete/change events in the workspace
 	 * and returns the watcher disposables (the owner pushes them into its
 	 * list). Also enqueues the initial workspace scan as the created-file
 	 * queue's FIRST job: no created file is judged against a cache the
@@ -119,7 +121,6 @@ export class PipelineFiles {
 		this.connectionManager.on('shell:servicesUpdated', servicesUpdatedHandler);
 
 		const watcherPipe = vscode.workspace.createFileSystemWatcher('**/*.pipe');
-		const watcherPipeJson = vscode.workspace.createFileSystemWatcher('**/*.pipe.json');
 		const outsideNodeModules =
 			(handle: (uri: vscode.Uri) => void) =>
 			(uri: vscode.Uri): void => {
@@ -132,10 +133,6 @@ export class PipelineFiles {
 			watcherPipe.onDidCreate(outsideNodeModules((uri) => this.enqueueCreatedFile(uri))),
 			watcherPipe.onDidDelete(outsideNodeModules((uri) => this.handleFileDeleted(uri))),
 			watcherPipe.onDidChange(outsideNodeModules((uri) => this.handleFileChanged(uri))),
-			watcherPipeJson,
-			watcherPipeJson.onDidCreate(outsideNodeModules((uri) => this.enqueueCreatedFile(uri))),
-			watcherPipeJson.onDidDelete(outsideNodeModules((uri) => this.handleFileDeleted(uri))),
-			watcherPipeJson.onDidChange(outsideNodeModules((uri) => this.handleFileChanged(uri))),
 			{
 				dispose: () => {
 					this.disposed = true;
@@ -221,7 +218,7 @@ export class PipelineFiles {
 	}
 
 	/**
-	 * Scans the workspace for .pipe / .pipe.json files and parses them into
+	 * Scans the workspace for .pipe files and parses them into
 	 * the cache. The cache is replaced in one assignment once every file is
 	 * parsed: a services update reloads outside the created-file queue, and a
 	 * handler deciding during such a reload must see the previous cache
@@ -247,7 +244,7 @@ export class PipelineFiles {
 		const seq = this.cache.beginReload();
 		let parsed: Map<string, ParsedPipelineFile>;
 		try {
-			const files = await vscode.workspace.findFiles('{**/*.pipe,**/*.pipe.json}', '**/node_modules/**');
+			const files = await vscode.workspace.findFiles('**/*.pipe', '**/node_modules/**');
 			parsed = new Map<string, ParsedPipelineFile>();
 			for (const uri of files) {
 				const text = await this.readFileText(uri);
@@ -286,7 +283,7 @@ export class PipelineFiles {
 		// Not readable (not there yet, or already gone): nothing to decide.
 		if (text === null) return;
 
-		const decision = decidePipeFile({ event, filePath: uri.fsPath, text, known: [...this.parsedFiles.values()], settled });
+		const decision = decidePipeFile({ event, filePath: uri.fsPath, text, settled });
 		switch (decision.kind) {
 			case 'leave':
 				return;
@@ -303,7 +300,12 @@ export class PipelineFiles {
 				// disposed flag.
 				const latest = await this.readFileText(uri);
 				if (latest === null || latest.trim() !== '') return;
-				await this.writePipeText(uri, emptyPipelineSkeleton(crypto.randomUUID()), 'new empty file, wrote the starter pipeline');
+				// The id lives INSIDE the file and is never derived from its name
+				// (the file may be called anything): a fresh one is minted here and
+				// the author picks the short id on PACKAGE › Identity.
+				const skeleton = emptyPipelineSkeleton(crypto.randomUUID());
+				await this.writePipeText(uri, skeleton, 'new empty file, wrote the starter pipeline');
+				await this.ensureStarterReadme(uri, skeleton);
 				return;
 			}
 			case 'assign-id':
@@ -311,15 +313,15 @@ export class PipelineFiles {
 				// re-reads the file and writes only while that is still so.
 				await this.assignProjectId(uri, null, 'had no project_id, assigned one');
 				return;
-			case 'ask-duplicate':
-				// Deliberately not awaited: the warning stays open until the user
-				// acts, and the rest of the handler (re-parse, restart) must not
-				// wait for that. The prompt is marked as shown before it opens and
-				// both files are re-read before any write, so a detached, late
-				// answer is safe.
-				void this.offerNewProjectId(uri, decision.projectId, decision.otherPath).catch((error) => {
-					this.logger.error(`Pipeline ${vscode.workspace.asRelativePath(uri)}: duplicate id prompt failed (${error instanceof Error ? error.message : String(error)}).`);
-				});
+			case 'assign-store':
+				// A saved pipe without a store block (plan §9): the default block is
+				// written the way a missing id is, re-read first.
+				await this.assignStoreBlock(uri);
+				return;
+			case 'refuse-dotted':
+				// Never rewritten: the user typed an address where a short id goes
+				// (B5); the namespace is derived from the publisher, not typed.
+				vscode.window.showErrorMessage(`Pipeline ${vscode.workspace.asRelativePath(uri)}: project_id "${decision.projectId}" is not a short id. Use one dot-free segment (letters, digits, _ or -); the developer id is added when the pipeline is published.`);
 				return;
 		}
 	}
@@ -333,49 +335,54 @@ export class PipelineFiles {
 	private async assignProjectId(uri: vscode.Uri, expectedId: string | null, why: string): Promise<void> {
 		const text = await this.readFileText(uri);
 		if (text === null || readPipeProjectId(text) !== expectedId) return;
+		// The id lives INSIDE the file and is never derived from its name: a
+		// fresh one is minted; the author picks the short id on PACKAGE › Identity.
 		const next = withProjectId(text, crypto.randomUUID());
 		if (next === undefined) return;
 		await this.writePipeText(uri, next, why);
 	}
 
+
+
 	/**
-	 * A genuine duplicate: another file carries the same id. Nothing is written
-	 * unless the user asks for it. The clash is confirmed against the disk
-	 * first, because a rename delivers delete and create in no fixed order and
-	 * the cache can briefly still hold the file's previous path, and again
-	 * after the user answers, because the warning can stay open for a long
-	 * time and the clash may have been resolved meanwhile.
+	 * Writes the default store block into a pipeline that has none. The file is
+	 * read again first and left alone if a block arrived meanwhile.
 	 */
-	private async offerNewProjectId(uri: vscode.Uri, projectId: string, otherPath: string): Promise<void> {
-		if ((await this.readProjectIdOnDisk(otherPath)) !== projectId) return;
-
-		const file = vscode.workspace.asRelativePath(uri);
-		const otherFile = vscode.workspace.asRelativePath(otherPath);
-		this.logger.info(`Pipeline ${file}: project_id ${projectId} is also used by ${otherFile}. File left unchanged.`);
-
-		// Ask once per file and id for the session: every save of a file the
-		// user chose to keep as it is would otherwise ask again.
-		const promptKey = `${uri.fsPath}\n${projectId}`;
-		if (this.duplicatePromptsShown.has(promptKey)) return;
-		this.duplicatePromptsShown.add(promptKey);
-
-		const assign = 'Assign new id';
-		// Defence in depth: VS Code renders [label](target) in notification text
-		// as a link, and a file name in a cloned repository can contain that
-		// syntax. Break it so the warning carries no link the extension did not write.
-		const plain = (name: string): string => name.replace(/\]\(/g, '] (');
-		const choice = await vscode.window.showWarningMessage(`${plain(file)} has the same project_id as ${plain(otherFile)}. Pipelines with the same id cannot be told apart when they run. The file was not changed.`, assign);
-		if (choice !== assign) return;
-		// The warning can stay open for minutes: rewrite only while the clash still exists.
-		if ((await this.readProjectIdOnDisk(otherPath)) !== projectId) return;
-		await this.assignProjectId(uri, projectId, `duplicate of ${otherFile}, new id assigned at the user's request`);
+	private async assignStoreBlock(uri: vscode.Uri): Promise<void> {
+		const text = await this.readFileText(uri);
+		if (text === null) return;
+		const next = withStoreBlock(text);
+		if (next === undefined || next === text) return;
+		await this.writePipeText(uri, next, 'had no store block, wrote the default one');
+		await this.ensureStarterReadme(uri, next);
 	}
 
-	/** The project_id a file carries on disk right now, or undefined when it has none / is gone. */
-	private async readProjectIdOnDisk(fsPath: string): Promise<string | undefined> {
-		const text = await this.readFileText(vscode.Uri.file(fsPath));
-		if (text === null) return undefined;
-		return readPipeProjectId(text) ?? undefined;
+	/**
+	 * Writes the starter README beside a pipeline that was just given the
+	 * default store block, when the folder has no such file: the block names
+	 * `./README.md`, and the file it names exists from the start. An author
+	 * who wants no README removes the path from the block and deletes the
+	 * file. A README that is already there is never replaced: two pipes may
+	 * share a folder and its README.
+	 */
+	private async ensureStarterReadme(uri: vscode.Uri, text: string): Promise<void> {
+		if (this.disposed) return;
+		const readme = starterReadme(text, path.basename(uri.fsPath).replace(/\.pipe$/i, ''));
+		if (!readme) return;
+		const target = vscode.Uri.joinPath(uri, '..', ...readme.relPath.split('/'));
+		try {
+			await vscode.workspace.fs.stat(target);
+			return;
+		} catch {
+			// Not there: written below
+		}
+		const file = vscode.workspace.asRelativePath(target);
+		try {
+			await vscode.workspace.fs.writeFile(target, Buffer.from(readme.content, 'utf8'));
+			this.logger.info(`Pipeline ${vscode.workspace.asRelativePath(uri)}: wrote the starter ${file}.`);
+		} catch (error) {
+			this.logger.error(`Pipeline ${vscode.workspace.asRelativePath(uri)}: the starter ${file} could not be written (${error instanceof Error ? error.message : String(error)}).`);
+		}
 	}
 
 	/** Reads a file as UTF-8, or null when unreadable (not there yet, or gone). */
@@ -424,24 +431,26 @@ export class PipelineFiles {
 
 	/** Reads the pipeline JSON from disk and sends it to the engine via client.use(). */
 	async runPipeline(fsPath: string, sourceId?: string): Promise<void> {
+		// The pipeline and its name, kept for the restart offer a refused Play makes
+		let pipelineJson: Record<string, unknown> | undefined;
+		const pipeName = path.basename(fsPath).replace(/\.pipe$/, '');
+		const client = this.connectionManager.getClient();
 		try {
+			// Step 1: the pipeline as saved on disk
 			const uri = this.resolveFileUri(fsPath);
 			const fileContent = await vscode.workspace.fs.readFile(uri);
-			const pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8'));
-
-			const client = this.connectionManager.getClient();
+			pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8')) as Record<string, unknown>;
 			if (!client) throw new Error('Not connected to server');
 
 			// Gate: check for missing ROCKETRIDE_* env vars
 			const missing = await checkMissingEnvVars(client, pipelineJson);
 			if (missing.length > 0) return;
 
-			const pipeName = path.basename(fsPath).replace(/\.pipe(?:\.json)?$/, '');
 			// Same per-task settings as editor launches (PipelineProvider.runPipeline)
 			// — a pipeline must run identically regardless of where it is started.
 			const cfg = ConfigManager.getInstance().getConfig();
 			await client.use({
-				pipeline: pipelineJson,
+				pipeline: pipelineJson as unknown as PipelineConfig,
 				source: sourceId ?? '',
 				pipelineTraceLevel: cfg.pipelineTraceLevel,
 				args: ConfigManager.getInstance().getTaskArgs(),
@@ -449,6 +458,18 @@ export class PipelineFiles {
 				...(cfg.pipelineTtl !== undefined ? { ttl: cfg.pipelineTtl } : {}),
 			});
 		} catch (error) {
+			// A Play refused because the live control runs with other
+			// environment values offers the restart that applies them, on the
+			// source that Play ran (resolved as the server resolved it when the
+			// Play named none)
+			const source = pipelineJson ? playedSource(pipelineJson, sourceId) : undefined;
+			if (client && pipelineJson && source) {
+				const projectId = typeof pipelineJson.project_id === 'string' ? pipelineJson.project_id : '';
+				if (await offerRestartOnEnvChanged(client, error, { projectId, source, pipeline: pipelineJson, name: pipeName })) return;
+			}
+			// Nodes with no connection to use offer Settings where the connections are chosen
+			if (offerConnectionsOnAuthRequired(error, pipeName)) return;
+			// Any other failure is reported as it always was
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${error}`);
 		}
 	}
@@ -468,13 +489,15 @@ export class PipelineFiles {
 	/** Restarts a running pipeline task with the latest file content. */
 	private async restartPipeline(projectId: string, sourceId: string, uri: vscode.Uri): Promise<void> {
 		try {
+			// Step 1: the pipeline as saved on disk, and the connection
 			const fileContent = await vscode.workspace.fs.readFile(uri);
-			const pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8'));
+			const pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8')) as Record<string, unknown>;
 			const client = this.connectionManager.getClient();
 			if (!client) throw new Error('Not connected to server');
 
-			const token = await client.getTaskToken({ projectId, source: sourceId });
-			await client.restart({ token, projectId, source: sourceId, pipeline: pipelineJson });
+			// Step 2: the one restart call every host makes; with no running
+			// control there is nothing to restart and nothing is sent
+			await restartSource(client, projectId, sourceId, pipelineJson);
 		} catch (error) {
 			this.logger.error(`[SidebarProvider] restartPipeline failed: ${error}`);
 			vscode.window.showErrorMessage(String(error));

@@ -141,7 +141,8 @@ class TestNerWriteDocuments:
         """Build a node instance whose recognizer returns the given entities."""
         instance = IInstance()
         instance.IGlobal = MagicMock()
-        instance.IGlobal.recognizer.store_in_metadata = True
+        # The threshold and the metadata switch are the call's settings
+        instance.settings = types.SimpleNamespace(min_confidence=0.9, store_in_metadata=True)
         instance.IGlobal.recognizer.extract_entities.return_value = entities
         return instance
 
@@ -215,3 +216,25 @@ class TestNerWriteDocuments:
         serialized = self._enriched(instance).metadata.toDict()
         assert serialized['entities_per'] == ['Alice']
         assert serialized['entities_count'] == 1
+
+    def test_flush_emits_nothing_however_often_it_runs(self):
+        """Each write is forwarded as it arrives: two flushes add nothing downstream, and the node keeps working."""
+        instance = self._instance([{'entity_group': 'PER', 'word': 'Alice'}])
+
+        # Two flushes in a row write nothing on any lane
+        instance.flush()
+        instance.flush()
+        assert instance.instance.method_calls == []
+
+        # The next document is still enriched as it arrives
+        _run_write_documents(instance, [Doc(page_content='Alice.', metadata=DocMetadata(objectId='o', chunkId=1))])
+        assert self._enriched(instance).metadata.entities_per == ['Alice']
+
+    def test_close_runs_without_a_flush(self):
+        """A cancelled request skips the flush: close still drops what the object collected."""
+        instance = self._instance([{'entity_group': 'PER', 'word': 'Alice'}])
+        instance.current_text, instance.current_entities = 'Alice.', [{'word': 'Alice'}]
+
+        # No flush ran; close resets the object's state
+        instance.close()
+        assert (instance.current_text, instance.current_entities) == ('', [])

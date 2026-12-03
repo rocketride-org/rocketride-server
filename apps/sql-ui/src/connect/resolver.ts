@@ -1,5 +1,5 @@
-// =============================================================================
 // MIT License
+//
 // Copyright (c) 2026 Aparavi Software AG
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -19,204 +19,338 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-
 // =============================================================================
-// CONNECT — RESOLVER (saved connection → live endpoint)
-// =============================================================================
+// RESOLVER — saved connection -> endpoint (plan 3.6)
 //
-// Attach-mechanics live here on purpose (see types.ts). Both connection modes
-// resolve to the same SqlEndpoint the session layer already speaks:
-//
-//  - 'pipeline': a pure mapping onto the stored (projectId, source, nodeId) —
-//    the session resolves the running task's token as it always has.
-//  - 'direct': materialises a REAL two-component pipeline over `client.use`:
-//    a `tools` endpoint source (the webhook-family invoke host — no data
-//    lane, it keeps the task alive for direct tool calls) with the database
-//    node attached through the control-plane invoke channel. `useExisting`
-//    reattaches within the TTL instead of spawning a second task, and the
-//    standard 15-minute idle TTL reaps it. The session then resolves its
-//    token by (projectId='sqlconn-<id>', source='tools_1') exactly like any
-//    other endpoint.
-//
-// The TTL means a direct task can idle out mid-session; resolveEndpoint
-// registers a REVIVAL for its key, and the session consults it when token
-// resolution comes up empty (one re-`use`, then one retry).
+// A PIPELINE-BOUND connection already is its endpoint: the address and the
+// node it saved. A DIRECT connection has no pipe of its own, so this module
+// starts one for it — a two-node spec (a `tools` source hosting the
+// configured database node) through `client.use()`, which answers the id
+// of the caller's @spec control in the token slot. The node holds no login:
+// before each start the record's keyring connection is chosen for it at the
+// person's own level, under the key the temp pipeline's run reads its
+// choices under. The project id names the record AND the connection
+// (`sqlconn-<id>-<connection id>`, directPipe.ts), so a live control the
+// start attaches to was started with that connection, whoever started it
+// (R315). That control id is what
+// every tool call on the direct endpoint is made on (the slot `client.tool()`
+// sends its `address` in); it is remembered per endpoint key
+// along with the start procedure (revival) and a holder count, so the temp
+// pipeline is torn down when its last document closes and revived if its
+// idle ttl ended it between two statements.
 // =============================================================================
 
 import type { RocketRideClient } from 'rocketride';
 import type { SqlEndpoint } from './types';
-import type { DirectConnection, SavedSqlConnection } from './savedConnections';
+import type { SavedSqlConnection } from './savedConnections';
+import { getSavedConnection } from './savedConnections';
+import { withoutLogin } from './keyring';
+import { DIRECT_PROJECT_PREFIX, TOOLS_PROVIDER, TOOLS_SOURCE_ID, directAgentKey, directNodeId, directProjectId } from './directPipe';
+import type { DirectPair } from './directPipe';
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
 
-/** Idle time-to-live for direct-mode temp pipelines (the standard default). */
+/** Idle ttl of a direct connection's temp pipeline (seconds). */
 const DIRECT_TTL_SECONDS = 15 * 60;
 
-/** The invoke-host endpoint service (webhook family, `tools://`). */
-const TOOLS_PROVIDER = 'tools';
+// =============================================================================
+// THE APP THE TEMP PIPELINES RUN FOR
+// =============================================================================
 
-/** The tools source COMPONENT id inside a direct temp pipeline — also the
- *  `source` the task is addressed by (getTaskToken / endpoint keys). */
-const TOOLS_SOURCE_ID = 'tools_1';
+/**
+ * The shell's active app id in this realm, passed as `appId` when a temp
+ * pipeline starts: the run is attributed to that app and lives in its
+ * namespace, so a user whose organization has no developer id can open a
+ * direct connection. Undefined until the realm's root says which app is
+ * active; a temp pipeline then starts with no `appId`, as it always did.
+ */
+let activeAppId: string | undefined;
 
-/** Prefix of direct-mode project ids (colon-free: endpoint keys split on ':'). */
-const DIRECT_PROJECT_PREFIX = 'sqlconn-';
+/**
+ * Names the app this realm's temp pipelines run for: the app the user has
+ * open in the shell. Called by the mount that knows it (`useWorkspace()`);
+ * a realm that cannot know it never calls this.
+ *
+ * @param appId - The shell's active app id, or undefined to send none.
+ */
+export function setDirectAppId(appId: string | undefined): void {
+	activeAppId = appId || undefined;
+}
 
 // =============================================================================
 // KEYS
 // =============================================================================
 
-/** The temp pipeline's project id for one direct connection. */
-function directProjectId(conn: DirectConnection): string {
-	return `${DIRECT_PROJECT_PREFIX}${conn.id}`;
-}
-
-/** The single database component's id inside a direct temp pipeline. */
-function directNodeId(conn: DirectConnection): string {
-	return `${conn.provider}_1`;
-}
-
 /**
- * The endpoint key a saved connection resolves to — DETERMINISTIC, no server
- * round trip, so the sidebar can match rows against the active document
- * without resolving anything.
+ * The endpoint key a saved connection resolves to — derivable BEFORE anything
+ * starts, so documents and history can be keyed by it. A direct record's key
+ * names the record, never its connection: its documents and history stay its
+ * own when it moves to another connection.
  *
  * @param conn - The saved connection.
- * @returns The endpoint key.
+ * @returns `${address}:${nodeId}` for a pipeline-bound connection,
+ *          `sqlconn-<id>:<provider>_1` for a direct one.
  */
 export function endpointKeyForConnection(conn: SavedSqlConnection): string {
-	if (conn.mode === 'pipeline') return `${conn.projectId}:${conn.source}:${conn.nodeId}`;
-	return `${directProjectId(conn)}:${TOOLS_SOURCE_ID}:${directNodeId(conn)}`;
+	if (conn.mode === 'pipeline') return `${conn.address}:${conn.nodeId}`;
+	return `${DIRECT_PROJECT_PREFIX}${conn.id}:${directNodeId(conn.provider)}`;
 }
 
 /**
- * Whether an endpoint key names a direct-mode temp pipeline.
+ * Whether an endpoint key names a direct connection's temp pipeline.
  *
  * @param key - An endpoint key.
- * @returns True for direct-mode keys.
+ * @returns True for a direct connection.
  */
 export function isDirectEndpointKey(key: string): boolean {
 	return key.startsWith(DIRECT_PROJECT_PREFIX);
 }
 
 // =============================================================================
-// REVIVAL REGISTRY — direct tasks idle out; sessions revive them on demand
+// DIRECT CONNECTION STATE (per realm)
 // =============================================================================
 
+/** Direct endpoint key -> the address its temp pipeline answers on. */
+const addresses = new Map<string, string>();
+/** Direct endpoint key -> how to start the temp pipeline again. */
 const revivals = new Map<string, () => Promise<void>>();
-
-/** Live holders per direct endpoint key (resolve +1, release -1) — a
- *  re-resolve of the same key must not be killed by the previous holder's
- *  late release. */
+/** Direct endpoint key -> open documents holding it. */
 const holders = new Map<string, number>();
+/**
+ * Direct endpoint key -> the project id its live temp pipeline was started
+ * under, which names its connection. A live control keeps the credentials it
+ * resolved when it started, so a start for a record now naming another
+ * connection stops this realm's control of the old one at once; the ttl ends
+ * one started elsewhere, which no start can reach (its project id differs).
+ */
+const startedAs = new Map<string, string>();
 
 /**
- * The revival for an endpoint key, when one is registered (direct endpoints
- * only). The session layer calls it when token resolution finds no task.
+ * Whether a `use()` reply attached to a live control that runs something
+ * other than what the call asked: another node config (`pipeline`) or other
+ * environment values (`env`), which `useExisting` keeps as they run.
+ *
+ * @param started - The reply.
+ * @returns True when the control runs other settings than the record's.
+ */
+function attachedToOtherSettings(started: Record<string, unknown>): boolean {
+	const ignored = Array.isArray(started.ignored) ? started.ignored : [];
+	return ignored.includes('pipeline') || ignored.includes('env');
+}
+
+/**
+ * The revival procedure of a direct endpoint, when one is registered.
  *
  * @param key - The endpoint key.
- * @returns The revival function, or undefined.
+ * @returns The start procedure, or undefined for a pipeline-bound endpoint.
  */
 export function revivalFor(key: string): (() => Promise<void>) | undefined {
 	return revivals.get(key);
 }
 
+/**
+ * The control id a direct endpoint's temp pipeline answers on RIGHT NOW.
+ *
+ * A revival (by this document or another holding the same connection)
+ * replaces the id after the idle ttl ended the control, so a session reads
+ * it here before every call instead of keeping the id it was created with.
+ *
+ * @param key - The endpoint key.
+ * @returns The current control id, or undefined for a pipeline-bound
+ *          endpoint or a direct one that is not started.
+ */
+export function directAddressFor(key: string): string | undefined {
+	return addresses.get(key);
+}
+
 // =============================================================================
-// RESOLVE / RELEASE
+// RESOLUTION
 // =============================================================================
 
 /**
- * The endpoint a saved connection maps to — a PURE mapping (no server round
- * trip), so any mount can compute it for highlights, schema reads, and keys.
- * For a direct connection the endpoint is only USABLE while its temp
- * pipeline runs (see {@link resolveEndpoint}).
+ * The endpoint a node's Explore button opens (plan 3.6): the tool document
+ * `tool:rocketride.sql/<address>/<nodeId>` binds to the running control's
+ * address and the database node, with no saved connection behind it. Same
+ * key shape as a pipeline-bound connection, so history and the schema tree
+ * key on it the same way.
+ *
+ * @param address - The running control's address.
+ * @param nodeId - The database node's component id.
+ * @returns The endpoint, ready to query (a tool borrow by address).
+ */
+export function endpointForOpenTool(address: string, nodeId: string): SqlEndpoint {
+	return {
+		key: `${address}:${nodeId}`,
+		address,
+		pipelineName: address,
+		nodeId,
+		nodeName: nodeId,
+	};
+}
+
+/**
+ * The endpoint of a saved connection, without starting anything.
  *
  * @param conn - The saved connection.
- * @returns The endpoint shape.
+ * @returns The endpoint; a direct connection's `address` is the control id
+ *          its temp pipeline last answered with, or '' before it was started.
  */
 export function endpointForConnection(conn: SavedSqlConnection): SqlEndpoint {
 	if (conn.mode === 'pipeline') {
 		return {
 			key: endpointKeyForConnection(conn),
-			projectId: conn.projectId,
+			address: conn.address,
 			pipelineName: conn.pipelineName,
-			source: conn.source,
 			nodeId: conn.nodeId,
 			nodeName: conn.name,
-			provider: conn.provider,
-			running: true,
+			...(conn.provider ? { provider: conn.provider } : {}),
 		};
 	}
+	const key = endpointKeyForConnection(conn);
 	return {
-		key: endpointKeyForConnection(conn),
-		projectId: directProjectId(conn),
+		key,
+		address: addresses.get(key) ?? '',
 		pipelineName: `SQL: ${conn.name}`,
-		source: TOOLS_SOURCE_ID,
-		nodeId: directNodeId(conn),
+		nodeId: directNodeId(conn.provider),
 		nodeName: conn.name,
 		provider: conn.provider,
-		running: true,
 	};
 }
 
 /**
- * Resolves a saved connection to a live endpoint. Direct mode starts (or
- * reattaches to) the connection's temp tool pipeline; pipeline mode is a pure
- * mapping and never touches the server.
+ * Resolve a saved connection to a usable endpoint. A direct connection's
+ * temp pipeline is started here (or re-attached with `useExisting`, under a
+ * project id that names its connection), and the address it answers on
+ * becomes the endpoint's address. A control attached to that runs other
+ * settings than the record's is stopped and started once more; attached to
+ * such a control again, the start is refused.
  *
- * @param client - The shell's RocketRide client.
+ * @param client - The realm's client.
  * @param conn - The saved connection.
- * @returns The endpoint to open documents against.
+ * @returns The endpoint.
+ * @throws When the record names no connection, or the temp pipeline cannot
+ *         start with the record's own settings.
  */
 export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlConnection): Promise<SqlEndpoint> {
 	if (conn.mode === 'pipeline') {
 		return endpointForConnection(conn);
 	}
+	const key = endpointKeyForConnection(conn);
+	// The app at open time, not at revival: a revival after the shell switched
+	// apps restarts the same connection, so it stays attributed to the app
+	// that opened it.
+	const appId = activeAppId;
+	const start = async (revival: boolean): Promise<void> => {
+		// Step 1: the record as it is NOW. A revival after the record was
+		// edited or moved into a connection starts with its current config and
+		// connection, never the copy this endpoint was first opened with; a
+		// revival of a record deleted or no longer direct is refused. The
+		// first start may use the record it was handed: a just-saved record
+		// can be opened before its commit reaches this realm's list.
+		const current = getSavedConnection(conn.id);
+		if (revival && current?.mode !== 'direct') {
+			throw new Error(`${conn.name} was deleted or is no longer a direct connection, so it is not started again`);
+		}
+		const record = current?.mode === 'direct' ? current : conn;
 
-	// Direct: a real two-component pipeline — the `tools` invoke host as the
-	// source, the database node attached through the control-plane invoke
-	// channel (the same wiring a tool uses to attach to an agent).
-	// useExisting reattaches within the TTL instead of spawning a second task.
-	const projectId = directProjectId(conn);
-	const nodeId = directNodeId(conn);
-	const start = async (): Promise<void> => {
-		await client.use({
+		// Step 2: a record naming no connection is refused before anything
+		// is chosen or started: every direct record logs in through one, and
+		// the editor asks for it (connectionNeed)
+		if (!record.connectionId) {
+			throw new Error(`${record.name} names no connection: choose one for it, then open it again`);
+		}
+		const pair: DirectPair = { recordId: record.id, provider: record.provider, connectionId: record.connectionId };
+		const projectId = directProjectId(pair);
+		const nodeId = directNodeId(record.provider);
+
+		// Step 3: this realm's live control started under another project id
+		// (another connection or provider) is stopped at once; the ttl ends
+		// any other, which this start cannot attach to
+		const live = addresses.get(key);
+		if (live && startedAs.get(key) !== projectId) {
+			addresses.delete(key);
+			startedAs.delete(key);
+			try {
+				await client.terminate(live);
+			} catch (err) {
+				// An idle ttl may have ended it already
+				console.log('[sql-ui] could not stop a temp pipeline started with the previous connection', key, err);
+			}
+		}
+
+		// Step 4: the record's connection, chosen for the node before the
+		// run reads its choices, under the key only this connection is ever
+		// chosen under. The record is read once more first, with nothing
+		// awaited between that read and the choice: a commit that retired this
+		// pair during the stop above (the record deleted, or moved to another
+		// connection) refuses the start, and one that lands after the read
+		// sends its clear after this choice, so the clear wins
+		const now = getSavedConnection(conn.id);
+		if (current && !(now?.mode === 'direct' && now.connectionId === pair.connectionId && now.provider === pair.provider)) {
+			throw new Error(`${record.name} was deleted or moved to another connection while it was starting, so it is not started with the previous one`);
+		}
+		await client.credentials.choose(directAgentKey(pair), nodeId, [{ level: { kind: 'user' }, connectionId: record.connectionId }]);
+
+		// Step 5: the temp pipeline, its node config without any login field
+		// an old record may still hold
+		const spec = {
 			pipeline: {
 				project_id: projectId,
 				source: TOOLS_SOURCE_ID,
 				components: [
 					{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} },
-					{ id: nodeId, provider: conn.provider, config: conn.config, control: [{ classType: 'tool', from: TOOLS_SOURCE_ID }] },
+					{ id: nodeId, provider: record.provider, config: withoutLogin(record.config), control: [{ classType: 'tool', from: TOOLS_SOURCE_ID }] },
 				],
 			},
 			useExisting: true,
 			ttl: DIRECT_TTL_SECONDS,
-			name: `SQL: ${conn.name}`,
-		});
+			name: `SQL: ${record.name}`,
+			...(appId ? { appId } : {}),
+		};
+		let started = await client.use(spec);
+
+		// Step 6: attached to a control of this connection that runs other
+		// settings (the record's database edited, say): it is stopped and
+		// started once more, and attached to one again, refused, so no
+		// statement runs against the settings the record no longer holds
+		if (attachedToOtherSettings(started)) {
+			try {
+				await client.terminate(started.token);
+			} catch (err) {
+				console.log('[sql-ui] could not stop a temp pipeline running previous settings', key, err);
+			}
+			started = await client.use(spec);
+			if (attachedToOtherSettings(started)) {
+				// Stopped before the refusal: nothing else holds its id, so it
+				// would run the previous settings until its ttl ended it
+				try {
+					await client.terminate(started.token);
+				} catch (err) {
+					console.log('[sql-ui] could not stop a temp pipeline still running previous settings', key, err);
+				}
+				throw new Error(`${record.name} is still running with its previous settings and could not be restarted with the new ones: close every query tab using it and open it again`);
+			}
+		}
+
+		// The token slot carries the control id (C.22); the direct endpoint's
+		// "address" is that id, since tool() sends it in the same slot.
+		addresses.set(key, started.token);
+		startedAs.set(key, projectId);
 	};
-	await start();
-
-	const endpoint = endpointForConnection(conn);
-	// The idle TTL can reap the task mid-session: register the re-`use` so
-	// the session can revive it when token resolution comes up empty.
-	revivals.set(endpoint.key, start);
-	holders.set(endpoint.key, (holders.get(endpoint.key) ?? 0) + 1);
-
-	return endpoint;
+	await start(false);
+	revivals.set(key, () => start(true));
+	holders.set(key, (holders.get(key) ?? 0) + 1);
+	return endpointForConnection(conn);
 }
 
 /**
- * Releases one holder of a direct endpoint — called when a connection
- * document closes, and before deleting a direct connection. The temp
- * pipeline is stopped (best effort) and its revival dropped only when the
- * LAST holder releases: a resolve that reused the key (same connection
- * re-opened) must survive the previous holder's late release. A no-op for
- * non-direct keys.
+ * Release one holder of a direct endpoint; the last one terminates its temp
+ * pipeline. Pipeline-bound endpoints have nothing to release.
  *
- * @param client - The shell's RocketRide client.
- * @param endpointKey - The endpoint key whose temp pipeline to stop.
+ * @param client - The realm's client.
+ * @param endpointKey - The endpoint key.
  */
 export async function releaseDirectEndpoint(client: RocketRideClient, endpointKey: string): Promise<void> {
 	if (!isDirectEndpointKey(endpointKey)) return;
@@ -227,14 +361,13 @@ export async function releaseDirectEndpoint(client: RocketRideClient, endpointKe
 	}
 	holders.delete(endpointKey);
 	revivals.delete(endpointKey);
-	// Key shape `${projectId}:tools_1:${nodeId}` with a colon-free project id.
-	const projectId = endpointKey.split(':')[0];
-	if (!projectId) return;
+	startedAs.delete(endpointKey);
+	const address = addresses.get(endpointKey);
+	addresses.delete(endpointKey);
+	if (!address) return;
 	try {
-		const token = await client.getTaskToken({ projectId, source: TOOLS_SOURCE_ID });
-		if (token) await client.terminate(token);
+		await client.terminate(address);
 	} catch (err) {
-		// Best effort: the TTL reaps whatever a failed terminate leaves behind.
 		console.log('[sql-ui] releaseDirectEndpoint failed', endpointKey, err);
 	}
 }

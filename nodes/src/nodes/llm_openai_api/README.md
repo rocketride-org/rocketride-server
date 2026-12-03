@@ -1,24 +1,28 @@
 # llm_openai_api
 
-A RocketRide LLM node that connects any OpenAI-compatible API endpoint to a pipeline.
+A RocketRide LLM node that connects any OpenAI-compatible API endpoint to a pipeline, a server of your own included, through an OpenAI-compatible connection.
 
 ## What it does
 
 Connects any OpenAI-compatible API endpoint to your pipeline. Use this node for
 providers that implement the OpenAI API spec (Featherless, Together, Groq, Ollama,
-LM Studio, and others) but do not have a dedicated RocketRide node. Used primarily as an
+LM Studio, and others) but do not have a dedicated RocketRide node, and for a server of
+your own (a local or self-hosted Ollama, vLLM or SGLang server): it takes any
+OpenAI-compatible server through an **OpenAI-compatible connection**, which names the
+server's URL. It is the home of the self-hosted endpoints that the provider nodes no
+longer reach. Used primarily as an
 `llm` invoke connection by agents and other nodes that need an LLM, but can also be used
 directly via lanes.
 
 Built on **langchain-openai** (`ChatOpenAI`) over the official **openai** SDK. The chat
-client is created with `temperature: 0` for deterministic output, and `max_tokens` is set
-from the shared LLM base's output-token budget (default 4096, minimum 1024). When
-`base_url` is empty, the SDK falls back to the default OpenAI endpoint.
+client sends `temperature: 0` for deterministic output unless the node sets another value
+(see Temperature under Configuration), and `max_tokens` is set
+from the shared LLM base's output-token budget (default 4096, minimum 1024). Requests go
+through the egress proxy to the URL of the node's connection (see Authentication).
 
-When the node configuration is saved, it validates the settings by sending a 1-token `"Hi"`
-completion request to the configured endpoint (10-second timeout) and surfaces any provider
-error (bad key, unknown model, unreachable URL) as a warning with the provider's status code
-and message, truncated to 500 characters.
+When the node configuration is saved, it checks it against its schema (and a context limit
+above 0); it no longer test-calls the server: a connection's key is tested in Agent
+Connections.
 
 ## Lanes
 
@@ -26,53 +30,85 @@ and message, truncated to 500 characters.
 | ----------- | --------- | ---------------------------------------------------- |
 | `questions` | `answers` | Send a question directly, receive a generated answer |
 
-## Profiles
-
-Generic endpoint default: **Custom OpenAI-compatible endpoint** (`custom`).
-Nebius preset default: **Llama 3.3 70B Instruct** (`llama-3-3-70b`).
-
-The directory documents the generic endpoint and the Nebius branded preset in one
-combined profile table.
-
-| Profile | Model | Context tokens | Source |
-| ------- | ----- | -------------- | ------ |
-| Generic `custom` **(default)** | _(user-specified)_ | 32,768 | Any OpenAI-compatible API |
-| `llama-3-3-70b` **(default)** | `meta-llama/Llama-3.3-70B-Instruct` | 131,072 | Nebius Token Factory |
-| `qwen3-235b` | `Qwen/Qwen3-235B-A22B` | 131,072 | Nebius Token Factory |
-| `deepseek-v3` | `deepseek-ai/DeepSeek-V3` | 131,072 | Nebius Token Factory |
-
 ## Configuration
 
-Choose `custom` for a generic provider and set its model ID, base URL, context limit,
-output limit (4,096 tokens unless changed) and API key. Choose one of the named Nebius profiles when using Token Factory; those
-profiles pin the model ID, endpoint, and context limit.
+The generic endpoint has no model list: set `model` to the provider's exact model id,
+then set its context limit and output limit, and choose a connection (see Authentication),
+which holds the server's URL and API key. Choose the Nebius preset
+when using Token Factory; it offers a **Model** selector whose listed models pin the model
+id and context limit.
+
+The model, its token limits and the temperature are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call, though it may set the temperature.
 
 ### Generic OpenAI-compatible endpoints
 
-Set `base_url` to the provider's OpenAI-compatible API root and `model` to its exact
-model identifier. When `base_url` is empty, the OpenAI SDK uses its default endpoint.
-Use a positive `modelTotalTokens` value that matches the selected model.
+The provider's OpenAI-compatible API root is the URL of the node's connection (see
+Authentication); set `model` to its exact model identifier. Use a positive `modelTotalTokens` value that matches the selected model; it starts at
+32,768 tokens. Leave `modelOutputTokens` empty to keep the 4,096-token default.
+
+### Temperature
+
+`temperature` (0 to 2, default 0) is sent with every request.
+
+Some models run only at their own default and reject any other value: newer Claude
+models (Opus 4.7 and 4.8, and the Claude 5 models), OpenAI's reasoning models such as
+`o3`, and a gateway deployment in front of one, where the node only sees the deployment
+name. When the endpoint answers HTTP 400 or 422 and names `temperature`, the node sends
+the same request once more without a temperature. If that request goes through, the node
+writes a warning and leaves the temperature out of that model's requests for the rest of
+the run, so the model runs at its own default; the first request of such a run is
+therefore refused once. A call that names another model still sends that model its
+temperature. If the second request is refused as well, the node keeps its value and
+reports that second refusal, which names what the endpoint still does not accept. This
+retry does not send a request again for any other refusal.
+
+The Nebius preset does not show the field. It sends 0 and recovers the same way.
 
 ### Nebius preset
 
 `services.nebius.json` registers **Nebius** (`llm_nebius://`) as a branded preset of
-this node. It uses the same Python implementation and pins the base URL to
-`https://api.tokenfactory.nebius.com/v1/`. The three named Nebius profiles in the
-combined table require no model or endpoint edits.
+this node. It uses the same Python implementation and reaches only Nebius Token Factory
+(`https://api.tokenfactory.nebius.com/v1`), through a connection of the Nebius type. The default model is **Llama 3.3 70B
+Instruct** (`meta-llama/Llama-3.3-70B-Instruct`).
 
-Nebius profiles default the API key to the `${ROCKETRIDE_NEBIUS_KEY}` environment
-substitution, so no per-node key entry is needed when that variable is set. The Nebius
-service also exposes its own `custom` option for another Token Factory model, retaining
-the pinned endpoint, environment-backed key, and 131,072-token context limit, with an
-output limit of 4,096 tokens unless changed. The
-combined table represents the duplicate `custom` key once, using the generic service's
-merged 32,768-token default.
+#### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
+| Llama 3.3 70B Instruct **(default)** | `meta-llama/Llama-3.3-70B-Instruct` | 131,072 | — |
+| Qwen3 235B | `Qwen/Qwen3-235B-A22B` | 131,072 | — |
+| DeepSeek V3 | `deepseek-ai/DeepSeek-V3` | 131,072 | — |
+| Custom model | _(user-specified)_ | editable | editable |
+
+The listed Nebius models pin no output limit, so the 4,096-token default applies.
+Select **Custom model** to enter another Token Factory model id, its context limit
+(131,072 tokens unless changed), and an output limit (4,096 tokens unless changed).
 
 ## Authentication
 
-For `custom`, provide the API key expected by the configured endpoint. Nebius named
-profiles use `${ROCKETRIDE_NEBIUS_KEY}` by default; replace it only when the credential
-must be supplied directly in the node configuration.
+The node has no `apikey` or `base_url` field and holds no key. Its service declares an
+`openai_compatible` credential, so the server's URL and key are the ones held by an
+**Agent Connections** connection of the OpenAI-compatible server type: add one in
+Settings → Agent Connections with the server's OpenAI API base as its URL (for example
+`https://api.featherless.ai/v1`, or `http://localhost:11434/v1` for a local Ollama) and
+the key the server expects, then choose it for the node (for yourself, your team or the
+workspace). The node reaches the server through the egress proxy, which sends each
+request to the connection's URL and writes the connection's key into it; the node's
+client carries only a placeholder key. The proxy reaches a public server over TLS; a
+server on loopback or a private address (a local Ollama) is reached only where the
+RocketRide server allows private addresses. A server that takes no key still needs one in
+the connection for now: any placeholder text does.
+
+A pipe saved with a `base_url` converts with a warning that names it ("this pipe used the
+server …"), so the connection can be made for that server.
+
+The Nebius preset declares a `nebius` credential instead: its connection holds only the
+Token Factory API key, and the type fixes the URL to Nebius's own API.
+
+A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
+connections existed still opens: the `apikey` and `base_url` it stored are dropped when it
+is converted, so the URL it used must be the URL of the connection chosen for the node.
 
 ## Notes
 
@@ -83,33 +119,23 @@ Provider errors are mapped to friendly messages and classified for retry:
 | Provider exception    | Retried | Surfaced as                                     |
 |-----------------------|---------|-------------------------------------------------|
 | `AuthenticationError` | no      | `Invalid API key.`                              |
-| `APIError`            | no      | `An error occurred with the API.`               |
-| `RateLimitError`      | yes     | `Rate limit exceeded. Please try again later.`  |
-| `APIConnectionError`  | yes     | `Failed to connect to the API.`                 |
+| Any other `APIError`  | no      | `An error occurred with the API.`               |
 
-Anything else falls through to the shared LLM base's default retry and mapping logic.
+`RateLimitError` and `APIConnectionError` are subclasses of `APIError` in the openai
+SDK, and the node checks `APIError` first, so rate-limit and connection errors are not
+retried and surface as `An error occurred with the API.` Anything else falls through to
+the shared LLM base's default retry and mapping logic.
 
 ### Testing
 
-`services.json` includes a `test` block that runs the `custom` profile against a local
-test server with a mocked `langchain_openai`, so no real API key is required.
-`ROCKETRIDE_MOCK` must point to `nodes/test/mocks`.
+`services.json` includes a `test` block that runs model `mock-model` on a test connection
+(a dummy URL and key) with a mocked `langchain_openai`, so no real API key is required.
+`RR_MOCK` must point to `nodes/test/mocks`.
 
-### Model sync (Nebius service only)
-
-The profiles in `services.nebius.json` are maintained by the `sync_models` tooling
-(`llm_nebius` provider, `ROCKETRIDE_NEBIUS_KEY`), which reads Nebius Token Factory's
-own model list. New profiles are written with the Nebius base URL and the same
-`${ROCKETRIDE_NEBIUS_KEY}` reference the existing ones use.
-
-Token limits come only from Nebius: it runs open-weight models on its own hardware,
-so the context window is its choice, and the same model is served with a different
-window by every other host. The sync runs **only** with that key, because Nebius IDs
-(`Qwen/Qwen3-235B-A22B`) appear in no other catalogue and a keyless run would mark
-these profiles deprecated — see [Why some providers need their own key](https://github.com/rocketride-org/rocketride-server/blob/develop/tools/sync_models/README.md#why-some-providers-need-their-own-key).
-
-The generic `services.json` profiles are **not** synced: the model is whatever the
-user types for their own OpenAI-compatible endpoint.
+`nodes/test/llm_openai_api/test_openai_api_temperature.py` runs the real driver and the
+real `langchain-openai` client, on a connection whose proxy URL is a local HTTP server
+that refuses a temperature the way OpenAI, Anthropic and LiteLLM do, and checks the
+request bodies. It needs no key.
 
 ---
 
@@ -127,6 +153,7 @@ user types for their own OpenAI-compatible endpoint.
 | `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
 | `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
 | `openai_api.profile` | `string` | **Model**<br/>Profile selection | `"custom"` |
+| `temperature` | `number` | **Temperature**<br/>Sampling temperature: 0 is generally more deterministic, higher values increase variety. Some models run only at their own default and reject any other value (newer Claude models, OpenAI's reasoning models, and gateways in front of them). The node then sends the request again without a temperature and, if that goes through, warns and leaves it out of that model's requests for the rest of the run. | `0` |
 
 ### Nebius (`services.nebius.json`)
 

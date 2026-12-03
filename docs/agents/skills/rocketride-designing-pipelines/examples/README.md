@@ -16,7 +16,7 @@ Flow: `chat_1 → embedding_1 → qdrant_1 → llm_1 → response_1`
 |---|---|---|---|
 | chat_1 | chat (source) | `_source` → `questions` | conversational input (`client.chat()`) |
 | embedding_1 | embedding_transformer | `questions` → `questions` | vectorize the query (profile `miniAll`) |
-| qdrant_1 | qdrant (search) | `questions` → `questions` | retrieve context (profile `local`) |
+| qdrant_1 | qdrant (search) | `questions` → `questions` | retrieve context (collection `docs`, written in; its server is a connection) |
 | llm_1 | llm_openai | `questions` → `answers` | answer with context (profile `openai-4o`) |
 | response_1 | response_answers | `answers` → — | return the answer |
 

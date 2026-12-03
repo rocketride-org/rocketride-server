@@ -102,7 +102,29 @@ class GitError(Exception):
 # ---------------------------------------------------------------------------
 
 
-class _TokenCallbacks(pygit2.RemoteCallbacks):
+class _Callbacks(pygit2.RemoteCallbacks):
+    """Remote callbacks that note each reference the remote refused to update during a push.
+
+    libgit2 reports a refused reference (a hook that declined it, a protected
+    branch) only through ``push_update_reference``; ``Remote.push`` itself
+    returns as if the push succeeded. Every network call gets these
+    callbacks, so ``push`` can fail on a refusal whatever the authentication.
+    """
+
+    def __init__(self) -> None:
+        """Start with no refusal noted."""
+        # Step 1: pygit2's own setup, then an empty list of (reference, the remote's reason)
+        super().__init__()
+        self.refused: List[tuple] = []
+
+    def push_update_reference(self, refname: str, message: Optional[str]) -> None:
+        """Note a reference the remote refused; ``message`` is None for one it accepted."""
+        # Step 1: only a refusal carries a message; push reads the list once the remote has answered
+        if message:
+            self.refused.append((refname, message))
+
+
+class _TokenCallbacks(_Callbacks):
     """HTTPS token / username+password credentials."""
 
     def __init__(self, username: str, token: str) -> None:
@@ -125,7 +147,7 @@ class _TokenCallbacks(pygit2.RemoteCallbacks):
         return pygit2.UserPass(self._username, self._token)
 
 
-class _SshCallbacks(pygit2.RemoteCallbacks):
+class _SshCallbacks(_Callbacks):
     """SSH key credentials — key content written to a temp file."""
 
     def __init__(self, key_content: str, passphrase: str) -> None:
@@ -268,21 +290,11 @@ class GitRepo:
         PEM-encoded SSH private key content for SSH auth.
     ssh_passphrase:
         Passphrase for the SSH key (may be empty).
-    safe_mode:
-        When ``True``, destructive operations (force-push, deleting unmerged
-        branches) raise ``GitError`` instead of executing.
-    read_only_mode:
-        When ``True``, *all* write operations (clone, init, write_file, stage,
-        commit, stash push/pop/drop, branch create/delete, checkout, merge,
-        fetch, pull, push) raise ``GitError``. Strictly stronger than
-        ``safe_mode`` — overrides it for the operations it covers.
-    """
 
-    # Class-level annotations: these are also instance attributes (assigned in
-    # __init__), but declaring them here makes them visible to introspection
-    # (e.g. unittest.mock.create_autospec) and matches the IGlobal style.
-    safe_mode: bool = True
-    read_only_mode: bool = True
+    The gates are each call's: the destructive operations (force-push,
+    force-deleting a branch) take ``safe_mode`` per call, and the node's
+    instance refuses every write tool when the call's read-only setting is on.
+    """
 
     def __init__(
         self,
@@ -293,8 +305,6 @@ class GitRepo:
         token: str = '',
         ssh_key: str = '',
         ssh_passphrase: str = '',
-        safe_mode: bool = True,
-        read_only_mode: bool = True,
     ) -> None:
         """Configure the wrapper and optionally open an existing local repository.
 
@@ -307,12 +317,6 @@ class GitRepo:
             token: Personal access token or password for HTTPS authentication.
             ssh_key: PEM-encoded SSH private key content.
             ssh_passphrase: Passphrase for the SSH private key (may be empty).
-            safe_mode: When ``True``, blocks destructive operations such as
-                force-push and force branch deletion.
-            read_only_mode: When ``True``, blocks every mutating operation —
-                strictly stronger than ``safe_mode``. Read-only tools (status,
-                log, show, diff, blame, file_at, branch_list, grep, ls_files,
-                stash list) remain available.
         """
         self._repo_path = repo_path
         self._auth_type = auth_type.lower()
@@ -320,8 +324,6 @@ class GitRepo:
         self._token = token
         self._ssh_key = ssh_key
         self._ssh_passphrase = ssh_passphrase
-        self.safe_mode = safe_mode
-        self.read_only_mode = read_only_mode
         self._repo: Optional[pygit2.Repository] = None
 
         if repo_path:
@@ -355,13 +357,22 @@ class GitRepo:
         self._repo_path = path
 
     @contextmanager
-    def _callbacks(self) -> Generator[Optional[pygit2.RemoteCallbacks], None, None]:
-        """Context manager that yields the appropriate RemoteCallbacks."""
-        cb: Optional[pygit2.RemoteCallbacks] = None
+    def _callbacks(self) -> Generator[_Callbacks, None, None]:
+        """Context manager that yields the callbacks for the configured authentication, never None.
+
+        With no authentication the plain callbacks still note refused
+        references, and their credential call passes, as no callbacks would.
+        """
+        # Step 1: the credentials the configuration names; none still gets the push check
+        cb: _Callbacks
         if self._auth_type == 'token':
             cb = _TokenCallbacks(self._username, self._token)
         elif self._auth_type == 'ssh':
             cb = _SshCallbacks(self._ssh_key, self._ssh_passphrase)
+        else:
+            cb = _Callbacks()
+
+        # Step 2: an SSH key written for the call is deleted when it ends
         try:
             yield cb
         finally:
@@ -374,9 +385,10 @@ class GitRepo:
             raise GitError('No repository loaded. Set repoPath in config or call clone first.')
         return self._repo
 
-    def _safe_guard(self, operation: str) -> None:
-        """Raise GitError if safe_mode is enabled, blocking the named operation."""
-        if self.safe_mode:
+    @staticmethod
+    def _safe_guard(operation: str, safe_mode: bool) -> None:
+        """Raise GitError if the call's safe mode is on, blocking the named operation."""
+        if safe_mode:
             raise GitError(f'{operation!r} is blocked in safe mode. Set safeMode=false in node config to allow it.')
 
     def _resolve_ref(self, repo: pygit2.Repository, ref: str) -> pygit2.Commit:
@@ -396,38 +408,73 @@ class GitRepo:
     # Group 1 — Repository
     # ------------------------------------------------------------------
 
-    def clone(self, url: str, path: str, branch: Optional[str] = None) -> Dict[str, Any]:
-        """Clone *url* into *path*."""
+    def close(self) -> None:
+        """Let go of the repository: libgit2's handles on its files, pack files included, are released now.
+
+        A ``pygit2.Repository`` dropped without this keeps those handles until
+        the garbage collector finds it, and on Windows an open pack file stops
+        its folder from being deleted. Closing the wrapper deletes nothing.
+        """
+        # Step 1: the wrapper forgets the repository first, so a failed release cannot leave it half held
+        repo, self._repo = self._repo, None
+        if repo is not None:
+            repo.free()
+
+    @staticmethod
+    def _refuse_occupied(path: str) -> None:
+        """Raise GitError when *path* is a file or a folder with something in it: a new repository needs an empty one."""
+        # Step 1: a path that does not exist yet, or an empty folder, is free; anything else is refused
         dest = Path(path)
         if dest.exists():
             if dest.is_file():
                 raise GitError(f'Destination {path!r} exists as a file')
             if dest.is_dir() and any(dest.iterdir()):
                 raise GitError(f'Destination {path!r} exists and is not empty')
+
+    def clone(self, url: str, path: str, branch: Optional[str] = None) -> Dict[str, Any]:
+        """Clone *url* into *path*; a remote with no commits yet gives an empty clone, with no SHA."""
+        # Step 1: the destination must be new or empty
+        self._refuse_occupied(path)
+
+        # Step 2: the clone, with the configuration's credentials
         with self._callbacks() as cb:
             try:
-                kwargs: Dict[str, Any] = {}
+                kwargs: Dict[str, Any] = {'callbacks': cb}
                 if branch:
                     kwargs['checkout_branch'] = branch
-                if cb:
-                    kwargs['callbacks'] = cb
                 repo = pygit2.clone_repository(url, path, **kwargs)
             except pygit2.GitError as exc:
                 raise GitError(f'Clone failed: {scrub_credentials(exc)}') from exc
 
+        # Step 3: the wrapper works on it from now on, before anything else is read from it
         self._repo = repo
         self._repo_path = path
-        head = repo.head.shorthand
+
+        # Step 4: an empty remote leaves HEAD unborn: its branch is the one HEAD names, and there is no commit
+        if repo.head_is_unborn:
+            target = repo.lookup_reference('HEAD').target
+            name = (
+                target[len('refs/heads/') :] if isinstance(target, str) and target.startswith('refs/heads/') else None
+            )
+            return {'status': 'cloned', 'url': url, 'path': path, 'branch': name, 'sha': None, 'empty': True}
         return {
             'status': 'cloned',
             'url': url,
             'path': path,
-            'branch': head,
+            'branch': repo.head.shorthand,
             'sha': str(repo.head.target),
         }
 
     def init(self, path: str, initial_branch: str = 'main') -> Dict[str, Any]:
-        """Initialise a new empty repository at *path*."""
+        """Initialise a new empty repository at *path*, refused where something, a repository above all, already is.
+
+        libgit2 opens an existing repository again instead of failing, which
+        would hand back its history and remotes as a "new" repository.
+        """
+        # Step 1: the destination must be new or empty
+        self._refuse_occupied(path)
+
+        # Step 2: the repository, in a folder made for it when needed
         Path(path).mkdir(parents=True, exist_ok=True)
         try:
             repo = pygit2.init_repository(path, initial_head=initial_branch)
@@ -799,11 +846,11 @@ class GitRepo:
             'sha': str(repo.head.target)[:8],
         }
 
-    def branch_delete(self, name: str, force: bool = False) -> Dict[str, Any]:
-        """Delete a branch."""
+    def branch_delete(self, name: str, force: bool = False, *, safe_mode: bool = True) -> Dict[str, Any]:
+        """Delete a branch; a force deletion is refused while the call's ``safe_mode`` is on."""
         repo = self._require_repo()
         if force:
-            self._safe_guard('force-deleting a branch')
+            self._safe_guard('force-deleting a branch', safe_mode)
         try:
             b = repo.branches[name]
         except KeyError:
@@ -905,12 +952,9 @@ class GitRepo:
         except KeyError:
             raise GitError(f'Remote {remote!r} not found') from None
         with self._callbacks() as cb:
-            kwargs: Dict[str, Any] = {}
-            if cb:
-                kwargs['callbacks'] = cb
             refspecs = [f'refs/heads/{branch}:refs/remotes/{remote}/{branch}'] if branch else []
             try:
-                stats = rem.fetch(refspecs or None, **kwargs)
+                stats = rem.fetch(refspecs or None, callbacks=cb)
             except pygit2.GitError as exc:
                 raise GitError(f'fetch failed: {scrub_credentials(exc)}') from exc
         return {
@@ -956,10 +1000,12 @@ class GitRepo:
         remote: str = 'origin',
         branch: Optional[str] = None,
         force: bool = False,
+        *,
+        safe_mode: bool = True,
     ) -> Dict[str, Any]:
-        """Push to a remote."""
+        """Push to a remote; a force-push is refused while the call's ``safe_mode`` is on."""
         if force:
-            self._safe_guard('force push')
+            self._safe_guard('force push', safe_mode)
         repo = self._require_repo()
         target = branch or (repo.head.shorthand if not repo.head_is_unborn else None)
         if not target:
@@ -972,14 +1018,15 @@ class GitRepo:
         prefix = '+' if force else ''
         refspec = f'{prefix}refs/heads/{target}:refs/heads/{target}'
         with self._callbacks() as cb:
-            kwargs: Dict[str, Any] = {}
-            if cb:
-                kwargs['callbacks'] = cb
             try:
-                rem.push([refspec], **kwargs)
+                rem.push([refspec], callbacks=cb)
             except pygit2.GitError as exc:
                 raise GitError(f'push failed: {scrub_credentials(exc)}') from exc
 
+        # A reference the remote refused (a hook, a protected branch) is not pushed, though push returned
+        if cb.refused:
+            reasons = '; '.join(f'{ref}: {scrub_credentials(Exception(message))}' for ref, message in cb.refused)
+            raise GitError(f'push rejected by the remote ({reasons}); nothing of it was pushed')
         return {'remote': remote, 'branch': target, 'status': 'pushed'}
 
     # ------------------------------------------------------------------

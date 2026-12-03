@@ -6,13 +6,33 @@
 	"register": "filter",
 	"node": "python",
 	"path": "nodes.tool_google_workspace.sheets",
-	"prefix": "sheets",
 	"icon": "sheets.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_google_workspace/sheets",
-	"description": ["Exposes Google Sheets operations as agent tools.", "Read, write, append, and clear cell values; create spreadsheets; add, delete, duplicate, and copy sheets; and run arbitrary batchUpdate requests (formatting, charts, conditional formatting).", "Authenticates via a Google service account or user OAuth."],
-	"tile": ["Google Sheets (${parameters.sheets.access})"],
+	"documentation": "https://docs.rocketride.ai/nodes/tool_google_workspace/sheets",
+	"description": [
+		"Exposes Google Sheets operations as agent tools.\n",
+		"Read, write, append, and clear cell values; create spreadsheets; add, delete, duplicate, and copy sheets; and run ",
+		"arbitrary batchUpdate requests (formatting, charts, conditional formatting).\n",
+		"Authenticates via a Google service account or user OAuth."
+	],
 	"lanes": {},
-	"preconfig": {
+	"propertyDefinitions": {
+		"access": {
+			"type": "string",
+			"title": "Access level",
+			"description": [
+				"Sheets scopes to request. readonly: read values and metadata only. write: full read/write (create, update, ",
+				"append, clear, and structure changes such as add/delete/duplicate sheet)."
+			],
+			"default": "write",
+			"enum": [
+				["readonly", "Read-only"],
+				["write", "Read/write"]
+			]
+		}
+	},
+	"properties": ["type", "google.authType", "access"],
+	"legacy": {
+		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
@@ -23,25 +43,10 @@
 				"userToken": "",
 				"access": "write"
 			}
+		},
+		"dropped": ["customerId", "service.customerId"],
+		"credential": {
+			"userToken": "user.userAuth"
 		}
-	},
-	"fields": {
-		"sheets.access": {
-			"type": "string",
-			"title": "Access level",
-			"description": "Sheets scopes to request. readonly: read values and metadata only. write: full read/write (create, update, append, clear, and structure changes such as add/delete/duplicate sheet).",
-			"default": "write",
-			"enum": [
-				["readonly", "Read-only"],
-				["write", "Read/write"]
-			]
-		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Google Sheets",
-			"properties": ["type", "google.authType", "sheets.access"]
-		}
-	]
+	}
 }

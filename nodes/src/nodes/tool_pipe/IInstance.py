@@ -42,7 +42,6 @@ from rocketlib import IJson
 
 from ai.common.utils import normalize_tool_input
 
-from .IGlobal import IGlobal
 
 # Result type descriptions keyed by return_type config value.
 _RETURN_TYPE_DESCRIPTIONS = {
@@ -54,8 +53,6 @@ _RETURN_TYPE_DESCRIPTIONS = {
 
 
 class IInstance(IInstanceBase):
-    IGlobal: IGlobal
-
     @tool_function(
         input_schema={
             'type': 'object',
@@ -68,7 +65,7 @@ class IInstance(IInstanceBase):
             },
         },
         description=lambda self: (
-            self.IGlobal.tool_description or 'Accepts a text input and returns the pipeline result.'
+            str(self.settings.tool_description or '').strip() or 'Accepts a text input and returns the pipeline result.'
         ),
         output_schema=lambda self: {
             'type': 'object',
@@ -76,7 +73,7 @@ class IInstance(IInstanceBase):
                 'result': {
                     'type': 'string',
                     'description': _RETURN_TYPE_DESCRIPTIONS.get(
-                        self.IGlobal.return_type,
+                        self.settings.return_type,
                         'Result from the pipeline.',
                     ),
                 },
@@ -115,9 +112,9 @@ class IInstance(IInstanceBase):
                 'tool_pipe: sub-pipeline returned no data — ensure a response node is connected at the end of the sub-pipeline'
             )
 
-        result = _extract_return_value(response, self.IGlobal.return_type)
+        result = _extract_return_value(response, self.settings.return_type)
 
-        debug(f'tool_pipe: returning result return_type={self.IGlobal.return_type!r} result_len={len(result)}')
+        debug(f'tool_pipe: returning result return_type={self.settings.return_type!r} result_len={len(result)}')
         return {'result': result}
 
     # ------------------------------------------------------------------

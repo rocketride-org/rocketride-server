@@ -23,12 +23,73 @@
 
 #include <engLib/eng.h>
 
+#include <algorithm>
+
 namespace engine::store::filter::pipe {
 IFilterInstance::IFilterInstance(const FactoryArgs &args) noexcept
     : Parent(args),
       global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
 
-IFilterInstance::~IFilterInstance() noexcept {}
+IFilterInstance::~IFilterInstance() noexcept {
+    // The caller handle is a Python object: drop it under the GIL
+    _block() {
+        engine::python::LockPython lock;
+
+        caller = {};
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Emit one `>DBG` trace line for the current binding of this pipe.
+///		Gated on the BINDING's trace level, so a NONE binding sharing the
+///		engine with a FULL one emits nothing.
+//-------------------------------------------------------------------------
+void IFilterInstance::emitTrace(TextView kind, TextView componentId,
+                                const json::Value &trace) noexcept {
+    if (traceLevel < PIPELINE_TRACE_LEVEL::METADATA) return;
+    if (!::engine::config::monitor()->isAppMonitor()) return;
+
+    // A null payload renders as an empty object so the parser always
+    // sees json
+    Text payload = trace.isNull() ? Text("{}") : trace.stringify();
+
+    // '*' is the field delimiter and only the FINAL field (the payload)
+    // tolerates it: the parser splits with a maxsplit. The component field
+    // (an entry name for BEGIN/END) cannot carry it or every field after
+    // it - the trace id included - shifts, so strip it, as the Python
+    // tool-trace emitter does
+    std::string component(componentId.data(), componentId.length());
+    component.erase(std::remove(component.begin(), component.end(), '*'),
+                    component.end());
+
+    // Format it - ints render as hex, fields are '*'-separated
+    StackText msg;
+    _tsbo(msg, {Format::HEX, {}, '*'}, kind, this->pipeId, component,
+          this->traceId, payload);
+
+    ::engine::config::monitor()->other("DBG", msg);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Emit a trace line for a filter instance, named by its STACK INDEX
+///		(plan 7.2): the engine never speaks the author's component ids,
+///		which differ between holders of one shape; the server translates
+///		the index back to each control's own id. A filter the pipeline
+///		does not name (the pipe head, an endpoint's own filters) has no
+///		index and is named by its type, which is never all digits
+//-------------------------------------------------------------------------
+void IFilterInstance::emitTrace(TextView kind,
+                                IServiceFilterInstance *pInstance,
+                                const json::Value &trace) noexcept {
+    if (pInstance->pipeType.stackIndex < 0) {
+        emitTrace(kind, pInstance->pipeType.id, trace);
+        return;
+    }
+    auto index = std::to_string(pInstance->pipeType.stackIndex);
+    emitTrace(kind, TextView{index}, trace);
+}
 
 //-------------------------------------------------------------------------
 /// @details
@@ -46,21 +107,8 @@ Error IFilterInstance::open(Entry &entry) noexcept {
         return APERR(Ec::InvalidCommand, "Object is already open on pipe",
                      pipeId);
 
-    // Update our monitor
-    if (::engine::config::monitor()->isAppMonitor()) {
-        auto traceLevel = this->endpoint->config.pipelineTraceLevel;
-        if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
-            // Get the name of the entry
-            auto name = entry.url().fileName();
-
-            // Format it
-            StackText msg;
-            _tsbo(msg, {Format::HEX, {}, '*'}, "BEGIN", this->pipeId,
-                  this->endpoint->getPipeCount(), name, "{}");
-
-            ::engine::config::monitor()->other("DBG", msg);
-        }
-    }
+    // Trace the object begin for this binding
+    emitTrace("BEGIN", entry.url().fileName(), json::Value());
 
     if (m_openMode == OPEN_MODE::PIPELINE) {
         // Get our pipe id and call it
@@ -77,7 +125,74 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		This function close the object if it is open.
+///		Ask to cancel the request. A compare-and-swap on the one state
+///		word: it sets REQUEST_CANCELLED only while REQUEST_CLOSING is
+///		clear, so it can never interleave with beginClosePass()
+///	@returns
+///		true when the request is cancelled, false when the close pass
+///		has begun and the cancel is too late
+//-------------------------------------------------------------------------
+bool IFilterInstance::requestCancel() noexcept {
+    // Read the word once; a failed exchange below reloads it
+    auto state = requestState.load(std::memory_order_acquire);
+    for (;;) {
+        // An earlier cancel was accepted: the request stands cancelled,
+        // so this one is answered the same way
+        if (state & REQUEST_CANCELLED) return true;
+
+        // The close pass has begun: the command is complete and its real
+        // result will be returned, so the cancel is refused
+        if (state & REQUEST_CLOSING) return false;
+
+        // Neither: set the bit, unless the close pass began since the read
+        // (the exchange then fails, reloads the word and the loop decides
+        // again on what it now holds)
+        if (requestState.compare_exchange_weak(state, state | REQUEST_CANCELLED,
+                                               std::memory_order_acq_rel,
+                                               std::memory_order_acquire))
+            return true;
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a cancel was accepted. Read at every node boundary by
+///		Binder::callMethods: a relaxed load, as the boundary is the only
+///		place it is acted on
+//-------------------------------------------------------------------------
+bool IFilterInstance::isCancelled() const noexcept {
+    return requestState.load(std::memory_order_relaxed) & REQUEST_CANCELLED;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Mark the close pass begun. One fetch_or on the state word: every
+///		requestCancel() is ordered against it, so a cancel accepted before
+///		it is reported here and one after it sees REQUEST_CLOSING
+///	@returns
+///		true when a cancel was accepted before the close pass began
+//-------------------------------------------------------------------------
+bool IFilterInstance::beginClosePass() noexcept {
+    return requestState.fetch_or(REQUEST_CLOSING, std::memory_order_acq_rel) &
+           REQUEST_CANCELLED;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Clear the cancel state: a cancel belongs to the request that asked
+///		for it, never to the next holder of the slot
+//-------------------------------------------------------------------------
+void IFilterInstance::resetRequestState() noexcept {
+    requestState.store(0, std::memory_order_release);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		This function close the object if it is open. Two passes over
+///		every node: the flush pass (closing), where a node finishes
+///		producing its output, then the close pass, where every node
+///		releases what it holds. A cancel still takes effect during the
+///		flush pass; once the close pass begins the command is complete
 //-------------------------------------------------------------------------
 Error IFilterInstance::close() noexcept {
     // If we do not have an object open, error
@@ -92,12 +207,29 @@ Error IFilterInstance::close() noexcept {
     // Call down
     Error ccode;
 
-    // Closing the object
+    // The flush pass: each node finishes producing its output. A cancel
+    // that lands before or during it stops it at the next node boundary,
+    // skipping the flushes still to come and failing the object with
+    // Ec::Cancelled (Binder::callMethods)
     ccode = Parent::closing();
 
     Entry *object = currentEntry;
 
-    // Close the object
+    // The close pass begins and the command is complete: a cancel from
+    // here on is refused as too late. A cancel accepted before now fails
+    // the object before any node's close hook runs, so none commits it;
+    // that matters when it landed in the last flush, past every node
+    // boundary that would have refused it. An error the object already
+    // carries is kept (the first error stands)
+    if (beginClosePass()) {
+        auto cancelled =
+            APERR(Ec::Cancelled, "Pipeline request cancelled", "close");
+        if (!object->objectFailed()) object->completionCode(cancelled);
+        ccode |= cancelled;
+    }
+
+    // The close pass: every node releases what it holds, cancelled or not
+    // (close is the one lane the binder never refuses)
     ccode = Parent::close() || ccode;
 
     if (m_openMode == OPEN_MODE::PIPELINE) {
@@ -105,23 +237,12 @@ Error IFilterInstance::close() noexcept {
         ccode = global->endObjectMetrics(pipeId, *object) || ccode;
     }
 
-    // Update our monitor
-    if (::engine::config::monitor()->isAppMonitor()) {
-        auto traceLevel = this->endpoint->config.pipelineTraceLevel;
-        if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
-            // Serialize response at SUMMARY level, fall back to empty object
-            auto responseStr = (traceLevel >= PIPELINE_TRACE_LEVEL::SUMMARY && object->response)
-                ? object->response().stringify(false)
-                : std::string("{}");
-
-            // Format it
-            StackText msg;
-            _tsbo(msg, {Format::HEX, {}, '*'}, "END", this->pipeId,
-                  this->endpoint->getPipeCount(), name, responseStr.c_str());
-
-            ::engine::config::monitor()->other("DBG", msg);
-        }
-    }
+    // Trace the object end for this binding - the response rides along
+    // from SUMMARY up
+    json::Value trace;
+    if (traceLevel >= PIPELINE_TRACE_LEVEL::SUMMARY && object->response)
+        trace = object->response();
+    emitTrace("END", name, trace);
 
     return ccode;
 }

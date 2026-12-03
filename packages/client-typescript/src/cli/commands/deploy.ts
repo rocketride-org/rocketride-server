@@ -36,40 +36,21 @@
 
 import * as fs from 'fs';
 import { Command } from 'commander';
-import { RocketRideClient } from '../../client/client';
-import { pipelineNameFromPath, resolveDeployTeams, resolveTeamArg, teamNameOf } from '../../client/deploy-helpers';
-import type { DeployTeamRef } from '../../client/deploy-helpers';
+import { resolveTeamArg } from '../../client/deploy-helpers';
 import { Deployment, DeployHistoryEntry } from '../../client/types';
 import { Output } from '../output';
-import { addDeployConnectionOptions, connectDeploy, runCliCommand, formatWhen } from '../common';
-
-/** The caller's teams and identity, for naming rows and resolving `--team`. */
-interface TeamContext {
-	teams: DeployTeamRef[];
-	ownUserId: string;
-}
+import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen } from '../common';
 
 /**
- * Reads the caller's addressable teams off the connected identity — the
- * same resolution the VS Code deploy panels use.
+ * A typed `--team` as the wire takes it: passed through, for the server to
+ * resolve ('@me', '@public', '@<team>' by name in any case, '=team/<tid>', '@org',
+ * or a row's audience; a bare team id is refused there).
  *
- * @param client - Connected deploy client.
- * @param deployments - Rows that seed a rosterless (OSS) identity's teams.
- * @returns The team context.
- */
-function teamContextOf(client: RocketRideClient, deployments: Deployment[] = []): TeamContext {
-	return { teams: resolveDeployTeams(client, deployments), ownUserId: client.getAccountInfo()?.userId ?? '' };
-}
-
-/**
- * Resolves a typed `--team` ('@me', a team name, or an id) to its wire id.
- *
- * @param client - Connected deploy client.
  * @param team - The typed team ('' = unscoped).
- * @returns The team id to send.
+ * @returns The value to send.
  */
-function teamArgOf(client: RocketRideClient, team: string | undefined): string {
-	return resolveTeamArg(team ?? '', teamContextOf(client).teams);
+function teamArgOf(team: string | undefined): string {
+	return resolveTeamArg(team ?? '', []);
 }
 
 /**
@@ -77,12 +58,11 @@ function teamArgOf(client: RocketRideClient, team: string | undefined): string {
  *
  * @param out - The output channel.
  * @param deployment - The row to print.
- * @param ctx - Names teams instead of printing raw ids.
  */
-function printDeployment(out: Output, deployment: Deployment, ctx: TeamContext): void {
+function printDeployment(out: Output, deployment: Deployment): void {
 	out.line(`${deployment.projectId ?? '?'}  v${deployment.version ?? '?'}  ${deployment.state ?? '?'}  ${deployment.pipelineName ?? ''}`.trimEnd());
 	if (deployment.teamId) {
-		out.line(`  Team: ${teamNameOf(ctx.teams, deployment.teamId, ctx.ownUserId)}`);
+		out.line(`  Team: ${deployment.handle || deployment.teamId}`);
 	}
 	if (deployment.deployedAt) {
 		out.line(`  Deployed: ${formatWhen(deployment.deployedAt)}`);
@@ -90,15 +70,14 @@ function printDeployment(out: Output, deployment: Deployment, ctx: TeamContext):
 }
 
 /**
- * Adds the display `teamName` to a deployment row for `--json` (the raw
- * `teamId` stays — scripts address teams by id).
+ * Adds the display `teamName` (the server's `handle`) to a deployment row
+ * for `--json` (the raw `teamId`, its audience, stays — scripts pass it back).
  *
  * @param deployment - The row.
- * @param ctx - The team context.
  * @returns The row with `teamName`.
  */
-function withTeamName(deployment: Deployment, ctx: TeamContext): Deployment & { teamName?: string } {
-	return deployment.teamId ? { ...deployment, teamName: teamNameOf(ctx.teams, deployment.teamId, ctx.ownUserId) } : deployment;
+function withTeamName(deployment: Deployment): Deployment & { teamName?: string } {
+	return deployment.teamId ? { ...deployment, teamName: deployment.handle || deployment.teamId } : deployment;
 }
 
 /**
@@ -106,13 +85,12 @@ function withTeamName(deployment: Deployment, ctx: TeamContext): Deployment & { 
  *
  * @param out - The output channel.
  * @param entry - The audit-trail row.
- * @param ctx - Names teams instead of printing raw ids.
  */
-function printHistoryEntry(out: Output, entry: DeployHistoryEntry, ctx: TeamContext): void {
+function printHistoryEntry(out: Output, entry: DeployHistoryEntry): void {
 	const actor = entry.actor as { name?: string; email?: string } | undefined;
 	const who = actor?.name || actor?.email || '';
 	const version = entry.version !== undefined ? ` v${entry.version}` : '';
-	const team = entry.teamId ? ` team ${teamNameOf(ctx.teams, entry.teamId, ctx.ownUserId)}` : '';
+	const team = entry.teamId ? ` team ${entry.handle || entry.teamId}` : '';
 	out.line(`${formatWhen(entry.at)}  ${entry.action ?? '?'}${version}${team}${who ? `  by ${who}` : ''}`);
 	const data = entry.data as { message?: string; comment?: string } | undefined;
 	if (data?.comment) {
@@ -144,7 +122,7 @@ export async function executeDeploySourceConfig(project: string, source: string,
 	}
 	const client = await connectDeploy(options, out);
 	if (!client) return 1;
-	const teamId = teamArgOf(client, options.team);
+	const teamId = teamArgOf(options.team);
 	// step: carry over the setting the user did not pass
 	const current = traceLevel === undefined || options.debugOut === undefined ? (await client.deploy.get(project, teamId)).schedules?.[source] : undefined;
 	const deployment = await client.deploy.setSourceConfig(project, source, teamId, {
@@ -153,7 +131,50 @@ export async function executeDeploySourceConfig(project: string, source: string,
 	});
 	const config = deployment.schedules?.[source];
 	out.line(`Source ${project}/${source}: trace ${config?.traceLevel ?? traceLevel ?? 'full'}, debug output ${(config?.debugOut ?? options.debugOut) ? 'on' : 'off'}.`);
-	out.result({ deployment: withTeamName(deployment, teamContextOf(client, [deployment])) });
+	out.result({ deployment: withTeamName(deployment) });
+	return 0;
+}
+
+/**
+ * Execute `deploy delete <project> <version>`: one deployed version's storage
+ * leaves the server.
+ *
+ * Destructive and final (the number is never reused), so it is confirmed on
+ * a terminal unless `--yes` was given; off a terminal (CI, bare `--json`)
+ * `--yes` is required, so a script can never delete by accident. The server
+ * owns the refusals (pinned, in review, building) and states them by name.
+ *
+ * @param project - The project id (a pipe id or an app id).
+ * @param version - The registry version to delete, as typed.
+ * @param options - Connection options plus `yes`.
+ * @param out - The command's output channel.
+ * @returns The exit code.
+ */
+export async function executeDeployDelete(project: string, version: string, options: { uri?: string; apikey?: string; yes?: boolean }, out: Output): Promise<number> {
+	// The WHOLE argument must be a registry number (an optional v prefix):
+	// parseInt would read '3.5', '3abc' and '3e1' as 3 and delete the wrong version.
+	const digits = /^v?(\d+)$/i.exec(version.trim());
+	const registryVersion = digits ? Number(digits[1]) : Number.NaN;
+	if (!Number.isSafeInteger(registryVersion) || registryVersion < 1) {
+		return out.fail(`Invalid version '${version}'`, 'name the registry version number, e.g. 3');
+	}
+	const label = `${project} v${registryVersion}`;
+	if (!options.yes) {
+		if (!out.interactive) {
+			return out.fail(`Deleting ${label} needs confirmation`, 'pass --yes to delete without a prompt');
+		}
+		const answer = await promptLine(`Delete ${label} from the server? Its storage is removed and the number is never reused [y/N]`);
+		if (!['y', 'yes'].includes(answer.trim().toLowerCase())) {
+			out.line('Cancelled.');
+			out.result({ deleted: false, cancelled: true });
+			return 1;
+		}
+	}
+	const client = await connectDeploy(options, out);
+	if (!client) return 1;
+	const result = await client.deploy.delete(project, registryVersion);
+	out.line(`Deleted ${label} from the server.`);
+	out.result(result);
 	return 0;
 }
 
@@ -172,43 +193,46 @@ export function registerDeployCommands(program: Command): void {
 Every verb uses the deployment target (ROCKETRIDE_DEPLOY_URI / ROCKETRIDE_DEPLOY_APIKEY)
 and never falls back to the development connection.
 
---team and --deploy-to take @me (your personal space), a team name, or a team id.
-Output names teams ('Me', team names); --json keeps teamId and adds teamName.
+--team and --deploy-to take @me (your personal space), @<team> (a team by name, in any case),
+=team/<tid> (a team by id, as a row's teamId carries it), or @public (the store); the server
+resolves them, and refuses a bare team id and the retired @team/... and @user.
+Output shows each row's handle (@me, @<team>, @public); --json keeps teamId and adds teamName.
 
 Examples:
   rocketride deploy add pipelines/ingest.pipe --deploy-to @me      deploy and point your space at it
-  rocketride deploy list --team QA                                 deployments for one team
-  rocketride deploy publish <project> 3 --team QA                  point a team at version 3 (rollback too)
+  rocketride deploy list --team @QA                                deployments for one team
+  rocketride deploy publish <project> 3 --team @QA                 point a team at version 3 (rollback too)
   rocketride deploy source-config <project> <source> --team @me --trace-level summary --debug-out
-  rocketride deploy schedule set <project> <source> "0 9 * * 1-5" --team QA`,
+  rocketride deploy schedule set <project> <source> "0 9 * * 1-5" --team @QA`,
 		);
 
 	// ── deploy add ───────────────────────────────────────────────────────
 	const addCmd = deployCmd
-		.command('add <file>')
-		.description('Deploy an artifact file as the next registry version (deploying activates nothing)')
+		.command('add <path>')
+		.description('Deploy a pipeline (.pipe) or a node package as the next registry version (deploying activates nothing)')
 		.option('--kind <kind>', 'Artifact kind: pipe or node', 'pipe')
 		.option('--comment <text>', 'What-changed note kept in the registry')
-		.option('--deploy-to <team>', 'Also point this team (@me, a name, or an id) at the new version in the same call')
+		.option('--deploy-to <team>', 'Also point this team (@me, @<team>, =team/<tid>, or @public) at the new version in the same call')
 		.action(async (file, options) => {
 			await runCliCommand(options, async (out) => {
 				if (options.kind !== 'pipe' && options.kind !== 'node') {
 					return out.fail(`Unknown artifact kind '${options.kind}'`, "use 'pipe' or 'node' (apps deploy via 'rocketride app deploy')");
 				}
 				if (!fs.existsSync(file)) {
-					return out.fail(`Artifact file not found: ${file}`);
+					return out.fail(`Artifact path not found: ${file}`);
 				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const deployTo = options.deployTo !== undefined ? teamArgOf(client, options.deployTo) : undefined;
+				const deployTo = options.deployTo !== undefined ? teamArgOf(options.deployTo) : undefined;
 				let result;
 				if (options.kind === 'pipe') {
-					// .pipe names live in FILENAMES; every deploy surface renders
-					// pipelineName, so an unnamed pipeline takes the file's name
-					// (exactly as the VS Code Deploy action does).
-					const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-					const pipeline = { ...parsed, name: parsed.name || pipelineNameFromPath(file) };
-					result = await client.deploy.add({ kind: 'pipe', pipeline, comment: options.comment, deployTo });
+					// A pipeline publishes PER PIPE (plan §9): the .pipe itself,
+					// plus the readme, icon and README-referenced files its store
+					// block names. The argument names the file, never a folder.
+					if (fs.statSync(file).isDirectory()) {
+						return out.fail(`${file} is a folder`, 'name the pipeline file: rocketride deploy add pipelines/<id>/<id>.pipe');
+					}
+					result = await client.deploy.addPipe(file, { comment: options.comment, deployTo });
 				} else {
 					result = await client.deploy.add({ kind: 'node', data: fs.readFileSync(file), comment: options.comment, deployTo });
 				}
@@ -228,25 +252,24 @@ Examples:
 	const listCmd = deployCmd
 		.command('list')
 		.description('List deployments')
-		.option('--team <team>', 'Scope to one team (@me, a name, or an id)')
+		.option('--team <team>', 'Scope to one team (@me, @<team>, =team/<tid>, or @public)')
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.list({ teamId: options.team !== undefined ? teamArgOf(client, options.team) : undefined });
+				const envelope = await client.deploy.list({ teamId: options.team !== undefined ? teamArgOf(options.team) : undefined });
 				const rows = envelope.rows || [];
-				const ctx = teamContextOf(client, rows);
 				if (rows.length === 0) {
 					out.line('No deployments found');
 				} else {
 					out.line(`Found ${rows.length} deployment(s) (of ${envelope.total}):`);
 					out.line('');
 					for (const row of rows) {
-						printDeployment(out, row, ctx);
+						printDeployment(out, row);
 						out.line('');
 					}
 				}
-				out.result({ deployments: rows.map((row) => withTeamName(row, ctx)), total: envelope.total });
+				out.result({ deployments: rows.map((row) => withTeamName(row)), total: envelope.total });
 				return 0;
 			});
 		});
@@ -256,20 +279,19 @@ Examples:
 	const getCmd = deployCmd
 		.command('get <project>')
 		.description("Show one deployment's state")
-		.option('--team <team>', 'Team the deployment belongs to (@me, a name, or an id)', '')
+		.option('--team <team>', 'Team the deployment belongs to (@me, @<team>, =team/<tid>, or @public)', '')
 		.action(async (project, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const deployment = await client.deploy.get(project, teamArgOf(client, options.team));
-				const ctx = teamContextOf(client, [deployment]);
-				printDeployment(out, deployment, ctx);
+				const deployment = await client.deploy.get(project, teamArgOf(options.team));
+				printDeployment(out, deployment);
 				const schedules = deployment.schedules || {};
 				for (const [sourceId, schedule] of Object.entries(schedules)) {
 					const state = schedule.paused ? 'paused' : schedule.cron ? 'active' : 'none';
 					out.line(`  Schedule ${sourceId}: ${schedule.cron ?? '-'} (${state}); trace ${schedule.traceLevel ?? 'full'}, debug output ${schedule.debugOut ? 'on' : 'off'}`);
 				}
-				out.result({ deployment: withTeamName(deployment, ctx) });
+				out.result({ deployment: withTeamName(deployment) });
 				return 0;
 			});
 		});
@@ -305,19 +327,18 @@ Examples:
 	const historyCmd = deployCmd
 		.command('history <project>')
 		.description("Show a project's deploy/publish audit trail")
-		.option('--team <team>', 'Scope to one team (@me, a name, or an id)')
+		.option('--team <team>', 'Scope to one team (@me, @<team>, =team/<tid>, or @public)')
 		.action(async (project, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const envelope = await client.deploy.history(project, { teamId: options.team !== undefined ? teamArgOf(client, options.team) : undefined });
+				const envelope = await client.deploy.history(project, { teamId: options.team !== undefined ? teamArgOf(options.team) : undefined });
 				const rows = envelope.rows || [];
-				const ctx = teamContextOf(client);
 				if (rows.length === 0) {
 					out.line('No history found');
 				} else {
 					for (const row of rows) {
-						printHistoryEntry(out, row, ctx);
+						printHistoryEntry(out, row);
 					}
 				}
 				out.result({ history: rows, total: envelope.total });
@@ -333,7 +354,7 @@ Examples:
 	const publishCmd = deployCmd
 		.command('publish <project> <version>')
 		.description('Bind a team to a registry version (first publish, update, promote, rollback)')
-		.option('--team <team>', 'Team to bind (@me, a name, or an id)', '')
+		.option('--team <team>', 'Team to bind (@me, @<team>, =team/<tid>, or @public)', '')
 		.action(async (project, version, options) => {
 			await runCliCommand(options, async (out) => {
 				const versionNum = parseInt(version, 10);
@@ -342,11 +363,10 @@ Examples:
 				}
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const deployment = await client.deploy.deploy(project, versionNum, teamArgOf(client, options.team));
-				const ctx = teamContextOf(client, [deployment]);
-				out.line(`Published ${project} v${versionNum}${deployment.teamId ? ` to ${teamNameOf(ctx.teams, deployment.teamId, ctx.ownUserId)}` : ''}.`);
-				printDeployment(out, deployment, ctx);
-				out.result({ deployment: withTeamName(deployment, ctx) });
+				const deployment = await client.deploy.deploy(project, versionNum, teamArgOf(options.team));
+				out.line(`Published ${project} v${versionNum}${deployment.teamId ? ` to ${deployment.handle || deployment.teamId}` : ''}.`);
+				printDeployment(out, deployment);
+				out.result({ deployment: withTeamName(deployment) });
 				return 0;
 			});
 		});
@@ -356,12 +376,12 @@ Examples:
 	const runCmd = deployCmd
 		.command('run <project> <source>')
 		.description("Trigger a deployment's source to run now")
-		.option('--team <team>', 'Team whose deployment runs (@me, a name, or an id)', '')
+		.option('--team <team>', 'Team whose deployment runs (@me, @<team>, =team/<tid>, or @public)', '')
 		.action(async (project, source, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
-				const result = await client.deploy.run(project, source, teamArgOf(client, options.team));
+				const result = await client.deploy.run(project, source, teamArgOf(options.team));
 				out.line(`Run started for ${project}/${source}${result.token ? ` (token ${result.token})` : ''}.`);
 				out.result(result);
 				return 0;
@@ -391,6 +411,37 @@ Examples:
 		});
 	addDeployConnectionOptions(artifactCmd);
 
+	// ── deploy interfaces ────────────────────────────────────────────────
+	// What the publication that answers an address offers a front end: its
+	// callable nodes by address and catalog classType (plan 3.6). A pure read
+	// on the server — no engine is started, nothing is billed.
+	const interfacesCmd = deployCmd
+		.command('interfaces <address>')
+		.description("The callable nodes of the publication that answers an address, by classType (no engine started); a rooted address (@<team>/..., =team/<tid>/...) reads one rung")
+		.action(async (address, options) => {
+			await runCliCommand(options, async (out) => {
+				const client = await connectDeploy(options, out);
+				if (!client) return 1;
+				// The address carries its own rung: a root such as
+				// @Production/acme.docBrain names one team, a bare address
+				// walks the caller's ladder
+				const answer = await client.interfaces(address);
+				if (!out.jsonRequested) {
+					const where = answer.rung === 'team' ? `@team ${answer.teamId}` : `@${answer.rung}`;
+					out.line(`${answer.address}  v${answer.version}  ${where}`);
+					for (const [pipeAddress, byClass] of Object.entries(answer.interfaces)) {
+						out.line(`  ${pipeAddress}`);
+						for (const [classType, nodes] of Object.entries(byClass)) {
+							out.line(`    ${classType}: ${nodes.map((n) => (n.name === n.nodeId ? n.nodeId : `${n.nodeId} (${n.name})`)).join(', ')}`);
+						}
+					}
+				}
+				out.result(answer);
+				return 0;
+			});
+		});
+	addDeployConnectionOptions(interfacesCmd);
+
 	// ── deploy enable / disable / remove ─────────────────────────────────
 	for (const [verb, description] of [
 		['enable', 'Enable a disabled deployment'],
@@ -400,12 +451,12 @@ Examples:
 		const cmd = deployCmd
 			.command(`${verb} <project>`)
 			.description(description)
-			.option('--team <team>', 'Team the deployment belongs to (@me, a name, or an id)', '')
+			.option('--team <team>', 'Team the deployment belongs to (@me, @<team>, =team/<tid>, or @public)', '')
 			.action(async (project, options) => {
 				await runCliCommand(options, async (out) => {
 					const client = await connectDeploy(options, out);
 					if (!client) return 1;
-					const deployment = await client.deploy[verb](project, teamArgOf(client, options.team));
+					const deployment = await client.deploy[verb](project, teamArgOf(options.team));
 					out.line(`Deployment ${project} ${verb}d.`);
 					out.result({ deployment });
 					return 0;
@@ -414,13 +465,26 @@ Examples:
 		addDeployConnectionOptions(cmd);
 	}
 
+	// ── deploy delete ────────────────────────────────────────────────────
+	// One deployed version's storage leaves the server (apps and pipes alike).
+	// Refused by the server while a rung pins it, it is in review, or its
+	// build runs; confirmed here, --yes for scripts.
+	const deleteCmd = deployCmd
+		.command('delete <project> <version>')
+		.description('Delete one deployed version from the server (refused while a rung pins it, in review, or building)')
+		.option('--yes', 'Skip the confirmation (required when not on a terminal)')
+		.action(async (project, version, options) => {
+			await runCliCommand(options, (out) => executeDeployDelete(project, version, options, out));
+		});
+	addDeployConnectionOptions(deleteCmd);
+
 	// ── deploy source-config ─────────────────────────────────────────────
 	// One source's execution settings — the VS Code deployment page's
 	// trace level / debug output controls.
 	const sourceConfigCmd = deployCmd
 		.command('source-config <project> <source>')
 		.description("Set one source's run settings: trace level and full debug output")
-		.option('--team <team>', 'Team the deployment belongs to (@me, a name, or an id)', '')
+		.option('--team <team>', 'Team the deployment belongs to (@me, @<team>, =team/<tid>, or @public)', '')
 		.option('--trace-level <level>', 'none, metadata, summary, or full (default: full)')
 		.option('--debug-out', 'Turn full task debug output on')
 		.option('--no-debug-out', 'Turn full task debug output off')
@@ -459,14 +523,14 @@ Examples:
 	const scheduleSetCmd = scheduleCmd
 		.command('set <project> <source> <cron>')
 		.description("Set a source's schedule (5-field cron), or 'none' to clear it")
-		.option('--team <team>', 'Team the deployment belongs to (@me, a name, or an id)', '')
+		.option('--team <team>', 'Team the deployment belongs to (@me, @<team>, =team/<tid>, or @public)', '')
 		.option('--ttl <seconds>', 'Run window in seconds (fixed window)')
 		.action(async (project, source, cron, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectDeploy(options, out);
 				if (!client) return 1;
 				const schedule = cron === 'none' ? null : cron;
-				const deployment = await client.deploy.setSchedule(project, source, schedule, teamArgOf(client, options.team), {
+				const deployment = await client.deploy.setSchedule(project, source, schedule, teamArgOf(options.team), {
 					ttl: options.ttl !== undefined ? parseInt(options.ttl, 10) : undefined,
 				});
 				out.line(schedule ? `Schedule set for ${project}/${source}: ${schedule}` : `Schedule cleared for ${project}/${source}.`);
@@ -483,12 +547,12 @@ Examples:
 		const cmd = scheduleCmd
 			.command(`${verb} <project> <source>`)
 			.description(description)
-			.option('--team <team>', 'Team the deployment belongs to (@me, a name, or an id)', '')
+			.option('--team <team>', 'Team the deployment belongs to (@me, @<team>, =team/<tid>, or @public)', '')
 			.action(async (project, source, options) => {
 				await runCliCommand(options, async (out) => {
 					const client = await connectDeploy(options, out);
 					if (!client) return 1;
-					const deployment = await client.deploy[methodName](project, source, teamArgOf(client, options.team));
+					const deployment = await client.deploy[methodName](project, source, teamArgOf(options.team));
 					out.line(`Schedule ${verb}d for ${project}/${source}.`);
 					out.result({ deployment });
 					return 0;

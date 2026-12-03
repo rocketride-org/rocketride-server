@@ -34,6 +34,7 @@ const path = require('path');
 const {
 	execCommand,
 	runPytest,
+	pytestPatternArgs,
 	syncDir,
 	formatSyncStats,
 	removeDirs,
@@ -226,7 +227,8 @@ function makeStartTestServerAction(options = {}) {
 				// expect a shared API key between server and client. Default to the
 				// same local-dev key used by tests when ROCKETRIDE_APIKEY is unset.
 				env: {
-					ROCKETRIDE_APIKEY: apikey,
+					// The server's own key (RR_APIKEY); the tests send it as ROCKETRIDE_APIKEY
+					RR_APIKEY: apikey,
 				},
 				onOutput: (text) => {
 					if (taskComplete) return;
@@ -287,6 +289,13 @@ function makeSetupTestDepsAction() {
 	};
 }
 
+/**
+ * Run the Python SDK's tests against the server the test bracket started.
+ *
+ * @param {object} [options]  Builder options: `pytest` (arguments, one per value)
+ *                            and `pytestPattern` (a `-k` expression).
+ * @returns {object} The action, its run step.
+ */
 function makeRunPytestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -312,9 +321,12 @@ function makeRunPytestAction(options = {}) {
 			// Use absolute paths since cwd is dist/server
 			const testsDir = TESTS_DIR;
 			const extraArgs = ['-v', '--rootdir', PACKAGE_DIR];
+			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
 				extraArgs.push(...options.pytest);
 			}
+			// --pytest-pattern goes last, so it wins over a -k given through --pytest
+			extraArgs.push(...pytestPatternArgs(options));
 
 			// engine.exe uses an isolated environment - cwd must be dist/server
 			await runPytest({

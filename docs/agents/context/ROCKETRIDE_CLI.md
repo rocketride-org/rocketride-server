@@ -26,8 +26,8 @@ schedule, scaffold — and write SDK code only for what the command cannot
 do. It reads the workspace `.env`, works against a local engine with no
 network, and needs no client configuration of any kind.
 
-**Common options** (every command except `app verify`, `diff`, and `otel`;
-`app verify` needs no connection and takes only `--json` of these, and
+**Common options** (every command except `app verify`, `node convert`, `diff`, and `otel`;
+`app verify` and `node convert` need no connection and take only `--json` of these, and
 [Python-only commands](#python-only-commands) covers the other two): `--uri <uri>` (default:
 `ROCKETRIDE_URI` or `http://localhost:5565`), `--apikey <key>` (default:
 `ROCKETRIDE_APIKEY`), and `--json [file]` — the command's entire result
@@ -48,7 +48,9 @@ exported in your shell takes precedence over the same one in `.env`.
 | See what is running, stop it | `rocketride list`, `rocketride stop --token TOKEN` |
 | Read run logs and traces | No CLI verb — use the SDK (`client.log`, API doc §Templates & Run Logs) or ROCKETRIDE_OBSERVABILITY.md |
 | Files in the account store | `rocketride store` with `dir`, `type`, `write`, `rm`, `mkdir`, or `stat` |
-| Deploy, publish, schedule | `rocketride deploy …` (deployment target) |
+| Start a new pipeline | `rocketride pipe new <id> [--name <text>]` — `pipelines/<id>/<id>.pipe` with its `store` block, `README.md` and `assets/` (no connection) |
+| Move a custom node to the current `services.json` format | `rocketride node convert nodes/<node>/services*.json` — rewrites an old-format definition in place and adds its `legacy` block (no connection) |
+| Deploy, publish, schedule | `rocketride deploy …` (deployment target); a pipeline deploys from its `.pipe`: `rocketride deploy add pipelines/<id>/<id>.pipe` |
 | Apps | `rocketride app` with `create`, `dev`, `verify`, `deploy`, `publish`, `versions`, `where`, and more (`dev` uses the development connection; lifecycle verbs use the deployment target; the Python package has only `create`, `verify`, and `deploy`) |
 | Review what changed in a pipeline | `rocketride diff old.pipe new.pipe` (Python package only) |
 | Find what is slow | `rocketride profile run --token TOKEN --duration 30`, then `rocketride profile tree --token TOKEN` |
@@ -107,7 +109,8 @@ rocketride upload files/*.csv --token TASK_TOKEN           # upload into an alre
 rocketride stop --token TASK_TOKEN                         # terminate a task
 ```
 
-- `start` options: `--pipeline <file>` (or `ROCKETRIDE_PIPELINE`; required), `--token <token>` (or `ROCKETRIDE_TOKEN`; your own unguessable `tk_` token also lets one pipe run twice at once), `--threads <num>` (default 4), `--args <args...>`
+- `start` options: `--pipeline <file>` (or `ROCKETRIDE_PIPELINE`; required), `--token <id>` (overrides the pipeline-id segment of the run's address, the pipeline's `project_id`, so one pipe can run twice at once; one segment of letters, digits, `_` and `-`; not a credential, and not read from `ROCKETRIDE_TOKEN`, which names an existing task), `--threads <num>` (default 4), `--args <args...>`
+- `upload --pipeline` runs its own private task under a fresh pipeline id and terminates it when the upload ends
 - `upload` options: `--pipeline <file>` or `--token <token>` (one required), `--threads <num>` (default 4), `--max-concurrent <num>` (default 5), `--args <args...>`
 - In the Python package, `--args` takes every argument after it, flags
   included, so put the other flags first:
@@ -134,6 +137,82 @@ rocketride store stat <path>                      # file/directory metadata
 
 All store subcommands take the common `--uri`/`--apikey` options.
 
+## Pipeline commands (`rocketride pipe ...`)
+
+Workspace operations on pipelines; deploying and publishing them is
+`rocketride deploy`. Both packages ship the command.
+
+- `rocketride pipe new <id> [--name <text>] [--dir <dir>] [--workspace <dir>]`
+  — scaffold a new pipeline under `./pipelines/<id>/` (or `--dir`): the
+  `<id>.pipe` carrying `components: []`, `project_id: <id>`, `name`,
+  `description` and the default `store` block (`version: "1.0.0"`, `tagline: ""`,
+  `categories: ["pipeline"]`, `tags: []`, `readme: "./README.md"`,
+  `links: {}`, `mode: "free"`, `billing: { plans: [] }`), a `README.md`
+  stub, and an empty `assets/` directory. The block names no icon and no
+  icon file is written. `<id>` is one dot-free segment of letters, digits,
+  `_` or `-`; the organization that deploys the pipeline attaches its
+  developer id. Needs no connection. Refuses an existing `<id>.pipe`.
+
+```bash
+rocketride pipe new ingest --name "Document ingest"
+rocketride deploy add pipelines/ingest/ingest.pipe --deploy-to @me
+```
+
+The `store` block is the pipeline's store listing, and every deployed
+pipeline carries one: `rocketride deploy add` packs a pipe that has no
+block with the default block added (its `readme` kept only when
+`README.md` sits beside the pipe; the file on disk is not rewritten).
+`icon` and `readme` are paths relative to the pipe file; `icon` is
+optional, and a pipeline without one leaves it unset. The pack carries the
+pipe, the declared files, and every file the README references (markdown
+images and links, HTML `<img src>`), laid out as they sit beside the pipe.
+A declared or referenced file that is missing, or that resolves outside
+the pipe's directory, fails the deploy by name (ROCKETRIDE_PIPELINES.md,
+"The `store` block").
+
+## Node commands (`rocketride node ...`)
+
+Workspace operations on custom nodes. Both packages ship the command, with
+the same rules (the two converters are checked against one set of fixtures).
+
+- `rocketride node convert <files...> [--out <file>] [--dry-run]` — convert
+  a node definition written in the old format (`preconfig`, `fields`,
+  `shape`) to the current one (`propertyDefinitions`, `properties`). The
+  engine loads only the current format, so a custom node from before the
+  switch must be converted once. Each file is rewritten in place;
+  `--out` writes one file elsewhere, `--dry-run` prints the result and
+  writes nothing. Needs no connection. A file already in the current format
+  is reported and left alone (exit 1).
+
+What the conversion does:
+
+- `fields` become `propertyDefinitions`, the `Pipe` section of `shape` (else
+  `Source`) becomes `properties`; other sections are dropped.
+- `secure` becomes `secret`, `const` a `constant`, `enum` + `enumNames`
+  `[[value, label], ...]`, `items` `item`; old widget hints map to
+  `hidden`, `format: "textarea"`, `secret`, `type: "upload"` or
+  `type: "oauth2"` and are otherwise dropped.
+- The profile field becomes a `profile` selector with one branch per
+  profile. A profile's values become defaults of its branch's properties,
+  and a profile key with no property becomes a `constant`, so the node
+  reads the same config it read before.
+- A conditional on a string becomes a selector; a conditional on a boolean
+  cannot (branch keys are strings) and is flattened, its properties always
+  shown.
+- The node's `legacy` block is added last, the way the server's own nodes
+  carry it, so pipelines saved against the old definition are converted
+  when they are validated, started or published.
+
+Every change the converter could not carry over is printed as a warning:
+dropped sections, a `combo` field, an unknown widget, references to shared
+definitions it cannot check offline. Read them, and load the node once
+(validate a pipeline that uses it) before deploying it.
+
+```bash
+rocketride node convert nodes/my_node/services.json
+rocketride node convert nodes/my_node/services.json --dry-run --json
+```
+
 ## App commands (`rocketride app ...`)
 
 The terminal twin of the App Builder. Every lifecycle verb (`deploy`,
@@ -158,18 +237,15 @@ package, `app verify` and `app deploy` take only an app folder, and it is
 required.
 
 - `rocketride app create <slug> [--template Blank|Dashboard] [--name <text>]
-  [--developer <id>] [--sidebar] [--no-status-footer] [--doc-tabs]
-  [--workspace <dir>] [--no-install]` — scaffold a new app under
-  `./apps/<slug>-ui` with the same scaffold as the App Builder wizard (one
-  SDK implementation serves both), vendoring the platform packages from
-  the development server. The app id is `<developerId>.<slug>`: without
-  `--developer`, the developer id comes from the account the development
-  credentials sign in as (run `rocketride login` or `rocketride init`
-  first); with no credentials, no reachable server, or an org that has
-  not registered one, it falls back to `local` and prints a warning to
-  stderr. SDK equivalent: `client.deploy.createApp(slug, options)` /
-  `client.deploy.create_app` (same developer-id default). Scaffolding
-  only — nothing deploys.
+  [--sidebar] [--no-status-footer] [--doc-tabs] [--workspace <dir>]
+  [--no-install]` — scaffold a new app under `./apps/<slug>-ui` with the
+  same scaffold as the App Builder wizard (one SDK implementation serves
+  both), vendoring the platform packages from the development server. The
+  files carry the slug only; the organization that deploys the app
+  attaches its developer id, so the registry name becomes
+  `<developerId>.<slug>` at deploy. SDK equivalent:
+  `client.deploy.createApp(slug, options)` / `client.deploy.create_app`.
+  Scaffolding only — nothing deploys.
 - `rocketride app dev [app] [--open] [--no-auth] [--port <port>]
   [--no-install] [--workspace <dir>]` — live preview from the terminal, the App Builder's
   dev loop: runs `rsbuild dev` for the app as the preview's front door
@@ -201,11 +277,12 @@ required.
   [--verbose] [--workspace <dir>]` — pack the app's source (App Builder
   rules: workspace-rooted layout, `appManifest.include`, gitignore +
   baseline filtering, size caps) and deploy it as the next registry
-  version; the server then builds it. `--publish @me|@team/<name>|@public`
+  version; the server then builds it. `--publish @me|@<team>|=team/<tid>|@public`
   waits for that build and publishes the new version in the same command.
   Without it, deploying activates nothing.
 - `rocketride app publish [app] [version] [--to <target>]` — bind a
-  version to an audience: `@me` (default), `@team/<name>`, or `@public`
+  version to an audience: `@me` (default), `@<team>` (a team by name) or
+  `=team/<tid>`, or `@public`; the retired `@team/<name>` and `@user` are refused
   (`@public` needs an approved version on a reviewing server). Without a
   version, the newest version that has not failed; it waits for that
   version's build first.
@@ -245,26 +322,34 @@ rocketride app deploy ./apps/reports-ui --comment "ci: $GITHUB_SHA"
 Deployment-target verbs (the `ROCKETRIDE_DEPLOY_*` pair), following the
 platform vocabulary — **deploy** = version to the server's registry,
 **publish** = bind a rung to a version. Every `--team` / `--deploy-to`
-takes `@me` (your personal space), a team name, or a team id, and output
-names teams instead of printing raw ids (`--json` keeps `teamId` and adds
-`teamName`). An unnamed pipeline deploys under its file name.
+takes `@me` (your personal space), `@public` (the store: a `ready`
+version, which on a server that reviews means approved), `@<team>` (a team
+by name, in any case), or `=team/<tid>` (a team by id, as a row's `teamId`
+carries it). A bare team id is refused, and so are the retired
+`@team/<name>` and `@user`. `deploy interfaces` takes no `--team`: root the
+address instead (`@Production/acme.docBrain`), or leave it bare to let your
+team order decide. Output shows each row's handle (`@me`, `@<team>`,
+`@public`; `--json` keeps `teamId` and adds `teamName`). An unnamed
+pipeline deploys under its file name.
 
 ```bash
-rocketride deploy add pipelines/ingest.pipe --comment "v2 parse" [--deploy-to <teamId>]   # next registry version (--kind pipe|node; --deploy-to also points a team at it in the same call)
-rocketride deploy publish <projectId> 3 --team <teamId>             # point the team at version 3
+rocketride deploy add pipelines/ingest/ingest.pipe --comment "v2 parse" [--deploy-to <team>]   # next registry version from ONE .pipe: the pipe plus the readme, icon and README-referenced files its store block names; a folder argument is refused (--kind pipe|node; --deploy-to also points a team at it in the same call)
+rocketride deploy publish <projectId> 3 --team <team>             # point the team at version 3
 rocketride deploy list                                              # deployments overview
-rocketride deploy get <projectId> --team <teamId>                   # one deployment's state + schedules
+rocketride deploy get <projectId> --team <team>                   # one deployment's state + schedules
 rocketride deploy versions <projectId>                              # registry versions
 rocketride deploy artifact <projectId> <version>                    # fetch one registry version's artifact JSON
+rocketride deploy interfaces <address>                              # the callable nodes of the publication that answers the address (a rooted one, @<team>/..., reads one rung), by classType (no engine started)
 rocketride deploy history <projectId>                               # deploy/publish audit trail
-rocketride deploy run <projectId> <sourceId> --team <teamId>        # run now; no run window: ends when the pipeline finishes or is terminated
-rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team <teamId> --ttl 32400
-rocketride deploy schedule pause <projectId> <sourceId> --team <teamId>
-rocketride deploy schedule resume <projectId> <sourceId> --team <teamId>
+rocketride deploy run <projectId> <sourceId> --team <team>        # run now; no run window: ends when the pipeline finishes or is terminated; a request source (webhook, chat, dropper, tools) is refused
+rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team <team> --ttl 32400   # a request source is refused; a listener (telegram, discord) needs --ttl
+rocketride deploy schedule pause <projectId> <sourceId> --team <team>
+rocketride deploy schedule resume <projectId> <sourceId> --team <team>
 rocketride deploy schedule preview "0 9 * * 1-5"                    # validate a cron + next firings
-rocketride deploy source-config <projectId> <sourceId> --team <teamId> --trace-level summary --debug-out   # per-source run settings (none|metadata|summary|full); a flag left out keeps its current value; TypeScript package only
+rocketride deploy source-config <projectId> <sourceId> --team <team> --trace-level summary --debug-out   # per-source run settings (none|metadata|summary|full); a flag left out keeps its current value; TypeScript package only
 rocketride deploy log <appId> <version>                             # read an app version's build log (or: rocketride app log)
-rocketride deploy enable|disable|remove <projectId> --team <teamId>
+rocketride deploy enable|disable|remove <projectId> --team <team>
+rocketride deploy delete <projectId> <version> [--yes]                # delete one deployed version from the server (apps and pipes); refused while a rung pins it, it is in review, or its build runs; confirmed on a terminal, --yes elsewhere; the number is never reused
 ```
 
 Every verb here fronts a `client.deploy.*` SDK method — prefer the API in

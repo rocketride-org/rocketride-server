@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,71 +24,65 @@
 """
 Apify tool node - global (shared) state.
 
-Reads the Apify API token from config and creates an ApifyClient.
-Tool logic lives on IInstance via @tool_function.
+Creates the control's ApifyClient on its Apify connection. Tool logic lives
+on IInstance via @tool_function, and so do the run bounds (max items, run
+timeout, max cost): they are per-call parameters the instance reads from
+``self.settings``.
+
+The node holds no key: its service declares an ``apify`` credential, so the
+server resolves the connection the caller's levels chose, and the client
+reaches Apify through the egress proxy, which writes the connection's token
+into each request.
 """
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+import os
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+from rocketlib import IGlobalBase
+
+from ai.egress.client import PLACEHOLDER_KEY
+
+from depends import depends
+
+# apify_client is imported at module scope, so the requirements are installed
+# before that happens. This module is only imported on the run path (config mode
+# imports the validator alone), so the install never runs while a user is merely
+# opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 from apify_client import ApifyClient
 
-
-def _int_or(value, default: int) -> int:
-    try:
-        return max(1, int(value))
-    except (TypeError, ValueError):
-        return default
-
-
-def _decimal_or(value, default: Decimal) -> Decimal:
-    try:
-        return Decimal(str(value))
-    except (TypeError, ValueError, InvalidOperation):
-        return default
+from .egress_http import EgressHttpClient
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_apify."""
+    """Global state for tool_apify: the control's ApifyClient on its connection."""
 
     client: ApifyClient | None = None
-    # Safety bounds for agent-driven runs; overridable from config.
-    max_items: int = 100
-    run_timeout_secs: int = 120
-    max_cost_usd: Decimal = Decimal('1')
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """
+        Build the control's ApifyClient on the node's connection at the egress proxy.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        apikey = str((cfg.get('apikey') or '')).strip()
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        if not apikey:
-            raise Exception('tool_apify: apikey is required')
-
-        self.max_items = _int_or(cfg.get('max_items'), 100)
-        self.run_timeout_secs = _int_or(cfg.get('run_timeout_secs'), 120)
-        self.max_cost_usd = _decimal_or(cfg.get('max_cost_usd'), Decimal('1'))
-
-        try:
-            self.client = ApifyClient(apikey)
-        except Exception as e:
-            warning(str(e))
-            raise
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str((cfg.get('apikey') or '')).strip()
-            if not apikey:
-                warning('apikey is required')
-        except Exception as e:
-            warning(str(e))
+        # The SDK's requests go through the proxy's httpx client with the
+        # placeholder token, which the proxy replaces with the connection's.
+        # The URL ends with the type's clientBase, /v2, which the SDK keeps
+        # as the API version rather than adding another (to_api_base_url).
+        self.client = ApifyClient.with_custom_http_client(
+            token=PLACEHOLDER_KEY,
+            api_url=credential.url,
+            http_client=EgressHttpClient(credential),
+        )
 
     def endGlobal(self) -> None:
-        self.client = None
+        """Close the client's transport and let the client go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.http_client.close()

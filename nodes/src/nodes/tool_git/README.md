@@ -20,8 +20,8 @@ The tool server prefix is `git` by default. It registers the following functions
 
 | Function | Description |
 | --- | --- |
-| `git.clone` | Clones a remote repository to a path. |
-| `git.init` | Initializes a repository at a path. |
+| `git.clone` | Clones a remote repository into the request's working area. |
+| `git.init` | Initializes a repository in the request's working area. |
 | `git.status` | Returns working-tree and branch state. |
 | `git.log` | Returns filtered commit history. |
 | `git.show` | Returns one commit's metadata, patch, and statistics. |
@@ -44,8 +44,16 @@ The tool server prefix is `git` by default. It registers the following functions
 | `git.ls_files` | Lists tracked files, with optional prefix and untracked files. |
 
 All calls require an initialized repository and reject unknown arguments. `clone` requires
-`url` and `path` (optional `branch`); `init` requires `path` (optional
-`initial_branch`). `show` requires `ref`; `blame` requires `path`; `file_at`
+`url` (optional `path`, default the repository name, and `branch`); `init` takes an optional
+`path` (default `repo`) and `initial_branch`. Both `path`s are relative folders inside the
+request's working area; an absolute path or one leading out of it is refused, and so is a
+folder that already holds a repository or any file. `init` makes a new empty repository with
+no history and no remote, never a repository that was there before: the configured URL is
+cloned into `repo`, so a request that used it gives `init` another `path`. A clone of a remote
+with no commits yet is an empty clone, reported with `empty: true` and no `sha`. A repository
+`clone` or `init` makes becomes the one every later call of the request works on. `push`
+fails when the remote refuses the branch (a hook, a protected branch), with the remote's
+reason, rather than reporting it pushed. `show` requires `ref`; `blame` requires `path`; `file_at`
 requires both `path` and `ref`; `write_file` requires `path` and `content`; and
 `commit` requires `message`. `stash` requires `op` of `push`, `pop`, `list`,
 or `drop`; branch creation, checkout, deletion, and merge require their named branch
@@ -62,10 +70,11 @@ Credentials are only needed when the selected remote requires them.
 
 ### Repository Path
 
-A local path is opened in place, so agent writes persist there. A URL is cloned to a
-temporary directory at pipeline start and removed on exit. Leave it blank when the agent
-should call `clone` or `init` itself; configure authentication first if that runtime clone
-needs a private remote.
+A local path is opened in place by each request, so agent writes persist there. A URL is
+cloned by each request that needs it into the request's working area (see
+[The request's working tree](#the-requests-working-tree)) and deleted with it when the
+request ends. Leave it blank when the agent should call `clone` or `init` itself; configure
+authentication first if that runtime clone needs a private remote.
 
 ### Authentication Type
 
@@ -96,6 +105,21 @@ For HTTPS, set **Authentication Type** to `token`, then provide **Username** and
 passphrase. Secret fields are stored as secure configuration fields.
 
 ## Notes
+
+### The request's working tree
+
+A clone (of the configured URL, or the agent's `clone`) and a new repository (`init`) are the
+request's working area: they live in a temporary folder of that request's own on the engine
+that serves it, are used by that request's tool calls only, and are deleted when the request
+ends, whether it completed, failed or was cancelled; every repository the request opened is
+released first, so no open file of it stops the folder from being deleted. A clone on one engine's disk cannot be
+reached from another request or another engine, so nothing of it is kept: callers never see
+each other's working trees, and each request of the same caller starts afresh, cloning the
+configured URL again when a tool first needs it. **The agent pushes what it wants to keep**;
+commits and files left unpushed are gone when the request ends. Only a clone has a remote to
+push to: a repository `init` made has none, and no tool adds one, so its work cannot be kept. A configured local path is
+not a working area: it is opened in place and never deleted. No setting controls this
+lifetime: it is always one request.
 
 ### Write boundaries
 
@@ -140,7 +164,7 @@ freshly added node can only inspect a repository until you turn read-only mode o
 
 | Field | Type | Description |
 |---|---|---|
-| `repoPath` | string | Default empty. Local path to an existing repository, or a remote URL (https://, git@, ssh://). A remote URL is cloned into a temporary directory at pipeline start and cleaned up on exit. Leave blank to let the agent call clone or init at runtime. |
+| `repoPath` | string | Default empty. Local path to an existing repository, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own and deleted when the request ends. Leave blank to let the agent call clone or init, which work in the same per-request folder. |
 | `authType` | string | Default "none". How to authenticate with remote repositories. |
 | `username` | string | Default empty. Git username for token-based HTTPS authentication. |
 | `token` | string | Default empty. Personal access token or password for HTTPS authentication. Leave empty when using SSH. |
@@ -156,9 +180,9 @@ freshly added node can only inspect a repository until you turn read-only mode o
 
 | Value | Behaviour |
 |-------|-----------|
-| **Remote URL** (`https://`, `http://`, `git://`, `git@`, `ssh://`) | The repository is cloned into a temporary directory when the pipeline starts. The temp directory is deleted automatically when the pipeline ends. Use this for read-only analysis or ephemeral write workflows. |
+| **Remote URL** (`https://`, `http://`, `git://`, `git@`, `ssh://`) | Each request that needs the repository clones it into a temporary folder of its own, deleted when the request ends. Use this for read-only analysis or ephemeral write workflows, and push what you want to keep. |
 | **Local path** | The existing directory is opened in place. No copy is made. Changes made by the agent persist on disk. |
-| **Empty** | No repository is opened at startup. The agent must call `clone` or `init` as its first action. |
+| **Empty** | No repository is opened. The agent must call `clone` or `init` as its first action in each request. |
 
 > **Note:** when using a remote URL with write operations (`push`), ensure `authType` and credentials are configured, since the cloned temp repo retains the remote `origin` from the URL.
 
@@ -171,8 +195,8 @@ freshly added node can only inspect a repository until you turn read-only mode o
 
 | Tool | Description |
 |---|---|---|
-| `clone` | Clone a remote git repository to a local path. Returns clone summary including the checked-out branch and HEAD SHA. |
-| `init` | Initialise a new empty git repository at the given path. Creates the directory if it does not exist. |
+| `clone` | Clone a remote git repository into this request's working area. Returns clone summary including the checked-out branch and HEAD SHA (`empty: true` and no SHA for a remote with no commits yet). The clone is deleted when the request ends. |
+| `init` | Initialise a new empty git repository, with no history and no remote, in this request's working area; a folder that already holds a repository or any file is refused. It is deleted when the request ends. |
 | `status` | Return the working-tree status: current branch, staged files, unstaged modifications, and untracked files. |
 | `log` | Return commit history. Supports filtering by branch, file path, author name, and date range. |
 | `show` | Show full details of a single commit: metadata, diff patch, and file-change statistics. |
@@ -190,7 +214,7 @@ freshly added node can only inspect a repository until you turn read-only mode o
 | `merge` | Merge a branch into the current branch. A merge that would change the repository requires a clean working tree. Fast-forwards if possible, otherwise creates a merge commit. Raises on conflicts. |
 | `fetch` | Fetch updates from a remote without merging. |
 | `pull` | Fetch from a remote and fast-forward merge the current branch. |
-| `push` | Push the current (or specified) branch to a remote. Force-push is blocked unless safeMode=false. |
+| `push` | Push the current (or specified) branch to a remote. Force-push is blocked unless safeMode=false. A branch the remote refuses (a hook, a protected branch) fails the call with the remote's reason. |
 | `grep` | Search tracked file contents for a regex pattern. Returns file, line number, and matching line for each hit. Capped at max_results hits to keep responses bounded. |
 | `ls_files` | List all tracked files in the repository, optionally filtered by path prefix. |
 
@@ -335,7 +359,7 @@ pytest nodes/test/tool_git/test_tools.py -v
 |---|---|---|---|
 | `git.authType` | `string` | **Authentication Type**<br/>How to authenticate with remote repositories. | `"none"` |
 | `git.readOnlyMode` | `boolean` | **Read-Only Mode**<br/>Block ALL write operations (clone, init, write_file, stage, commit, stash push/pop/drop, branch create/delete, checkout, merge, fetch, pull, push). Read-only tools (status, log, show, diff, blame, file_at, branch_list, grep, ls_files, stash list) remain available. Strictly stronger than Safe Mode. Recommended when the agent only needs to inspect a repository. | `true` |
-| `git.repoPath` | `string` | **Repository Path**<br/>Local path to an existing repository, or a remote URL (https://, git@, ssh://). A remote URL is cloned into a temporary directory at pipeline start and cleaned up on exit. Leave blank to let the agent call clone or init at runtime. | `""` |
+| `git.repoPath` | `string` | **Repository Path**<br/>Local path to an existing repository, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. Leave blank to let the agent call clone or init, which work in the same per-request folder. | `""` |
 | `git.safeMode` | `boolean` | **Safe Mode**<br/>Block destructive operations: force-push and force branch deletion. Normal branch deletion is allowed only when the branch is fully merged into HEAD; deleting an unmerged branch requires force=true (which is blocked in safe mode). Recommended for agent use. | `true` |
 | `git.sshKey` | `string` | **SSH Private Key**<br/>PEM-encoded SSH private key content (starts with -----BEGIN ...). Used when Auth Type is SSH. | `""` |
 | `git.sshPassphrase` | `string` | **SSH Key Passphrase**<br/>Passphrase for the SSH private key, if encrypted. Leave empty for unencrypted keys. | `""` |

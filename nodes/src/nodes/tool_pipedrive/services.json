@@ -8,33 +8,18 @@
 	"path": "nodes.tool_pipedrive",
 	"prefix": "pipedrive",
 	"icon": "pipedrive.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_pipedrive",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_pipedrive",
 	"description": ["Exposes the Pipedrive CRM REST API v1 as agent tools.", "Covers deals, persons, organizations, activities, pipelines, stages, notes, leads,", "products, files, users, teams, goals, projects, and every other v1 resource."],
 	"tile": ["Pipedrive${parameters.pipedrive.companyDomain ? ': ' + parameters.pipedrive.companyDomain : ''}"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Pipedrive",
-				"apiToken": "",
-				"companyDomain": "",
-				"readOnly": false,
-				"toolGroups": ["deals", "persons", "organizations", "activities", "pipelines", "stages", "notes", "search"],
-				"allowRawRequest": true
-			}
-		}
-	},
-	"fields": {
+	"propertyDefinitions": {
 		"pipedrive.apiToken": {
 			"type": "string",
 			"title": "API Token",
 			"description": "Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter.",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"secret": true,
+			"env": "ROCKETRIDE_PIPEDRIVE_TOKEN",
+			"required": true
 		},
 		"pipedrive.companyDomain": {
 			"type": "string",
@@ -44,6 +29,8 @@
 			"optional": true
 		},
 		"pipedrive.readOnly": {
+			"param": true,
+			"tool": false,
 			"type": "boolean",
 			"title": "Read-only mode",
 			"description": "When enabled, every create, update and delete tool is blocked, and the generic request tool only accepts GET. Safe for agents that should only inspect the CRM.",
@@ -54,6 +41,8 @@
 			]
 		},
 		"pipedrive.toolGroups": {
+			"param": true,
+			"tool": false,
 			"type": "array",
 			"title": "Tool groups",
 			"description": "Which groups of Pipedrive tools this node publishes to the agent. The full API is 255 tools, which is more than an LLM can choose between reliably, so only the selected groups are exposed. Pick one or more from the list; tool counts are shown per group, and selections totalling more than 120 log a warning but still run. Selecting <b>All groups</b> publishes everything and skips that warning.",
@@ -92,6 +81,8 @@
 			"default": ["deals", "persons", "organizations", "activities", "pipelines", "stages", "notes", "search"]
 		},
 		"pipedrive.allowRawRequest": {
+			"param": true,
+			"tool": false,
 			"type": "boolean",
 			"title": "Allow raw API requests",
 			"description": "Publishes the generic <b>request</b> tool, which can call any Pipedrive v1 endpoint by method and path. It uses the same authentication, rate-limit handling and read-only enforcement as the typed tools. Disable to restrict the agent to the typed tools only.",
@@ -102,11 +93,29 @@
 			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Pipedrive",
-			"properties": ["type", "pipedrive.apiToken", "pipedrive.companyDomain", "pipedrive.readOnly", "pipedrive.toolGroups", "pipedrive.allowRawRequest"]
-		}
-	]
+	"properties": ["type", "pipedrive.apiToken", "pipedrive.companyDomain", "pipedrive.readOnly", "pipedrive.toolGroups", "pipedrive.allowRawRequest"],
+	"legacy": {
+		"selector": "profile",
+		"default": "default",
+		"profiles": {
+			"default": {
+				"title": "Pipedrive",
+				"apiToken": "",
+				"companyDomain": "",
+				"readOnly": false,
+				"toolGroups": [
+					"deals",
+					"persons",
+					"organizations",
+					"activities",
+					"pipelines",
+					"stages",
+					"notes",
+					"search"
+				],
+				"allowRawRequest": true
+			}
+		},
+		"dropped": []
+	}
 }

@@ -9,18 +9,14 @@ connection by agents and other nodes that need an LLM (`classType: llm`, capabil
 `invoke`). Can also be used directly via lanes: text arriving on the `questions` lane is
 sent to the configured model and the generated text is emitted on the `answers` lane.
 
-Uses the **google-genai** library (`genai.Client`) against the Gemini Developer API with
-API-key authentication. Prompts are sent with `client.models.generate_content` and the
+Uses the **google-genai** library (`genai.Client`) against the Gemini Developer API,
+reaching it through the egress proxy. Prompts are sent with `client.models.generate_content` and the
 plain text response is returned. Token counts for budgeting are estimated locally at
 roughly 0.75 tokens per word: an approximation, not the model's native tokenizer.
 
-When you save the node configuration, it is validated with a minimal live probe (a
-one-word prompt against the configured model). Provider errors (bad key, unknown model,
-quota, etc.) surface as a warning that includes the provider's error code, status, and
-full message. Image-output models that reject a text-only probe with an
-`INVALID_ARGUMENT` "response modalities" error pass validation, since that is a probe
-artifact rather than a configuration problem. The probe is skipped entirely when no API
-key is present (secure fields are not decrypted at validate time).
+When you save the node configuration, it is checked against the node's schema. It no
+longer sends a probe request to Gemini: a connection's key is tested in Agent
+Connections.
 
 ## Lanes
 
@@ -28,120 +24,86 @@ key is present (secure fields are not decrypted at validate time).
 | ----------- | --------- | ---------------------------------------------------- |
 | `questions` | `answers` | Send a question directly, receive a generated answer |
 
-## Profiles
+## Configuration
 
-Default: **Gemini 3.1 Pro** (`gemini-3_1-pro-preview`).
+Choose a model from the **Model** selector and choose a connection (see
+Authentication). Each listed model
+pins its model id, context window, and output limit, so most pipelines need no other
+settings. The default is **Gemini 3.1 Pro** (`models/gemini-3.1-pro-preview`).
 
-| Profile | Model | Context tokens | Output tokens |
-| ------- | ----- | -------------- | ------------- |
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
 | Gemini 3.1 Pro **(default)** | `models/gemini-3.1-pro-preview` | 1,048,576 | 65,536 |
-| Google: Gemini 3.6 Flash | `models/gemini-3.6-flash` | 1,048,576 | 65,536 |
-| Google: Gemini 3.5 Flash | `models/gemini-3.5-flash` | 1,048,576 | 65,536 |
-| Google: Gemini 3.5 Flash Lite | `models/gemini-3.5-flash-lite` | 1,048,576 | 65,536 |
-
-<details>
-<summary><strong>View 35 more models</strong></summary>
-
-| Profile | Model | Context tokens | Output tokens |
-| ------- | ----- | -------------- | ------------- |
-| `custom` | _(user-specified)_ | editable | editable |
 | Gemini 3.1 Flash Image Preview | `models/gemini-3.1-flash-image-preview` | 131,072 | 58,982 |
 | Gemini 3.1 Flash Lite | `models/gemini-3.1-flash-lite-preview` | 1,048,576 | 65,536 |
 | Gemini 3 Flash Preview | `models/gemini-3-flash-preview` | 1,048,576 | 65,536 |
 | Gemini 3 Pro Image Preview | `models/gemini-3-pro-image-preview` | 65,536 | 32,768 |
-| Gemini 2.5 Pro | `models/gemini-2.5-pro` | 1,048,576 | 65,536 |
-| Gemini 2.5 Flash | `models/gemini-2.5-flash` | 1,048,576 | 65,535 |
-| Gemini 2.5 Flash Lite | `models/gemini-2.5-flash-lite` | 1,048,576 | 65,535 |
+| Gemini 2.5 Pro (deprecated) | `models/gemini-2.5-pro` | 1,048,576 | 65,536 |
+| Gemini 2.5 Flash (deprecated) | `models/gemini-2.5-flash` | 1,048,576 | 65,535 |
+| Gemini 2.5 Flash Lite (deprecated) | `models/gemini-2.5-flash-lite` | 1,048,576 | 65,535 |
 | Gemini 2.5 Flash Image | `models/gemini-2.5-flash-image` | 32,768 | 8,192 |
-| Gemini 3 Pro Preview | `models/gemini-3-pro-preview` | 1,048,576 | 65,536 |
-| Gemini 3 Pro Image | `models/gemini-3-pro-image` | 131,072 | 32,768 |
-| Gemini 2.0 Flash | `models/gemini-2.0-flash` | 1,048,576 | 65,535 |
-| Gemini 2.0 Flash Lite | `models/gemini-2.0-flash-lite` | — | 65,536 |
-| Google: Gemini 2.5 Flash Lite Preview 09-2025 | `models/gemini-2.5-flash-lite-preview-09-2025` | 1,048,576 | 65,535 |
-| Google: Gemini 2.5 Pro Preview 06-05 | `models/gemini-2.5-pro-preview` | 1,048,576 | 65,536 |
-| Google: Gemini 2.5 Pro Preview 05-06 | `models/gemini-2.5-pro-preview-05-06` | 1,048,576 | 65,535 |
+| Gemini 3 Pro Preview (deprecated) | `models/gemini-3-pro-preview` | 1,048,576 | 65,536 |
+| Gemini 3 Pro Image (deprecated) | `models/gemini-3-pro-image` | 131,072 | 32,768 |
+| Gemini 2.0 Flash (deprecated) | `models/gemini-2.0-flash` | 1,048,576 | 65,535 |
+| Gemini 2.0 Flash Lite (deprecated) | `models/gemini-2.0-flash-lite` | 1,048,576 | 65,536 |
 | Google: Gemini 3.1 Pro Preview Custom Tools | `models/gemini-3.1-pro-preview-customtools` | 1,048,576 | 65,536 |
 | Google Gemini Flash Latest | `models/gemini-flash-latest` | 1,048,576 | 65,536 |
 | Google Gemini Pro Latest | `models/gemini-pro-latest` | 1,048,576 | 65,536 |
 | Google: Nano Banana 2 (Gemini 3.1 Flash Image) | `models/gemini-3.1-flash-image` | 131,072 | 32,768 |
 | Google: Gemini 3.1 Flash Lite | `models/gemini-3.1-flash-lite` | 1,048,576 | 65,536 |
 | Google: Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image) | `models/gemini-3.1-flash-lite-image` | 65,536 | 58,982 |
-| `models-gemini-2-5-flash-batch` | `models/gemini-2.5-flash:batch` | 1,048,576 | 65,535 |
-| `models-gemini-2-5-flash-lite-batch` | `models/gemini-2.5-flash-lite:batch` | 1,048,576 | 65,535 |
-| `models-gemini-2-5-pro-batch` | `models/gemini-2.5-pro:batch` | 1,048,576 | 65,536 |
-| `models-gemini-3-1-flash-lite-batch` | `models/gemini-3.1-flash-lite:batch` | 1,048,576 | 65,536 |
-| `models-gemini-3-1-pro-preview-batch` | `models/gemini-3.1-pro-preview:batch` | 1,048,576 | 65,536 |
-| `models-gemini-3-5-flash-batch` | `models/gemini-3.5-flash:batch` | 1,048,576 | 65,536 |
-| `models-gemini-3-5-flash-lite-batch` | `models/gemini-3.5-flash-lite:batch` | 1,048,576 | 65,536 |
-| `models-gemini-3-6-flash-batch` | `models/gemini-3.6-flash:batch` | 1,048,576 | 65,536 |
-| `models-gemini-3-7-flash` | `models/gemini-3.7-flash` | 1,048,576 | 65,536 |
-| `models-gemini-3-7-flash-batch` | `models/gemini-3.7-flash:batch` | 1,048,576 | 65,536 |
-| `models-gemini-3-8-flash` | `models/gemini-3.8-flash` | 1,048,576 | 65,536 |
-| `models-gemini-3-8-flash-batch` | `models/gemini-3.8-flash:batch` | 1,048,576 | 65,536 |
-| `models-gemini-3-flash-preview-batch` | `models/gemini-3-flash-preview:batch` | 1,048,576 | 65,536 |
+| Google: Gemini 3.5 Flash | `models/gemini-3.5-flash` | 1,048,576 | 65,536 |
+| Google: Gemini 3.5 Flash Lite | `models/gemini-3.5-flash-lite` | 1,048,576 | 65,536 |
+| Google: Gemini 3.6 Flash | `models/gemini-3.6-flash` | 1,048,576 | 65,536 |
+| Google: Gemini 3.7 Flash | `models/gemini-3.7-flash` | 1,048,576 | 65,536 |
+| Google: Gemini 3.8 Flash | `models/gemini-3.8-flash` | 1,048,576 | 65,536 |
+| Custom model | _(user-specified)_ | editable | editable |
 
-</details>
-
-Profiles whose titles contain **Image** support image generation output.
-
-## Configuration
-
-Choose a model profile and supply an API key. Named profiles pin the model,
-context window, and output limit, so most pipelines need no other settings.
+Models whose titles contain **Image** can generate images at the provider, but this node returns text only: it reads `response.text` and raises when a response carries no text, so it cannot emit a generated image. Models marked
+**(deprecated)** remain selectable for existing pipelines; move new pipelines to a
+current model, for example `models/gemini-3.1-pro-preview` in place of
+`models/gemini-3-pro-preview`, or `models/gemini-3.5-flash` in place of the 2.0 and
+2.5 Flash models.
 
 ### Custom model
 
-Select `custom` to enter a Gemini model identifier such as
-`models/gemini-2.5-pro`, its combined input and output token limit, and its output
-token limit. The custom defaults are 1,114,112 total tokens and 65,536 output
-tokens; set both to the actual limits of the model you select.
+Select **Custom model** to enter a Gemini model id such as `models/gemini-2.5-pro`,
+its combined input and output token limit, and its output token limit. The custom
+defaults are 1,114,112 total tokens and 65,536 output tokens; set both to the actual
+limits of the model you select.
 
 ## Authentication
 
-Provide a Google AI Developer API key in the `apikey` field of the chosen profile
-(create one in Google AI Studio). The key is stored as a secure field. Key format
-validation is delegated to the google-genai library; a missing key fails at pipeline
-start with `Please enter your Gemini API key.`
+The node has no `apikey` field and holds no key. Its service declares a `gemini`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Google Gemini type: add one in Settings → Agent Connections with your Google AI
+Developer API key (create it in Google AI Studio), then choose it for the node (for
+yourself, your team or the workspace). The node reaches Gemini through the egress
+proxy, which writes the connection's key into each request (`x-goog-api-key`); the
+node's client carries only a placeholder key. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the
+`apikey` it stored is dropped when it is converted.
 
-Gotcha: the engine derives a profile sub-key from the segment after the first
-underscore of the profile name (e.g. `gemini-2_5-pro` is stored under `5-pro`). The
-node transparently falls back to that sub-key when reading the API key, so keys saved
-under either layout work.
-
-Vertex AI is not used by this node; it targets the Gemini Developer API only. (The
-google-genai client also supports Vertex AI via `genai.Client(vertexai=True, ...)`; a
-future refactor could unify the separate Vertex node with this one.)
+Vertex AI is not used by this node; it targets the Gemini Developer API only.
 
 ## Notes
-
-### Deprecated profiles
-
-The following profiles remain selectable for existing pipelines but are deprecated:
-
-- Gemini 3 Pro Preview; use `gemini-3_1-pro-preview`.
-- Gemini 3 Pro Image; use `gemini-3-pro-image-preview`.
-- Gemini 2.0 Flash; use `gemini-2_5-flash`.
-- Gemini 2.0 Flash Lite; use `gemini-2_5-flash-lite`.
 
 ### Running the tests
 
 The node ships a `test` block in `services.json` that runs against a local test server
-with a mocked `google.genai`, so no real API key is required. Set `ROCKETRIDE_MOCK` to
-`nodes/test/mocks`; the test sends "What is 2+2?" on `questions` (profile
-`gemini-2_5-flash`) and expects `answers` to contain "Mock LLM response".
+with a mocked `google.genai`, so no real API key is required. Set `RR_MOCK` to
+`nodes/test/mocks`; the test sends "What is 2+2?" on `questions` (model
+`models/gemini-2.5-flash`) and expects `answers` to contain "Mock LLM response". Its
+`connection` is the Gemini connection the test adds to the keyring and chooses for the
+node, with a dummy key.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->
-
-## Schema
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `gemini.apikey` | `string` | **API Key**<br/>Google AI Developer API key |  |
-| `gemini.model` | `string` | **Model**<br/>Gemini model |  |
-| `gemini.modelTotalTokens` | `number` | **Total Tokens**<br/>Maximum number of input + output tokens |  |
-| `gemini.outputTokens` | `number` | **Output Tokens**<br/>Maximum number of output tokens |  |
-| `gemini.profile` | `string` | **Model**<br/>Gemini LLM model | `"gemini-3_1-pro-preview"` |
 
 ## Dependencies
 

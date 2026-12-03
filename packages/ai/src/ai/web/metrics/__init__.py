@@ -32,8 +32,47 @@ Exports:
     taskMetricsEnd:          C++ lifecycle hook — called at task end.
 """
 
+from typing import Dict, Optional
+
+from rocketlib.process import set_meter
+
 from .metrics import metrics
 from .taskhook import taskMetricsBegin, taskMetricsObjectBegin, taskMetricsObjectEnd, taskMetricsEnd
+
+
+class _MetricsProcessMeter:
+    """What ``self.process`` (rocketlib) charges requests through: this engine's metrics."""
+
+    def current_request(self) -> Optional[int]:
+        return metrics.current_trace()
+
+    def add_time_to(self, request: int, timers: Dict[str, float]) -> None:
+        metrics.add_time_to(request, timers)
+
+    def hold(self, request: int) -> None:
+        metrics.hold_trace_open(request)
+
+    def release(self, request: int) -> None:
+        metrics.release_trace_hold(request)
+
+    def detach(self) -> Optional[int]:
+        return metrics.set_current_trace(None)
+
+    def restore(self, previous: Optional[int], excluded_ms: float) -> None:
+        metrics.set_current_trace(previous)
+        if previous is not None and excluded_ms > 0:
+            metrics.exclude_thread_cpu(excluded_ms)
+
+    def take_excluded(self) -> float:
+        return metrics.take_excluded_thread_cpu()
+
+    def exclude(self, ms: float) -> None:
+        if ms > 0:
+            metrics.exclude_thread_cpu(ms)
+
+
+# rocketlib does not import ai: the process API charges through what is registered here
+set_meter(_MetricsProcessMeter())
 
 __all__ = [
     'metrics',

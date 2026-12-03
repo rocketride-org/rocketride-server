@@ -33,6 +33,14 @@
 		"source"
 	],
 	//
+	// Required for a source:
+	//		How work reaches this source: "request" (every unit of work
+	//		arrives as a caller's request), "listener" (it listens on an
+	//		outside channel for as long as it runs) or "scan" (it reads a
+	//		store on its own). A source that declares none is a "scan".
+	//
+	"sourceKind": "scan",
+	//
 	// Required:
 	//		Capabilities are flags that change the behavior of the underlying
 	//		engine
@@ -63,7 +71,7 @@
 	"description": [
 		"A source component that reads data from generic object store buckets. It enables ",
 		"ingestion of files and documents stored in a cloud bucket for further processing within ",
-		"the pipeline. Configurable with credentials and bucket settings, the ",
+		"the pipeline, through an S3 connection in Settings > Agent Connections. The ",
 		"component supports secure and scalable access to cloud-hosted data across ",
 		"various formats."
 	],
@@ -100,105 +108,77 @@
 	],
 	//
 	// Optional:
-	//		Local fields defintions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The store's endpoint, its region and
+	//		its keys are the node's S3 connection's (see "credentials"), not
+	//		the node's. The node lists the buckets it reads: its credential
+	//		scope, which the connection must grant.
 	//
-	"fields": {
-		"include": {
-			"description": "This path defines the paths included for Scan, File Signature, Index, Classify, and OCR.\nExample Path for AWS S3: BucketName/FolderName/* or BucketName/*"
-		},
-		"include.path": {
-			"description": "This path defines the paths included for Scan, File Signature, Index, Classify, and OCR.\nExample Path for AWS S3: BucketName/FolderName/* or BucketName/*"
-		},
-		"exclude": {
-			"description": "This path defines the paths excluded for Scan, File Signature, Index, Classify, and OCR.\nExample Path for AWS S3: BucketName/FolderName/*"
-		},
-		"exclude.path": {
-			"description": "This path defines the paths excluded for Scan, File Signature, Index, Classify, and OCR.\nExample Path for AWS S3: BucketName/FolderName/*"
-		},
-		"objstore.source.parameters": {
-			"section": "parameters",
-			"title": "Parameters",
-			"properties": [
-				"url",
-				"aws.accessKey",
-				"aws.secretKey"
-			]
-		},
-		"objstore.target.parameters": {
-			"object": "parameters",
-			"title": "Parameters",
-			"properties": [
-				"storePath",
-				"url",
-				"aws.accessKey",
-				"aws.secretKey"
-			]
-		},
-		"Pipe.include": {
-			"description": "Example path: [bucket_name]/[folder]/*"
-		},
-		"Pipe.exclude": {
-			"description": "Example path: [bucket_name]/[folder]/*"
-		},
-		"Pipe.objstore.source.parameters": {
-			"object": "parameters",
-			"properties": [
-				"url",
-				"aws.accessKey",
-				"aws.secretKey"
-			]
+	"propertyDefinitions": {
+		"objstore.buckets": {
+			"type": "array",
+			"title": "Buckets",
+			"description": "The buckets this node reads. Each include path starts with one of them, and the node's S3 connection must list each one.",
+			"item": { "name": "bucket", "type": "string", "title": "Bucket" }
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		map be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
+	"properties": [
+		"type",
+		"actions",
+		"source.mode",
+		"objstore.buckets",
 		{
-			"section": "Source",
-			"title": "S3 Compatible",
-			"properties": [
-				"type",
-				"actions",
-				"source.mode",
-				"objstore.source.parameters",
-				"include",
-				"exclude",
-				"estimation"
-			]
+			"name": "include",
+			"type": "array",
+			"description": "Example path: [bucket_name]/[folder]/*",
+			"item": "Pipe.include.path"
 		},
 		{
-			"section": "Pipe",
-			"title": "S3 Compatible",
-			"properties": [
-				"type",
-				"actions",
-				"source.mode",
-				"Pipe.objstore.source.parameters",
-				"Pipe.include",
-				"Pipe.exclude"
-			]
-		},
-		{
-			"section": "Target",
-			"title": "S3 Compatible",
-			"properties": [
-				"type",
-				"target.mode",
-				"objstore.target.parameters"
-			]
-		},
-		{
-			"section": "Export",
-			"title": "S3 Compatible",
-			"properties": [
-				"type",
-				"target.mode",
-				"objstore.target.parameters"
-			]
+			"name": "exclude",
+			"type": "array",
+			"description": "Example path: [bucket_name]/[folder]/*",
+			"item": "Pipe.exclude.path"
 		}
-	]
+	],
+	//
+	// Optional:
+	//		The connection this node reaches the store with: an Agent
+	//		Connections connection of the shared "s3" type
+	//		(core/services.credentials.json), which holds the store's endpoint
+	//		(an S3-compatible store's URL, such as MinIO's), its region, its
+	//		access key and the buckets it may reach. Every request goes
+	//		through the egress proxy, which signs it with the key; the node
+	//		holds none. The buckets are the node's scope: configuration, and
+	//		the connection must list each one.
+	//
+	"credentials": {
+		"type": "s3",
+		"scopes": [{ "field": "buckets" }]
+	},
+	"legacy": {
+		"profiles": {},
+		// The endpoint, the keys and the region are the connection's now: the whole parameters group goes
+		"dropped": ["exclude.path", "include.path", "parameters", "url", "accessKey", "secretKey", "region", "useSSL"],
+		// The store a pipe used is the connection's now: it is named, so the connection is made for it.
+		// The node read it from its parameters group; an old editor wrote it at the root too
+		"warn": [
+			{
+				"key": "parameters.url",
+				"message": "this pipe used the S3-compatible store {value}: choose an S3 connection with that endpoint in Settings > Agent Connections"
+			},
+			{
+				"key": "url",
+				"message": "this pipe used the S3-compatible store {value}: choose an S3 connection with that endpoint in Settings > Agent Connections"
+			}
+		],
+		// The buckets a pipe read were the first segments of its include paths: they are the node's scope now
+		"scopeFromPaths": {
+			"field": "buckets",
+			"from": "include",
+			"message": "this pipe reads the buckets {value}, now listed in its buckets: its S3 connection in Settings > Agent Connections must list them too"
+		}
+	}
 }

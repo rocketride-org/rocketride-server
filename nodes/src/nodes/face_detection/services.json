@@ -18,7 +18,7 @@
 		"(GPU delegate is Linux-only and not enabled here)."
 	],
 	"icon": "face-detection.svg",
-	"documentation": "https://docs.rocketride.org/nodes/face_detection",
+	"documentation": "https://docs.rocketride.ai/nodes/face_detection",
 	"tile": [
 		"Model: ${parameters.face_detection.profile}",
 		"Threshold: ${parameters.face_detection.threshold}"
@@ -42,28 +42,18 @@
 			]
 		}
 	],
-	"preconfig": {
-		"default": "short",
-		"profiles": {
-			"short": {
-				"title": "BlazeFace Short-Range",
-				"profile": "short",
-				"threshold": 0.5,
-				"emit_landmarks": true
-			}
-		}
-	},
-	"fields": {
-		"face_detection.profile": {
-			"title": "Model",
-			"type": "string",
-			"default": "short",
-			"enum": ["*>preconfig.profiles.*.title"]
-		},
+	//
+	// Optional:
+	//		Local property definitions. The model is the selector (one
+	//		BlazeFace bundle today, no per-model settings); the threshold
+	//		and keypoint toggle are shared and stored flat.
+	//
+	"propertyDefinitions": {
 		"face_detection.threshold": {
 			"type": "number",
 			"title": "Confidence threshold",
 			"description": "Minimum detection confidence (0.0-1.0). Default 0.5 - higher than object detect to suppress false faces on textured backgrounds.",
+			"param": true,
 			"default": 0.5,
 			"minimum": 0.0,
 			"maximum": 1.0
@@ -72,16 +62,31 @@
 			"type": "boolean",
 			"title": "Emit 6 alignment keypoints",
 			"description": "Include coarse 6-point keypoints per face (eyes, nose, mouth, ear tragions) for face-aware framing and alignment.",
+			"param": true,
 			"default": true
 		}
 	},
-	"shape": [
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order
+	//
+	"properties": [
 		{
-			"section": "Pipe",
-			"title": "Face Detection",
-			"properties": ["face_detection.profile", "face_detection.threshold", "face_detection.emit_landmarks"]
-		}
+			"name": "profile",
+			"type": "string",
+			"title": "Model",
+			"default": "short",
+			"enum": {
+				"short": { "title": "BlazeFace Short-Range" }
+			}
+		},
+		"face_detection.threshold",
+		"face_detection.emit_landmarks"
 	],
+	//
+	//	Test configuration for automated node testing. "profiles" lists
+	//	values of the "profile" selector.
+	//
 	"test": {
 		"profiles": ["short"],
 		"requiresLibs": { "Linux": ["libGLESv2.so.2", "libEGL.so.1"] },
@@ -111,5 +116,18 @@
 				}
 			}
 		]
+	},
+	"legacy": {
+		"selector": "profile",
+		"default": "short",
+		"profiles": {
+			"short": {
+				"title": "BlazeFace Short-Range",
+				"profile": "short",
+				"threshold": 0.5,
+				"emit_landmarks": true
+			}
+		},
+		"dropped": []
 	}
 }

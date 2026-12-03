@@ -8,9 +8,9 @@ Exa provides the search API called by this node. The node posts a query and the 
 
 ## What it does
 
-Takes a question from the `questions` lane, sends it as a single query to the Exa REST endpoint (`https://api.exa.ai/search`), and writes the pretty-printed Exa JSON response to the `answers` and `text` lanes.
+Takes a question from the `questions` lane, sends it as a single query to the Exa REST endpoint (`https://api.exa.ai/search`) through the egress proxy, and writes the pretty-printed Exa JSON response to the `answers` and `text` lanes.
 
-Uses the **requests** library directly against the Exa REST API; no Exa SDK is required. Each HTTP request has a 30-second timeout. The node expects exactly one question per invocation: an empty question or a multi-question payload raises an error immediately.
+Uses an **httpx** client against the Exa REST API; no Exa SDK is required. Each HTTP request has a 30-second timeout. The node expects exactly one question per invocation: an empty question or a multi-question payload raises an error immediately.
 
 Result URLs are sanitized before leaving the node, guarding downstream nodes against SSRF via attacker-influenced search content; see **URL safety** under Notes for what is checked and dropped.
 
@@ -25,7 +25,7 @@ Result URLs are sanitized before leaving the node, guarding downstream nodes aga
 
 ## Configuration
 
-The single default profile starts with automatic search, five results, and highlights enabled. Supply credentials, then tune the search options only when the result style or response size needs to change.
+The single default profile starts with automatic search, five results, and highlights enabled. Choose an Exa connection for the node, then tune the search options only when the result style or response size needs to change.
 
 ### Search Type
 
@@ -41,13 +41,15 @@ When highlights are enabled, the node sends a `contents.highlights` request with
 
 ## Authentication
 
-The API key is resolved in the following order:
-
-1. `apikey` in the node config
-2. `apikey` in the connection config
-3. The `ROCKETRIDE_EXA_KEY` environment variable
-
-If none of these sources provides a non-empty value, the pipeline fails at startup with `search_exa: apikey is required`. The editor also surfaces a validation warning while you are configuring the node.
+The node has no `apikey` field and holds no key. Its service declares an `exa`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Exa type: add one in Settings → Agent Connections with your Exa API key, then choose it
+for the node (for yourself, your team or the workspace). The node reaches Exa through
+the egress proxy, which writes the connection's key into the `x-api-key` header of each
+request; the node's requests carry no key. A pipeline started with no connection chosen
+for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
+chosen"). A pipe saved before connections existed still opens: the `apikey` it stored
+is dropped when it is converted.
 
 ---
 
@@ -57,15 +59,17 @@ If none of these sources provides a non-empty value, the pipeline fails at start
 
 Exa HTTP errors are mapped to descriptive failures:
 
-- **401**: `Exa authentication failed` -- bad or missing API key
+- **Refused by the egress proxy**: `Exa request refused by the egress proxy: <reason>`, the proxy's own sentence (a request the connection does not allow, a private address), never the key or the proxy's address; a 401 the proxy answers says so here, not "Exa authentication failed"
+- **401**: `Exa authentication failed` -- Exa refused the connection's API key
 - **429**: `Exa rate limit exceeded`
-- Other 4xx/5xx: `Exa request failed (<status>)` with the upstream message body
+- Any other status that is not a 2xx, a redirect (3xx) included: `Exa request failed (<status>)` with the upstream message body. Redirects are not followed.
 - Network timeout: `search_exa: Exa request timed out`
-- Connection failure: `search_exa: Unable to reach Exa`
+- Connection failure (refused, reset or dropped mid-response): `search_exa: Unable to reach Exa`
+- The engine's DNS resolver unavailable while checking result URLs (no DNS server, or no answer for now): `search_exa: Unexpected Exa error: cannot check the result URLs: the engine's DNS resolver is unavailable`. The search fails rather than dropping results it could not check.
 
 ### URL safety
 
-Before serializing results, the node validates every `url`, `image`, and `favicon` field. Each must use `http` or `https` and resolve to a public IP address. A result whose primary `url` resolves to a private, loopback, link-local, reserved, multicast, or unspecified address is dropped entirely; invalid `image` and `favicon` fields are removed while their result is retained. This sanitization is skipped when `ROCKETRIDE_MOCK` is set. That bypass is intended only for controlled tests and must never be enabled in production.
+Before serializing results, the node validates every `url`, `image`, and `favicon` field. Each must use `http` or `https` and resolve to a public IP address. A result whose primary `url` resolves to a private, loopback, link-local, reserved, multicast, or unspecified address is dropped entirely; invalid `image` and `favicon` fields are removed while their result is retained. This sanitization is skipped when `RR_MOCK` is set. That bypass is intended only for controlled tests and must never be enabled in production.
 
 ## Upstream docs
 
@@ -80,16 +84,14 @@ Before serializing results, the node validates every `url`, `image`, and `favico
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `search_exa.apikey` | `string` | **API Key**<br/>Exa API key | `""` |
-| `search_exa.highlightChars` | `integer` | **Highlight Chars** | `600` |
-| `search_exa.includeHighlights` | `boolean` | **Include Highlights** | `true` |
-| `search_exa.numResults` | `integer` | **Results** | `5` |
-| `search_exa.profile` | `string` | **Profile** | `"default"` |
-| `search_exa.type` | `string` | **Search Type** | `"auto"` |
+| `type` | `string` | **Search Type** | `"auto"` |
+| `numResults` | `integer` | **Results** | `5` |
+| `includeHighlights` | `boolean` | **Include Highlights** | `true` |
+| `highlightChars` | `integer` | **Highlight Chars** | `600` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

@@ -57,10 +57,9 @@ command palette. The wizard asks for a name and a template (Blank or
 Dashboard) and scaffolds the app under `apps/<slug>-ui`. Always create apps
 this way; a hand-made folder fails later with symptoms far from the cause.
 If your organization has no developer id yet, the wizard's Developer ID
-field lets you claim one before you create the app. Skip it and the
-scaffold starts the id at `local.<slug>`; renaming the id later makes it a
-different app, though an app still on `local.<name>` can move into your
-namespace from the Deploy tab's banner in VS Code.
+field lets you claim one while you create the app. You can skip it: the
+app's files carry only its slug, and the developer id is attached when you
+deploy, so claim it on the Deploy tab before your first deploy.
 
 The `<name>.rrapp` file it creates holds only the app id. Opening it opens
 the App Builder; the app's identity lives in `package.json`.
@@ -148,8 +147,8 @@ Two verbs, and they are not the same:
 - **Deploy** uploads your app's source; the server builds it into the next
   immutable version. Deploying activates nothing.
 - **Publish** points an audience at a version: `@me` for your own desktop,
-  `@team/<name>` for a team. First release, update, and rollback are all
-  the same move: repoint, never rebuild. There is no org-wide rung; an
+  `@<team>` (by name) or `=team/<tid>` for a team. First release, update, and rollback are all
+  the same move: repoint, never rebuild. The org rung (`@org`) is not served yet; an
   org-wide audience is a team your admin maintains.
 
 A deploy returns as soon as the server accepts the upload; the version
@@ -180,7 +179,7 @@ Publishing happens on the Deploy tab, or from the terminal:
 
 ```bash
 rocketride app deploy reports --publish @me   # deploy, wait for the build, publish to your desktop
-rocketride app publish reports 2 --to @team/QA
+rocketride app publish reports 2 --to @QA
 rocketride app versions reports                # the version rail
 rocketride app where reports                   # which audiences serve which version
 ```
@@ -223,8 +222,10 @@ const { token } = await client.use({ pipeline: summarizer, useExisting: true });
 Every signed-in user gets their own instance. Start it once per session and
 keep the token; `useExisting: true` re-attaches after a reload instead of
 failing because the pipeline is already running. To run two instances for the
-same user at once, give each `use()` its own unguessable `token` (keep the
-`tk_` prefix). The instance stops by itself after about `ttl` seconds with
+same user at once, give each `use()` its own `token`: it replaces the
+pipeline-id segment of the run's address (`developerId.<token>.source`), one
+segment of letters, digits, `_` and `-`, and is not a credential. The
+instance stops by itself after about `ttl` seconds with
 no pipeline data request and no pipeline activity event (`apaevt_*`).
 The default is 15 minutes; `ttl: 0` disables the timeout. Status polling
 and raw stdout/debugger events do not reset the timer. The check runs once

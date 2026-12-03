@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,56 +24,50 @@
 """
 Exa Search tool node - global (shared) state.
 
-Reads the Exa API key and search configuration from the node config.
-Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client on the node's Exa connection. The search
+defaults are each call's settings. Tool logic lives on IInstance via
+@tool_function.
 """
 
 from __future__ import annotations
 
-import os
+from typing import Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+import httpx
+
+from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_exa_search."""
+    """
+    Global state for tool_exa_search.
 
-    apikey: str = ''
-    num_results: int = 10
-    use_autoprompt: bool = True
-    search_type: str = 'auto'
-    include_text: bool = True
+    The node holds no key: its service declares an ``exa`` credential, so the
+    server resolves the connection its caller's levels chose, and the client
+    reaches Exa through the egress proxy, which writes the connection's key
+    into each request.
+    """
+
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        apikey = str(cfg.get('apikey') or os.environ.get('EXA_API_KEY', '')).strip()
-
-        if not apikey:
-            error('tool_exa_search: apikey is required — set it in node config or EXA_API_KEY env var')
-            raise ValueError('tool_exa_search: apikey is required')
-
-        self.apikey = apikey
-        raw_num_results = cfg.get('numResults', 10)
-        if raw_num_results is None:
-            raw_num_results = 10
-        self.num_results = max(1, min(50, int(raw_num_results)))
-        self.use_autoprompt = bool(cfg.get('useAutoprompt', True))
-        self.search_type = str(cfg.get('searchType') or 'auto').strip()
-        self.include_text = bool(cfg.get('includeText', True))
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str(cfg.get('apikey') or os.environ.get('EXA_API_KEY', '')).strip()
-            if not apikey:
-                warning('apikey is required')
-        except Exception as e:
-            warning(str(e))
+        # The client's base URL is Exa's API at the proxy, and its hook adds
+        # the label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

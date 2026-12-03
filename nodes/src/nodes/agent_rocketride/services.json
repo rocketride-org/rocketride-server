@@ -9,7 +9,7 @@
 	"prefix": "agent",
 	"description": ["Wave-planning agent built natively on the RocketRide architecture.", "Plans each step as a wave of parallel tool calls, uses keyed memory to stay token-efficient,", "and requests tool schemas on demand instead of loading them all upfront.", "Can be invoked as a tool (`<nodeId>.run_agent`) for hierarchical agent orchestration."],
 	"icon": "rocketride.svg",
-	"documentation": "https://docs.rocketride.org/nodes/agent_rocketride",
+	"documentation": "https://docs.rocketride.ai/nodes/agent_rocketride",
 	"invoke": {
 		"llm": {
 			"description": "LLM used by the agent for planning and synthesis",
@@ -29,7 +29,80 @@
 	"lanes": {
 		"questions": ["answers"]
 	},
-	"preconfig": {
+	//
+	// Optional:
+	//		Local property definitions. Every field is stored flat.
+	//
+	"propertyDefinitions": {
+		"agent_description": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"format": "textarea",
+			"title": "Agent description",
+			"default": "",
+			"description": "What does this agent do? Describe its purpose and capabilities, this helps parent agents select and invoke it correctly."
+		},
+		"instructions": {
+			"param": true,
+			"tool": false,
+			"type": "array",
+			"title": "Instructions",
+			"description": "Additional instructions to guide the agent's planning and responses.",
+			"item": { "name": "instruction", "type": "string", "format": "textarea" }
+		},
+		"max_waves": {
+			"param": true,
+			"tool": false,
+			"type": "integer",
+			"title": "Max Waves",
+			"description": "Maximum number of planning iterations before the synthesis fallback fires.",
+			"default": 10,
+			"minimum": 1,
+			"maximum": 50
+		},
+		"require_tool_call": {
+			"param": true,
+			"tool": false,
+			"type": "boolean",
+			"title": "Require tool call",
+			"default": false,
+			"description": "Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default."
+		},
+		"tool_timeout": {
+			"param": true,
+			"tool": false,
+			"type": "integer",
+			"title": "Tool time limit (seconds)",
+			"default": 300,
+			"minimum": 0,
+			"maximum": 7200,
+			"description": "Longest one tool call may run, counted from when it starts. A call that runs longer is reported to the agent as timed out, and the agent goes on without it. Raise it for tools that are meant to run long, such as a Python script with a long timeout or another agent called as a tool. 0 means no limit."
+		},
+		"verify_tool": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Check tool",
+			"default": "",
+			"description": "Name of a connected tool that checks the work, such as a compiler or test runner (e.g. workspace.compile). When set, the agent must call it after its last change and fix what it reports before it may finish. Leave empty when no such tool is connected."
+		},
+		"verify_args": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Check arguments",
+			"default": "",
+			"description": "The exact arguments of the check, as a JSON object (e.g. {\"command\": \"npm test\"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks."
+		}
+	},
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order
+	//
+	"properties": ["type", "agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args"],
+	"legacy": {
+		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
@@ -41,78 +114,7 @@
 				"verify_tool": "",
 				"verify_args": ""
 			}
-		}
-	},
-	"fields": {
-		"agent_description": {
-			"type": "string",
-			"title": "Agent description",
-			"default": "",
-			"optional": true,
-			"description": "What does this agent do? Describe its purpose and capabilities, this helps parent agents select and invoke it correctly.",
-			"ui": {
-				"ui:widget": "textarea"
-			}
 		},
-		"instructions": {
-			"type": "array",
-			"title": "Instructions",
-			"description": "Additional instructions to guide the agent's planning and responses.",
-			"items": {
-				"type": "string",
-				"format": "textarea"
-			}
-		},
-		"max_waves": {
-			"type": "integer",
-			"title": "Max Waves",
-			"description": "Maximum number of planning iterations before the synthesis fallback fires.",
-			"default": 10,
-			"minimum": 1,
-			"maximum": 50
-		},
-		"require_tool_call": {
-			"type": "boolean",
-			"title": "Require tool call",
-			"default": false,
-			"description": "Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default."
-		},
-		"tool_timeout": {
-			"type": "integer",
-			"title": "Tool time limit (seconds)",
-			"default": 300,
-			"minimum": 0,
-			"maximum": 7200,
-			"description": "Longest one tool call may run, counted from when it starts. A call that runs longer is reported to the agent as timed out, and the agent goes on without it. Raise it for tools that are meant to run long, such as a Python script with a long timeout or another agent called as a tool. 0 means no limit."
-		},
-		"verify_tool": {
-			"type": "string",
-			"title": "Check tool",
-			"default": "",
-			"optional": true,
-			"description": "Name of a connected tool that checks the work, such as a compiler or test runner (e.g. workspace.compile). When set, the agent must call it after its last change and fix what it reports before it may finish. Leave empty when no such tool is connected."
-		},
-		"verify_args": {
-			"type": "string",
-			"title": "Check arguments",
-			"default": "",
-			"optional": true,
-			"description": "The exact arguments of the check, as a JSON object (e.g. {\"command\": \"npm test\"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks."
-		},
-		"agent_rocketride.default": { "object": "default", "properties": ["agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args"] },
-		"agent_rocketride.profile": {
-			"title": "Profile",
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [{ "value": "default", "properties": ["agent_rocketride.default"] }]
-		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "RocketRide Wave",
-			"properties": ["agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args"]
-		}
-	]
+		"dropped": []
+	}
 }

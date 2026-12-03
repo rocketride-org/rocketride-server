@@ -31,8 +31,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .deployment_backend import artifact_content_dir
 
-# Audience rungs, least specific first: a more specific binding wins.
-RUNG_RANK = {'public': 0, 'team': 1, 'user': 2}
+# Audience rungs, least specific first: a more specific binding wins. The
+# ladder of plan 3.2 read from its far end (the store, the org, a team, me).
+RUNG_RANK = {'public': 0, 'org': 1, 'team': 2, 'user': 3}
 
 
 def metadata_of(entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -116,7 +117,7 @@ def precedence_sorted(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Publish rows ordered so the scope-walk WINNER of each app id lands last.
 
-    MORE-SPECIFIC audience wins (user > team > public); on a same-rung tie
+    MORE-SPECIFIC audience wins (user > team > org > public); on a same-rung tie
     the LOWEST org id wins — the same rule _home_org_of uses, so a stray
     duplicate public row can never let a higher-UUID org displace a lower
     one (the seeded platform org, at the minimum UUID, always holds its
@@ -152,6 +153,36 @@ def holds_required_permissions(row: Dict[str, Any], sys_perms: Any) -> bool:
     return not required or 'sys.admin' in sys_perms or all(p in sys_perms for p in required)
 
 
+#: The listing mode whose app is served only to a subscriber. ``paywall``
+#: apps open free and check their paid features themselves, inside the app.
+MODE_SUBSCRIPTION = 'subscription'
+
+
+def needs_subscription(row: Dict[str, Any], caller_org: str) -> bool:
+    """
+    Whether a publish row serves its app to ``caller_org`` only with a subscription.
+
+    THE rule for "unsubscribed", read by both doors that act on it: the
+    inventory (``app_deploy.resolve_app_pins`` marks such an internal pin
+    ``unsubscribed`` until the account layer finds the subscription) and the
+    bundle serving gate (``app_deploy.entitled_serving`` withholds the
+    version's bytes). An app needs a subscription when its listing mode is
+    ``subscription`` and the caller's org is not the org that published it:
+    nobody subscribes to their own app. ``free`` and ``paywall`` never do;
+    what a paywall app charges for is checked by the app itself.
+
+    Args:
+        row: One publish row (its ``snapshot.mode`` and publisher ``orgId``).
+        caller_org: The caller's org id ('' for an anonymous caller, who is
+            in nobody's org).
+
+    Returns:
+        True when the app is a subscription app of another organization.
+    """
+    mode = (row.get('snapshot') or {}).get('mode') or 'free'
+    return mode == MODE_SUBSCRIPTION and str(row.get('orgId') or '') != str(caller_org or '')
+
+
 async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     """
     Each app's winning public binding, as the store walk resolves it for an anonymous caller.
@@ -159,9 +190,11 @@ async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     The public rung is listed under ``''`` (every org) on a SaaS server and
     ``'local'`` otherwise; both store editions return only public rows for
     the public audience. A binding competes only when it serves
-    (``serving_block_of``) and requires no permissions; among those, the
-    precedence winner (``precedence_sorted``) is each app's. The public page
-    map and the ``plans:``/``app:`` page data sources both read the rung
+    (``serving_block_of``); among those, the precedence winner
+    (``precedence_sorted``) is each app's. A winner that requires
+    permissions, which an anonymous caller never holds, hides its app: no
+    losing row takes its place, exactly as the catalog drops it. The public
+    page map and the ``plans:``/``app:`` page data sources both read the rung
     through here, so they can never disagree about which version serves.
 
     Args:
@@ -180,12 +213,13 @@ async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     review_ladder = getattr(acct, 'review_ladder', True)
     winners: Dict[str, Dict[str, Any]] = {}
     for row in precedence_sorted(await acct.publish_list(org, 'app', [{'type': 'public', 'id': ''}])):
-        # Rows that do not serve an anonymous caller never compete; the
-        # precedence winner among the rest lands last.
-        if serving_block_of(row, review_ladder) or not holds_required_permissions(row, set()):
+        # Rows that do not serve never compete; the precedence winner among
+        # the rest lands last.
+        if serving_block_of(row, review_ladder):
             continue
         winners[str(row.get('appId') or '')] = row
-    return org, winners
+    # Only then the permission gate: anonymous holds no permissions.
+    return org, {app_id: row for app_id, row in winners.items() if holds_required_permissions(row, set())}
 
 
 def resolve_account(acct: Any) -> Any:

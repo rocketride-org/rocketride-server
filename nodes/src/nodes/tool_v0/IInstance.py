@@ -33,11 +33,15 @@ components from natural-language prompts.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote
+
+import httpx
 
 from rocketlib import IInstanceBase, tool_function, warning
 
 from ai.common.utils import normalize_tool_input, post_with_retry
+from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -45,9 +49,10 @@ from .IGlobal import IGlobal
 # v0 Platform API configuration
 # ---------------------------------------------------------------------------
 
-V0_API_BASE = 'https://api.v0.dev/v1'
-V0_CHATS_ENDPOINT = f'{V0_API_BASE}/chats'
-V0_REQUEST_TIMEOUT = 120  # seconds — generation can take a while
+# The chats endpoint under the connection's URL, which the v0 type's clientBase
+# ends in /v1 (https://api.v0.dev/v1 at the provider)
+V0_CHATS_PATH = '/chats'
+V0_REQUEST_TIMEOUT = 120  # seconds per attempt — generation can take a while
 
 
 class IInstance(IInstanceBase):
@@ -86,7 +91,7 @@ class IInstance(IInstanceBase):
         if not prompt:
             raise ValueError('prompt is required and must be a non-empty string')
 
-        body = self._call_v0(V0_CHATS_ENDPOINT, prompt)
+        body = self._call_v0(V0_CHATS_PATH, prompt)
         return _shape_chat(body)
 
     @tool_function(
@@ -128,16 +133,25 @@ class IInstance(IInstanceBase):
         if not chat_id:
             raise ValueError('chat_id is required — pass the value returned by a prior generate_ui call')
 
-        url = f'{V0_CHATS_ENDPOINT}/{chat_id}/messages'
-        body = self._call_v0(url, prompt)
+        # The chat id is one path segment: a slash, a query or a dot segment in
+        # it cannot reach another endpoint. quote() leaves "." and ".." as they
+        # are, and httpx would resolve them out of /chats/, so they are refused
+        if chat_id in ('.', '..'):
+            raise ValueError('chat_id is not a chat id — pass the value returned by a prior generate_ui call')
+        path = f'{V0_CHATS_PATH}/{quote(chat_id, safe="")}/messages'
+        body = self._call_v0(path, prompt)
         shaped = _shape_chat(body)
         # The follow-up response may omit the chat id; fall back to the known one.
         if not shaped.get('chat_id'):
             shaped['chat_id'] = chat_id
         return shaped
 
-    def _call_v0(self, url: str, prompt: str) -> Dict[str, Any]:
+    def _call_v0(self, path: str, prompt: str) -> Dict[str, Any]:
         """POST a prompt to a v0 Platform API endpoint and return the parsed body.
+
+        ``path`` is under the connection's URL; the control's client sends it
+        through the egress proxy, which writes the connection's key into the
+        request, so none is sent here.
 
         Error handling is left to the framework: ``_dispatch_tool`` calls tool
         methods with no try/except (exceptions propagate) and ``run_agent``
@@ -145,12 +159,29 @@ class IInstance(IInstanceBase):
         transport/HTTP failure, a non-JSON body, or an API-level error each
         raise rather than returning an error dict. Never logs response bodies.
         """
-        headers = {
-            'Authorization': f'Bearer {self.IGlobal.apikey}',
-            'Content-Type': 'application/json',
-        }
+        client = self.IGlobal.client
+        if client is None:
+            raise RuntimeError('tool_v0: the HTTP client is not initialized')
 
-        resp = post_with_retry(url, headers=headers, json={'message': prompt}, timeout=V0_REQUEST_TIMEOUT)
+        headers = {'Content-Type': 'application/json'}
+
+        # A failed request names v0 and why, never httpx's text, which names the
+        # egress proxy's internal address (R344 L2): the proxy's own refusal in
+        # its words, else v0's status and the message its error body carries
+        try:
+            resp = post_with_retry(
+                path, headers=headers, json={'message': prompt}, timeout=V0_REQUEST_TIMEOUT, client=client
+            )
+        except httpx.HTTPStatusError as exc:
+            refused = proxy_refusal(exc.response)
+            if refused:
+                raise RuntimeError(f'v0 request refused by the egress proxy: {refused}') from None
+            message = _api_message(exc.response)
+            raise RuntimeError(
+                f'v0 request failed (HTTP {exc.response.status_code})' + (f': {message}' if message else '')
+            ) from None
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f'v0 request failed: {type(exc).__name__}') from None
         try:
             body = resp.json()
         except ValueError as exc:
@@ -177,6 +208,28 @@ class IInstance(IInstanceBase):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _api_message(response: httpx.Response) -> Optional[str]:
+    """
+    The message a v0 error body carries (``{"error": {"message": ...}}``), at most 300 characters; None without one.
+
+    Args:
+        response: v0's answer, its body read.
+
+    Returns:
+        The message, or None.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    error = body.get('error') if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        error = error.get('message') or error.get('userMessage') or error.get('code')
+    if not isinstance(error, str) or not error.strip():
+        return None
+    return ' '.join(error.split())[:300]
 
 
 def _shape_chat(body: Dict[str, Any]) -> Dict[str, Any]:

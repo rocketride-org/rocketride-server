@@ -179,12 +179,19 @@ export class LogEventStream {
 	 * @returns The MonitorKey for addMonitor/removeMonitor.
 	 */
 	private monitorScope(): MonitorKey {
-		const { projectId, source, teamId, runKind } = this.stream;
+		const { projectId, source, teamId, runKind, owner, version } = this.stream;
+		// The owner wins over teamId (LogStreamRef), as it does on the
+		// chapter and segment reads: an org or team run is subscribed by its
+		// audience, which the server takes in teamId; a user-owned run is the
+		// caller's own, selected by runKind, whatever team it was billed to
+		const userOwned = Boolean(owner) && !owner!.startsWith('=org/') && !owner!.startsWith('=team/');
+		const scope = userOwned ? '' : owner || teamId;
 		return {
 			projectId,
 			source,
-			...(teamId ? { teamId } : {}),
-			...(!teamId && runKind === 'deploy' ? { runKind } : {}),
+			...(scope ? { teamId: scope } : {}),
+			...(!scope && runKind === 'deploy' ? { runKind } : {}),
+			...(version !== undefined ? { version } : {}),
 		};
 	}
 
@@ -384,6 +391,9 @@ export class LogEventStream {
 		laterSegIds: number[],
 	): Promise<LogTraceDetail> {
 		const slot = beginBody.id;
+		// The request tree the begin belongs to: SSE lines correlate by it (a
+		// slot is reused by the next request; a traceId never is)
+		const tree = beginBody.traceId;
 		const events: LogEvent[] = [];
 		let ended = false;
 		let endTime: number | undefined;
@@ -395,9 +405,9 @@ export class LogEventStream {
 				const body = ev.body as Record<string, unknown> | undefined;
 				if (!body) continue;
 				// The trace's events: its flow ops (slot = body.id) and the
-				// node's SSE narration on the same slot (body.pipe_id).
+				// node's SSE narration in the same request tree (body.traceId)
 				const isFlow = ev.event === 'apaevt_flow' && body.id === slot;
-				const isSse = ev.event === 'apaevt_sse' && body.pipe_id === slot;
+				const isSse = ev.event === 'apaevt_sse' && tree !== undefined && body.traceId === tree;
 				if (!isFlow && !isSse) continue;
 				// Seq-dedupe across sources (a tail copy may duplicate disk).
 				if (events.length > 0 && events[events.length - 1].body.logSeq >= ev.body.logSeq) continue;

@@ -48,7 +48,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from rocketlib.process import ProcessApi
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
@@ -74,6 +77,7 @@ class McpSseClient:
     def __init__(
         self,
         *,
+        process: ProcessApi,
         sse_endpoint: str,
         headers: Optional[Dict[str, str]] = None,
         protocol_version: str = '2025-11-25',
@@ -81,7 +85,8 @@ class McpSseClient:
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
     ) -> None:
-        """Create an MCP SSE client."""
+        """Create an MCP SSE client; ``process`` is the node's ``self.process``, which starts its reader thread."""
+        self._process = process
         self._sse_endpoint = str(sse_endpoint).strip()
         if not self._sse_endpoint:
             raise ValueError('sse_endpoint is required')
@@ -95,7 +100,7 @@ class McpSseClient:
         self._headers.setdefault('Accept', 'text/event-stream')
         self._headers.setdefault('User-Agent', f'{client_name}/{client_version}')
 
-        self._reader_thread: threading.Thread | None = None
+        self._reader_thread: threading.Thread | None = None  # noqa: TID251 - annotation only; started by self._process.thread
         self._stop = threading.Event()
         self._incoming: 'queue.Queue[dict]' = queue.Queue()
         self._endpoint_url: str | None = None
@@ -112,8 +117,7 @@ class McpSseClient:
             raise RuntimeError('MCP SSE client already started')
 
         self._stop.clear()
-        self._reader_thread = threading.Thread(target=self._reader_loop, name='McpSseReader', daemon=True)
-        self._reader_thread.start()
+        self._reader_thread = self._process.thread(self._reader_loop, name='McpSseReader', daemon=True)
 
         endpoint_url = self._wait_for_endpoint()
         self._endpoint_url = endpoint_url

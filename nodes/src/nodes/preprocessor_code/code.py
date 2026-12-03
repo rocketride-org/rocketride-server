@@ -32,9 +32,7 @@ depends(requirements)
 import importlib
 import re
 from tree_sitter import Language, Parser
-from typing import List, Dict, Any
-from ai.common.config import Config
-from ai.common.preprocessor import PreProcessorBase
+from typing import List, Dict, Any, Mapping
 
 RXFLAGS = re.MULTILINE | re.DOTALL
 
@@ -158,28 +156,22 @@ def detect_language_by_regex(code: str) -> str:
     return winner
 
 
-class PreProcessor(PreProcessorBase):
+class PreProcessor:
     """
     Use TreeSitter to split source code into meaningful chunks such as functions, classes, and statements.
     """
 
     languageParsers: Dict[str, Any] = {}
-    language: str = 'auto'
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
         """
-        Initialize the splitter with the given programming language.
+        Initialize the splitter; the language is chosen per call (see ``process``).
 
-        Supported languages: 'python', 'javascript', 'typescript', 'cpp'
+        Args:
+            provider: The node's logical type.
+            config: The control's resolved node config (nothing in it configures the splitter).
+            bag: The endpoint's shared bag.
         """
-        # Init the base
-        super().__init__(provider, connConfig, bag)
-
-        # Get the configuration
-        config = Config.getNodeConfig(provider, connConfig)
-
-        # Save the language
-        self.language = config.get('language', 'auto')
 
     def _getParser(self, language: str) -> Parser:
         """
@@ -295,21 +287,23 @@ class PreProcessor(PreProcessorBase):
         for ch in node.children:
             self._extract_chunks(ch, source, chunks)
 
-    def process(self, code: str) -> List[str]:
+    def process(self, code: str, language: str = 'auto') -> List[str]:
         """
         Split the given source code into meaningful chunks using TreeSitter.
-        """
-        language = None
 
-        if self.language == 'auto':
+        Args:
+            code: The source text.
+            language: The call's language: 'auto', 'c', 'cpp', 'python', 'javascript' or 'typescript'.
+
+        Returns:
+            The chunks; empty when ``auto`` cannot tell the language.
+        """
+        if language == 'auto':
             # Use regex-based language detection
             language = detect_language_by_regex(code)
 
             if not language or language == 'None':
                 return []
-        else:
-            # Use the specified language
-            language = self.language
 
         # Get our parser
         parser = self._getParser(language)

@@ -1,0 +1,299 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Unit tests for ai.egress.destination: where open egress may connect.
+
+No test touches the network: names resolve through a stand-in resolver that
+answers in ``socket.getaddrinfo``'s shape.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+
+import pytest
+
+from ai.egress.destination import DestinationRefused, check_address, resolve_destination
+
+
+def _answers(*addresses):
+    """A resolver that answers with these addresses, in getaddrinfo's shape."""
+
+    def resolve(host, port, **_kwargs):
+        out = []
+        for address in addresses:
+            if ':' in address:
+                out.append((socket.AF_INET6, socket.SOCK_STREAM, 6, '', (address, port, 0, 0)))
+            else:
+                out.append((socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port)))
+        return out
+
+    return resolve
+
+
+def _fails(host, port, **_kwargs):
+    raise socket.gaierror(socket.EAI_NONAME, 'Name or service not known')
+
+
+@pytest.mark.parametrize(
+    'address',
+    [
+        '0.0.0.0',
+        '127.0.0.1',
+        '127.8.8.8',
+        '10.0.0.1',
+        '172.16.5.4',
+        '192.168.1.1',
+        '169.254.169.254',  # the cloud metadata address
+        '100.64.0.1',  # carrier-grade NAT
+        '192.0.2.10',  # documentation
+        '198.18.0.1',  # benchmarking
+        '224.0.0.1',
+        '239.255.255.250',
+        '240.0.0.1',
+        '255.255.255.255',
+        '::',
+        '::1',
+        'fe80::1',
+        'fc00::1',
+        'fd12:3456::1',
+        'ff02::1',
+        '2001:db8::1',  # documentation
+        '::ffff:10.0.0.1',  # IPv4-mapped private
+        '::ffff:127.0.0.1',
+        '64:ff9b::a9fe:a9fe',  # NAT64 of 169.254.169.254
+        '64:ff9b::0a00:0001',  # NAT64 of 10.0.0.1
+        '2002:0a00:0001::1',  # 6to4 of 10.0.0.1
+    ],
+)
+def test_addresses_that_are_not_public_are_refused(address):
+    with pytest.raises(DestinationRefused):
+        check_address(address)
+
+
+@pytest.mark.parametrize(
+    'address, reason',
+    [
+        ('fec0::1', 'site-local'),  # is_global is True for it on Python 3.10
+        ('feff::1', 'site-local'),
+        ('4000::1', 'reserved'),  # outside 2000::/3, unallocated; is_global is True too
+        ('e000::1', 'reserved'),
+        ('::7f00:1', 'reserved'),  # IPv4-compatible ::127.0.0.1, deprecated
+    ],
+)
+def test_ipv6_site_local_and_reserved_addresses_are_refused(address, reason):
+    with pytest.raises(DestinationRefused, match=reason):
+        check_address(address)
+    with pytest.raises(DestinationRefused, match=reason):
+        resolve_destination('odd.example', 443, resolver=_answers(address))
+
+
+@pytest.mark.parametrize(
+    'address',
+    [
+        '93.184.215.14',
+        '1.1.1.1',
+        '2606:4700:4700::1111',
+        '2a00:1450:4001:81a::200e',
+        '64:ff9b::0101:0101',  # NAT64 of 1.1.1.1: in reserved ::/8, judged by the IPv4 address it carries
+        '::ffff:1.1.1.1',  # IPv4-mapped, the same
+    ],
+)
+def test_public_addresses_pass(address):
+    assert check_address(address) == ipaddress.ip_address(address)
+
+
+def test_the_cluster_ranges_the_caller_names_are_refused():
+    with pytest.raises(DestinationRefused, match='cluster'):
+        check_address('34.118.224.5', extra_refused=['34.118.224.0/20'])
+    assert check_address('34.118.240.5', extra_refused=['34.118.224.0/20'])
+
+
+def test_a_name_is_not_a_literal_address():
+    with pytest.raises(DestinationRefused):
+        check_address('example.com')
+
+
+def test_a_name_resolving_to_public_addresses_returns_them_without_repeats():
+    resolver = _answers('93.184.215.14', '93.184.215.14', '2606:2800:21f:cb07:6820:80da:af6b:8b2c')
+    got = resolve_destination('example.com', 443, resolver=resolver)
+    assert got == [
+        ipaddress.ip_address('93.184.215.14'),
+        ipaddress.ip_address('2606:2800:21f:cb07:6820:80da:af6b:8b2c'),
+    ]
+
+
+def test_a_name_resolving_to_a_private_address_is_refused():
+    with pytest.raises(DestinationRefused, match='internal.example'):
+        resolve_destination('internal.example', 80, resolver=_answers('10.1.2.3'))
+
+
+def test_a_name_with_any_refused_answer_is_refused_as_a_whole():
+    # mixed answers are what a rebinding attack looks like
+    with pytest.raises(DestinationRefused):
+        resolve_destination('rebind.example', 80, resolver=_answers('93.184.215.14', '127.0.0.1'))
+
+
+def test_localhost_is_refused_by_what_it_resolves_to():
+    with pytest.raises(DestinationRefused):
+        resolve_destination('localhost', 80, resolver=_answers('127.0.0.1', '::1'))
+
+
+def test_a_name_that_does_not_resolve_is_refused():
+    with pytest.raises(DestinationRefused, match='does not resolve'):
+        resolve_destination('nowhere.invalid', 80, resolver=_fails)
+
+
+def test_a_name_with_no_answer_is_refused():
+    with pytest.raises(DestinationRefused, match='no address'):
+        resolve_destination('empty.example', 80, resolver=_answers())
+
+
+def test_a_literal_address_is_checked_without_resolving():
+    def never(*_a, **_k):
+        raise AssertionError('a literal address must not be resolved')
+
+    assert resolve_destination('1.1.1.1', 443, resolver=never) == [ipaddress.ip_address('1.1.1.1')]
+    assert resolve_destination('[2606:4700:4700::1111]', 443, resolver=never) == [
+        ipaddress.ip_address('2606:4700:4700::1111')
+    ]
+    with pytest.raises(DestinationRefused):
+        resolve_destination('[::1]', 443, resolver=never)
+
+
+def test_a_scoped_link_local_answer_is_refused():
+    with pytest.raises(DestinationRefused):
+        resolve_destination('printer.local', 80, resolver=_answers('fe80::1%eth0'))
+
+
+@pytest.mark.parametrize('address', ['127.0.0.1', '::1', '10.0.0.1', '172.16.5.4', '192.168.1.1', 'fd12:3456::1'])
+def test_where_private_addresses_are_allowed_loopback_and_the_private_ranges_pass(address):
+    found = resolve_destination('lan.example', 80, resolver=_answers(address), allow_private=True)
+    assert found == [ipaddress.ip_address(address)]
+
+
+@pytest.mark.parametrize(
+    'address',
+    [
+        '169.254.169.254',  # the cloud metadata address: link-local
+        'fd00:ec2::254',  # AWS's IPv6 metadata address, a unique local one
+        'fe80::1',
+        '100.100.100.200',  # carrier-grade NAT, where Alibaba's metadata sits
+        '0.0.0.0',
+        '224.0.0.1',
+        '192.0.0.192',  # IETF protocol assignments, where Oracle's metadata sits
+        '::ffff:10.0.0.1',  # a private address carried in IPv6 is not let through as one
+    ],
+)
+def test_where_private_addresses_are_allowed_metadata_and_link_local_still_are_not(address):
+    with pytest.raises(DestinationRefused) as refused:
+        resolve_destination('inward.example', 80, resolver=_answers(address), allow_private=True)
+    # Refused whatever the setting: the refusal names no setting
+    assert 'allow_private' not in str(refused.value)
+
+
+@pytest.mark.parametrize('address', ['127.0.0.1', '10.0.0.1', 'fd12:3456::1'])
+def test_a_private_address_refused_by_the_setting_names_the_setting(address):
+    # R344: a self-hosted server on a private address, refused where the
+    # server does not allow private addresses: the refusal says which setting
+    for host, resolver in (('lan.example', _answers(address)), (address, _never)):
+        with pytest.raises(DestinationRefused) as refused:
+            resolve_destination(host, 80, resolver=resolver)
+        assert '"egress.allow_private" setting' in str(refused.value)
+
+
+@pytest.mark.parametrize('address', ['169.254.169.254', 'fe80::1', '8.8.8.8'])
+def test_an_address_no_setting_would_let_through_names_no_setting(address):
+    with pytest.raises(DestinationRefused) as refused:
+        resolve_destination('inward.example', 80, resolver=_answers(address), extra_refused=['8.8.8.0/24'])
+    assert 'allow_private' not in str(refused.value)
+
+
+def _never(*_a, **_k):
+    """A resolver a literal address must not reach."""
+    raise AssertionError('a literal address must not be resolved')
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        'fd00:ec2::254',  # AWS's IPv6 metadata address, unscoped
+        'fd00:ec2::254%1',  # the same address with a zone ID
+        '[fd00:ec2::254%eth0]',
+        'fe80::1%eth0',  # link-local, scoped
+    ],
+)
+def test_a_metadata_or_link_local_literal_is_refused_with_or_without_a_zone_id(host):
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never, allow_private=True)
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never)
+    with pytest.raises(DestinationRefused):
+        check_address(host.strip('[]'))
+
+
+def test_a_scoped_metadata_literal_is_refused_as_a_metadata_address():
+    # the zone ID must not turn it into an ordinary unique local address
+    with pytest.raises(DestinationRefused, match='metadata'):
+        resolve_destination('fd00:ec2::254%1', 80, resolver=_never, allow_private=True)
+
+
+@pytest.mark.parametrize('host', ['fd12:3456::1', 'fd12:3456::1%1', '[fd12:3456::1%eth0]'])
+def test_where_private_addresses_are_allowed_a_unique_local_literal_passes_with_or_without_a_zone_id(host):
+    found = resolve_destination(host, 80, resolver=_never, allow_private=True)
+    assert [ipaddress.IPv6Address(int(address)) for address in found] == [ipaddress.ip_address('fd12:3456::1')]
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never)
+
+
+def test_where_private_addresses_are_allowed_the_cluster_ranges_are_still_refused():
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination(
+            'pod.example', 80, resolver=_answers('10.1.2.3'), extra_refused=['10.0.0.0/8'], allow_private=True
+        )
+
+
+@pytest.mark.parametrize(
+    ('literal', 'refused'),
+    [
+        # the IPv4-mapped and NAT64 forms of a refused loopback range: before,
+        # the private setting let them through as loopback before the carried
+        # address was compared with the range (the review of R98 commit B)
+        ('::ffff:127.0.0.1', '127.0.0.0/8'),
+        ('64:ff9b::7f00:1', '127.0.0.0/8'),
+        ('::ffff:10.9.0.5', '10.9.0.0/16'),
+        ('64:ff9b::a09:5', '10.9.0.0/16'),
+    ],
+)
+def test_an_ipv6_form_carrying_a_refused_ipv4_address_is_refused_as_a_cluster_address(literal, refused):
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination(literal, 80, resolver=_never, extra_refused=[refused], allow_private=True)
+
+
+def test_the_mapped_loopback_the_private_setting_lets_through_is_still_refused_when_its_range_is():
+    # what the private setting alone does with it: loopback, let through
+    assert resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, allow_private=True)
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, extra_refused=['127.0.0.0/8'], allow_private=True)

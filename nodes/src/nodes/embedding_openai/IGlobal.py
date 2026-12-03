@@ -24,39 +24,42 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
-from rocketlib import IGlobalBase, OPEN_MODE
-from ai.common.config import Config
-from ai.common.embedding import EmbeddingBase
+from typing import Any, Optional
+from rocketlib import IGlobalBase
+
+from .OpenAIEmbeddingWrapper import OpenAIEmbeddingWrapper
 
 
 # ----------------------------------
 # Define the IGlobal C++ will call
 # ----------------------------------
 class IGlobal(IGlobalBase):
-    embedding: EmbeddingBase | None = None
+    embedding: Optional[Any] = None
 
     # ----------------------------------
     # Common methods
     # ----------------------------------
     def beginGlobal(self):
-        # Are we in config mode or some other mode?
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            # We are going to get a call to configureService but
-            # we don't actually need to load the driver for that
-            pass
-        else:
-            # Import what we need
-            from .OpenAIEmbeddingWrapper import OpenAIEmbeddingWrapper
+        """Build the OpenAI embedding client on the node's connection at the egress proxy.
 
-            # Get our bag
-            bag = self.IEndpoint.endpoint.bag
+        The node holds no key: its service declares an ``openai`` credential, so
+        the server resolves the connection its caller's levels chose, and the
+        embedder reaches OpenAI through the egress proxy, which writes the
+        connection's key into each request. The model is each call's: the
+        wrapper keeps one embedder per model a call asks for.
 
-            # Get this nodes config
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        bag = self.IEndpoint.endpoint.bag
 
-            # Get the embedding
-            self.embedding = OpenAIEmbeddingWrapper(self.glb.logicalType, config, bag)
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        self.embedding = OpenAIEmbeddingWrapper(self.config.node.provider, self.config, bag, credential)
 
     def endGlobal(self):
-        # Destroy the embedding module
-        self.embedding = None
+        """Close the embedder's clients and let it go."""
+        embedding, self.embedding = self.embedding, None
+        if embedding is not None:
+            embedding.close()

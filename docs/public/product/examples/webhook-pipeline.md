@@ -53,8 +53,8 @@ Three nodes, one connection each. The `webhook` source receives the request, the
 ## Start the pipeline
 
 ```bash
-# The engine's key. Replace rr_local with the key your engine was started with.
-# For a local engine started without a key, any non-empty value works.
+# The key the CLI sends. Replace rr_local with the key your engine requires (its
+# RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 export ROCKETRIDE_OPENAI_API_KEY=sk-...
 
@@ -66,20 +66,26 @@ Output:
 ```text
 Starting pipeline from ./chat.pipe...
 Pipeline started.
-Token: <task-token>
-Stop it with: rocketride stop --token <task-token>
+Token: =control/1234abcd...
+Stop it with: rocketride stop --token =control/1234abcd...
 ```
 
 `start` exits after it prints the token. The pipeline keeps running on the
-engine until you stop it with that command. The token is not an address.
+engine until you stop it with that command. The token names this run for `stop`
+and `upload`; it is not the pipeline's address and is never sent as a key.
 
 ## Send a question
 
 A running webhook pipeline is reached on the engine's own port, at
-`/webhook/<project_id>/<source>`. Both parts come from the pipeline file: here
-`project_id` is `webhook-example` and `source` is `source_1`. The request must
-carry the engine's API key (the `ROCKETRIDE_APIKEY` you set for the CLI) as a
-bearer token. A request without it is refused with 401.
+`/webhook/<address>`. The address is `developerId.pipelineId.source` in one path
+segment: the pipeline's `project_id` (`webhook-example`) and its source
+(`source_1`), under your developer id. On a local engine the developer id is
+`rocketride`, so this pipeline is `rocketride.webhook-example.source_1`; on
+RocketRide Cloud it is your organization's. The request must carry an API key
+as a bearer token, in the header only (a URL never carries a credential): on a
+local engine, the key the engine requires, which is the `ROCKETRIDE_APIKEY` you
+set for the CLI. A request without one is refused with 401. See
+[Endpoint authentication](/operate/security#endpoint-authentication).
 
 The LLM in this pipeline listens on the `questions` lane, so send the question
 as `application/rocketride-question` with this JSON body. Plain text is not treated
@@ -89,7 +95,7 @@ curl reads the key from your shell, not from `.env`. It is the `ROCKETRIDE_APIKE
 you exported before `start`:
 
 ```bash
-curl -X POST "http://localhost:5565/webhook/webhook-example/source_1" \
+curl -X POST "http://localhost:5565/webhook/rocketride.webhook-example.source_1" \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -H "Content-Type: application/rocketride-question" \
   -d '{"type":"question","questions":[{"text":"What is the capital of France?"}]}'
@@ -122,26 +128,21 @@ HTTP endpoint, no `curl` required:
 { "id": "source_1", "provider": "chat" }
 ```
 
-Restart the pipeline. The chat page is on the engine port, at
-`http://localhost:5565/chat/webhook-example/source_1?auth=<task token>`. Use the
-task token that `rocketride start` prints. `start` does not print the address
-itself.
+Restart the pipeline. `start` does not print an address. You chat with it in
+the Playground, the platform app `rocketride.playground`: press **Open in
+Playground** on the chat node in the Builder and it opens beside the canvas,
+bound to this pipeline's address. From a browser, open the signed-in deep link
+on the engine's own address:
 
-The task token is private, so do not share this link. A link for other people
-must use the public key (`pk_...`) that the chat node publishes; the VS Code
-extension shows it.
+```text
+http://localhost:5565/?appid=rocketride.playground&pipe=rocketride.webhook-example.source_1
+```
 
-Open that URL in a browser and start typing. The `?auth=` query parameter is a
-convenience for supplying the credential to the browser; the Chat UI stores it
-in session storage for subsequent page loads. The page opens with any
-credential, but sending a question needs the task token. Your engine key
-(`ROCKETRIDE_APIKEY`) opens the page, then fails with "Your pipeline is not
-running". Webhook requests use the engine key in an
-`Authorization: Bearer <ROCKETRIDE_APIKEY>` header.
-
-The URL includes the project and source identifiers, so it is
-specific to this pipeline. The legacy `/webhook`, `/task/data`, `/chat`, and
-`/dropper` URLs continue to work for existing integrations.
+Once the pipeline is published, anyone you share it with reaches the same chat
+by signing in and opening
+`?appid=rocketride.playground&pipe=<developerId>.webhook-example.source_1`.
+No credential rides a URL, so the link is safe to pass on; webhook requests use
+an `rr_` key in an `Authorization: Bearer` header.
 
 ## Add a system prompt
 

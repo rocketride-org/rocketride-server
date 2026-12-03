@@ -21,6 +21,7 @@
  */
 
 import 'shell/themes/rocketride-default.css';
+import { registryIdOf } from 'rocketride';
 import '../../../themes/rocketride-vscode.css';
 import '../../styles/root.css';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -34,6 +35,7 @@ import { announceFramePresence, createFrameBusPeer, createToolChannel } from 'sh
 import { createBusAppBuilderHost } from 'shared/tools/appdev';
 import type { AppErrorRow, AppEventRow, AppSummary, BuildStatusTick, ConsoleRow, IAppBuilderHost, ListingDraft, PreflightCheck, WatchStatus } from 'shared/tools/appdev';
 import type { AppBuilderLoadPayload } from 'shared/ops/previewOps';
+import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsModel';
 // The UNBOUND builder's body: the New App wizard (the builder's empty state).
 import { NewAppWizard } from 'shared/tools/appdev/views/new-app/NewAppWizard';
 import { createBusNewAppWizardHost } from 'shared/tools/appdev/views/new-app/newAppWizardBusHost';
@@ -632,6 +634,9 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 
 		const feedTime = (): string => new Date().toLocaleTimeString(undefined, { hour12: false });
 
+		// The server names this app by its registry name (the slug inside the
+		// organization's developer namespace); the files carry the slug.
+		const registryId = (): string => registryIdOf(appId, (cm.getClient()?.getAccountInfo() as { organization?: { developerId?: string | null } } | undefined)?.organization?.developerId);
 		const offs = [
 			// Watch/build status (RETAINED — replay covers a reloaded webview;
 			// an undefined delivery is the close-time retraction).
@@ -700,7 +705,7 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				// pnpm/tsc/rsbuild output — one Console row PER LINE.
 				if (event.event === 'apaevt_build' && event.body) {
 					const b = event.body as { appId?: string; phase?: string; lines?: string[] };
-					if (b.appId === appId && Array.isArray(b.lines)) {
+					if (b.appId === registryId() && Array.isArray(b.lines)) {
 						const prefix = `[build:${b.phase || '?'}]`;
 						for (const line of b.lines) emitConsole({ time: feedTime(), level: 'log', text: `${prefix} ${line}` });
 					}
@@ -709,7 +714,7 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				// display word per lifecycle transition ('' clears).
 				if (event.event === 'apaevt_build_status' && event.body) {
 					const b = event.body as { appId?: string; version?: number; status?: string };
-					if (b.appId === appId && typeof b.status === 'string') {
+					if (b.appId === registryId() && typeof b.status === 'string') {
 						emitBuildStatus({ version: b.version, status: b.status });
 					}
 				}
@@ -718,7 +723,7 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				// are keyed by version alone — drop them with the identity).
 				if (event.event === 'app:statusChanged' && event.body) {
 					const b = event.body as { appId?: string };
-					if (b.appId === appId) {
+					if (b.appId === registryId()) {
 						buildTicks.current.clear();
 						setAccountSeq((n) => n + 1);
 					}
@@ -728,7 +733,7 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				// identity is unchanged, so the retained build words stay.
 				if (event.event === 'apaevt_deploy' && event.body) {
 					const b = event.body as { projectId?: string };
-					if (b.projectId === appId) {
+					if (b.projectId === registryId()) {
 						for (const fn of deployChangedListeners.current) fn();
 					}
 				}
@@ -906,15 +911,24 @@ const VscodeAppBuilder: React.FC<{ appId: string }> = ({ appId: stampedAppId }) 
 				await req('host.preview.saveListing', { app: appId, draft });
 			},
 			runPreflight: async () => await req<PreflightCheck[]>('host.preview.preflight', { app: appId }),
-			adoptDeveloperId: async (developerId) => {
-				await req('host.preview.adoptDeveloperId', { app: appId, developerId });
+			// Package assets: native pick (bytes) + text/image reads for the
+			// icon and README.
+			pickAssetFile: async (accept) => {
+				const picked = await req<{ name: string; dataB64: string } | null>('host.preview.pickAssetFile', { app: appId, accept });
+				return picked ? { name: picked.name, data: base64ToBytes(picked.dataB64) } : null;
 			},
-			// Package assets: native pick (app-folder-relative result) + text
-			// read for the icon/README previews.
-			pickAppFile: async (kind) => await req<string | null>('host.preview.pickAppFile', { app: appId, kind }),
 			pickIncludePath: async () => await req<string | null>('host.preview.pickIncludePath', { app: appId }),
-			readAppTextFile: async (relPath) => await req<string>('host.preview.readTextFile', { app: appId, relPath }),
+			// Null only when the file does not exist; any other failure rejects.
+			readAppTextFile: async (relPath) => await req<string | null>('host.preview.readTextFile', { app: appId, relPath }),
 			readAppImageDataUri: async (relPath) => await req<string | null>('host.preview.readImage', { app: appId, relPath }),
+			// PACKAGE › Assets writes and opens beside the manifest; bytes cross
+			// the bridge as base64 strings, like the image reads above.
+			writeAppFile: async (relPath, data) => {
+				await req('host.preview.writeFile', { app: appId, relPath, ...(typeof data === 'string' ? { text: data } : { dataB64: bytesToBase64(data) }) });
+			},
+			openAppFile: async (relPath) => {
+				await req('host.preview.openFile', { app: appId, relPath });
+			},
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- cm is a singleton
 	}, [capabilities, previewUrl, proxyPreviewUrl, req, accountSeq, subscribeEvents, subscribeConsole, subscribeErrors, subscribeWatch, subscribeBuildStatus, subscribeDeployChanged]);

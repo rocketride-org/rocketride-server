@@ -4,63 +4,58 @@
 # =============================================================================
 
 """
-Persistent Memory node — global (per-pipe) state.
+Persistent Memory node — global (per-control) state.
 
-Creates the ``PersistentMemoryStore`` with the configured backend and
-makes it available to all instances via ``self.store``.
+The backend is the control's: on the ``redis`` branch the IGlobal holds the
+connection pool to the configured Redis; on the ``memory`` branch it holds
+nothing, because the sessions live in each binding's ``self.state``, which
+the server keeps in the caller's scope so any replica serves the next call. The history
+cap, the summarization and the session time to live are per-call parameters
+the instance reads from its settings.
 """
 
 from __future__ import annotations
 
-from rocketlib import IGlobalBase, OPEN_MODE
-from ai.common.config import Config
+import os
+
+from rocketlib import IGlobalBase
+
+from .memory_store import RedisBackend
 
 
 class IGlobal(IGlobalBase):
-    """Global state for memory_persistent — holds the store and config."""
+    """Global state for memory_persistent: the Redis pool on the redis branch, else nothing."""
 
-    store = None
-    config = None
+    redis = None
 
     def beginGlobal(self) -> None:
-        """Initialize the persistent memory store from node configuration."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
+        """Connect to the configured Redis when the control's backend is ``redis``."""
+        # The memory branch keeps its sessions in each binding's self.state: nothing to hold here
+        config = self.config
+        if config.backend != 'redis':
             return
 
-        import os
         from depends import depends  # type: ignore
 
-        # Load the requirements
+        # Load the requirements (the redis client is imported by the redis backend)
         requirements = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt')
         depends(requirements)
 
-        # Load node configuration
-        self.config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        # Build store from config
-        from .memory_store import PersistentMemoryStore
-
-        backend = self.config.get('backend', 'memory')
-        self.store = PersistentMemoryStore(
-            backend=backend,
-            max_history=int(self.config.get('max_history', 100)),
-            auto_summarize=bool(self.config.get('auto_summarize', True)),
-            redis_host=self.config.get('redis_host', 'localhost'),
-            redis_port=int(self.config.get('redis_port', 6379)),
-            redis_password=self.config.get('redis_password') or None,
-            session_ttl_hours=float(self.config.get('session_ttl_hours', 0)),
+        self.redis = RedisBackend(
+            host=config.redis_host,
+            port=config.redis_port,
+            password=config.get('redis_password') or None,
         )
 
     def endGlobal(self) -> None:
-        """Release resources and close backend connections.
+        """Release the Redis pool.
 
         Uses ``try/finally`` to guarantee the backend is released even if
         ``close()`` raises (e.g. transient Redis error during disconnect),
         preventing connection leaks in long-running pipelines.
         """
         try:
-            if self.store is not None:
-                self.store.backend.close()
+            if self.redis is not None:
+                self.redis.close()
         finally:
-            self.store = None
-            self.config = None
+            self.redis = None

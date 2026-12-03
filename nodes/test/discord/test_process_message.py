@@ -35,9 +35,18 @@ import types
 from unittest import mock
 
 import pytest
+from rocketlib.process import ProcessApi
 
 _NODE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src/nodes/discord'))
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
+
+
+def _parameters_group(schema):
+    """The "parameters" group of the converted definition: the ordered property references it shows."""
+    for prop in schema['properties']:
+        if isinstance(prop, dict) and prop.get('name') == 'parameters':
+            return prop['properties']
+    raise AssertionError('services.json has no "parameters" group')
 
 
 def _load_services_json():
@@ -120,10 +129,11 @@ def _load_endpoint_class():
     rocketlib = types.ModuleType('rocketlib')
 
     class _IEndpointBase:
-        pass
+        # A real ProcessApi, as IEndpointBase.process gives: it starts threads normally and charges nothing without a meter
+        process = ProcessApi()
 
     rocketlib.IEndpointBase = _IEndpointBase
-    for _name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
+    for _name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
         setattr(rocketlib, _name, mock.Mock(name=_name))
     rocketlib.getObject = mock.Mock(name='getObject')
     rocketlib.isCancelled = mock.Mock(name='isCancelled', return_value=False)
@@ -736,24 +746,19 @@ class TestMetadataAndEvents:
     def test_sse_broadcast_for_objects_and_events(self):
         module = sys.modules['_discord_node.IEndpoint']
         endpoint, pipe = self._pipeline_endpoint()
-        pipe.pipeId = 7
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': []}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('hello', 44, 55, {'correlationId': '55'})
             endpoint._emit_event_pipeline(
                 {'messageId': '55', 'channelId': '44', 'correlationId': '55'}, 'no_reply', {'reason': 'no_answer'}
             )
 
-        calls = fake_engine.monitorSSE.call_args_list
-        assert [c.args[:2] for c in calls] == [(7, 'discord'), (7, 'discord')]
-        message, no_reply = calls[0].args[2], calls[1].args[2]
+        # The pipe sends the event: the engine stamps it with the pipe's binding
+        calls = pipe.sendSSE.call_args_list
+        assert [c.args for c in calls] == [('discord',), ('discord',)]
+        message, no_reply = calls[0].kwargs, calls[1].kwargs
         assert message['schemaVersion'] == 1
         assert (message['eventType'], message['lane'], message['text']) == ('message', 'text', 'hello')
         assert message['metadata']['correlationId'] == '55'
@@ -1183,19 +1188,13 @@ class TestThreadHistoryContext:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = IEndpoint.__new__(IEndpoint)
         pipe = mock.Mock()
-        pipe.pipeId = 7
         target = mock.Mock()
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': ['ok']}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline(
                 "User's latest message: q\n\n...context...",
                 44,
@@ -1205,7 +1204,7 @@ class TestThreadHistoryContext:
                 context_chars=11,
             )
 
-        payload = fake_engine.monitorSSE.call_args.args[2]
+        payload = pipe.sendSSE.call_args.kwargs
         assert payload['text'] == 'q', 'SSE must show what the user actually wrote'
         assert payload['contextChars'] == 11
         assert pipe.writeText.call_args.args[0].startswith("User's latest message: q")
@@ -2530,9 +2529,9 @@ class TestTeamMentionAlias:
     def test_services_json_declares_the_field(self):
         schema = _load_services_json()
 
-        field = schema['fields']['discord.teamMentionAlias']
+        field = schema['propertyDefinitions']['discord.teamMentionAlias']
         assert field['default'] == ''
-        assert 'discord.teamMentionAlias' in schema['fields']['Pipe.source.parameters']['properties']
+        assert 'discord.teamMentionAlias' in _parameters_group(schema)
 
 
 class TestNonAnswerRetry:
@@ -2659,23 +2658,17 @@ class TestNonAnswerRetry:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = IEndpoint.__new__(IEndpoint)
         pipe = mock.Mock()
-        pipe.pipeId = 7
         target = mock.Mock()
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': ['ok']}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'})
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'}, '55:retry1', retry=1)
 
-        original, retried = (call.args[2] for call in fake_engine.monitorSSE.call_args_list)
+        original, retried = (call.kwargs for call in pipe.sendSSE.call_args_list)
         assert 'retry' not in original
         assert retried['retry'] == 1
         assert (retried['lane'], retried['text'], retried['contextChars']) == ('text', 'q', 0)
@@ -2686,10 +2679,10 @@ class TestNonAnswerRetry:
     def test_services_json_declares_the_field(self):
         schema = _load_services_json()
 
-        field = schema['fields']['discord.nonAnswerRetries']
+        field = schema['propertyDefinitions']['discord.nonAnswerRetries']
         assert field['default'] == 1
         assert (field['minimum'], field['maximum']) == (0, 3)
-        assert 'discord.nonAnswerRetries' in schema['fields']['Pipe.source.parameters']['properties']
+        assert 'discord.nonAnswerRetries' in _parameters_group(schema)
 
 
 class TestEmptyAnswerRetry:
@@ -3789,7 +3782,7 @@ class TestNumericAndMentionConfig:
         [('backfillLimit', 100), ('threadHistoryLimit', 100), ('threadHistoryMaxChars', 20000)],
     )
     def test_the_schema_bounds_the_support_numbers(self, field, maximum):
-        declared = _load_services_json()['fields'][f'discord.{field}']
+        declared = _load_services_json()['propertyDefinitions'][f'discord.{field}']
 
         assert declared['minimum'] == 0
         assert declared['maximum'] == maximum
@@ -4296,8 +4289,8 @@ class TestNumberedChunks:
     def test_services_json_declares_the_field(self):
         schema = _load_services_json()
 
-        assert schema['fields']['discord.numberChunks']['default'] is False
-        assert 'discord.numberChunks' in schema['fields']['Pipe.source.parameters']['properties']
+        assert schema['propertyDefinitions']['discord.numberChunks']['default'] is False
+        assert 'discord.numberChunks' in _parameters_group(schema)
 
 
 # ---------------------------------------------------------------------------
@@ -5079,10 +5072,10 @@ class TestPipelineTimeout:
     def test_services_json_declares_the_field_off(self):
         schema = _load_services_json()
 
-        field = schema['fields']['discord.pipelineTimeoutSeconds']
+        field = schema['propertyDefinitions']['discord.pipelineTimeoutSeconds']
         assert field['default'] == 0
         assert field['minimum'] == 0
-        assert 'discord.pipelineTimeoutSeconds' in schema['fields']['Pipe.source.parameters']['properties']
+        assert 'discord.pipelineTimeoutSeconds' in _parameters_group(schema)
 
 
 class TestDeliveryAndShutdownEdges:
@@ -5276,7 +5269,7 @@ class TestConcurrentMessages:
         assert TestNumericAndMentionConfig._parse({'maxAttachmentBytes': 1})._max_attachment_bytes == 1
 
     def test_the_schema_sets_the_attachment_size_minimum(self):
-        assert _load_services_json()['fields']['discord.maxAttachmentBytes']['minimum'] == 1
+        assert _load_services_json()['propertyDefinitions']['discord.maxAttachmentBytes']['minimum'] == 1
 
     @pytest.mark.parametrize(
         ('configured', 'expected'),
@@ -5409,12 +5402,12 @@ class TestConcurrentMessages:
 
     def test_services_json_declares_the_settings(self):
         schema = _load_services_json()
-        field = schema['fields']['discord.maxConcurrentMessages']
+        field = schema['propertyDefinitions']['discord.maxConcurrentMessages']
         assert field['type'] == 'number'
         assert (field['default'], field['minimum'], field['maximum']) == (4, 1, 32)
         assert field['title'] and field['description']
-        assert 'discord.maxConcurrentMessages' in schema['fields']['Pipe.source.parameters']['properties']
-        assert schema['fields']['discord.maxAttachmentBytes']['maximum'] == 104857600
+        assert 'discord.maxConcurrentMessages' in _parameters_group(schema)
+        assert schema['propertyDefinitions']['discord.maxAttachmentBytes']['maximum'] == 104857600
 
         with open(_SERVICES_JSON, 'r', encoding='utf-8') as handle:
             lines = handle.read().split('\n')

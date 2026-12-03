@@ -37,12 +37,13 @@
  * states instead of dead chrome.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ConfirmDialog, EmptyState, InputField, Modal, StatusBadge } from 'shell';
+import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, storeTargetOf, versionCardActionsOf } from 'shared/components/deploy';
+import type { IPublishTarget } from 'shared/components/deploy';
 import type { AppSummary, AppVersionInfo, BuildStatusTick, IAppBuilderHost, RungPin } from '../../../../types';
 import { pinStatusOf, versionBadgeOf } from '../../../../servingStatus';
-import type { ServingTone } from '../../../../servingStatus';
-import { useDeveloperRegistration } from '../../../useDeveloperRegistration';
+import { useDeveloperRegistration, withClaimRecheck } from '../../../useDeveloperRegistration';
 
 // =============================================================================
 // TYPES
@@ -102,12 +103,6 @@ const styles: Record<string, React.CSSProperties> = {
 		color: 'var(--rr-text-disabled)',
 		marginLeft: 8,
 	},
-	// The failed badge is a DOOR (click opens the build log) — cursor and
-	// title carry the affordance; the badge itself stays the stock chip.
-	failedBadgeWrap: {
-		cursor: 'pointer',
-		display: 'inline-flex',
-	},
 	// The build-log viewer body (inside the stock Modal).
 	logPre: {
 		fontFamily: 'var(--rr-font-mono, Consolas, monospace)',
@@ -145,6 +140,8 @@ const styles: Record<string, React.CSSProperties> = {
 		// them to one height, and ragged mid-card buttons read as clutter.
 		display: 'flex',
 		flexDirection: 'column',
+		// The delete mark anchors to the card's top-right corner.
+		position: 'relative',
 	},
 	cardVersion: {
 		fontSize: 15,
@@ -168,21 +165,15 @@ const styles: Record<string, React.CSSProperties> = {
 		fontStyle: 'italic',
 		marginTop: 5,
 	},
+	// Chips and actions are the card's FOOTER, pinned to the bottom together
+	// (decided 2026-11-16): cards with short and long messages line up.
 	chips: {
 		display: 'flex',
 		gap: 5,
 		flexWrap: 'wrap',
-		marginTop: 9,
-		minHeight: 20,
-	},
-	cardAction: {
-		// auto margin pins the buttons to the card bottom (see card).
 		marginTop: 'auto',
-		paddingTop: 10,
-		display: 'flex',
-		gap: 6,
-		flexWrap: 'wrap',
-		alignItems: 'center',
+		paddingTop: 9,
+		minHeight: 20,
 	},
 	publishCard: {
 		minWidth: 225,
@@ -213,17 +204,6 @@ const styles: Record<string, React.CSSProperties> = {
 	publishHint: {
 		fontSize: 11,
 		color: 'var(--rr-text-disabled)',
-	},
-	miniBtn: {
-		padding: '4px 11px',
-		fontSize: 11.5,
-		background: 'var(--rr-bg-paper)',
-		border: '1px solid var(--rr-border-hover)',
-		borderRadius: 4,
-		color: 'var(--rr-color-secondary)',
-		fontWeight: 600,
-		cursor: 'pointer',
-		whiteSpace: 'nowrap',
 	},
 	livePanel: {
 		margin: '20px 26px 30px',
@@ -285,31 +265,6 @@ const styles: Record<string, React.CSSProperties> = {
 		color: 'var(--rr-text-secondary)',
 		fontSize: 12,
 	},
-	// Pipe-pattern state text on where-live rows: a colored dot + word.
-	liveStateOk: {
-		fontSize: 11.5,
-		fontWeight: 600,
-		color: 'var(--rr-color-success)',
-		whiteSpace: 'nowrap',
-	},
-	liveStateWarn: {
-		fontSize: 11.5,
-		fontWeight: 600,
-		color: 'var(--rr-color-warning)',
-		whiteSpace: 'nowrap',
-	},
-	liveStateError: {
-		fontSize: 11.5,
-		fontWeight: 600,
-		color: 'var(--rr-color-error)',
-		whiteSpace: 'nowrap',
-	},
-	liveStateMuted: {
-		fontSize: 11.5,
-		fontWeight: 600,
-		color: 'var(--rr-text-disabled)',
-		whiteSpace: 'nowrap',
-	},
 	liveWhen: {
 		fontSize: 11.5,
 		color: 'var(--rr-text-disabled)',
@@ -335,51 +290,6 @@ const styles: Record<string, React.CSSProperties> = {
 		border: '1px solid transparent',
 		borderRadius: 4,
 		cursor: 'pointer',
-		whiteSpace: 'nowrap',
-	},
-	// "Publish v<N> to…" audience rows (the pipe deploy dialog's picker
-	// pattern): full-width row buttons, current pin state right-aligned.
-	pubRow: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 10,
-		width: '100%',
-		padding: '10px 14px',
-		marginBottom: 8,
-		fontSize: 12.5,
-		fontWeight: 600,
-		textAlign: 'left',
-		background: 'var(--rr-bg-input)',
-		color: 'var(--rr-text-primary)',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 6,
-		cursor: 'pointer',
-	},
-	// An audience the version's review state does not allow (Public before
-	// 'ready') — visible so the ladder is learnable, disabled so the server
-	// never has to bounce it.
-	pubRowOff: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 10,
-		width: '100%',
-		padding: '10px 14px',
-		marginBottom: 8,
-		fontSize: 12.5,
-		fontWeight: 600,
-		textAlign: 'left',
-		background: 'var(--rr-bg-input)',
-		color: 'var(--rr-text-secondary)',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 6,
-		cursor: 'not-allowed',
-		opacity: 0.55,
-	},
-	pubRowState: {
-		marginLeft: 'auto',
-		fontSize: 11.5,
-		fontWeight: 400,
-		color: 'var(--rr-text-secondary)',
 		whiteSpace: 'nowrap',
 	},
 	// Per-pin soft-remove on the where-live rows.
@@ -435,29 +345,27 @@ const styles: Record<string, React.CSSProperties> = {
 // =============================================================================
 
 /** Uppercase audience chip from a pin — the pipe deploy card's pattern:
- * chips NAME the audiences serving this version (ME / <TEAM NAME> / STORE),
+ * chips NAME the audiences serving this version (ME / <TEAM NAME> / ORG / STORE),
  * never a generic kind. */
 function chipLabelOf(pin: RungPin): string {
 	if (pin.rung === 'personal') return 'ME';
 	if (pin.rung === 'public') return 'STORE';
-	const name = pin.handle.startsWith('@team/') ? pin.handle.slice('@team/'.length) : pin.handle;
-	return name.toUpperCase();
+	if (pin.rung === 'org') return 'ORG';
+	// The server composes the handle ('@Development', or '=team/<tid>' for a
+	// team the caller cannot name); the chip shows it as given, parsed by no one
+	return pin.handle.toUpperCase();
 }
 
-/** Where-live row text style by serving tone. */
-const LIVE_STATE_STYLE: Record<ServingTone, 'liveStateOk' | 'liveStateWarn' | 'liveStateError' | 'liveStateMuted'> = {
-	ok: 'liveStateOk',
-	warn: 'liveStateWarn',
-	error: 'liveStateError',
-	muted: 'liveStateMuted',
-};
-
-/** A where-live row's state: what a browser in this audience actually gets
- * (#2461) — serving, or why not, from the server's own serving gate. */
-const LiveState: React.FC<{ pin: RungPin }> = ({ pin }) => {
-	const status = pinStatusOf(pin);
-	return <span style={styles[LIVE_STATE_STYLE[status.tone]]}>&#9679; {status.word}</span>;
-};
+/**
+ * The pin a publish target lands on. The two target words the dialog writes
+ * itself find their pin by rung (the caller's own space, the store); a team
+ * row's target IS that team's audience, which its pin carries back unchanged.
+ */
+function pinOf(pins: RungPin[], target: string): RungPin | undefined {
+	if (target === '@me') return pins.find((p) => p.rung === 'personal');
+	if (target === '@public') return pins.find((p) => p.rung === 'public');
+	return pins.find((p) => p.target === target);
+}
 
 /**
  * The version's effective server-build word: the live ticker wins while the
@@ -510,12 +418,22 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 	// ── Data — loaded through the host adapter, seeded from the cache ─────
 	const [versions, setVersions] = useState<AppVersionInfo[] | null>(() => railCache.get(app.id)?.versions ?? null);
 	const [pins, setPins] = useState<RungPin[] | null>(() => railCache.get(app.id)?.pins ?? null);
+	// null pins = the where-live lookup has not SUCCEEDED yet (still loading,
+	// or failed); only a successful lookup may say an audience is unpublished.
+	const [pinsFailed, setPinsFailed] = useState(false);
 	// The version whose "Publish to…" audience dialog is open (null = none).
 	const [publishFor, setPublishFor] = useState<AppVersionInfo | null>(null);
 	// The caller's team roster for the publish dialog (null = not loaded).
-	const [teams, setTeams] = useState<Array<{ id: string; name: string }> | null>(null);
+	const [teams, setTeams] = useState<Array<{ id: string; name: string; audience: string }> | null>(null);
+	/** The org rung's target for an org admin ('' for anyone else, or until loaded). */
+	const [orgTarget, setOrgTarget] = useState<string>('');
 	// The pin awaiting soft-remove confirmation (null = none).
 	const [removePin, setRemovePin] = useState<RungPin | null>(null);
+	// A publish chosen in the dialog, awaiting its confirmation (decided
+	// 2026-11-16: every pointer move is confirmed, on apps as on pipelines).
+	// target is what the publish verb takes: '@me', '@public', or a team's
+	// audience exactly as the server sent it (plan 2.5).
+	const [pendingPublish, setPendingPublish] = useState<{ version: AppVersionInfo; target: string; label: string } | null>(null);
 	// Deploy-message dialog (stock Modal + input — window.prompt is disabled in
 	// the VSCode webview). An empty comment is allowed (it is optional).
 	const [deployOpen, setDeployOpen] = useState(false);
@@ -531,7 +449,13 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 	const [developerId, setDeveloperId] = useState<string | null>(null);
 	// The register form (shared with the New App wizard): claim the org's
 	// developer id slug (org.admin, self-service).
-	const registration = useDeveloperRegistration(host.registerDeveloper, undefined, setDeveloperId);
+	// A claim that timed out may still have landed, so a rejected claim re-reads
+	// the id: when the organization holds one now, the banner goes away.
+	const claimDeveloper = useMemo(() => {
+		const register = host.registerDeveloper;
+		return register ? withClaimRecheck(register, host.getDeveloperId, setDeveloperId) : undefined;
+	}, [host]);
+	const registration = useDeveloperRegistration(claimDeveloper, undefined, setDeveloperId);
 	// The server build ticker: registryVersion -> the current display word
 	// ('uploaded' → 'preparing' → 'installing' → …); '' from the server
 	// clears the entry (success — nothing left to say).
@@ -568,11 +492,15 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 		const pP = Promise.resolve(host.getWhereLive?.() ?? [])
 			.then((p) => {
 				setPins(p);
+				setPinsFailed(false);
 				patch({ pins: p });
 			})
 			.catch((e) => {
 				console.log('[appdev] whereLive failed:', e);
-				setPins([]);
+				// Keep the pins UNKNOWN (never an empty list, which would read as
+				// "nothing published"); the strip and the dialogs say so.
+				setPins(null);
+				setPinsFailed(true);
 			});
 		await Promise.all([vP, pP]);
 	}, [host, app.id]);
@@ -689,6 +617,12 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 					.then(setTeams)
 					.catch(() => setTeams([]));
 			}
+			if (host.orgTarget) {
+				void host
+					.orgTarget()
+					.then(setOrgTarget)
+					.catch(() => setOrgTarget(''));
+			}
 		},
 		[host, teams]
 	);
@@ -711,14 +645,31 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 		[host, refresh]
 	);
 
-	/** Soft-remove one audience binding (the pin's handle IS the wire
+	/** Soft-remove one audience binding (the pin's audience IS the wire
 	 * target) — the app stops serving there; republishing revives it. */
 	const onRemovePin = useCallback(
 		async (pin: RungPin): Promise<void> => {
 			if (!host.removePublish) return;
 			setActionError('');
 			try {
-				await host.removePublish(pin.handle);
+				await host.removePublish(pin.target);
+			} catch (e) {
+				setActionError(e instanceof Error ? e.message : String(e));
+			}
+			await refresh();
+		},
+		[host, refresh]
+	);
+
+	/** Delete one deployed version from the server (HARD, plan 2.3) — the
+	 * card's top-right mark, offered only on rows the server marks deletable.
+	 * A refusal (pinned / in review / building) lands on the action strip. */
+	const onDeleteVersion = useCallback(
+		async (version: number): Promise<void> => {
+			if (!host.deleteVersion) return;
+			setActionError('');
+			try {
+				await host.deleteVersion(version);
 			} catch (e) {
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
@@ -729,12 +680,30 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 
 	/** The dialog rows' current-state hint: what the audience serves now. */
 	const pinStateOf = useCallback(
-		(handle: string, v: AppVersionInfo): string => {
-			const pin = (pins ?? []).find((p) => p.handle === handle);
+		(target: string, v: AppVersionInfo): string => {
+			if (pins === null) return pinsFailed ? 'current state unavailable' : 'loading';
+			const pin = pinOf(pins, target);
 			if (!pin) return 'not published';
 			return pin.registryVersion === v.registryVersion ? `already on v${pin.registryVersion}` : `on v${pin.registryVersion}`;
 		},
-		[pins]
+		[pins, pinsFailed]
+	);
+
+	/** The "Publish v<N> to…" rows and the move each one stages: Me, each
+	 * team, the org (org admins only), then the store. A team's and the
+	 * org's target is the audience the server composed; nothing here builds
+	 * an audience string. */
+	const publishMovesOf = useCallback(
+		(v: AppVersionInfo): Array<{ row: IPublishTarget; move: { target: string; label: string } }> => [
+			{ row: { id: '@me', label: 'Me', note: pinStateOf('@me', v) }, move: { target: '@me', label: 'Me' } },
+			...(teams ?? []).map((t) => ({ row: { id: t.audience, label: t.name, note: pinStateOf(t.audience, v) }, move: { target: t.audience, label: t.name } })),
+			...(orgTarget ? [{ row: { id: orgTarget, label: 'Org: every member', note: pinStateOf(orgTarget, v) }, move: { target: orgTarget, label: 'the org' } }] : []),
+			// Without a review ladder on the host (OSS — the server accepts
+			// any servable version on @public) the store row is as open as the
+			// internal rows; with one, only 'ready' unlocks it.
+			{ row: storeTargetOf({ label: 'Public: the app store', state: v.state, needsApproval: Boolean(host.submitForReview), note: pinStateOf('@public', v) }), move: { target: '@public', label: 'the app store' } },
+		],
+		[host, teams, orgTarget, pinStateOf]
 	);
 
 	/** Submit a deployed version for public store review (private → submit). */
@@ -773,7 +742,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 	// Latest-only review: Submit renders solely on the newest non-'failed'
 	// version (the server enforces the same rule) — review tracks current
 	// work; older code that should ship is deployed again.
-	const newestSubmittable = (versions ?? []).reduce((max, x) => (x.state !== 'failed' && x.registryVersion > max ? x.registryVersion : max), 0);
+	const newestSubmittable = newestSubmittableOf((versions ?? []).map((x) => ({ version: x.registryVersion, ...(x.state ? { state: x.state } : {}) })));
 
 	return (
 		<div style={styles.wrap}>
@@ -806,9 +775,9 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 							{registration.error ? <div style={styles.devError}>{registration.error}</div> : null}
 						</div>
 					)}
-					{/* Published versions rail */}
+					{/* Deployed versions rail */}
 					<div style={styles.sectLabel}>
-						Published versions
+						Deployed versions
 						<span style={styles.sectMicro}>org registry · immutable · newest first</span>
 					</div>
 					<div style={styles.rail}>
@@ -842,6 +811,11 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 							const badge = versionBadgeOf(v.state, buildWord);
 							return (
 								<div key={v.registryVersion} style={styles.card}>
+									{/* The delete mark (plan 2.3): present ONLY while the server
+									    says the version is deletable — no rung pins it, it is
+									    not in review, its build is not running — and the host
+									    can delete. A read-only host offers no verbs at all. */}
+									<DeleteVersionMark version={v.registryVersion} deletable={v.deletable} subject={app.name} onDelete={host.deleteVersion && !readOnly ? onDeleteVersion : undefined} disabled={deployBusy} />
 									{/* Registry int IS the version identity; the package.json
 									    semver rides beside it in a pill — the same format the
 									    where-live rows render. */}
@@ -861,25 +835,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 										    live word ('uploaded' → 'installing' → …), never a green
 										    "ready" (#2461); a failed build is a DOOR to the build log
 										    — the why. Otherwise the review state. */}
-										{badge?.opensBuildLog ? (
-											<span
-												style={styles.failedBadgeWrap}
-												role="button"
-												tabIndex={0}
-												title="Show the build log"
-												onClick={() => openBuildLog(v)}
-												onKeyDown={(e) => {
-													if (e.key === 'Enter' || e.key === ' ') {
-														e.preventDefault();
-														openBuildLog(v);
-													}
-												}}
-											>
-												<StatusBadge variant={badge.variant}>{badge.label}</StatusBadge>
-											</span>
-										) : badge ? (
-											<StatusBadge variant={badge.variant}>{badge.label}</StatusBadge>
-										) : null}
+										<VersionStateBadge badge={badge} onOpenBuildLog={() => openBuildLog(v)} />
 										{/* Audience chips NAME who serves this version (the pipe
 										    card's pattern) — derived from the where-live pins. An
 										    audience pinned here but NOT served (disabled, still in
@@ -887,36 +843,20 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 										{(pins ?? [])
 											.filter((p) => p.registryVersion === v.registryVersion)
 											.map((p) => (
-												<StatusBadge key={p.rung + p.handle} variant={p.serving === false ? 'muted' : p.rung === 'public' ? 'info' : 'success'}>
+												<StatusBadge key={p.target} variant={p.serving === false ? 'muted' : p.rung === 'public' ? 'info' : 'success'}>
 													{chipLabelOf(p)}
 												</StatusBadge>
 											))}
 									</div>
-									{(host.publish || host.submitForReview) && !readOnly && (
-										<div style={styles.cardAction}>
-											{/* One primary action, like the pipe card's "Deploy to…" —
-											    only legal moves render: publishing and review both
-											    require a SERVABLE build (the server refuses otherwise),
-											    internal publishing is open to any non-'failed' version,
-											    and Submit exists solely on 'private' (the private→submit
-											    edge; rejected/failed are terminal). */}
-											{host.publish && servable && v.state !== 'failed' && (
-												<button style={styles.miniBtn} onClick={() => openPublish(v)}>
-													Publish to…
-												</button>
-											)}
-											{host.submitForReview && servable && v.state === 'private' && v.registryVersion === newestSubmittable && (
-												<button style={styles.miniBtn} onClick={() => void onSubmit(v.registryVersion)}>
-													Submit for review
-												</button>
-											)}
-											{host.withdrawReview && v.state === 'submit' && (
-												<button style={styles.miniBtn} onClick={() => void onWithdraw(v.registryVersion)}>
-													Withdraw
-												</button>
-											)}
-										</div>
-									)}
+									{/* The card's verbs, the pipeline card's row — only legal
+									    moves render: publishing and review both require a
+									    SERVABLE build (the server refuses otherwise), internal
+									    publishing is open to any non-'failed' version, Submit
+									    exists solely on the newest 'private' draft (the
+									    private→submit edge; rejected/failed are terminal), and
+									    Withdraw on a version in review. A read-only host offers
+									    no verbs at all. */}
+									{!readOnly && <VersionCardActions actions={versionCardActionsOf({ version: v.registryVersion, ...(v.state ? { state: v.state } : {}), servable }, newestSubmittable, { publish: Boolean(host.publish), submit: Boolean(host.submitForReview), withdraw: Boolean(host.withdrawReview) })} onPublish={() => openPublish(v)} onSubmit={() => void onSubmit(v.registryVersion)} onWithdraw={() => void onWithdraw(v.registryVersion)} />}
 								</div>
 							);
 						})}
@@ -925,12 +865,14 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 					{/* Where this app is live — the reverse index */}
 					<div style={styles.livePanel}>
 						<div style={styles.liveHead}>Where this app is live</div>
-						{(pins ?? []).length === 0 ? (
-							<div style={styles.liveFoot}>Nothing is deployed yet. Publish a version and deploy it to your personal rung to see it here.</div>
+						{pins === null ? (
+							<div style={styles.liveFoot}>{pinsFailed ? 'Where this app is live could not be loaded. Refresh to try again.' : 'Loading where this app is live.'}</div>
+						) : pins.length === 0 ? (
+							<div style={styles.liveFoot}>Nothing is published yet. Deploy a version, then publish it to an audience (Me, a team, or the store) to see it here.</div>
 						) : (
 							<>
 								{(pins ?? []).map((p) => (
-									<div key={p.rung + p.handle} style={styles.liveRow}>
+									<div key={p.target} style={styles.liveRow}>
 										<div style={styles.liveRung}>
 											{p.label}
 											<span style={styles.liveHandle}>{p.handle}</span>
@@ -939,7 +881,10 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 											v{p.registryVersion}
 											{p.version ? <span style={styles.versionPill}>{p.version}</span> : null}
 										</span>
-										<LiveState pin={p} />
+										{/* What a browser in this audience actually gets (#2461):
+										    a row means serving, so only a reason it is NOT
+										    serving is drawn, from the server's own serving gate. */}
+										<ServingStateWord status={pinStatusOf(p)} />
 										<span style={styles.liveAudience}>
 											{p.audience}
 											{p.pendingVersion ? ` · v${p.pendingVersion} in review` : ''}
@@ -947,15 +892,15 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 										<span style={styles.liveWhen}>{p.deployedAt ? `deployed ${formatWhen(p.deployedAt)}` : ''}</span>
 										{host.removePublish && !readOnly && (
 											<button style={styles.liveRemove} onClick={() => setRemovePin(p)}>
-												Remove
+												Unpublish
 											</button>
 										)}
 									</div>
 								))}
 								<div style={styles.liveFoot}>
 									{host.submitForReview
-										? 'Deploy pins a rung to an immutable version: first publish, update, promote, and rollback are all this one verb. Personal deploys land on your desktop automatically. Review gates every version on the store rung; internal rungs never wait.'
-										: 'Deploy pins a rung to an immutable version: first publish, update, promote, and rollback are all this one verb. Personal deploys land on your desktop automatically. No rung waits on review on this server; the store publishes directly.'}
+										? 'Publish points an audience at one deployed version: first publish, update, promote, and rollback are all this one pointer move. Review gates every version on the store rung; internal rungs never wait.'
+										: 'Publish points an audience at one deployed version: first publish, update, promote, and rollback are all this one pointer move. No rung waits on review on this server; the store publishes directly.'}
 								</div>
 							</>
 						)}
@@ -1005,54 +950,69 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly }) 
 				</Modal>
 			)}
 
-			{/* ── "Publish v<N> to…" audience dialog (the pipe deploy dialog's
-			    picker pattern: one row per audience, current state on the
+			{/* ── "Publish v<N> to…" audience dialog (the dialog both DEPLOY
+			    screens open: one row per audience, current state on the
 			    right, choosing a row IS the action) ─────────────────────── */}
-			{publishFor && (
-				<Modal
-					title={`Publish v${publishFor.registryVersion}${publishFor.version ? ` (${publishFor.version})` : ''} to…`}
-					onClose={() => setPublishFor(null)}
-					footer={
-						<Button variant="secondary" onClick={() => setPublishFor(null)}>
-							Cancel
-						</Button>
-					}
-				>
-					<div style={styles.dialogHint}>
-						{host.submitForReview
-							? 'Points the chosen audience at this version: first publish, update, promote, and rollback are all this one pointer move. Internal audiences serve instantly; the store gates every version on review.'
-							: 'Points the chosen audience at this version: first publish, update, promote, and rollback are all this one pointer move. Every audience serves instantly on this server, the store included.'}
-					</div>
-					<button style={styles.pubRow} onClick={() => void onPublishTo(publishFor.registryVersion, '@me')}>
-						Me<span style={styles.pubRowState}>{pinStateOf('@me', publishFor)}</span>
-					</button>
-					{(teams ?? []).map((t) => (
-						<button key={t.id} style={styles.pubRow} onClick={() => void onPublishTo(publishFor.registryVersion, `@team/${t.id}`)}>
-							{t.name}
-							<span style={styles.pubRowState}>{pinStateOf(`@team/${t.name}`, publishFor)}</span>
-						</button>
-					))}
-					{/* Without a review ladder on the host (OSS — the server accepts
-					    any servable version on @public) the store row is as open as
-					    the internal rows; with one, only 'ready' unlocks it. */}
-					{(host.submitForReview ? publishFor.state === 'ready' : publishFor.state !== 'failed') ? (
-						<button style={styles.pubRow} onClick={() => void onPublishTo(publishFor.registryVersion, '@public')}>
-							Public: the app store<span style={styles.pubRowState}>{pinStateOf('@public', publishFor)}</span>
-						</button>
-					) : (
-						<button style={styles.pubRowOff} disabled title="The store needs an approved ('ready') version; submit it for review first">
-							Public: the app store<span style={styles.pubRowState}>needs review approval</span>
-						</button>
-					)}
-				</Modal>
+			{publishFor &&
+				(() => {
+					const moves = publishMovesOf(publishFor);
+					return (
+						<PublishToDialog
+							title={`Publish v${publishFor.registryVersion}${publishFor.version ? ` (${publishFor.version})` : ''} to…`}
+							hint={host.submitForReview ? 'Points the chosen audience at this version: first publish, update, promote, and rollback are all this one pointer move. Internal audiences serve instantly; the store gates every version on review.' : 'Points the chosen audience at this version: first publish, update, promote, and rollback are all this one pointer move. Every audience serves instantly on this server, the store included.'}
+							targets={moves.map((m) => m.row)}
+							onChoose={(id) => {
+								const chosen = moves.find((m) => m.row.id === id);
+								if (chosen) setPendingPublish({ version: publishFor, ...chosen.move });
+							}}
+							onCancel={() => setPublishFor(null)}
+						/>
+					);
+				})()}
+
+			{/* ── Publish confirmation — every pointer move is confirmed, as on
+			      pipelines: it changes what an audience gets. ────────────── */}
+			{pendingPublish && (
+				<ConfirmDialog
+					title={`Publish v${pendingPublish.version.registryVersion} to ${pendingPublish.label}?`}
+					message={(() => {
+						// The target finds its pin (pinOf). Unknown pins (loading or failed)
+						// are not "unpublished": say so rather than promising a first
+						// publish over an existing pin.
+						if (pins === null) {
+							return pinsFailed
+								? `What ${pendingPublish.label} serves now could not be loaded, so this may repoint an existing publication. It points ${pendingPublish.label} at v${pendingPublish.version.registryVersion}.`
+								: `What ${pendingPublish.label} serves now is still loading. This points ${pendingPublish.label} at v${pendingPublish.version.registryVersion}.`;
+						}
+						const current = pinOf(pins, pendingPublish.target);
+						if (!current) {
+							return `${pendingPublish.label} is not published yet; this is its first publish, and it serves v${pendingPublish.version.registryVersion} at once.`;
+						}
+						// The current pin may not be serving (not approved, build failed, ...);
+						// say so instead of claiming it serves.
+						const status = pinStatusOf(current);
+						const now = status.tone === 'ok'
+							? `serves v${current.registryVersion} now`
+							: `is on v${current.registryVersion} (not serving: ${status.word})`;
+						return `${pendingPublish.label} ${now}; this repoints it to v${pendingPublish.version.registryVersion}. Nothing is rebuilt, and publishing v${current.registryVersion} again is the rollback.`;
+					})()}
+					confirmLabel="Publish"
+					cancelLabel="Cancel"
+					onConfirm={() => {
+						const move = pendingPublish;
+						setPendingPublish(null);
+						void onPublishTo(move.version.registryVersion, move.target);
+					}}
+					onCancel={() => setPendingPublish(null)}
+				/>
 			)}
 
 			{/* ── Soft-remove confirmation for a where-live pin ─────────── */}
 			{removePin && (
 				<ConfirmDialog
-					title={`Remove ${app.name} from ${removePin.label}?`}
-					message={`Takes the app off ${removePin.handle}: it stops serving to that audience. This is a SOFT remove: every published version and the audit history survive, and publishing to ${removePin.handle} again revives it.`}
-					confirmLabel="Remove"
+					title={`Unpublish ${app.name} from ${removePin.label}?`}
+					message={`Takes the app off ${removePin.handle}: it stops serving to that audience. Every deployed version and the history survive, and publishing to ${removePin.handle} again revives it.`}
+					confirmLabel="Unpublish"
 					cancelLabel="Cancel"
 					onConfirm={() => {
 						const pin = removePin;

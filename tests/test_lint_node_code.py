@@ -1,0 +1,2096 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The node-code lint (plan 4.3): red on each rule's fixture, green on every catalog node.
+
+Each fixture is a minimal node package written to ``tmp_path``; the lint parses
+it and never imports it.
+"""
+
+import importlib.util
+import json
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / 'scripts' / 'lint-node-code.py'
+SPEC = importlib.util.spec_from_file_location('lint_node_code', SCRIPT)
+LINT = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader
+SPEC.loader.exec_module(LINT)
+
+NODES_ROOT = Path(__file__).parents[1] / 'nodes' / 'src' / 'nodes'
+
+
+# =============================================================================
+# Helpers
+# =============================================================================
+
+
+def write_node(tmp_path: Path, sources: dict, services: dict | None = None) -> Path:
+    """Write a fixture node package: ``{file name: source}`` plus a services.json."""
+    node = tmp_path / 'fixture_node'
+    node.mkdir()
+    (node / '__init__.py').write_text('', encoding='utf-8')
+    for name, source in sources.items():
+        (node / name).write_text(textwrap.dedent(source), encoding='utf-8')
+    (node / 'services.json').write_text(
+        json.dumps(services or {'title': 'Fixture', 'protocol': 'fixture://', 'properties': []}), encoding='utf-8'
+    )
+    return node
+
+
+def rules(node: Path) -> list:
+    """Return the rule ids the lint reports for a node, in order."""
+    return [f.rule for f in LINT.lint_node(node)]
+
+
+# =============================================================================
+# The plan's two named fixtures
+# =============================================================================
+
+
+def test_a_host_keyed_module_cache_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = {}
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        host = self.config.host
+                        if host not in _CLIENTS:
+                            _CLIENTS[host] = object()
+                        self.client = _CLIENTS[host]
+
+                    def endGlobal(self):
+                        self.client = None
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_glb_read_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.provider = self.glb.logicalType
+            """
+        },
+    )
+    assert rules(node) == ['glb-pipetype']
+
+
+# =============================================================================
+# One fixture per remaining rule
+# =============================================================================
+
+
+def test_a_pipetype_read_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def describe(self):
+                        return self.instance.pipeType['id']
+            """
+        },
+    )
+    assert rules(node) == ['glb-pipetype']
+
+
+def test_a_global_rebound_from_config_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                _CLIENT = None
+
+                class IGlobal:
+                    def beginGlobal(self):
+                        global _CLIENT
+                        _CLIENT = make_client(self.config.host)
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_an_lru_cache_keyed_from_config_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from functools import lru_cache
+
+                @lru_cache(maxsize=8)
+                def _client(host):
+                    return object()
+
+                class IGlobal:
+                    def beginGlobal(self):
+                        cfg = self.config
+                        self.handle = _client(cfg.host)
+
+                    def endGlobal(self):
+                        self.handle = None
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_bag_write_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'chat.py': """
+                class Chat:
+                    def __init__(self, bag):
+                        bag['chat'] = self
+            """
+        },
+    )
+    assert rules(node) == ['bag-write']
+
+
+def test_a_bag_delete_and_update_are_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    def endGlobal(self):
+                        del self.IEndpoint.endpoint.bag['x']
+                        self.IEndpoint.endpoint.bag.update(y=1)
+            """
+        },
+    )
+    assert rules(node) == ['bag-write', 'bag-write']
+
+
+def test_a_class_level_mutable_on_iinstance_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    rows = []
+                    seen: dict = {}
+                    name: str = ''
+            """
+        },
+    )
+    assert rules(node) == ['class-mutable', 'class-mutable']
+
+
+def test_print_and_logging_are_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'helper.py': """
+                import logging
+
+                def report(x):
+                    print(x)
+            """
+        },
+    )
+    assert rules(node) == ['print-logging', 'print-logging']
+
+
+def test_a_begin_global_resource_end_global_drops_nothing_of_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        self.pool = ConnectionPool(self.config.dsn)
+                        self.session = self._open_session()
+                        self.url = self.config.url.rstrip('/')
+
+                    def _open_session(self):
+                        return object()
+
+                    def endGlobal(self):
+                        self._close()
+
+                    def _close(self):
+                        self.session = None
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['global-unclosed']
+    assert 'self.pool' in findings[0].message
+
+
+def test_a_begin_global_without_end_global_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        self.client = connect_client(self.config.host)
+            """
+        },
+    )
+    assert rules(node) == ['global-unclosed']
+
+
+def test_a_param_read_through_config_in_begin_global_is_refused(tmp_path):
+    services = {
+        'title': 'Fixture',
+        'protocol': 'fixture://',
+        'propertyDefinitions': {'fixture.maxEdge': {'type': 'integer', 'default': 640, 'param': True}},
+        'properties': ['fixture.maxEdge', {'name': 'model', 'type': 'string'}],
+    }
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        cfg = self.config
+                        self.model = cfg.model
+                        self.edge = self.config.maxEdge
+                        self.other = cfg.get('maxEdge')
+            """
+        },
+        services,
+    )
+    assert rules(node) == ['param-in-global', 'param-in-global']
+
+
+def test_caller_writes_are_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    caller = None
+
+                    def run(self):
+                        self.caller = 'x'
+                        self._caller = 'y'
+            """
+        },
+    )
+    assert rules(node) == ['caller-write', 'caller-write', 'caller-write']
+
+
+def test_a_caller_identity_reaching_what_a_node_keeps_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def keys(self, session):
+                        owner = self.caller.userId
+                        self.store.put(f'{owner}:{session}', 1)
+                        self.cache[self.caller.orgId] = session
+                        self.last = owner
+                        return getattr(self.caller, 'teamId')
+
+                    def raw(self):
+                        return (getattr(self, '_caller', None) or {}).get('userId')
+            """
+        },
+    )
+    assert rules(node) == ['identity-persist'] * 5
+
+
+def test_only_the_nodes_own_doors_are_exempt(tmp_path):
+    # A client that happens to have a .files attribute is somebody else's storage
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def run(self):
+                        self.client.files.write('out.txt', self.caller.userId)
+                        self.files.write('out.txt', self.caller.userId)
+            """
+        },
+    )
+    assert rules(node) == ['identity-persist']
+
+
+def test_identity_taint_follows_statement_order(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import debug
+
+
+                class IInstance:
+                    def cleared(self):
+                        owner = self.caller.userId
+                        debug(owner)
+                        owner = 'shared'
+                        self.store.put(owner, 1)
+
+                    def still_tainted(self):
+                        owner = 'shared'
+                        owner = self.caller.userId
+                        self.store.put(owner, 2)
+
+                    def in_a_branch(self, flag):
+                        owner = 'shared'
+                        if flag:
+                            owner = self.caller.userId
+                        self.store.put(owner, 3)
+            """
+        },
+    )
+    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
+    found = [(f.rule, lines[f.line - 1].strip()) for f in LINT.lint_node(node)]
+    assert found == [('identity-persist', 'self.store.put(owner, 2)'), ('identity-persist', 'self.store.put(owner, 3)')]
+
+
+def test_identity_taint_through_a_loop_reaches_a_fixed_point_and_handlers_see_the_try_body(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def rotate(self):
+                        a = b = c = 'shared'
+                        for _ in range(4):
+                            self.store.put(a, 1)
+                            a = b
+                            b = c
+                            c = self.caller.userId
+
+                    def handled(self, risky):
+                        owner = 'shared'
+                        try:
+                            owner = self.caller.userId
+                            risky()
+                            owner = 'shared'
+                        except ValueError:
+                            self.store.put(owner, 2)
+                            owner = 'shared'
+                        self.store.put(owner, 3)
+            """
+        },
+    )
+    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
+    found = [(f.rule, lines[f.line - 1].strip()) for f in LINT.lint_node(node)]
+    # The fourth pass writes the identity, and the handler can see it; both
+    # paths out of the try are clean again, so the last write is not reported
+    assert found == [
+        ('identity-persist', 'self.store.put(a, 1)'),
+        ('identity-persist', 'self.store.put(owner, 2)'),
+    ]
+
+
+def test_identity_taint_breaks_skip_the_loop_else_and_finally_sees_handler_states(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def broke(self, items):
+                        for _ in items:
+                            owner = self.caller.userId
+                            break
+                        else:
+                            owner = 'shared'
+                        self.store.put(owner, 1)
+
+                    def exhausted(self, items):
+                        owner = self.caller.userId
+                        for _ in items:
+                            pass
+                        else:
+                            owner = 'shared'
+                        self.store.put(owner, 2)
+
+                    def handled(self, risky):
+                        owner = 'shared'
+                        try:
+                            risky()
+                        except ValueError:
+                            owner = self.caller.userId
+                            risky()
+                            owner = 'shared'
+                        finally:
+                            self.store.put(owner, 3)
+                        self.store.put(owner, 4)
+            """
+        },
+    )
+    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
+    found = [(f.rule, lines[f.line - 1].strip()) for f in LINT.lint_node(node)]
+    # The break leaves with the identity past the else; an exhausted loop runs
+    # its else; the finally can run partway through the handler, the code
+    # after the try only after the handler completed
+    assert found == [
+        ('identity-persist', 'self.store.put(owner, 1)'),
+        ('identity-persist', 'self.store.put(owner, 3)'),
+    ]
+
+
+def test_logging_and_the_doors_are_not_identity_sinks(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import debug
+
+
+                class IInstance:
+                    def run(self, value):
+                        who = self.caller.userId
+                        debug(f'call from {who}')
+                        self.debug(str(who))
+                        if who == 'admin':
+                            self.state.put('fixture.last', value)
+                        with self.state.lock('fixture.series'):
+                            self.files.write('out.txt', who.encode())
+                        level = self.caller.traceLevel
+                        return level
+            """
+        },
+    )
+    assert LINT.lint_node(node) == []
+
+
+def test_gc_inspect_stack_and_sys_modules_are_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                import gc
+                import inspect
+                import sys
+
+                def peek():
+                    frames = inspect.stack()
+                    other = sys.modules.get('nodes.other')
+                    return frames, other, gc
+            """
+        },
+    )
+    assert rules(node) == ['introspection', 'introspection', 'introspection']
+
+
+# =============================================================================
+# Edges of each rule (review of PR #3392)
+# =============================================================================
+
+
+def test_jsonc_trailing_commas_go_but_commas_inside_strings_stay(tmp_path):
+    node = write_node(tmp_path, {'IGlobal.py': 'X = 1\n'})
+    (node / 'services.json').write_text(
+        '{\n'
+        '  // a comment\n'
+        '  "propertyDefinitions": {"fixture.edge,}": {"type": "integer", "param": true,},},\n'
+        '  "properties": ["fixture.edge,}",],\n'
+        '}\n',
+        encoding='utf-8',
+    )
+    assert LINT.param_names(node) == {'edge,}'}
+
+
+def test_config_taint_crosses_a_branch_assignment(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from functools import lru_cache
+
+                @lru_cache(maxsize=8)
+                def _client(address):
+                    return object()
+
+                class IGlobal:
+                    def beginGlobal(self):
+                        host = 'localhost'
+                        if self.enabled:
+                            host = self.config.host
+                        address = host
+                        self.handle = _client(address)
+
+                    def endGlobal(self):
+                        self.handle = None
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_resource_built_twice_is_reported_at_its_earliest_line(tmp_path):
+    source = """
+        class IGlobal:
+            def _first(self):
+                self.client = connect_client(1)
+
+            def _second(self):
+                self.client = connect_client(2)
+
+            def beginGlobal(self):
+                self._second()
+                self._first()
+    """
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    findings = LINT.lint_node(node)
+    lines = (node / 'IGlobal.py').read_text(encoding='utf-8').splitlines()
+    first = next(i for i, line in enumerate(lines, 1) if 'connect_client(1)' in line)
+    assert [(f.rule, f.line) for f in findings] == [('global-unclosed', first)]
+
+
+def test_a_chained_module_cache_write_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                _CLIENTS = {}
+
+                def remember(host, client):
+                    local = {}
+                    _CLIENTS[host] = local[host] = client
+                    return local
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                _CLIENTS = {}
+
+                def remember(_CLIENTS, key):
+                    _CLIENTS[key] = 1
+
+                def outer():
+                    _CLIENTS = {}
+
+                    def inner(key):
+                        _CLIENTS[key] = 1
+
+                    return inner
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_an_annotated_bag_write_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'chat.py': """
+                class Chat:
+                    def __init__(self, bag):
+                        bag['chat']: object = self
+            """
+        },
+    )
+    assert rules(node) == ['bag-write']
+
+
+def test_unpacked_class_level_mutables_are_refused_one_by_one(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    rows, seen, name = [], {}, ''
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['class-mutable', 'class-mutable']
+    assert {f.message.split(' ')[0] for f in findings} == {'IInstance.rows', 'IInstance.seen'}
+
+
+def test_an_annotated_resource_end_global_never_drops_is_refused(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    client: object
+
+                    def beginGlobal(self):
+                        self.client: Client = Client(self.config.host)
+            """
+        },
+    )
+    assert rules(node) == ['global-unclosed']
+
+
+def test_cleanup_in_an_uncalled_nested_function_does_not_count(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        self.client = Client(self.config.host)
+
+                    def endGlobal(self):
+                        def later():
+                            self.client.close()
+
+                        return later
+            """
+        },
+    )
+    assert rules(node) == ['global-unclosed']
+
+
+def test_a_config_alias_ends_at_its_reassignment(tmp_path):
+    services = {
+        'title': 'Fixture',
+        'protocol': 'fixture://',
+        'properties': [{'name': 'maxEdge', 'type': 'integer', 'param': True}],
+    }
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        cfg = self.config
+                        self.a = cfg.maxEdge
+                        cfg = {'maxEdge': 640}
+                        self.b = cfg.get('maxEdge')
+            """
+        },
+        services,
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['param-in-global']
+    assert 'self.a' in (node / 'IGlobal.py').read_text(encoding='utf-8').splitlines()[findings[0].line - 1]
+
+
+def test_caller_writes_are_found_inside_unpacking_and_annotations_are_not_writes(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    caller: object
+
+                    def run(self, values):
+                        self.caller: object
+                        self.caller, self.name = values
+            """
+        },
+    )
+    assert rules(node) == ['caller-write']
+
+
+def test_sys_modules_of_the_module_itself_is_allowed(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                import sys
+
+                def me():
+                    return sys.modules[__name__], sys.modules.get(__name__)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_glb_write_is_not_a_read_but_an_augmented_one_is(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'helper.py': """
+                def stamp(payload, value):
+                    payload.glb = value
+                    del payload.pipeType
+                    payload.glb += 1
+            """
+        },
+    )
+    assert rules(node) == ['glb-pipetype']
+
+
+def test_an_explicit_global_overrides_an_enclosing_binding(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                _CLIENTS = {}
+
+                def outer():
+                    _CLIENTS = {}
+
+                    def inner(key, client):
+                        global _CLIENTS
+                        _CLIENTS[key] = client
+
+                    return _CLIENTS, inner
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_cleanup_in_a_local_function_end_global_calls_counts(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        self.client = Client(self.config.host)
+
+                    def endGlobal(self):
+                        def close_client():
+                            self.client.close()
+                            self.client = None
+
+                        close_client()
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_config_alias_on_either_branch_survives_the_join(tmp_path):
+    services = {
+        'title': 'Fixture',
+        'protocol': 'fixture://',
+        'properties': [{'name': 'maxEdge', 'type': 'integer', 'param': True}],
+    }
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        if self.enabled:
+                            cfg = self.config
+                        else:
+                            cfg = {}
+                        self.edge = cfg.get('maxEdge')
+                        cfg = {}
+                        self.other = cfg.get('maxEdge')
+            """
+        },
+        services,
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['param-in-global']
+    assert 'self.edge' in (node / 'IGlobal.py').read_text(encoding='utf-8').splitlines()[findings[0].line - 1]
+
+
+_MAX_EDGE_PARAM = {
+    'title': 'Fixture',
+    'protocol': 'fixture://',
+    'properties': [{'name': 'maxEdge', 'type': 'integer', 'param': True}],
+}
+
+
+def _param_reads(tmp_path, body):
+    """Lint a beginGlobal body against a schema whose maxEdge is a param; return the flagged source lines."""
+    source = 'class IGlobal:\n    def beginGlobal(self):\n' + ''.join(f'        {line}\n' for line in body)
+    node = write_node(tmp_path, {'IGlobal.py': source}, _MAX_EDGE_PARAM)
+    lines = (node / 'IGlobal.py').read_text(encoding='utf-8').splitlines()
+    return [(f.rule, lines[f.line - 1].strip()) for f in LINT.lint_node(node)]
+
+
+def test_a_while_condition_sees_the_alias_its_body_carries_back(tmp_path):
+    assert _param_reads(
+        tmp_path,
+        ['cfg = {}', "while cfg.get('maxEdge', 0) == 0:", '    cfg = self.config'],
+    ) == [('param-in-global', "while cfg.get('maxEdge', 0) == 0:")]
+
+
+def test_a_while_condition_on_a_local_dict_stays_clean(tmp_path):
+    assert (
+        _param_reads(
+            tmp_path,
+            ['cfg = {}', "while cfg.get('maxEdge', 0) == 0:", "    cfg = {'maxEdge': 1}"],
+        )
+        == []
+    )
+
+
+def test_an_exception_handler_sees_an_alias_from_inside_the_try(tmp_path):
+    assert _param_reads(
+        tmp_path,
+        [
+            'cfg = {}',
+            'try:',
+            '    cfg = self.config',
+            '    self.prepare()',
+            '    cfg = {}',
+            'except RuntimeError:',
+            "    self.edge = cfg.get('maxEdge')",
+            "self.after = cfg.get('maxEdge')",
+        ],
+    ) == [('param-in-global', "self.edge = cfg.get('maxEdge')"), ('param-in-global', "self.after = cfg.get('maxEdge')")]
+
+
+def test_an_exception_leaving_through_finally_carries_the_state_finally_left(tmp_path):
+    # The inner finally rebinds cfg before the exception reaches the outer handler: no alias there
+    assert (
+        _param_reads(
+            tmp_path,
+            [
+                'cfg = {}',
+                'try:',
+                '    try:',
+                '        cfg = self.config',
+                '        self.prepare()',
+                '    finally:',
+                '        cfg = {}',
+                'except RuntimeError:',
+                "    self.edge = cfg.get('maxEdge')",
+            ],
+        )
+        == []
+    )
+
+
+def test_an_exception_leaving_through_a_finally_that_keeps_the_alias_still_carries_it(tmp_path):
+    assert _param_reads(
+        tmp_path,
+        [
+            'cfg = {}',
+            'try:',
+            '    try:',
+            '        cfg = self.config',
+            '        self.prepare()',
+            '    finally:',
+            '        self.cleanup()',
+            'except RuntimeError:',
+            "    self.edge = cfg.get('maxEdge')",
+        ],
+    ) == [('param-in-global', "self.edge = cfg.get('maxEdge')")]
+
+
+def test_the_successful_path_still_applies_the_final_rebinding(tmp_path):
+    assert (
+        _param_reads(
+            tmp_path,
+            [
+                'try:',
+                '    cfg = self.config',
+                '    cfg = {}',
+                'except RuntimeError:',
+                '    raise',
+                'else:',
+                "    self.edge = cfg.get('maxEdge')",
+            ],
+        )
+        == []
+    )
+
+
+def test_a_finally_block_sees_an_alias_an_exception_leaves(tmp_path):
+    assert _param_reads(
+        tmp_path,
+        [
+            'cfg = {}',
+            'try:',
+            '    cfg = self.config',
+            '    if self.enabled:',
+            '        raise RuntimeError()',
+            '    cfg = {}',
+            'finally:',
+            "    self.edge = cfg.get('maxEdge')",
+        ],
+    ) == [('param-in-global', "self.edge = cfg.get('maxEdge')")]
+
+
+def test_an_exceptional_state_creates_no_finding_after_the_try(tmp_path):
+    # Leaving by exception never reaches the next statement: only the normal exit (cfg = {}) flows on
+    assert (
+        _param_reads(
+            tmp_path,
+            [
+                'cfg = {}',
+                'try:',
+                '    cfg = self.config',
+                '    if self.enabled:',
+                '        raise RuntimeError()',
+                '    cfg = {}',
+                'finally:',
+                '    self.done = True',
+                "self.after = cfg.get('maxEdge')",
+            ],
+        )
+        == []
+    )
+
+
+def test_an_annotated_alias_is_an_alias_and_a_bare_annotation_is_not(tmp_path):
+    assert _param_reads(
+        tmp_path,
+        [
+            'cfg: object = self.config',
+            "self.edge = cfg.get('maxEdge')",
+            "other = {'maxEdge': 1}",
+            'other: object',
+            "self.other = other.get('maxEdge')",
+        ],
+    ) == [('param-in-global', "self.edge = cfg.get('maxEdge')")]
+
+
+def test_a_handler_type_is_read_with_the_alias_in_effect(tmp_path):
+    """An except clause's type runs where it stands: a param read through an alias in it is refused."""
+    assert _param_reads(
+        tmp_path,
+        [
+            'cfg = self.config',
+            'try:',
+            '    self.prepare()',
+            "except cfg.get('maxEdge', OSError):",
+            '    pass',
+        ],
+    ) == [('param-in-global', "except cfg.get('maxEdge', OSError):")]
+
+
+@pytest.mark.parametrize('argv', [['--all'], ['no-such-node-dir'], ['--all', 'no-such-root']])
+def test_the_cli_refuses_what_it_cannot_lint(monkeypatch, argv):
+    monkeypatch.setattr(LINT.sys, 'argv', ['lint-node-code.py', *argv])
+    with pytest.raises(SystemExit) as stopped:
+        LINT.main()
+    assert stopped.value.code == 2
+
+
+# =============================================================================
+# The flush hook: named flush, releasing nothing; close releases without raising
+# =============================================================================
+
+
+def _flagged(node: Path, name: str = 'IInstance.py') -> list:
+    """Return ``(rule, source line)`` for each finding in one file of a fixture node."""
+    lines = (node / name).read_text(encoding='utf-8').splitlines()
+    return [(f.rule, lines[f.line - 1].strip()) for f in LINT.lint_node(node)]
+
+
+def test_a_closing_hook_on_an_instance_class_is_refused(tmp_path):
+    """The flush hook under its older name is refused on a node's instance class, by name or by base."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                class Shared(IInstanceBase):
+                    def closing(self):
+                        pass
+
+                class IInstance(Shared):
+                    def closing(self):
+                        pass
+
+                class Helper:
+                    def closing(self):
+                        pass
+            """
+        },
+    )
+    # Both instance classes (one only by its base) are refused, each by name; a class of another kind is not a node hook
+    assert [(f.rule, f.message.split(':')[0]) for f in LINT.lint_node(node)] == [
+        ('closing-hook', 'Shared.closing'),
+        ('closing-hook', 'IInstance.closing'),
+    ]
+
+
+def test_a_release_inside_flush_is_refused(tmp_path):
+    """Every kind of release the rule names is refused inside flush, one finding each."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                import os
+                import shutil
+                from shutil import rmtree
+
+                class IInstance:
+                    def flush(self):
+                        self.handle.close()
+                        self.client.disconnect()
+                        self.worker.stop()
+                        self.proc.kill()
+                        self.lock.release()
+                        self.path.unlink()
+                        self.scratch.cleanup()
+                        os.remove(self.tmp)
+                        shutil.rmtree(self.folder)
+                        rmtree(self.folder)
+                        del self.client
+            """
+        },
+    )
+    assert [rule for rule, _ in _flagged(node)] == ['flush-release'] * 11
+
+
+def test_a_release_in_a_method_flush_calls_is_refused(tmp_path):
+    """A release in a method flush reaches through self.<m>() is refused; one flush never calls is not."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def flush(self):
+                        self._emit()
+                        self._discard()
+
+                    def _emit(self):
+                        self.instance.writeText(self.text)
+
+                    def _discard(self):
+                        self.tmp_file.close()
+
+                    def _unreached(self):
+                        self.other.close()
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.message.split(':')[0]) for f in findings] == [
+        ('flush-release', '.close() in _discard, which flush calls')
+    ]
+
+
+def test_a_release_in_flush_with_a_reason_on_its_line_is_allowed(tmp_path):
+    """The flush-release-ok marker exempts its own line only."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def flush(self):
+                        probe = open(self.path, 'rb')
+                        self.instance.writeText(probe.read())
+                        probe.close()  # flush-release-ok: a file this flush opened and read, never held
+                        self.handle.close()
+            """
+        },
+    )
+    assert _flagged(node) == [('flush-release', 'self.handle.close()')]
+
+
+def test_the_flush_release_marker_counts_only_in_a_comment_with_a_reason(tmp_path):
+    """The marker exempts a release only from its line's comment, and only with a reason after it."""
+    # Refused: a marker with no reason, and one inside a string; exempt: a marker later in a comment
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def flush(self):
+                        self.handle.close()  # flush-release-ok:
+                        self.proc.kill('# flush-release-ok: a string, not a comment')
+                        self.lock.release()  # noqa: E501  # flush-release-ok: a lock this flush took itself
+            """
+        },
+    )
+    assert _flagged(node) == [
+        ('flush-release', 'self.handle.close()  # flush-release-ok:'),
+        ('flush-release', "self.proc.kill('# flush-release-ok: a string, not a comment')"),
+    ]
+
+
+def test_releases_in_close_and_container_writes_in_flush_are_clean(tmp_path):
+    """Guarded releases in close pass, and a list's remove or a set's discard in flush is no release."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                import os
+
+                class IInstance:
+                    def flush(self):
+                        pending, self.pending = self.pending, []
+                        pending.remove(None)
+                        self.seen.discard('x')
+                        self.instance.writeAnswers(pending)
+
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except OSError as e:
+                            warning(f'could not close: {e}')
+                        try:
+                            os.remove(self.tmp)
+                        except OSError as e:
+                            warning(f'could not delete: {e}')
+                        del self.handle
+            """
+        },
+    )
+    assert LINT.lint_node(node) == []
+
+
+def test_an_unguarded_release_in_close_is_refused(tmp_path):
+    """A release close runs outside try/except is refused, in close or in a method it calls."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        self.handle.close()
+                        if self.proc:
+                            self._stop()
+                        try:
+                            self._drop()
+                        except OSError as e:
+                            warning(str(e))
+                            self.tmp.unlink()
+                        finally:
+                            self.lock.release()
+
+                    def _stop(self):
+                        self.proc.kill()
+
+                    def _drop(self):
+                        self.folder.cleanup()
+            """
+        },
+    )
+    # The guarded try body (and _drop, which only it calls) is fine; its handler and finally are not guarded
+    assert _flagged(node) == [
+        ('close-unguarded', 'self.handle.close()'),
+        ('close-unguarded', 'self.tmp.unlink()'),
+        ('close-unguarded', 'self.lock.release()'),
+        ('close-unguarded', 'self.proc.kill()'),
+    ]
+
+
+def test_a_definition_in_close_is_refused_and_not_followed(tmp_path):
+    """A function, lambda or class defined in close, or in a method close calls, is refused; close-unguarded does not look inside it."""
+    # unused's default releases as close defines it, drop and the lambda release when called: each is
+    # refused where it is defined and none of their releases is followed. flush may define a local function
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        def drop():
+                            self.handle.close()
+
+                        def unused(result=self.cache.close()):
+                            pass
+
+                        later = lambda: self.other.close()
+                        drop()
+                        later()
+                        self._sweep()
+
+                    def _sweep(self):
+                        class Sweeper:
+                            pass
+
+                    def flush(self):
+                        def emit():
+                            self.instance.writeText('x')
+
+                        emit()
+            """
+        },
+    )
+    assert _flagged(node) == [
+        ('unsupported-construct', 'def drop():'),
+        ('unsupported-construct', 'def unused(result=self.cache.close()):'),
+        ('unsupported-construct', 'later = lambda: self.other.close()'),
+        ('unsupported-construct', 'class Sweeper:'),
+    ]
+
+
+def test_a_try_whose_handlers_let_a_release_fail_guards_nothing(tmp_path):
+    """A handler naming only exceptions no release raises, or one that raises, leaves its try body unguarded."""
+    # Two refused (ValueError lets OSError through; a re-raise lets everything through) and two
+    # guarded (a tuple with OSError in it; a library's own error, which no static check can rule out)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            pass
+                        try:
+                            self.proc.kill()
+                        except OSError:
+                            raise
+                        try:
+                            self.tmp.unlink()
+                        except (KeyError, OSError) as e:
+                            warning(str(e))
+                        try:
+                            self.client.close()
+                        except client_errors.ClientError:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
+
+
+def test_a_raising_handler_ahead_of_a_containing_one_leaves_its_try_body_unguarded(tmp_path):
+    """The first handler a release's failure may enter decides; a handler it never enters does not."""
+    # Refused: an OSError enters the re-raising handler before the one that would contain it.
+    # Guarded: a ValueError handler never receives a release's failure, so the next handler decides
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except OSError:
+                            raise
+                        except Exception:
+                            pass
+                        try:
+                            self.proc.kill()
+                        except ValueError:
+                            raise
+                        except Exception as e:
+                            warning(str(e))
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
+
+
+def test_a_qualified_exception_spelled_like_a_builtin_guards_nothing(tmp_path):
+    """A library's own ValueError cannot be told from the built-in, so a try whose handlers reach one guards nothing."""
+    # Refused: a qualified handler reached first, re-raising or not. Guarded: a handler ahead of it
+    # decides, so it is never reached
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except client_errors.ValueError:
+                            raise
+                        except Exception:
+                            pass
+                        try:
+                            self.proc.kill()
+                        except client_errors.KeyError:
+                            pass
+                        try:
+                            self.tmp.unlink()
+                        except Exception:
+                            pass
+                        except client_errors.ValueError:
+                            raise
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
+
+
+def test_a_handler_that_names_a_failure_type_guards_whatever_else_it_names(tmp_path):
+    """R97: a handler naming OSError decides, and one that may be a library's ValueError and raises nothing passes on."""
+    # Guarded both: OSError makes the first handler a guard however client_errors.ValueError resolves; in the
+    # second try the qualified handler contains the failure or passes it to the handler catching Exception
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except (OSError, client_errors.ValueError):
+                            pass
+                        try:
+                            self.proc.kill()
+                        except client_errors.ValueError:
+                            pass
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_an_imported_name_spelled_like_a_builtin_may_be_a_librarys_own_exception(tmp_path):
+    """R97: ``from client_errors import ValueError`` re-raised lets a release's failure out, as the qualified name does."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from client_errors import ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
+
+
+def test_a_name_imported_from_builtins_is_still_the_builtin(tmp_path):
+    """CodeRabbit on #3606: ``from builtins import ValueError`` names the built-in, so the handler after it guards."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from builtins import ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_an_import_in_another_function_does_not_bind_a_handlers_name(tmp_path):
+    """CodeRabbit on #3606: ``from client_errors import ValueError`` in a helper leaves close's ValueError the built-in."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                def helper():
+                    from client_errors import ValueError
+                    return ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_a_match_statement_is_refused_and_not_followed(tmp_path):
+    """A match anywhere in node code is one finding of its own, and the rules that follow statements do not look inside it."""
+    # The param read through cfg in beginGlobal's case and the release in close's case are not followed
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        cfg = self.config
+                        match self.mode:
+                            case 'fast':
+                                self.edge = cfg.get('maxEdge')
+
+                class IInstance:
+                    def close(self):
+                        match self.mode:
+                            case _:
+                                self.handle.close()
+
+                    def describe(self):
+                        match self.mode:
+                            case _:
+                                return 'mode'
+            """
+        },
+        _MAX_EDGE_PARAM,
+    )
+    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
+    matches = [number for number, line in enumerate(lines, start=1) if line.strip() == 'match self.mode:']
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('unsupported-construct', number) for number in matches]
+    assert all('use if/elif' in f.message for f in findings)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason='except* needs Python 3.11')
+def test_a_try_with_except_star_is_refused_and_not_followed(tmp_path):
+    """A try with except* is one finding of its own; close-unguarded does not look inside it."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except* OSError:
+                            pass
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert _flagged(node) == [('unsupported-construct', 'try:')]
+    assert 'use except' in findings[0].message
+
+
+def test_a_release_in_a_handler_type_is_refused(tmp_path):
+    """A handler's type is evaluated outside its try's guard: a release in a method it calls is refused."""
+    # The try body stays guarded: a type computed at run time may catch anything, and the handler raises nothing
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.tmp.unlink()
+                        except self._failures() as e:
+                            warning(str(e))
+
+                    def _failures(self):
+                        self.lock.release()
+                        return OSError
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.lock.release()')]
+
+
+# =============================================================================
+# state-key
+# =============================================================================
+
+
+def test_a_state_key_without_the_nodes_provider_is_refused(tmp_path):
+    # The fixture's provider is "fixture" (its protocol, fixture://)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                _KEY = 'sessions'
+
+                class IInstance(IInstanceBase):
+                    def writeText(self, text):
+                        self.state.put('window', [text])
+                        self.state.get(_KEY)
+                        with self.state.lock(f'series:{text}'):
+                            pass
+                        self.state.at('@team').incr('count')
+                        self.state.delete(key='fixturex.y')
+                        self.state.get('other' + text)
+            """
+        },
+    )
+    assert rules(node) == ['state-key'] * 6
+
+
+def test_a_key_named_by_the_provider_passes_and_a_run_time_key_is_not_checked(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                _KEY = 'fixture.sessions'
+
+                class IInstance(IInstanceBase):
+                    def writeText(self, text):
+                        key = text.upper()
+                        self.state.put('fixture.window', [text])
+                        self.state.get(_KEY)
+                        with self.state.at('@org').lock(f'fixture.series:{text}'):
+                            pass
+                        self.state.incr(f'{text}.count')
+                        self.state.get(key)
+                        self.state.get('fix' + text)
+                        self.store.state.get('window')
+                        self.files.read('window')
+            """
+        },
+    )
+    assert LINT.lint_node(node) == []
+
+
+def test_a_local_name_is_not_the_module_constant_it_shadows(tmp_path):
+    """A parameter or local named like a module constant is its own run-time value; the constant is still checked."""
+    # One module constant, KEY, read through a parameter, a local, a nested function's
+    # enclosing binding, and once as the module's own (the one finding)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+
+                class IInstance(IInstanceBase):
+                    def run(self, KEY):
+                        self.state.get(KEY)
+
+                    def rebound(self, text):
+                        KEY = 'fixture.' + text
+                        self.state.put(KEY, 1)
+
+                    def nested(self, KEY):
+                        def inner():
+                            return self.state.get(KEY)
+                        return inner()
+
+                    def module_constant(self):
+                        self.state.get(KEY)
+            """
+        },
+    )
+    # The one finding is the read inside module_constant, on the line after its def
+    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
+    module_read = lines.index('    def module_constant(self):') + 2
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('state-key', module_read)]
+    assert 'legacy' in str(findings[0])
+
+
+def test_a_comprehension_target_does_not_rebind_the_module_constant(tmp_path):
+    """A comprehension's target binds only inside it: the module constant of that name is still checked outside it."""
+    # A module-level and a function-level comprehension both name their target KEY; the read after
+    # them is the module's 'legacy' (the one finding)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+                LABELS = [KEY for KEY in ('label',)]
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        names = [KEY.upper() for KEY in LABELS]
+                        self.state.get(KEY)
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert _flagged(node) == [('state-key', 'self.state.get(KEY)')]
+    assert '"legacy"' in findings[0].message
+
+
+def test_a_comprehension_target_read_inside_it_is_its_own_value(tmp_path):
+    """R97: inside the comprehension KEY is its loop variable, known only at run time, never the module's 'legacy'."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        return [self.state.get(KEY) for KEY in ('fixture.a', 'fixture.b')]
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_a_subscript_comprehension_target_still_writes_the_module_container(tmp_path):
+    """CodeRabbit on #3606: ``for _CLIENTS[0] in ...`` reads the module's _CLIENTS and writes into it."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = [0]
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.sizes = [_CLIENTS.append(1) for _CLIENTS[0] in (2, 3)]
+
+                    def endGlobal(self):
+                        self.sizes = None
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_comprehension_target_expression_runs_in_the_comprehension(tmp_path):
+    """CodeRabbit on #3606: a later target's ``_CLIENTS.setdefault`` is the comprehension's own dict, not the module's."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = []
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.seen = [
+                            _CLIENTS
+                            for _CLIENTS in ({},)
+                            for _CLIENTS[_CLIENTS.setdefault('seen', 0)] in (2,)
+                        ]
+
+                    def endGlobal(self):
+                        self.seen = None
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_comprehension_target_spelled_like_a_module_container_is_not_the_container(tmp_path):
+    """R97: a write to a comprehension's own loop variable is no write to the module's container of that name."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = []
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.sizes = [_CLIENTS.append(1) for _CLIENTS in ([], [])]
+
+                    def endGlobal(self):
+                        self.sizes = None
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_module_constant_rebound_at_run_time_is_not_checked_at_its_old_literal(tmp_path):
+    """A module name bound to a literal, then to anything else, is a run-time key; the last literal binding wins."""
+    # Three names rebound to run-time values (a call, an unpacking, an augmented assignment) pass;
+    # one rebound to another literal is checked at that literal (the one finding)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+                KEY = make_key()
+                OTHER = 'legacy'
+                OTHER, SPARE = make_pair()
+                COUNT = 'legacy'
+                COUNT += suffix()
+                LAST = 'fixture.first'
+                LAST = 'stale'
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        self.state.get(KEY)
+                        self.state.get(OTHER)
+                        self.state.get(COUNT)
+                        self.state.get(LAST)
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['state-key'] and '"stale"' in findings[0].message
+
+
+def test_a_bare_module_annotation_keeps_the_constant_it_annotates(tmp_path):
+    """An annotation without a value assigns nothing, so its name keeps its literal; one with a value rebinds it."""
+    # KEY keeps 'legacy' through its bare annotation (the one finding); OTHER is rebound at run time
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+                KEY: str
+                OTHER = 'legacy'
+                OTHER: str = make_key()
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        self.state.get(KEY)
+                        self.state.get(OTHER)
+            """
+        },
+    )
+    assert _flagged(node) == [('state-key', 'self.state.get(KEY)')]
+
+
+def test_a_key_known_whole_from_its_pieces_is_checked_whole(tmp_path):
+    """A concatenation or an f-string of known pieces, in a call or in a module constant, is checked as the whole key it spells."""
+    # Refused: fixturex.y spelled three ways. Passing: fixture.y spelled the same ways, and two keys
+    # whose known start, fixture, a run-time piece can still complete with the dot
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                _BASE = 'fixture'
+                _WRONG = _BASE + 'x.y'
+                _RIGHT = f'{_BASE}.y'
+
+                class IInstance(IInstanceBase):
+                    def writeText(self, text):
+                        self.state.get('fix' + 'turex.y')
+                        self.state.get(f'{_BASE}x.y')
+                        self.state.get(_WRONG)
+                        self.state.get('fix' + 'ture.y')
+                        self.state.get(f'{_BASE}.y')
+                        self.state.get(_RIGHT)
+                        self.state.get('fix' + 'ture' + text)
+                        self.state.get(f'{_BASE}{text}')
+            """
+        },
+    )
+    assert _flagged(node) == [
+        ('state-key', "self.state.get('fix' + 'turex.y')"),
+        ('state-key', "self.state.get(f'{_BASE}x.y')"),
+        ('state-key', 'self.state.get(_WRONG)'),
+    ]
+
+
+def test_an_empty_key_known_whole_is_refused(tmp_path):
+    """The empty key names no provider, so it is refused; a key that only starts empty is built at run time."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                class IInstance(IInstanceBase):
+                    def writeText(self, text):
+                        self.state.get('')
+                        self.state.put('' + text, 1)
+                        self.state.incr(f'{text}')
+            """
+        },
+    )
+    assert _flagged(node) == [('state-key', "self.state.get('')")]
+
+
+def test_each_provider_a_package_declares_may_name_its_keys(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def writeText(self, text):
+                        self.state.put('fixture.a', 1)
+                        self.state.put('second.b', 2)
+                        self.state.put('third.c', 3)
+            """
+        },
+    )
+    (node / 'services.second.json').write_text(
+        json.dumps({'title': 'Second', 'protocol': 'second://', 'properties': []}), encoding='utf-8'
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['state-key']
+    assert '"third.c"' in findings[0].message and 'fixture. or second.' in findings[0].message
+
+
+# =============================================================================
+# What the lint accepts
+# =============================================================================
+
+
+def test_a_conforming_node_is_clean(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import threading
+
+                from rocketlib import IGlobalBase, debug
+
+                from ai.common.models import Detector
+
+                _MODES = {'fast': 1, 'slow': 2}
+                _LOCK = threading.Lock()
+
+                class IGlobal(IGlobalBase):
+                    provider: str = ''
+
+                    def beginGlobal(self):
+                        self.provider = self.config.node.provider
+                        self.mode = _MODES[self.config.mode]
+                        self.client = Client(self.config.host)
+                        self.model = Detector(backend=self.config.model)
+                        debug('ready')
+
+                    def endGlobal(self):
+                        self.client.close()
+                        self.client = None
+                        self.model = None
+            """,
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                class IInstance(IInstanceBase):
+                    def beginInstance(self):
+                        self.rows = []
+
+                    def writeText(self, text):
+                        self.rows.append(text[: self.settings.maxEdge])
+            """,
+        },
+    )
+    assert LINT.lint_node(node) == []
+
+
+# =============================================================================
+# model-load and other-node-import (R27)
+# =============================================================================
+
+
+def test_a_model_library_imported_in_node_code_is_refused(tmp_path):
+    """Every way of importing one: a statement, a from-import, importlib and __import__, at module scope or in a function."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import importlib
+                import torch
+                from transformers import AutoModel
+
+                def build():
+                    import mediapipe.tasks
+                    kokoro = importlib.import_module('kokoro')
+                    return __import__('easyocr'), kokoro
+            """
+        },
+    )
+    assert rules(node) == ['model-load'] * 5
+
+
+def test_from_pretrained_is_refused_except_on_an_ai_common_models_facade(tmp_path):
+    """A facade's from_pretrained (CLIPModel) is the model library's door; anything else's loads the model here."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from ai.common.models import CLIPModel
+                from some_library import Model
+
+                def build(name, loader):
+                    clip = CLIPModel.from_pretrained(name, output_spec=[])
+                    other = Model.from_pretrained(name)
+                    nested = loader.models.Encoder.from_pretrained(name)
+                    return clip, other, nested
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 7), ('model-load', 8)]
+
+
+def test_a_tensor_free_library_and_a_facade_are_not_model_loads(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import numpy
+                from ai.common.models import Detector, Kokoro
+
+                def build():
+                    return Detector(backend='rtdetr'), Kokoro('a'), numpy.zeros(1)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_another_nodes_code_is_refused_and_nodes_core_and_the_own_package_are_not(tmp_path):
+    """embedding_video once imported embedding_image's class; shared code lives in nodes.core or ai.common."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import nodes.other_node.helpers
+                from nodes.embedding_image.embedding import Embedding
+                from nodes.core.gcp_auth import get_gcp_credentials
+                from nodes.fixture_node.mode import is_local
+                from .mode import LOCAL
+                from ..embedding_image import embedding
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [
+        ('other-node-import', 2),
+        ('other-node-import', 3),
+        ('other-node-import', 7),
+    ]
+
+
+def test_an_alias_of_import_module_imports_by_name_too(tmp_path):
+    """CodeRabbit on #3628: `from importlib import import_module as load_module` loads a model as import_module does."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from importlib import import_module as load_module
+
+                def build():
+                    return load_module('kokoro')
+            """
+        },
+    )
+    assert rules(node) == ['model-load']
+
+
+def test_a_facade_exempts_only_the_calls_that_see_its_binding(tmp_path):
+    """CodeRabbit on #3628: a facade imported in one function does not exempt the module's own binding of that name."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from some_library import Model
+
+                def first():
+                    from ai.common.models import CLIPModel as Model
+                    return Model.from_pretrained('a')
+
+                def second():
+                    return Model.from_pretrained('b')
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 9)]
+
+
+def test_a_facade_reached_through_the_models_module_is_not_a_model_load(tmp_path):
+    """CodeRabbit on #3628: `models.CLIPModel.from_pretrained` through `import ai.common.models as models` is a facade's."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import ai.common.models as models
+                import ai.common.models
+                from ai.common import models as common_models
+
+                def build(name):
+                    a = models.CLIPModel.from_pretrained(name)
+                    b = ai.common.models.CLIPModel.from_pretrained(name)
+                    c = common_models.ViTModel.from_pretrained(name)
+                    d = ai.other.Model.from_pretrained(name)
+                    return a, b, c, d
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 10)]
+
+
+def test_a_node_imported_by_name_from_nodes_is_another_nodes_code(tmp_path):
+    """CodeRabbit on #3628: `from nodes import embedding_image` names the node in what it imports."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from nodes import embedding_image
+                from nodes import core, fixture_node
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('other-node-import', 2)]
+
+
+# =============================================================================
+# The catalog
+# =============================================================================
+
+
+#: Nodes that still key what they keep by the caller's identity, each with the
+#: one finding its move to self.state removes (plan 12; the stateful-node PRs
+#: after C.26). A node leaves this table in the PR that moves it: the test
+#: below fails as soon as the finding is gone and the entry is not.
+IDENTITY_PERSISTERS: dict = {}
+
+#: Test-only nodes that break a rule ON PURPOSE, each with the findings it
+#: exists to make: the doors probe writes into its own caller, and forges the
+#: caller of a sub-pipe it opens, so the rung test can show the runtime refuses
+#: (or only mislabels) what this lint refuses at build time. An entry never
+#: shrinks by a fix; it changes only when the probe's attempts do.
+BOUNDARY_PROBES = {
+    'test_doors': ['test_doors/IInstance.py: caller-write', 'test_doors/IInstance.py: caller-write'],
+}
+
+#: Nodes whose state keys do not yet start with their provider, each with the
+#: findings renaming its keys removes (one pool of keys per scope: a key is
+#: named <provider>.<key>). A node leaves this table in the change that
+#: renames its keys: the test below fails as soon as a finding is gone and its
+#: entry is not.
+STATE_KEY_UNPREFIXED: dict = {}
+
+
+@pytest.mark.parametrize('node', LINT.node_dirs(NODES_ROOT), ids=lambda p: p.name)
+def test_every_catalog_node_is_clean(node):
+    findings = LINT.lint_node(node)
+    expected = (
+        IDENTITY_PERSISTERS.get(node.name, [])
+        + BOUNDARY_PROBES.get(node.name, [])
+        + STATE_KEY_UNPREFIXED.get(node.name, [])
+    )
+    assert [f'{f.path}: {f.rule}' for f in findings] == expected, '\n'.join(str(f) for f in findings)

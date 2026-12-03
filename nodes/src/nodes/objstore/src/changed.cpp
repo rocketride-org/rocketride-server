@@ -59,7 +59,9 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     const auto objectReq =
         Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
 
-    // get the object header from the bucket
+    // get the object header from the bucket, on a client made again if an
+    // error dropped it
+    if (ccode = ensureClient()) return ccode;
     auto objectResp = m_streamClient->HeadObject(objectReq);
     if (!objectResp.IsSuccess())
         return APERR(Ec::Error,

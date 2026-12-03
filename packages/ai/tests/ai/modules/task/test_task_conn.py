@@ -2,7 +2,7 @@
 Unit tests for ai.modules.task.task_conn.TaskConn.
 
 TaskConn is the per-WebSocket DAP dispatcher that combines seven command
-mixins (Task, Data, Monitor, Debug, Misc, Account, App) on top of DAPConn.
+mixins (TaskEngine, Data, Monitor, Debug, Misc, Account, App) on top of DAPConn.
 Constructing a real instance pulls in every mixin's __init__ and wires the
 full server stack, so tests bypass __init__ via ``__new__`` and bind real
 methods to a minimal namespace of attributes.
@@ -13,8 +13,8 @@ Focus areas:
 - ``on_auth`` — info-only probe, attempt cap, auth success / failure flow
 - ``has_permission`` / ``verify_permission`` — permission gating
 - ``verify_plans`` — pipeline plan validation
-- ``get_task_token`` — tk_/pk_/api-key token resolution
-- ``get_task`` — cross-tenant ownership check
+- ``get_token_slot`` — the control id from the token slot
+- ``get_task`` — resolution under the caller's account
 - ``send`` — message-counter bookkeeping
 - ``on_rrext_ping`` — sanity ping
 - ``get_connection_id`` — accessor
@@ -22,6 +22,7 @@ Focus areas:
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -48,8 +49,10 @@ def _make_conn(
 
     Attributes consumed by the methods under test are set explicitly:
     ``_server``, ``_transport``, ``_account_info``, ``_authenticated``,
-    ``_connection_id``, ``_client_ip``, ``_auth_attempts``, counters,
-    ``_messages_in/out``, ``_last_activity``.
+    ``_connection_id``, ``_client_ip``, ``_auth_attempts``, the session
+    epoch and lock, counters,
+    ``_messages_in/out``, ``_last_activity``, ``_monitors`` (empty),
+    ``_protocol`` (2, the server's own, as before any login).
 
     Real DAPConn helpers (``build_response``, ``build_error``,
     ``build_event``, ``debug_message``) are stubbed with MagicMocks that
@@ -66,16 +69,22 @@ def _make_conn(
         its attributes.
     """
     conn = TaskConn.__new__(TaskConn)
+    conn._task_order = asyncio.Lock()
     conn._connection_id = connection_id
     conn._client_ip = '127.0.0.1'
     conn._authenticated = authenticated
     conn._account_info = account_info
     conn._auth_attempts = 0
+    conn._session_epoch = 0
+    conn._session_lock = asyncio.Lock()
+    conn._session_transition = False
     conn._messages_in = 0
     conn._messages_out = 0
     conn._last_activity = 0.0
     conn._connected_at = 0.0
     conn._client_info = {}
+    conn._protocol = 2
+    conn._monitors = {}
     conn._server = server or MagicMock()
 
     transport = MagicMock()
@@ -101,8 +110,7 @@ def _make_account_info(*, auth: str = 'ak_user_token', user_id: str = 'user-1', 
     no authorization meaning).
 
     Args:
-        auth: credential string. Tests use ``pk_``, ``tk_``, ``ak_`` prefixes
-            to exercise the different code paths in ``get_task_token``.
+        auth: credential string (an ``ak_``-prefixed API key in these tests).
         user_id: opaque user identifier.
         dev_team: the dev team id (billing/env only — never permissions).
         teams: membership team dicts; defaults to one entry for ``dev_team``.
@@ -254,6 +262,139 @@ async def test_on_auth_success_sets_account_and_releases_unauthed_slot():
     assert conn._client_info == {'name': 'rocketride-py', 'version': '1.2.3'}
     server.broadcast_server_event.assert_awaited_once()
     assert response == {'type': 'response', 'body': {'session': 'abc'}}
+
+
+# ---------------------------------------------------------------------------
+# on_auth — wire protocol negotiation
+# ---------------------------------------------------------------------------
+
+
+def _auth_server():
+    """A server stub whose credential check succeeds, with the account it returns."""
+    account = _make_account_info()
+    account.to_connect_result = MagicMock(return_value={'session': 'abc'})
+    server = MagicMock()
+    server._server = MagicMock()
+    server._server.authenticate_credential = AsyncMock(return_value=account)
+    server.release_unauthed_slot = MagicMock()
+    server.broadcast_server_event = AsyncMock()
+    return server
+
+
+def _login(**arguments):
+    """An ``auth`` request carrying a key and the given extra arguments."""
+    return {'type': 'request', 'command': 'auth', 'seq': 1, 'arguments': {'auth': 'rr_key', **arguments}}
+
+
+def _connection_added(server):
+    """The body of the one ``connection_added`` dashboard event the login broadcast."""
+    server.broadcast_server_event.assert_awaited_once()
+    body = server.broadcast_server_event.await_args.args[1]['body']
+    assert body['action'] == 'connection_added'
+    return body
+
+
+@pytest.mark.asyncio
+async def test_on_auth_protocol_2_is_stored_and_reported():
+    """A login naming protocol 2 is a protocol-2 connection, and the dashboard event says so."""
+    server = _auth_server()
+    conn = _make_conn(authenticated=False, server=server)
+
+    await TaskConn.on_auth(conn, _login(protocol=2, clientName='rocketride-py', clientVersion='2.0.0'))
+
+    assert conn._authenticated is True
+    assert conn._protocol == 2
+    body = _connection_added(server)
+    assert body['protocol'] == 2
+    assert (body['clientName'], body['clientVersion']) == ('rocketride-py', '2.0.0')
+
+
+@pytest.mark.asyncio
+async def test_on_auth_without_protocol_is_protocol_1():
+    """A 1.x SDK sends no protocol: the connection is protocol 1 while the flag is on."""
+    server = _auth_server()
+    conn = _make_conn(authenticated=False, server=server)
+
+    await TaskConn.on_auth(conn, _login(clientName='rocketride-py', clientVersion='1.6.0'))
+
+    assert conn._authenticated is True
+    assert conn._protocol == 1
+    assert _connection_added(server)['protocol'] == 1
+
+
+def _assert_version_mismatch(conn, server, client_protocol):
+    """The login was refused with the structured error and nothing was authenticated."""
+    server._server.authenticate_credential.assert_not_awaited()
+    server.broadcast_server_event.assert_not_awaited()
+    assert conn._authenticated is False
+    assert conn._protocol == 2
+    conn._transport.disconnect.assert_called_once()
+    conn._transport.send.assert_awaited_once()
+    refusal = conn._transport.send.await_args.args[0]
+    assert refusal['success'] is False
+    assert refusal['command'] == 'auth'
+    assert refusal['code'] == 'TASK_VERSION_MISMATCH'
+    assert 'protocol 2' in refusal['message']
+    if client_protocol is not None:
+        assert repr(client_protocol) in refusal['message']
+
+
+@pytest.mark.asyncio
+async def test_on_auth_without_protocol_is_refused_when_protocol_1_is_off(monkeypatch):
+    """With CONST_ACCEPT_PROTOCOL_1 off, a login naming no protocol is a version mismatch."""
+    from ai.modules.task import task_conn as tc_mod
+
+    monkeypatch.setattr(tc_mod, 'CONST_ACCEPT_PROTOCOL_1', False)
+    server = _auth_server()
+    conn = _make_conn(authenticated=False, server=server)
+
+    assert await TaskConn.on_auth(conn, _login(clientVersion='1.6.0')) is None
+
+    _assert_version_mismatch(conn, server, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('accept_protocol_1', [True, False])
+@pytest.mark.parametrize('protocol', [3, 1, 0, '2', 2.0, True, None])
+async def test_on_auth_refuses_a_protocol_it_does_not_speak(monkeypatch, accept_protocol_1, protocol):
+    """Any ``protocol`` other than the integer 2 is refused, whatever the protocol-1 flag says."""
+    from ai.modules.task import task_conn as tc_mod
+
+    monkeypatch.setattr(tc_mod, 'CONST_ACCEPT_PROTOCOL_1', accept_protocol_1)
+    server = _auth_server()
+    conn = _make_conn(authenticated=False, server=server)
+
+    assert await TaskConn.on_auth(conn, _login(protocol=protocol)) is None
+
+    _assert_version_mismatch(conn, server, protocol)
+
+
+def test_negotiate_protocol_names_both_sides_on_the_error():
+    """The refusal carries the server's protocol and the one the client sent."""
+    from ai.modules.task.types import TaskError
+
+    with pytest.raises(TaskError) as refused:
+        TaskConn._negotiate_protocol({'protocol': 3})
+
+    assert refused.value.code == TaskError.VERSION_MISMATCH
+    assert refused.value.serverProtocol == 2
+    assert refused.value.clientProtocol == 3
+
+
+@pytest.mark.asyncio
+async def test_protocol_2_connection_is_not_translated():
+    """The two guards are inert on a protocol-2 connection: old spellings pass through untouched."""
+    conn = _make_conn()
+    conn.on_rrext_process = AsyncMock(return_value=None)
+    request = {'type': 'request', 'command': 'rrext_process', 'seq': 1, 'arguments': {'pipe_id': 4}}
+
+    await TaskConn.on_receive(conn, request)
+    conn.on_rrext_process.assert_awaited_once_with(request)
+
+    response = {'type': 'response', 'command': 'rrext_process', 'success': True, 'body': {'pipeId': 4}}
+    await TaskConn.send(conn, response)
+    conn._transport.send.assert_awaited_once_with(response)
+    assert response['body'] == {'pipeId': 4}
 
 
 # ---------------------------------------------------------------------------
@@ -482,60 +623,37 @@ def test_verify_plans_raises_when_validation_fails(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# get_task_token
+# get_token_slot
 # ---------------------------------------------------------------------------
 
+CONTROL_ID = '=control/0123456789abcdef0123456789abcdef'
 
-def test_get_task_token_unauthenticated_raises():
-    """get_task_token without auth raises PermissionError."""
+
+def test_get_token_slot_unauthenticated_raises():
+    """get_token_slot without auth raises PermissionError."""
     conn = _make_conn(account_info=None)
     with pytest.raises(PermissionError, match='Not authenticated'):
-        conn.get_task_token({})
+        conn.get_token_slot({})
 
 
-def test_get_task_token_with_pk_auth_locks_to_owning_task():
-    """A ``pk_`` credential resolves the task token via the server lookup."""
-    server = MagicMock()
-    fake_control = SimpleNamespace(token='tk_locked-task')
-    server.get_task_control_by_public_key = MagicMock(return_value=fake_control)
-    conn = _make_conn(account_info=_make_account_info(auth='pk_public-1'), server=server)
-
-    assert conn.get_task_token({}) == 'tk_locked-task'
-    server.get_task_control_by_public_key.assert_called_once_with('pk_public-1')
-
-
-def test_get_task_token_with_tk_auth_returns_credential_directly():
-    """A ``tk_`` credential is itself the task token."""
-    conn = _make_conn(account_info=_make_account_info(auth='tk_my-task-token'))
-    assert conn.get_task_token({}) == 'tk_my-task-token'
-
-
-def test_get_task_token_with_apikey_reads_token_from_arguments(monkeypatch):
-    """An API key auth must pull the token from the request's arguments dict."""
-    from ai.modules.task import task_conn as tc_mod
-
-    monkeypatch.setattr(tc_mod, 'resolve_team_permissions', lambda info, team: {'task.control'})
+def test_get_token_slot_reads_the_token_slot_of_arguments():
+    """The control id rides ``arguments.token``; a root-level token is not read."""
     conn = _make_conn(account_info=_make_account_info(auth='ak_user-key'))
 
-    request = {'arguments': {'token': 'tk_from-args'}}
-    assert conn.get_task_token(request, permissions='task.control') == 'tk_from-args'
+    assert conn.get_token_slot({'arguments': {'token': CONTROL_ID}}) == CONTROL_ID
+    assert conn.get_token_slot({'token': CONTROL_ID, 'arguments': {}}) == ''
+    assert conn.get_token_slot({}) == ''
 
 
 # ---------------------------------------------------------------------------
-# get_task — cross-team access check
+# get_task / get_control — the control by its id, re-checked against the caller
 # ---------------------------------------------------------------------------
 
 
-def test_get_task_apikey_rejects_task_in_team_caller_cannot_access(monkeypatch):
-    """For API-key auth, the caller must belong to the task's team."""
-    from ai.modules.task import task_conn as tc_mod
-
-    # Caller has no team membership for this task's team → empty permission list.
-    monkeypatch.setattr(tc_mod, 'resolve_run_permissions', lambda info, control: [])
-
+def test_get_task_propagates_the_lookups_refusal():
+    """The lookup's verdict is the access check: a refusal propagates unchanged."""
     server = MagicMock()
-    fake_control = SimpleNamespace(teamId='team-other', owner_id='team-other', task=SimpleNamespace(name='target'))
-    server.get_task_control = MagicMock(return_value=fake_control)
+    server.control_by_id = MagicMock(side_effect=PermissionError('Access denied: not your control'))
 
     conn = _make_conn(
         account_info=_make_account_info(auth='ak_user-1', user_id='user-1'),
@@ -543,36 +661,42 @@ def test_get_task_apikey_rejects_task_in_team_caller_cannot_access(monkeypatch):
     )
 
     with pytest.raises(PermissionError, match='Access denied'):
-        conn.get_task({'arguments': {'token': 'tk_x'}}, permissions='task.control')
+        conn.get_task({'arguments': {'token': CONTROL_ID}}, permissions='task.control')
+    server.control_by_id.assert_called_once_with(CONTROL_ID, conn._account_info, 'task.control')
 
 
-def test_get_task_apikey_returns_task_when_team_grants_access(monkeypatch):
-    """API-key auth with the requested team permission returns the underlying task."""
-    from ai.modules.task import task_conn as tc_mod
-
-    monkeypatch.setattr(tc_mod, 'resolve_run_permissions', lambda info, control: ['task.control'])
-
+def test_get_task_returns_the_controls_task():
+    """The control id, the caller's account and the required permission reach the
+    lookup on every call; the control's task comes back.
+    """
     target_task = SimpleNamespace(name='target')
     server = MagicMock()
-    server.get_task_control = MagicMock(
-        return_value=SimpleNamespace(teamId='team-1', owner_id='team-1', task=target_task)
-    )
+    server.control_by_id = MagicMock(return_value=SimpleNamespace(teamId='team-1', owner_id='team-1', task=target_task))
 
     conn = _make_conn(
         account_info=_make_account_info(auth='ak_user-1', user_id='user-1'),
         server=server,
     )
 
-    assert conn.get_task({'arguments': {'token': 'tk_x'}}, permissions='task.control') is target_task
+    assert conn.get_task({'arguments': {'token': CONTROL_ID}}, permissions='task.control') is target_task
+    server.control_by_id.assert_called_once_with(CONTROL_ID, conn._account_info, 'task.control')
+    # No permission named: the lookup still runs with the account (reachability only).
+    conn.get_control({'arguments': {'token': CONTROL_ID}})
+    assert server.control_by_id.call_args.args == (CONTROL_ID, conn._account_info, None)
 
 
-def test_get_task_tk_auth_bypasses_team_check():
-    """tk_ auth is already scoped to a single task; no team-membership check runs."""
-    target_task = SimpleNamespace(name='target')
+def test_get_control_refuses_an_address_in_the_token_slot():
+    """The control verbs take the control id only (hard break inside the branch): an address is refused."""
+    from ai.modules.task.task_server import TaskServer
+
     server = MagicMock()
-    server.get_task_control = MagicMock(return_value=SimpleNamespace(teamId='team-other', task=target_task))
-    conn = _make_conn(account_info=_make_account_info(auth='tk_x'), server=server)
-    assert conn.get_task({}) is target_task
+    server.control_by_id = MagicMock(
+        side_effect=lambda token, account, require: TaskServer.control_by_id(server, token, account, require)
+    )
+    conn = _make_conn(account_info=_make_account_info(auth='ak_user-1', user_id='user-1'), server=server)
+
+    with pytest.raises(PermissionError, match='control id'):
+        conn.get_control({'arguments': {'token': 'acme.pipe.src'}})
 
 
 # ---------------------------------------------------------------------------

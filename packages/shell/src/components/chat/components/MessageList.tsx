@@ -16,7 +16,7 @@
  */
 
 import React, { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from 'react';
-import { ChatMessage, CHAT_COLUMN_MAX_WIDTH, type ChatAskAnswer, type ChatAskView, type ChatCard, type ChatCardAction, type ChatTurnView } from '../types';
+import { ChatMessage, CHAT_COLUMN_MAX_WIDTH, type ChatAskAnswer, type ChatAskView, type ChatCard, type ChatCardAction, type ChatMessageBodyRenderer, type ChatTurnView } from '../types';
 import { MessageBubble } from './MessageBubble';
 import { TypingIndicator } from './TypingIndicator';
 import { Button } from '../../button/Button';
@@ -249,6 +249,8 @@ export interface MessageListProps {
 	/** Turn controls, for the queued messages' Edit and Remove and the typing label. */
 	turn?: ChatTurnView;
 	onCardAction?: (messageId: number, action: ChatCardAction) => void;
+	/** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
+	renderBody?: ChatMessageBodyRenderer;
 }
 
 /**
@@ -257,7 +259,7 @@ export interface MessageListProps {
  * @param props - {@link MessageListProps}.
  * @returns The thread element (or an EmptyState when empty).
  */
-export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, emptyTitle, emptyDescription, emptySlot, turn, onCardAction }) => {
+export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, emptyTitle, emptyDescription, emptySlot, turn, onCardAction, renderBody }) => {
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const endRef = useRef<HTMLDivElement>(null);
 	// Whether the user is pinned to the bottom (within 40px). Starts true so the
@@ -335,7 +337,7 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, em
 						<ThinkingGroup key={`tg-${item.id}`} messages={item.messages} />
 					) : (
 						<React.Fragment key={item.message.id}>
-							<MessageBubble message={item.message} />
+							<MessageBubble message={item.message} renderBody={renderBody} />
 							{item.message.card && <RowCard card={item.message.card} messageId={item.message.id} onAction={onCardAction} />}
 						</React.Fragment>
 					)
@@ -345,7 +347,7 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, em
 				))}
 				{isTyping && <TypingIndicator label={typingLabel(turn)} />}
 				{queued.map((m) => (
-					<MessageBubble key={m.id} message={m} turn={turn} />
+					<MessageBubble key={m.id} message={m} turn={turn} renderBody={renderBody} />
 				))}
 				<div ref={endRef} />
 			</div>

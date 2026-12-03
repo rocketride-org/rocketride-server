@@ -3,7 +3,7 @@ The task's channel to the engine, end to end over a loopback socket (T1a).
 
 The task side is a real ``WebServer`` with the ``data`` module, served on
 its own loop thread the way ``node.py`` does it; the engine side is a real
-``Task.TaskData`` opened with ``Task._dial``. Requests go from the task
+``TaskEngine.TaskData`` opened with ``TaskEngine._dial``. Requests go from the task
 through ``task_channel`` (from another thread, as in production) to a
 handler registered on the engine side, and back.
 """
@@ -37,7 +37,7 @@ from ai.modules.task.task_channel import (
     register_channel_command,
     unregister_channel_command,
 )
-from ai.modules.task.task_engine import Task
+from ai.modules.task.task_engine import TaskEngine
 from ai.node import _channel_authenticator
 
 TOKEN = 'run-token'
@@ -125,16 +125,18 @@ def task_side():
 
 def _engine_task(port):
     """The engine-side ``Task`` with what ``_dial`` and the request path consult."""
-    t = Task.__new__(Task)
+    t = TaskEngine.__new__(TaskEngine)
     t.id = 'task-1'
+    t.shared = False
+    # No control holds it: a caller-less binding is nobody's (binding_control)
+    t._holds = {}
     t._is_terminating = False
     t._data_lock = asyncio.Lock()
     t._data_client = None
     t._data_token = TOKEN
-    t._data_port = port
-    t._engine_process = None
+    t._launch = SimpleNamespace(address=f'127.0.0.1:{port}', returncode=None)
     t.debug_message = MagicMock()
-    Task._reset_channel_state(t)
+    TaskEngine._reset_channel_state(t)
     return t
 
 
@@ -142,7 +144,7 @@ async def _connect(task_side, task=None):
     """Dial the task from the engine side and return ``(task, client)`` once the task holds the connection."""
     task = task or _engine_task(task_side.port)
     old = task_channel._conn
-    client = await Task._dial(task)
+    client = await TaskEngine._dial(task)
     task._data_client = client
     task._data_connected.set()
     # The handshake completes before the task's on_connected attaches the connection
@@ -230,12 +232,21 @@ async def test_request_without_a_server_fails_at_once():
 def test_request_sync_gives_up_when_the_server_loop_never_runs_it(monkeypatch):
     monkeypatch.setattr(channel_module, 'CONST_CHANNEL_CONNECT_TIMEOUT', 0.05)
     stalled = TaskChannel()
-    stalled.bind(asyncio.new_event_loop())
+    loop = asyncio.new_event_loop()
+    stalled.bind(loop)
 
-    started = time.monotonic()
-    with pytest.raises(ChannelError, match='timeout'):
-        stalled.request_sync('echo', timeout=0.05)
-    assert time.monotonic() - started < 1
+    try:
+        started = time.monotonic()
+        with pytest.raises(ChannelError, match='timeout'):
+            stalled.request_sync('echo', timeout=0.05)
+        assert time.monotonic() - started < 1
+    finally:
+        # The loop was handed the request and never ran it. Let it take the
+        # queued call now: it finds the request cancelled and drops it, so the
+        # request's coroutine is closed here instead of being collected
+        # unawaited during a later test.
+        loop.run_until_complete(asyncio.sleep(0.01))
+        loop.close()
 
 
 def test_request_sync_on_the_servers_own_loop_is_refused(task_side):
@@ -277,11 +288,11 @@ async def test_startup_command_is_refused_once_startup_is_over(task_side, comman
     task, client = await _connect(task_side)
 
     assert (await ask('node.resolve', {'names': []})).body['echo'] == {'names': []}
-    Task._on_channel_signal(task, '2', None)
+    TaskEngine._on_channel_signal(task, '2', None)
     with pytest.raises(ChannelError, match='closed'):
         await ask('node.resolve', {'names': []})
     # Only a new run reopens it
-    Task._on_channel_signal(task, '1', None)
+    TaskEngine._on_channel_signal(task, '1', None)
     with pytest.raises(ChannelError, match='closed'):
         await ask('node.resolve', {'names': []})
     await client.disconnect()
@@ -687,9 +698,9 @@ async def test_the_pipe_gate_asks_eaas_for_the_tasks_own_org(task_side, monkeypa
 
 
 def test_status_accepts_only_the_channel_token(task_side, monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'enginekey')
+    monkeypatch.setenv('RR_APIKEY', 'enginekey')
     assert task_side.http('/status', 'enginekey') == 401
-    monkeypatch.delenv('ROCKETRIDE_APIKEY')
+    monkeypatch.delenv('RR_APIKEY')
     assert task_side.http('/status', 'anything') == 401
     assert task_side.http('/status') == 401
     assert task_side.http('/status', TOKEN) == 200

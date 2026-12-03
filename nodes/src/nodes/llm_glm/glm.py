@@ -26,9 +26,10 @@ Zhipu AI GLM binding for the ChatLLM.
 """
 
 from typing import Any, Dict
-from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.chat import ChatBase, UNBOUND_MODEL
 from langchain_openai import ChatOpenAI
+
+from .glm_endpoint import is_glm_cloud_api
 
 
 class Chat(ChatBase):
@@ -49,37 +50,32 @@ class Chat(ChatBase):
         Args:
             provider (str): Provider name
             connConfig (Dict[str, Any]): Node configuration
-            bag (Dict[str, Any]): Bag to store data
+            bag (Dict[str, Any]): The endpoint bag (read-only; the chat lives on the IGlobal)
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
         # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        config = self._config
 
-        # Get the serverbase url; fall back to the Z.ai API default so runtime
-        # accepts the same "no explicit serverbase" config that validateConfig does
-        serverbase = config.get('serverbase') or 'https://api.z.ai/api/paas/v4'
+        # The serverbase url: the schema defaults it to the Z.ai API
+        serverbase = config['serverbase']
 
         # API key is only required when calling the Z.ai / Zhipu cloud API.
         # Matches both api.z.ai (international) and open.bigmodel.cn (mainland
-        # China) by substring. Zhipu keys use an 'id.secret' shape but other
+        # China) by host name. Zhipu keys use an 'id.secret' shape but other
         # formats exist, so only presence is enforced (the llm_baidu_qianfan
         # lesson: don't over-validate key format).
         apikey = config.get('apikey')
         if isinstance(apikey, str):
             apikey = apikey.strip()
-        if ('api.z.ai' in serverbase or 'bigmodel.cn' in serverbase) and not apikey:
+        if is_glm_cloud_api(serverbase) and not apikey:
             raise ValueError('GLM API key is required for cloud profiles.')
 
         # Self-hosted / custom OpenAI-compatible endpoints accept any token,
         # so fall back to a dummy key. Mirrors the llm_minimax pattern.
         apikey = apikey or 'sk-local-dummy-key'
 
-        # Get the llm via the OpenAI-compatible client
-        self._llm = ChatOpenAI(
-            model=self._model, base_url=serverbase, api_key=apikey, temperature=0, max_tokens=self._modelOutputTokens
-        )
-
-        # Save our chat class into the bag
-        bag['chat'] = self
+        # Get the llm via the OpenAI-compatible client: one for every call,
+        # each request binds its model and max_tokens
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, base_url=serverbase, api_key=apikey, temperature=0)

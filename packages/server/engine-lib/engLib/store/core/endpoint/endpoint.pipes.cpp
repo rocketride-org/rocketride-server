@@ -228,11 +228,11 @@ Error IServiceEndpoint::bindFilters(size_t pipeId,
 ///		Builds the global pipe
 //-------------------------------------------------------------------------
 Error IServiceEndpoint::buildGlobalPipe() noexcept {
-    // Create all the global filters - call the begin as we go along
-    // to allow them to add new drivers along the way
-    for (size_t i = 0; i < pipeStack.size(); ++i) {
+    // Creates the global filter of one pipe stack entry and puts it at the
+    // same position of the global stack, so the two stacks stay aligned
+    const auto makeGlobal = [this](size_t index) -> Error {
         // Get the filter we are initalizing
-        auto &filter = pipeStack[i];
+        auto &filter = pipeStack[index];
 
         // Get a shared ptr from it
         auto thisEndpoint = this->endpoint.lock();
@@ -251,32 +251,18 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
         // Set the self referential weak ptr
         global->global = global;
 
-        // We need to process autopipe first, as it adds new filters
-        if (filter.logicalType == "autopipe") {
-            // In pipeline mode, validate autopipe first
-            if (config.openMode == OPEN_MODE::PIPELINE) {
-                // If the filter is not valid, stop
-                if (auto ccode = global->validateConfig()) return ccode;
-            }
+        // Save it at the filter's position of the global stack
+        m_globalStack.insert(m_globalStack.begin() + index, global);
+        return {};
+    };
 
-            // Init and reset the pipeStackIndex
-            util::Guard pipeStackIndexGuard{[&] { pipeStackIndex = i; },
-                                            [&] { pipeStackIndex = -1; }};
+    // Create all the global filters
+    for (size_t i = 0; i < pipeStack.size(); ++i)
+        if (auto ccode = makeGlobal(i)) return ccode;
 
-            // Begin the autopipe
-            if (auto ccode = global->beginFilterGlobal()) return ccode;
-        }
-
-        // Save it in the pipe stack
-        m_globalStack.push_back(global);
-    }
-
-    // In pipeline mode, validate all the global filters first
+    // In pipeline mode, validate all the global filters first, in order
     if (config.openMode == OPEN_MODE::PIPELINE) {
         for (auto global : m_globalStack) {
-            if (global->pipeType.logicalType == "autopipe")
-                continue;  // Skip autopipe, it is already validated
-
             // If the filter is not valid, stop
             if (auto ccode = global->validateConfig()) return ccode;
         }
@@ -289,16 +275,31 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
         util::Guard pipeStackIndexGuard{[this] { pipeStackIndex = 0; },
                                         [this] { pipeStackIndex = -1; }};
 
-        // And then begin the global filters
+        // And then begin the global filters, in order. A filter may add
+        // new ones behind itself while it begins (insertFilter): those get
+        // their globals created and validated here, aligned with the pipe
+        // stack, and are begun next in turn
         for (; _cast<size_t>(pipeStackIndex) < m_globalStack.size();
              ++pipeStackIndex) {
-            auto global = m_globalStack[pipeStackIndex];
-
-            if (global->pipeType.logicalType == "autopipe")
-                continue;  // Skip autopipe, it is already begun
+            const auto begun = pipeStackIndex;
+            auto global = m_globalStack[begun];
 
             // If the beginFilterGlobal has an error, stop
             if (auto ccode = global->beginFilterGlobal()) return ccode;
+
+            // insertFilter moved pipeStackIndex past each filter it added
+            for (auto inserted = begun + 1; inserted <= pipeStackIndex;
+                 ++inserted) {
+                if (auto ccode = makeGlobal(_cast<size_t>(inserted)))
+                    return ccode;
+
+                if (config.openMode == OPEN_MODE::PIPELINE)
+                    if (auto ccode = m_globalStack[inserted]->validateConfig())
+                        return ccode;
+            }
+
+            // Resume at the first added filter, so it is begun in turn
+            pipeStackIndex = begun;
         }
     }
 
@@ -400,8 +401,9 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
         ServiceInstance &filter = instanceStack[0];
         ServicePipe &pipe = (ServicePipe &)filter;
 
-        // Mark as busy
+        // Mark as busy, and count it out (the engine's busy CPU)
         pipe->busy = true;
+        busy::pipeBusy();
 
         // Save it in the pipe stack
         m_instanceStacks.push_back(_mv(instanceStack));
@@ -431,10 +433,22 @@ int IServiceEndpoint::getPipeCount() noexcept {
 ///		Gets a pipe for the endpoint - the pipe is a stacked set
 ///		of filters that we can read from/write to. If no pipes
 ///		are available, one will be created
+///		The pipe comes back as a new BINDING stamped with a traceId and a
+///		trace level. With traceId 0 it starts a request tree: a fresh,
+///		never-reused id from the process-wide counter. With a non-zero
+///		traceId it joins that live tree: another slot stamped with THAT
+///		SAME id, the tree's trace level, and the depth of the deepest busy
+///		pipe holding the id plus one - so a sub-pipeline's trace reaches
+///		the caller that caused it and the recursion guard counts the tree.
+///	@param[in]	traceLevel
+///		The trace level of this binding (ignored when joining a tree)
+///	@param[in]	traceId
+///		The live tree to join, or 0 to start a new one
 ///	@returns
 ///		ErrorOr<ServicePipe>
 //-------------------------------------------------------------------------
-ErrorOr<ServicePipe> IServiceEndpoint::getPipe() noexcept {
+ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
+                                               uint64_t traceId) noexcept {
     // If we are not open, stop
     if (config.openMode == OPEN_MODE::NONE)
         return APERR(Ec::InvalidCommand,
@@ -444,11 +458,66 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe() noexcept {
     if (pipeGate)
         if (auto ccode = pipeGate()) return ccode;
 
+    // What the new binding inherits - the requested level and depth zero
+    // for a new tree, unless a traceId is named: then the tree's level and
+    // the depth of its deepest busy pipe plus one, so the recursion guard
+    // counts the whole TREE (a node opening a sub-pipe that opens the node
+    // again...) and not each pipe alone
+    int bindDepth = 0;
+
+    // Stamps the binding onto a pipe that is busy for us. Runs UNDER
+    // m_stackLock: the tree lookup below reads these fields of every busy
+    // pipe under the same lock, so a pipe is never visible as busy with the
+    // previous holder's id. A new tree's id is minted from the process-wide
+    // counter and never comes back; the slot (pipeId) does
+    auto stamp = [&](ServicePipe &bound) noexcept {
+        bound->traceId =
+            traceId ? traceId
+                    : s_nextTraceId.fetch_add(1, std::memory_order_relaxed);
+        bound->traceLevel = traceLevel;
+        bound->bindDepth = bindDepth;
+
+        // A cancel belongs to the request that asked for it, never to the
+        // next holder of the slot, and so does the close pass's mark
+        bound->resetRequestState();
+
+        // A new binding: every instance of the chain is constructed again
+        // on its first touch under this generation (plan 4.1 rule 2); a
+        // node's handle of it may call in again (R325)
+        ++bound->generation;
+        bound->closing = false;
+    };
+
     // Find a pipe
     _block() {
         // Lock the pipes - we are manipulating the pipe stacks
         util::Guard stackGuard{[&] { m_stackLock.lock(); },
                                [&] { m_stackLock.unlock(); }};
+
+        // A named tree must be live on this endpoint: take its level from
+        // the deepest busy pipe holding the id
+        if (traceId) {
+            bool found = false;
+            for (auto &stack : m_instanceStacks) {
+                ServicePipe &holder = (ServicePipe &)stack[0];
+                if (!holder->busy || holder->traceId != traceId) continue;
+                int depth = holder->bindDepth.load() + 1;
+                if (found && depth <= bindDepth) continue;
+                traceLevel = holder->traceLevel;
+                bindDepth = depth;
+                found = true;
+            }
+            if (!found)
+                return APERR(Ec::NotFound, "Trace is not live", traceId);
+
+            // Refuse the join BEFORE a pipe (a whole filter stack) is
+            // built or handed out for it: the tree is already at the limit
+            if (bindDepth > filter::pipe::CONST_MAX_BIND_DEPTH)
+                return APERR(Ec::Recursion,
+                             "Pipeline binding depth exceeded",
+                             filter::pipe::CONST_MAX_BIND_DEPTH,
+                             "joining trace", traceId);
+        }
 
         // Loop through them
         for (int i = 0; i < m_instanceStacks.size(); i++) {
@@ -462,22 +531,44 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe() noexcept {
             // If it is busy, skip it
             if (pipe->busy) continue;
 
-            // Mark as busy
+            // Mark as busy and bind it before anyone else can see it busy;
+            // count it out (the engine's busy CPU)
             pipe->busy = true;
+            busy::pipeBusy();
+            stamp(pipe);
 
-            // Return the pipe
+            // Return the bound pipe
             return pipe;
         }
     }
 
-    // We don't have any available pipes, create one
+    // We don't have any available pipes, create one - it comes back busy
     auto result = buildInstancePipe();
 
     // If we got an error
     if (!result) return result.ccode();
 
-    // Return the pipe we just created
+    // Bind it under the same lock the tree lookup takes
+    _block() {
+        util::Guard stackGuard{[&] { m_stackLock.lock(); },
+                               [&] { m_stackLock.unlock(); }};
+        stamp(*result);
+    }
+
+    // Return the bound pipe
     return *result;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Gets a pipe bound at the endpoint's default trace level - the
+///		task file's pipelineTraceLevel. This is the binding C++-driven
+///		work (sources, scans) takes.
+///	@returns
+///		ErrorOr<ServicePipe>
+//-------------------------------------------------------------------------
+ErrorOr<ServicePipe> IServiceEndpoint::getPipe() noexcept {
+    return getPipe(config.pipelineTraceLevel);
 }
 
 //-------------------------------------------------------------------------
@@ -496,12 +587,59 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
                      "The endpoint is not open during call to putPipe");
 
     // If the caller forgot to close the entry, do so now
-    if (auto ccode = pipe->currentEntry) {
-        // Get a referent because close will clear it
-        auto &object = pipe->currentEntry;
+    if (pipe->currentEntry) {
+        // Hold the object itself, not the member: close clears the member,
+        // and a reference to it would be null when the close fails
+        Entry *object = pipe->currentEntry;
 
-        // Close it and save the error
-        if (auto ccode = pipe->close()) object->completionCode(ccode);
+        // Close it and save the error, unless the object already carries
+        // one (a cancelled request's close fails it first): the first
+        // error stands
+        if (auto ccode = pipe->close())
+            if (!object->objectFailed()) object->completionCode(ccode);
+    }
+
+    // End the binding on every instance of the chain BEFORE the slot can
+    // be handed out again (plan 4.1 rule 2): endInstance() runs and the
+    // per-binding state is dropped. This calls into Python, so it runs
+    // on a copy of the stack outside the stack lock; every instance gets
+    // its turn and the first failure is reported after the last one
+    Error ccode;
+    ServiceInstanceStack instances;
+    _block() {
+        util::Guard stackGuard{[&] { m_stackLock.lock(); },
+                               [&] { m_stackLock.unlock(); }};
+        if (pipe->pipeId < m_instanceStacks.size())
+            instances = m_instanceStacks[pipe->pipeId];
+    }
+    for (auto &instance : instances)
+        if (auto rc = instance->releaseBinding(); rc && !ccode) ccode = rc;
+
+    // The caller context dies with the binding
+    _block() {
+        engine::python::LockPython lock;
+
+        pipe->caller = {};
+    }
+
+    // A call a node's handle started on another thread during this binding
+    // (a worker, a library's callback) finishes before the pipe can serve
+    // another binding (R325): new calls are refused from here, and those in
+    // flight are waited for. Bounded: a call that cannot finish meanwhile
+    // (one waiting on this thread) is let be, and reported
+    pipe->closing = true;
+    _block() {
+        const auto until =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (pipe->inflight.load() > 0) {
+            if (std::chrono::steady_clock::now() >= until) {
+                LOG(Always, "putPipe: a call into the pipe's instances from "
+                            "another thread did not finish in 5 seconds; the "
+                            "pipe is given back with it still running");
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
 
     // Release this pipe
@@ -511,11 +649,13 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         util::Guard stackGuard{[&] { m_stackLock.lock(); },
                                [&] { m_stackLock.unlock(); }};
 
-        // Mark as not busy
+        // Mark as not busy, and count it back in: every pipe returns here,
+        // one the idle reap returned or a cancelled request's included
+        if (pipe->busy) busy::pipeIdle();
         pipe->busy = false;
     }
 
-    return {};
+    return ccode;
 }
 
 }  // namespace engine::store

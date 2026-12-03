@@ -15,7 +15,9 @@ What the SDK throws, when, and how to catch it.
 | Transport loss and connection failures (including during login) | `ConnectionException` |
 | Data-pipe errors (open / write / close) | `PipeException` |
 | A login superseded, logged out, or detached mid-flight | `LoginAttemptCancelledError` |
-| Most argument and server-rejection errors (`use()`, `getService()`, DAP failures) | plain `Error` |
+| A command the server refuses: `use()`, `validate()`, `convert()`, `restart()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
+| A `submit()` the server refuses | `PipeException`, with the server's `code` |
+| Argument errors, and a refused `terminate()` or `getTaskStatus()` | plain `Error` |
 | `sendFiles` with a non-positive `maxConcurrent` | `RangeError` |
 | `Answer.getJson()` on non-JSON content | throws |
 
@@ -60,6 +62,7 @@ DAPException                    # Base DAP protocol error
 └── RocketRideException         # Base for all RocketRide errors
     ├── ConnectionException     # Connection/network issues
     │   └── AuthenticationException  # Bad API key or credentials
+    ├── CommandException        # The server refused a command
     ├── PipeException           # Data pipe errors
     ├── ExecutionException      # Reserved: defined but not currently thrown
     └── ValidationException     # Reserved: defined but not currently thrown
@@ -68,18 +71,32 @@ LoginAttemptCancelledError      # extends Error directly (by design)
 ```
 
 Exceptions in the hierarchy expose a `dapResult` record with the server's error
-context (mirroring Python's `dap_result`), plus two optional fields:
+context (mirroring Python's `dap_result`), plus three fields:
 
 - `code` — the server's machine-readable classification, absent when the failure
   has none. Task failures carry one: `TASK_NOT_REGISTERED` (the token names no
   live task — never started, terminated, replaced, or the engine restarted),
-  `TASK_AMBIGUOUS`, `TASK_COMPLETED`, `TASK_STOPPED`; a refused pipe throws
+  `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
+  could be served; a start of a scan or listener source whose run finished
+  cleanly counts as started and throws nothing), `TASK_STOPPED`,
+  `TASK_ENV_CHANGED` (a `use()` of a pipeline already running with other
+  `ROCKETRIDE_*` values: the message names the variables and `names` lists
+  them; restart the task or pass `useExisting: true`);
+  a refused pipe throws
   `PipeException` with `OUT_OF_CREDITS` (the org is out of credit; clears when
-  it tops up). **Classify on `code`, not
+  it tops up), and a published pipe your org has not subscribed to throws
+  `PipeException` with `SUBSCRIPTION_REQUIRED` (from `submit()` too) (the message names the plan and the catalog URL;
+  clears once the org subscribes). **Classify on `code`, not
   on `message`**, which is written for people and may be reworded.
 - `hint` — troubleshooting text the SDK attached for a developer, absent when
   there is none. Kept out of `message` so an application can show the message
   to an end user without the developer checklist.
+- `names` — the names the error carries, an empty array when the server sent
+  none (optional in the type only so the exception stays assignable to
+  contract floors frozen before the field; the SDK always sets it). A `TASK_ENV_CHANGED`
+  refusal carries the `ROCKETRIDE_*` variables whose values differ (never a
+  value), so you can list them instead of parsing the message; a server that
+  predates the field sends only the message.
 
 ```typescript
 try {
@@ -92,8 +109,18 @@ try {
 }
 ```
 
-In practice most failures outside the connection/pipe paths surface as plain
-`Error` with a descriptive message — write handlers that catch the specific
-classes above first and fall back to `Error`. `ExecutionException` and
+```typescript
+try {
+	await client.use({ pipeline });
+} catch (err) {
+	if (!(err instanceof CommandException) || err.code !== 'TASK_ENV_CHANGED') throw err;
+	const changed = err.names?.length ? err.names.join(', ') : err.message; // the message when the server sent no names
+	console.log(`Running with other values of: ${changed}`);
+}
+```
+
+A command the server refuses throws `CommandException`, and a refused `submit()`
+a `PipeException`; argument errors are plain `Error` — write handlers that catch
+the specific classes above first and fall back to `Error`. `ExecutionException` and
 `ValidationException` exist and are exported but the SDK does not currently throw
 them; don't write handlers that rely on them.

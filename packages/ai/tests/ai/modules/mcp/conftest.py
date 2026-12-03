@@ -66,6 +66,10 @@ LOCAL_ENGINE_ONLY_TOOL_NAMES = ('send_files',)
 FAKE_ARTIFACT = {'version': 3, 'pipelineName': 'demo', 'sha256': 'abc'}
 FAKE_DEPLOYMENT = {'projectId': 'proj-1', 'teamId': 'team-1', 'version': 3, 'state': 'enabled', 'schedules': {}}
 
+# The task address use() answers beside the control id in its token slot (C.22):
+# stable across runs, where the control id names ONE run.
+FAKE_ADDRESS = 'acme.proj-fake.src-fake'
+
 
 class FakeEngineClient:
     def __init__(
@@ -85,6 +89,9 @@ class FakeEngineClient:
         fs_get_url_result='https://signed.example/f?sig=abc',
         env_keys=None,
         auth=None,
+        credential_types=None,
+        credential_records=None,
+        credential_context=None,
     ):
         self._tasks = (
             tasks
@@ -96,7 +103,6 @@ class FakeEngineClient:
         self._nodes = nodes if nodes is not None else [{'type': 'parse'}]
         self._token = token
         self._result = result
-        self._public_token = public_token
         self.base_url = base_url
         self.sent = []
         self.used = []
@@ -181,6 +187,22 @@ class FakeEngineClient:
         self.auth = auth
         self._env_keys = env_keys if env_keys is not None else []
         self.get_environment_keys_calls = 0
+        # -- Agent Connections (credentials.types / credentials.list) --
+        # credential_types: the types the server serves ([{type, label, ...}])
+        # or an exception to raise; credential_records: every record the
+        # unfiltered credentials.list answers, or an exception to raise;
+        # credential_context: what credentials.context answers (the home
+        # team among it), or an exception to raise.
+        self._credential_types = credential_types if credential_types is not None else []
+        self._credential_records = credential_records if credential_records is not None else []
+        self._credential_context = (
+            credential_context
+            if credential_context is not None
+            else {'user': {'id': 'u1', 'name': 'User'}, 'homeTeam': {'id': 'team-home', 'name': 'Home'}}
+        )
+        self.credential_types_calls = 0
+        self.credential_list_calls = 0
+        self.credential_context_calls = 0
         self.closed = False
         self.close_calls = 0
 
@@ -195,7 +217,7 @@ class FakeEngineClient:
         self.sent.append({'token': token, 'data': data, 'objinfo': objinfo, 'mimetype': mimetype})
         return self._result
 
-    async def get_services(self):
+    async def get_services(self, *, definitions=False):
         self.get_services_calls += 1
         return self._services
 
@@ -218,8 +240,8 @@ class FakeEngineClient:
         self.used.append(kwargs)
         return {
             'token': self._token,
-            'publicToken': self._public_token,
-            'id': 'abcd1234.websrc',
+            'id': FAKE_ADDRESS,
+            'address': FAKE_ADDRESS,
             'projectId': 'proj-fake',
             'source': 'src-fake',
             **kwargs,
@@ -378,6 +400,24 @@ class FakeEngineClient:
         if isinstance(self._env_keys, Exception):
             raise self._env_keys
         return list(self._env_keys)
+
+    async def credential_types(self):
+        self.credential_types_calls += 1
+        if isinstance(self._credential_types, Exception):
+            raise self._credential_types
+        return [dict(entry) for entry in self._credential_types]
+
+    async def credential_list(self):
+        self.credential_list_calls += 1
+        if isinstance(self._credential_records, Exception):
+            raise self._credential_records
+        return [dict(record) for record in self._credential_records]
+
+    async def credential_context(self):
+        self.credential_context_calls += 1
+        if isinstance(self._credential_context, Exception):
+            raise self._credential_context
+        return dict(self._credential_context)
 
     async def close(self):
         self.close_calls += 1

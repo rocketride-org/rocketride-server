@@ -23,7 +23,6 @@
 
 import asyncio
 import collections
-import concurrent.futures
 import contextlib
 import contextvars
 import functools
@@ -37,7 +36,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rocketlib import (
     IEndpointBase,
-    monitorOther,
+    monitorUser,
     monitorStatus,
     monitorCompleted,
     monitorFailed,
@@ -796,7 +795,7 @@ class IEndpoint(IEndpointBase):
         self._message_slots = asyncio.Semaphore(self._max_concurrent_messages)
         self._backfill_done = False
         self._handled_message_ids = collections.OrderedDict()
-        self._pipeline_executor = concurrent.futures.ThreadPoolExecutor(
+        self._pipeline_executor = self.process.new_executor(
             max_workers=PIPELINE_WORKERS, thread_name_prefix='discord-pipeline'
         )
         self._pipeline_slots = asyncio.Semaphore(PIPELINE_WORKERS)
@@ -854,7 +853,7 @@ class IEndpoint(IEndpointBase):
                 'auth-text': 'Bot Token (last 6 chars)',
                 'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
             }
-            monitorOther('usr', json.dumps([info]))
+            monitorUser([info])
             monitorStatus(f'Discord Bot ready - logged in as {self._bot.user}')
             if self._backfill_limit > 0 and not getattr(self, '_backfill_done', False):
                 self._backfill_done = True
@@ -976,7 +975,7 @@ class IEndpoint(IEndpointBase):
             executor.shutdown(wait=False)
             self._pipeline_executor = None
 
-        monitorOther('usr')
+        monitorUser()
 
     # -------------------------------------------------------------------------
     # Message handling
@@ -2572,7 +2571,7 @@ class IEndpoint(IEndpointBase):
             raise ShuttingDown('shutdown began before the pipeline run')
         executor = getattr(self, '_pipeline_executor', None)
         if executor is None:
-            executor = self._pipeline_executor = concurrent.futures.ThreadPoolExecutor(
+            executor = self._pipeline_executor = self.process.new_executor(
                 max_workers=PIPELINE_WORKERS, thread_name_prefix='discord-pipeline'
             )
         slots = getattr(self, '_pipeline_slots', None)
@@ -2776,18 +2775,9 @@ class IEndpoint(IEndpointBase):
             None
         """
         try:
-            from rocketlib.engine import monitorSSE  # type: ignore  # engine-only module
-
-            pipe_id = getattr(pipe, 'pipeId', None)
-            if pipe_id is None:
-                return
-            monitorSSE(
-                pipe_id,
-                'discord',
-                {'schemaVersion': 1, 'eventType': event_type, 'metadata': metadata, **payload},
-            )
+            pipe.sendSSE('discord', schemaVersion=1, eventType=event_type, metadata=metadata, **payload)
         except Exception as e:
-            debug(f'Discord: monitorSSE failed: {e}')
+            debug(f'Discord: sendSSE failed: {e}')
 
     # -------------------------------------------------------------------------
     # Durable event capture (opt-in)
@@ -2839,6 +2829,7 @@ class IEndpoint(IEndpointBase):
         self._capture = CaptureWriter(
             self.target,
             source=self._capture_source_label,
+            process=self.process,
             table=self._capture_table,
             node_id=self._capture_node_id,
         )

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rocketride-mcp"
-version = "1.5.0"
+version = "2.0.0"
 description = "[DEPRECATED] RocketRide MCP stdio server — use the engine's built-in HTTP MCP server instead"
 classifiers = [
   "Development Status :: 7 - Inactive",
@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://docs.rocketride.org/connect/mcp/stdio/"
+Homepage = "https://docs.rocketride.ai/connect/mcp/stdio/"
 Repository = "https://github.com/rocketride-org/rocketride-server"
 
 [project.scripts]

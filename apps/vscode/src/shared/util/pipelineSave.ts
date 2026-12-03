@@ -106,9 +106,12 @@ export async function savePipelineDocument(document: vscode.TextDocument): Promi
 		return undefined;
 	}
 
-	// step: write the content, drop the untitled buffer without a discard
-	// prompt (its content is on disk now), then reopen the saved file in the
-	// grid editor via the *.pipe custom-editor association.
+	// step: the pipe lands at the typed path (plan §9: no folder rule; the OS
+	// dialog ran its own overwrite confirm). The name is the FILE's; the
+	// pipeline's id lives inside the file and is not derived from it. Write
+	// the content as it is (the id inside it stands), drop the untitled buffer
+	// without a discard prompt (its content is on disk now), then reopen the
+	// saved file in the grid editor via the *.pipe custom-editor association.
 	await vscode.workspace.fs.writeFile(target, Buffer.from(document.getText(), 'utf8'));
 	await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 	await vscode.commands.executeCommand('vscode.openWith', target, 'rocketride.page.project');

@@ -25,9 +25,10 @@ import React, { ReactElement, useMemo, useState, useEffect, useRef, useCallback 
 import { BxPlay, BxStop, BxRefresh } from 'shell';
 import PadlockIcon from 'shared/assets/icons/PadlockIcon';
 import { useFlowProject } from '../../../../context/FlowProjectContext';
-import { useFlowGraph } from '../../../../context/FlowGraphContext';
-import { ITaskState, IProject, INode, PIPELINE_SCHEMA_VERSION } from '../../../../types';
-import { getProjectComponents } from '../../../../util/graph';
+import { ITaskState } from '../../../../types';
+import { useRunSource } from './useRunSource';
+import { pressOnce } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
+import type { IPressGate } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
 
 // =============================================================================
 // Types
@@ -62,8 +63,8 @@ const styles = {
 export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 	const [isStopping, setIsStopping] = useState(false);
 
-	const { currentProject, taskStatuses, onRunPipeline, onStopPipeline, isConnected, isSubscribed } = useFlowProject();
-	const { nodes, edges } = useFlowGraph();
+	const { currentProject, taskStatuses, onStopPipeline, isConnected, isSubscribed } = useFlowProject();
+	const runSource = useRunSource(nodeId);
 
 	// ── Running state ──────────────────────────────────────────────────────
 	const isRunning = useMemo(() => {
@@ -75,21 +76,18 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 	}, [taskStatuses, currentProject, nodeId]);
 
 	// ── Handlers ───────────────────────────────────────────────────────────
+	// One press at a time: while the save and run of a press are on their way,
+	// a second click (a double click's) sends nothing; the button reads pending
+	const runGate = useRef<IPressGate>({ out: false });
+	const [isPending, setIsPending] = useState(false);
+
 	const handleRun = useCallback(
 		(e?: React.MouseEvent) => {
 			e?.stopPropagation();
-			if (isRunning || !onRunPipeline) return;
-
-			const components = getProjectComponents(nodes as INode[], edges);
-			const project: IProject = {
-				...currentProject,
-				components,
-				version: PIPELINE_SCHEMA_VERSION,
-			};
-
-			onRunPipeline(nodeId, project);
+			if (isRunning || !runSource) return;
+			void pressOnce<void | boolean>(runGate.current, runSource, setIsPending);
 		},
-		[isRunning, onRunPipeline, nodeId, nodes, edges, currentProject, isSubscribed]
+		[isRunning, runSource]
 	);
 
 	const handleStop = useCallback(
@@ -124,6 +122,7 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 			return (
 				<div
 					className="rr-run-button-wrapper stopping-button"
+					onClick={(e) => e.stopPropagation()}
 					onDoubleClick={(e) => {
 						e.stopPropagation();
 						e.preventDefault();
@@ -169,6 +168,24 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 					<span style={{ position: 'absolute' as const, top: -8, right: -8 }}>
 						<PadlockIcon size={24} />
 					</span>
+				</span>
+			</div>
+		);
+	}
+
+	// A press's save and run are on their way: spinning, and refusing presses
+	if (isPending) {
+		return (
+			<div
+				className="rr-run-button-wrapper pending-button"
+				onClick={(e) => e.stopPropagation()}
+				onDoubleClick={(e) => {
+					e.stopPropagation();
+					e.preventDefault();
+				}}
+			>
+				<span style={styles.button}>
+					<BxRefresh size={16} color="var(--rr-color-success)" style={styles.icon} className="rotate" />
 				</span>
 			</div>
 		);

@@ -51,6 +51,15 @@ class IInstance(IInstanceBase):
         self._image_chunk_id = 0
         self._source_descriptor = None
 
+    def open(self, object):
+        """Reset the per-object buffers and counters so nothing from a previous object carries over.
+
+        Args:
+            object: The entry being opened (unused; the reset is the point).
+        """
+        self._image_chunk_id = 0
+        self._source_descriptor = None
+
     def writeDocuments(self, documents: List[Doc]):
         """
         Process and enrich a list of documents by generating embeddings for image documents.
@@ -78,8 +87,10 @@ class IInstance(IInstanceBase):
             # This produces a Pillow Image object suitable for embedding.
             image = ImageProcessor.load_image_from_base64(doc.page_content)
 
-            # Generate embedding vectors for the image using the global embedding instance.
-            vectors = self.IGlobal.embedding.create_image_embedding(image)
+            # Generate embedding vectors for the image using the global embedding instance, one forward pass at a
+            # time on the model's shared copy (its lock: a no-op under a model server)
+            with self.IGlobal.embedding.lock:
+                vectors = self.IGlobal.embedding.create_image_embedding(image)
 
             # Assign the embedding vectors to the document as a list for serialization.
             doc.embedding = vectors if isinstance(vectors, list) else vectors.tolist()
@@ -113,7 +124,9 @@ class IInstance(IInstanceBase):
             # Base64 encode it
             image_str = ImageProcessor.get_base64(image)
 
-            embedding = self.IGlobal.embedding.create_image_embedding(image)
+            # One forward pass at a time on the model's shared copy (its lock: a no-op under a model server)
+            with self.IGlobal.embedding.lock:
+                embedding = self.IGlobal.embedding.create_image_embedding(image)
 
             # Create the Doc object for the image (unique chunkId per image)
             metadata = DocMetadata(

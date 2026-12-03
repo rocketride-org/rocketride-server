@@ -15,7 +15,7 @@ same shape: the trimmed question and the untrimmed original both went downstream
 memory_persistent (#1638), on all six exits of its questions and answers handlers.
 
 A second shape leaks the same way: summarization, tool_guild and tool_n8n only buffer
-their input in the lane handlers and emit their own result from closing(), so the raw
+their input in the lane handlers and emit their own result from flush(), so the raw
 input also reached downstream next to that result.
 
 _simulate_engine_dispatch stands in for that rule, so these assert delivery counts
@@ -176,6 +176,8 @@ class _FakeIInstanceBase:
 
     IGlobal = None
     instance = None
+    # A binding without a caller, as rocketlib's NO_CALLER reads (plan 4.1 rule 7)
+    caller = types.SimpleNamespace(controlId='', userId='', teamId='', orgId='', address='', rung='')
 
     def __init__(self):
         """Take no arguments, like the real base."""
@@ -184,6 +186,20 @@ class _FakeIInstanceBase:
     def preventDefault(self):
         """Raise, as the real implementation does."""
         raise _PreventDefaultRaised()
+
+
+class _FakeLLMBase(_FakeIInstanceBase):
+    """Stand-in for ai.common.llm_base.LLMBase: the call is resolved from the settings by the chat, as the real one does."""
+
+    def _call(self):
+        """Return this call's values, resolved by the control's chat from this call's settings."""
+        return self.IGlobal._chat.resolve_call(self.settings)
+
+    def _question(self, question):
+        """Ask the control's chat under this call, as the real one does for a chat without streaming."""
+        chat = self.IGlobal._chat
+        with chat.calling(self._call()):
+            return chat.chat(question)
 
 
 def _make_stubs():
@@ -222,6 +238,7 @@ def _make_stubs():
         'ai.common.llm_base': types.ModuleType('ai.common.llm_base'),
         'ai.common.avi': types.ModuleType('ai.common.avi'),
         'ai.common.avi.descriptor': types.ModuleType('ai.common.avi.descriptor'),
+        'ai.constants': types.ModuleType('ai.constants'),
     }
     stubs['rocketlib'].IInstanceBase = _FakeIInstanceBase
     stubs['rocketlib'].Entry = FakeEntry
@@ -241,8 +258,10 @@ def _make_stubs():
     stubs['ai.common.utils'].normalize_tool_input = lambda args, **kw: args
     stubs['ai.common.utils'].optional_int = lambda args, key, default=None, **kw: default
     stubs['ai.common.utils'].require_str = lambda args, key, **kw: str(args[key])
-    stubs['ai.common.llm_base'].LLMBase = _FakeIInstanceBase
+    stubs['ai.common.llm_base'].LLMBase = _FakeLLMBase
     stubs['ai.common.avi.descriptor'].rename_ext = lambda metadata, ext: metadata
+    # memory_persistent's state backend keeps its values within the state store's ceiling
+    stubs['ai.constants'].CONST_STATE_MAX_TTL_SECONDS = 7 * 24 * 3600
     return stubs
 
 
@@ -336,7 +355,22 @@ def _build(pkg, iglobal, listeners=None):
 
 
 class _StubDetector:
-    """Annotates text and scores documents the way AnomalyDetector does."""
+    """Annotates text and scores documents in AnomalyDetector's per-call shape.
+
+    The node builds one per call from the call's settings and the series' stored
+    window (plan 5.7), and writes the window back when ``changed`` says so.
+    """
+
+    changed = False
+
+    def __init__(self, settings=None, stored=None):
+        """Take the call's settings and the series' stored window, like the real detector."""
+
+    @staticmethod
+    def text_value(text):
+        """The number in ``text``, or None when it has none."""
+        match = re.search(r'-?\d+(?:\.\d+)?', text)
+        return float(match.group()) if match else None
 
     def evaluate_text(self, text):
         """Annotate the text so a duplicate delivery is distinguishable."""
@@ -346,15 +380,45 @@ class _StubDetector:
         """Return a fixed anomaly result."""
         return {'score': 1.0, 'severity': 'high', 'is_anomalous': True, 'details': 'stub'}
 
+    def to_state(self):
+        """The window to write back (nothing changed)."""
+        return {}
 
-def _anomaly(detector, listeners=None):
-    """Build an anomaly_detector instance with the given detector."""
-    return _build('anomaly_detector', types.SimpleNamespace(detector=detector), listeners)
+
+class _FakeState:
+    """Stand-in for ``self.state``: one dict, and a lock that only scopes the read-modify-write."""
+
+    def __init__(self):
+        """Start empty."""
+        self.rows = {}
+
+    def get(self, key):
+        """The value under ``key``, or None."""
+        return self.rows.get(key)
+
+    def put(self, key, value, ttl=None):
+        """Store ``value`` under ``key``."""
+        self.rows[key] = value
+
+    @contextlib.contextmanager
+    def lock(self, key):
+        """Hold the key for the block (one caller here)."""
+        yield
+
+
+def _anomaly(listeners=None):
+    """Build an anomaly_detector instance on the call's settings, a state store and a stub detector."""
+    inst, fake = _build('anomaly_detector', types.SimpleNamespace(), listeners)
+    inst.settings = types.SimpleNamespace(seriesField='', series='default', node=types.SimpleNamespace(id='anomaly_1'))
+    inst.state = _FakeState()
+    # The node builds its detector per call from the module's AnomalyDetector
+    type(inst).writeText.__globals__['AnomalyDetector'] = _StubDetector
+    return inst, fake
 
 
 def test_anomaly_detector_text_delivered_once():
     """The annotated result is delivered, and the unannotated original is not."""
-    inst, fake = _anomaly(_StubDetector())
+    inst, fake = _anomaly()
 
     delivered = []
     _simulate_engine_dispatch(lambda: inst.writeText('cpu 900'), lambda: delivered.append('cpu 900'))
@@ -366,20 +430,20 @@ def test_anomaly_detector_text_delivered_once():
     )
 
 
-def test_anomaly_detector_text_delivered_once_without_detector():
-    """The detector-is-None branch forwards too, so it needs its own suppression."""
-    inst, fake = _anomaly(None)
+def test_anomaly_detector_text_without_a_number_is_delivered_once():
+    """Text with no number passes through untouched, and that branch suppresses the default too."""
+    inst, fake = _anomaly()
 
     delivered = []
-    _simulate_engine_dispatch(lambda: inst.writeText('cpu 900'), lambda: delivered.append('cpu 900'))
+    _simulate_engine_dispatch(lambda: inst.writeText('cpu idle'), lambda: delivered.append('cpu idle'))
     delivered.extend(fake.delivered.get('text', []))
 
-    assert delivered == ['cpu 900']
+    assert delivered == ['cpu idle']
 
 
 def test_anomaly_detector_documents_delivered_once():
     """Only the enriched copy arrives, never the un-enriched original."""
-    inst, fake = _anomaly(_StubDetector())
+    inst, fake = _anomaly()
     docs = [FakeDoc(page_content='a', metadata=FakeMetadata())]
 
     delivered = []
@@ -391,16 +455,18 @@ def test_anomaly_detector_documents_delivered_once():
     assert delivered[0].metadata.anomaly_severity == 'high'
 
 
-def test_anomaly_detector_documents_delivered_once_without_detector():
-    """The detector-is-None branch forwards documents too, so it needs its own suppression."""
-    inst, fake = _anomaly(None)
+def test_anomaly_detector_documents_without_metadata_are_delivered_once():
+    """A document with no metadata is never scored, and its copy still arrives exactly once."""
+    inst, fake = _anomaly()
     docs = [FakeDoc(page_content='a')]
 
     delivered = []
     _simulate_engine_dispatch(lambda: inst.writeDocuments(docs), lambda: delivered.extend(docs))
     delivered.extend(fake.delivered.get('documents', []))
 
-    assert delivered == docs
+    assert len(delivered) == 1, f'documents lane delivered {len(delivered)} docs for an input of 1'
+    assert delivered[0].page_content == 'a'
+    assert inst.state.rows == {}, 'a document with no metadata touched the series'
 
 
 # ============================================================================
@@ -411,16 +477,17 @@ def test_anomaly_detector_documents_delivered_once_without_detector():
 class _StubRecognizer:
     """Stand-in for the GLiNER-backed recognizer."""
 
-    store_in_metadata = True
-
-    def extract_entities(self, text):
+    def extract_entities(self, text, min_confidence):
         """Return one fixed entity."""
         return [{'entity_group': 'PER', 'word': 'Obama'}]
 
 
 def _ner():
-    """Build a ner instance with a stub recognizer."""
-    return _build('ner', types.SimpleNamespace(recognizer=_StubRecognizer()))
+    """Build a ner instance with a stub recognizer and the call's settings, begun as the engine begins every binding."""
+    inst, fake = _build('ner', types.SimpleNamespace(recognizer=_StubRecognizer()))
+    inst.settings = types.SimpleNamespace(min_confidence=0.9, store_in_metadata=True)
+    inst.beginInstance()
+    return inst, fake
 
 
 def test_ner_text_delivered_once():
@@ -475,14 +542,16 @@ class _StubAnswer:
 class _StubSearch:
     """Stand-in for the Exa search backend."""
 
-    def chat(self, question):
+    def chat(self, question, settings):
         """Return a fixed answer without calling any service."""
         return _StubAnswer()
 
 
 def _search_exa(listeners):
-    """Build a search_exa instance with the given connected lanes."""
-    return _build('search_exa', types.SimpleNamespace(search=_StubSearch()), listeners)
+    """Build a search_exa instance with the given connected lanes (the search knobs are the call's)."""
+    inst, fake = _build('search_exa', types.SimpleNamespace(search=_StubSearch()), listeners)
+    inst.settings = types.SimpleNamespace(type='auto', numResults=5, includeHighlights=True, highlightChars=600)
+    return inst, fake
 
 
 def test_search_exa_question_delivered_once_with_listener():
@@ -566,9 +635,15 @@ def test_llamaparse_table_not_delivered_without_listener():
 
 
 class _StubChat:
-    """Stand-in for the Mistral vision chat backend."""
+    """Stand-in for the Mistral vision chat backend and its per-call seam."""
 
-    _prompt = 'describe'
+    def resolve_call(self, settings):
+        """Return the call's values (the settings stand in for them)."""
+        return settings
+
+    def calling(self, call):
+        """Serve the call for the block; nothing to publish here."""
+        return contextlib.nullcontext(call)
 
     def chat(self, question):
         """Return a fixed answer without calling any service."""
@@ -576,8 +651,10 @@ class _StubChat:
 
 
 def _mistral():
-    """Build a llm_vision_mistral instance with a stub chat backend."""
-    return _build('llm_vision_mistral', types.SimpleNamespace(_chat=_StubChat()))
+    """Build a llm_vision_mistral instance with a stub chat backend and the call's prompts."""
+    inst, fake = _build('llm_vision_mistral', types.SimpleNamespace(_chat=_StubChat()))
+    inst.settings = types.SimpleNamespace(prompt='describe', systemPrompt='')
+    return inst, fake
 
 
 def test_mistral_converted_document_delivered_once():
@@ -715,12 +792,14 @@ def _context_optimizer(optimizer):
     """Build a context_optimizer instance with the given optimizer.
 
     Args:
-        optimizer: The optimizer IGlobal exposes, or None for config mode.
+        optimizer: The call's optimizer (beginInstance builds it from the call's settings), or None for config mode.
 
     Returns:
         (inst, fake_instance).
     """
-    return _build('context_optimizer', types.SimpleNamespace(optimizer=optimizer))
+    inst, fake = _build('context_optimizer', types.SimpleNamespace(catalog=None))
+    inst.optimizer = optimizer
+    return inst, fake
 
 
 def test_context_optimizer_delivers_only_the_trimmed_question():
@@ -755,7 +834,7 @@ def test_context_optimizer_question_delivered_once_without_optimizer():
 
 
 # ============================================================================
-# summarization, tool_guild, tool_n8n: handlers only buffer, closing() emits
+# summarization, tool_guild, tool_n8n: handlers only buffer, flush() emits
 # ============================================================================
 
 
@@ -792,7 +871,7 @@ _BUFFERING_HANDLERS = [
     ids=[f'{pkg}.{handler}' for pkg, handler, *_ in _BUFFERING_HANDLERS],
 )
 def test_buffering_handler_delivers_nothing(pkg, handler, args, buffer, expected):
-    """The input is buffered for closing(), and the raw input is not delivered.
+    """The input is buffered for flush(), and the raw input is not delivered.
 
     Args:
         pkg: Node package name.
@@ -810,7 +889,7 @@ def test_buffering_handler_delivers_nothing(pkg, handler, args, buffer, expected
         delivered.extend(payloads)
 
     assert delivered == [], (
-        f'{pkg}.{handler} let {delivered} through. Its result is emitted from closing(), so '
+        f'{pkg}.{handler} let {delivered} through. Its result is emitted from flush(), so '
         f'the handler must suppress the engine forwarding the raw input'
     )
     assert getattr(inst, buffer) == expected
@@ -838,7 +917,7 @@ def test_tool_n8n_media_stream_delivers_no_chunk(lane):
 
 
 # ============================================================================
-# memory_persistent: every exit forwards (a copy, when a store is set), so every exit must suppress
+# memory_persistent: every exit forwards a copy, so every exit must suppress
 # ============================================================================
 
 
@@ -963,15 +1042,17 @@ class _SessionAnswer:
 
 
 def _memory(store):
-    """Build a memory_persistent instance with the given store.
+    """Build a memory_persistent instance whose calls read and write the given store.
 
     Args:
-        store: The session store IGlobal exposes, or None when the node is unconfigured.
+        store: The session store of each call (the instance builds one per call
+            from its settings and its state; ``_store`` stands in for that).
 
     Returns:
         (inst, fake_instance).
     """
-    inst, fake = _build('memory_persistent', types.SimpleNamespace(store=store))
+    inst, fake = _build('memory_persistent', types.SimpleNamespace(redis=None))
+    inst._store = lambda: store
     inst.open(None)
     return inst, fake
 
@@ -994,14 +1075,16 @@ def _deliveries(fake, lane, write, payload):
     return delivered
 
 
-def test_memory_persistent_question_delivered_once_without_store():
-    """With no store the question passes through, once."""
-    inst, fake = _memory(None)
+def test_memory_persistent_question_delivered_once_without_session():
+    """With no session id the question passes through, once, and no session is made."""
+    store = _StubMemoryStore()
+    inst, fake = _memory(store)
     question = FakeQuestion()
 
     delivered = _deliveries(fake, 'questions', lambda: inst.writeQuestions(question), question)
 
-    assert delivered == [question], f'questions lane delivered {len(delivered)} questions, expected 1'
+    assert len(delivered) == 1, f'questions lane delivered {len(delivered)} questions, expected 1'
+    assert store.sessions == {}
 
 
 def test_memory_persistent_question_delivered_once_with_invalid_session():
@@ -1032,14 +1115,16 @@ def test_memory_persistent_delivers_only_the_enriched_question():
     assert 'memory_context' not in question.metadata
 
 
-def test_memory_persistent_answer_delivered_once_without_store():
-    """With no store the answer passes through, once."""
-    inst, fake = _memory(None)
+def test_memory_persistent_answer_delivered_once_without_session():
+    """With no session id the answer passes through, once, and nothing is stored."""
+    store = _StubMemoryStore()
+    inst, fake = _memory(store)
     answer = _SessionAnswer({})
 
     delivered = _deliveries(fake, 'answers', lambda: inst.writeAnswers(answer), answer)
 
-    assert delivered == [answer], f'answers lane delivered {len(delivered)} answers, expected 1'
+    assert len(delivered) == 1, f'answers lane delivered {len(delivered)} answers, expected 1'
+    assert store.sessions == {}
 
 
 def test_memory_persistent_answer_delivered_once_with_invalid_session():

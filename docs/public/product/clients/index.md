@@ -6,7 +6,7 @@ description: Official client libraries for the RocketRide Engine. The TypeScript
 
 # RocketRide Client Libraries
 
-Official client libraries for the RocketRide Engine. The TypeScript and Python clients communicate with the server over DAP (Debug Adapter Protocol) on WebSocket and offer the same capabilities. The MCP client provides AI assistant integration via the Model Context Protocol. The chat widget embeds a brandable pipeline chat UI in any web page.
+Official client libraries for the RocketRide Engine. The TypeScript and Python clients communicate with the server over DAP (Debug Adapter Protocol) on WebSocket and offer the same capabilities. The engine's built-in MCP server lets AI assistants build, run and observe pipelines over the Model Context Protocol. A pipeline's chat and dropper sources are fronted by the Playground, a platform app (`rocketride.playground`), not an embeddable widget.
 
 ---
 
@@ -29,7 +29,7 @@ URIs: clients accept `http`/`https` or `ws`/`wss` and convert to WebSocket (`htt
 | **TypeScript** | `rocketride`     | [TypeScript SDK](/clients/typescript)       |
 | **Python**     | `rocketride`     | [Python SDK](/clients/python)               |
 | **VS Code**    | `rocketride` (extension) | [VS Code Extension](/clients/vscode) |
-| **MCP**        | `rocketride-mcp` (deprecated) | [MCP server](/connect/mcp/stdio) |
+| **MCP**        | built into the engine (`/mcp`) | [MCP server](/connect/mcp/http) |
 
 Each document lists every constructor option, method, type, and usage example for that client.
 
@@ -56,13 +56,7 @@ pip install rocketride
 
 The `rocketride-mcp` package is deprecated. Use the built-in server instead; see [HTTP MCP Server](/connect/mcp/http). Existing users can still find the old package on the [stdio MCP page](/connect/mcp/stdio).
 
-The chat widget is **not on a public registry yet**; build it from this repository and self-host the bundle:
-
-```bash
-./builder chat-widget:build   # -> packages/chat-widget/dist/rocketride-chat.js
-```
-
-See the [chat widget README](https://github.com/rocketride-org/rocketride-server/blob/develop/docs/public/chat-widget/README.md#getting-the-bundle) for the embed snippets and for what changes once `rocketride-chat-widget` is published.
+There is no embeddable chat widget: a pipeline's chat and dropper sources are fronted by the Playground, the platform app `rocketride.playground`, opened from the pipe's node in the Builder or by a signed-in deep link (`?appid=rocketride.playground&pipe=<address>`).
 
 ### From the Engine (self-hosted download)
 

@@ -42,6 +42,7 @@ import pytest
 
 import ai.modules.task.task_scheduler as sched_mod
 from ai.modules.task.task_scheduler import TaskScheduler
+from ai.modules.task.task_server import ControlRegistry
 
 
 # ============================================================================
@@ -51,7 +52,7 @@ from ai.modules.task.task_scheduler import TaskScheduler
 
 def _dep(
     *,
-    team='team-1',
+    team='=team/team-1',
     project='proj-1',
     state='enabled',
     version=1,
@@ -73,7 +74,7 @@ def _dep(
 def scheduler():
     """A TaskScheduler over a stub server (no loop started)."""
     server = MagicMock()
-    server._task_control = {}
+    server._task_control = ControlRegistry()
     # broadcast_server_event is AWAITED by the deploy-change notifier; a
     # plain MagicMock attribute returns a non-awaitable, the await raises,
     # and the notifier's best-effort catch swallows it — the apaevt_deploy
@@ -87,6 +88,7 @@ def account_stub(monkeypatch):
     """Replace the scheduler's account module with controllable stubs."""
     stub = SimpleNamespace(
         deployments_get=AsyncMock(return_value=_dep()),
+        deployments_versions=AsyncMock(return_value=[]),
         deployments_artifact=AsyncMock(return_value={'project_id': 'proj-1', 'source': 'orig', 'components': []}),
         deployments_set_state=AsyncMock(return_value=_dep(state='errored', schedules={})),
         deployments_mark_run=AsyncMock(),
@@ -121,9 +123,9 @@ class TestSync:
                 }
             ),
         )
-        assert ('team-1', 'proj-1', 'src-a') in scheduler._entries
-        assert ('team-1', 'proj-1', 'src-b') in scheduler._entries
-        assert ('team-1', 'proj-1', 'src-off') not in scheduler._entries
+        assert ('=team/team-1', 'proj-1', 'src-a') in scheduler._entries
+        assert ('=team/team-1', 'proj-1', 'src-b') in scheduler._entries
+        assert ('=team/team-1', 'proj-1', 'src-off') not in scheduler._entries
 
     def test_disabled_or_removed_drops_all_entries(self, scheduler):
         scheduler.sync('org-1', _dep())
@@ -133,17 +135,17 @@ class TestSync:
 
     def test_resync_replaces_prior_entries(self, scheduler):
         scheduler.sync('org-1', _dep())
-        first = scheduler._entries[('team-1', 'proj-1', 'src-1')]
+        first = scheduler._entries[('=team/team-1', 'proj-1', 'src-1')]
         scheduler.sync('org-1', _dep(schedules={'src-1': {'cron': '@daily', 'paused': False}}))
-        second = scheduler._entries[('team-1', 'proj-1', 'src-1')]
+        second = scheduler._entries[('=team/team-1', 'proj-1', 'src-1')]
         assert first.cancelled is True
         assert second.cron == '@daily'
 
     def test_same_project_two_teams_coexist(self, scheduler):
-        scheduler.sync('org-1', _dep(team='team-stag'))
-        scheduler.sync('org-1', _dep(team='team-prod'))
-        assert ('team-stag', 'proj-1', 'src-1') in scheduler._entries
-        assert ('team-prod', 'proj-1', 'src-1') in scheduler._entries
+        scheduler.sync('org-1', _dep(team='=team/team-stag'))
+        scheduler.sync('org-1', _dep(team='=team/team-prod'))
+        assert ('=team/team-stag', 'proj-1', 'src-1') in scheduler._entries
+        assert ('=team/team-prod', 'proj-1', 'src-1') in scheduler._entries
 
     def test_bad_cron_is_skipped_not_fatal(self, scheduler):
         scheduler.sync('org-1', _dep(schedules={'src-1': {'cron': 'not a cron', 'paused': False}}))
@@ -155,7 +157,7 @@ class TestSync:
 # ============================================================================
 
 
-def _entry(scheduler, org='org-1', team='team-1', project='proj-1', source='src-1'):
+def _entry(scheduler, org='org-1', team='=team/team-1', project='proj-1', source='src-1'):
     """A due entry as the loop would pop it."""
     scheduler.sync(org, _dep(team=team, project=project, schedules={source: {'cron': '* * * * *', 'paused': False}}))
     return scheduler._entries[(team, project, source)]
@@ -172,8 +174,10 @@ class TestStartRun:
         pipeline = dispatch.await_args.args[1]
         # Per-source execution: the schedule's source becomes the entry point.
         assert pipeline['source'] == 'src-1'
-        assert kwargs['org_id'] == 'org-1'
-        assert kwargs['team_id'] == 'team-1'
+        # The unattended row of plan 8.3: the team owns and bills it, no user
+        attribution = kwargs['attribution']
+        assert (attribution.rung, attribution.owner_kind, attribution.owner_id) == ('team', 'team', 'team-1')
+        assert (attribution.org_id, attribution.user_id, attribution.team_id) == ('org-1', '', 'team-1')
         assert kwargs['trigger'] == 'schedule'
         # Execution settings ride the dispatch; unset trace defaults to FULL.
         assert kwargs['trace_level'] == 'full'
@@ -192,7 +196,13 @@ class TestStartRun:
             EVENT_TYPE.DEPLOY,
             {
                 'event': 'apaevt_deploy',
-                'body': {'orgId': 'org-1', 'teamId': 'team-1', 'projectId': 'proj-1', 'action': 'run'},
+                'body': {
+                    'orgId': 'org-1',
+                    'teamId': '=team/team-1',
+                    'audience': '=team/team-1',
+                    'projectId': 'proj-1',
+                    'action': 'run',
+                },
             },
             org_id='org-1',
         )
@@ -257,6 +267,124 @@ class TestStartRun:
         dispatch.assert_not_awaited()
         assert not scheduler._entries
 
+    @pytest.mark.asyncio
+    async def test_a_store_schedule_fires_on_the_public_rung_owned_by_the_org(self, scheduler, account_stub, dispatch):
+        # Plan 8.3: an unattended @public run is the org's: no user, no team,
+        # whatever stamp the row carries; it sits on the public rung
+        entry = _entry(scheduler, team='@public')
+        account_stub.deployments_get.return_value = {**_dep(team='@public'), 'billingTeamId': 'team-dev'}
+        await scheduler._start_run(entry)
+        kwargs = dispatch.await_args.kwargs
+        attribution = kwargs['attribution']
+        assert (attribution.rung, attribution.owner_kind, attribution.owner_id) == ('public', 'org', 'org-1')
+        assert (attribution.user_id, attribution.team_id, attribution.env_team) == ('', '', '')
+        assert kwargs['deployment'].team_id == '@public'
+        # An unstamped store row fires the same way: the store bills no team
+        dispatch.reset_mock()
+        account_stub.deployments_get.return_value = _dep(team='@public')
+        await scheduler._start_run(entry)
+        assert dispatch.await_args.kwargs['attribution'].team_id == ''
+        account_stub.deployments_set_state.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_org_schedule_bills_the_org_alone(self, scheduler, account_stub, dispatch):
+        # C.35: an @org schedule is the org's: owned and paid by it, no user, no team
+        entry = _entry(scheduler, team='=org/org-1')
+        account_stub.deployments_get.return_value = _dep(team='=org/org-1')
+        await scheduler._start_run(entry)
+        attribution = dispatch.await_args.kwargs['attribution']
+        assert (attribution.rung, attribution.owner_kind, attribution.owner_id, attribution.org_id) == (
+            'org',
+            'org',
+            'org-1',
+            'org-1',
+        )
+        assert (attribution.user_id, attribution.team_id, attribution.env_team) == ('', '', '')
+
+    @pytest.mark.asyncio
+    async def test_an_unstamped_personal_row_is_errored(self, scheduler, account_stub, dispatch):
+        # Billing never guesses: an @me pointer without its stamp is permanent until re-published
+        entry = _entry(scheduler, team='=user/user-1')
+        account_stub.deployments_get.return_value = _dep(team='=user/user-1')
+        await scheduler._start_run(entry)
+        dispatch.assert_not_awaited()
+        account_stub.deployments_set_state.assert_awaited_once()
+        assert account_stub.deployments_set_state.await_args.args[1:4] == ('=user/user-1', 'proj-1', 'errored')
+
+
+# ============================================================================
+# _start_run — a source that no longer takes its schedule
+# ============================================================================
+
+
+@pytest.fixture
+def kinds(monkeypatch, account_stub):
+    """The catalog's declared source kinds; the pause the scheduler persists answers the paused row."""
+
+    async def get_service(name):
+        """The entry of ``name``: its declared kind, or nothing for a provider the catalog does not know."""
+        # The three kinds by provider; anything else is unknown
+        kind = {'webhook': 'request', 'telegram': 'listener', 'filesys': 'scan'}.get(name)
+        return {'sourceKind': kind} if kind else None
+
+    monkeypatch.setattr(sched_mod.services_catalog, 'get_service', get_service)
+    account_stub.deployments_schedule_set_paused = AsyncMock(
+        return_value=_dep(schedules={'src-1': {'cron': '* * * * *', 'paused': True}})
+    )
+    return account_stub
+
+
+def _artifact(provider):
+    """The version the pointer names now: its ``src-1`` component of ``provider``."""
+    return {'project_id': 'proj-1', 'components': [{'id': 'src-1', 'provider': provider}]}
+
+
+class TestUnfitSchedule:
+    @pytest.mark.asyncio
+    async def test_a_pointer_moved_to_a_version_whose_source_takes_requests_pauses_the_schedule(
+        self, scheduler, account_stub, dispatch, kinds
+    ):
+        # The schedule was set on a scan source; the version deployed since
+        # made src-1 a webhook, which has nothing to do at fire time
+        entry = _entry(scheduler)
+        account_stub.deployments_artifact.return_value = _artifact('webhook')
+        await scheduler._start_run(entry)
+
+        # Nothing ran; the one schedule is paused, the deployment is not errored
+        dispatch.assert_not_awaited()
+        paused = account_stub.deployments_schedule_set_paused.await_args.args
+        assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        account_stub.deployments_set_state.assert_not_awaited()
+
+        # The heap holds no entry for it, the guard reopened, the surfaces told
+        assert entry.key not in scheduler._entries and entry.key not in scheduler._active_tokens
+        body = scheduler._server.broadcast_server_event.await_args.args[1]['body']
+        assert body['action'] == 'schedule_pause'
+
+    @pytest.mark.asyncio
+    async def test_a_listener_schedule_fires_only_with_a_window(self, scheduler, account_stub, dispatch, kinds):
+        entry = _entry(scheduler)
+        account_stub.deployments_artifact.return_value = _artifact('telegram')
+        await scheduler._start_run(entry)
+        dispatch.assert_not_awaited()
+        account_stub.deployments_schedule_set_paused.assert_awaited_once()
+
+        # With a run window it fires, and the window rides the dispatch
+        account_stub.deployments_get.return_value = _dep(
+            schedules={'src-1': {'cron': '* * * * *', 'paused': False, 'ttl': 3600}}
+        )
+        entry = _entry(scheduler)
+        await scheduler._start_run(entry)
+        assert dispatch.await_args.kwargs['ttl'] == 3600
+
+    @pytest.mark.asyncio
+    async def test_a_scan_source_and_an_unknown_provider_fire(self, scheduler, account_stub, dispatch, kinds):
+        for provider in ('filesys', 'my_custom_source'):
+            account_stub.deployments_artifact.return_value = _artifact(provider)
+            await scheduler._start_run(_entry(scheduler))
+        assert dispatch.await_count == 2
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
+
 
 # ============================================================================
 # Overlap guard (loop-level state exercised directly)
@@ -286,7 +414,7 @@ class TestOverlapGuard:
     async def test_inflight_dispatch_closes_the_guard(self, scheduler):
         # The tick loop marks the key BEFORE the dispatch task exists; the
         # guard must already be closed in that window.
-        key = ('team-1', 'proj-1', 'src-1')
+        key = ('=team/team-1', 'proj-1', 'src-1')
         scheduler._active_tokens[key] = sched_mod._DISPATCHING
         assert scheduler._is_previous_run_active(key)
 
@@ -296,8 +424,8 @@ class TestOverlapGuard:
         running = MagicMock()
         running.task.is_task_complete.return_value = False
         scheduler._server._task_control['tk_manual'] = running
-        scheduler.register_manual_run('team-1', 'proj-1', 'src-1', 'tk_manual')
-        assert scheduler.is_run_active('team-1', 'proj-1', 'src-1')
+        scheduler.register_manual_run('=team/team-1', 'proj-1', 'src-1', 'tk_manual')
+        assert scheduler.is_run_active('=team/team-1', 'proj-1', 'src-1')
 
 
 # ============================================================================
@@ -310,7 +438,7 @@ class TestOverlapGuard:
 
 
 class TestSkipVisibility:
-    KEY = ('team-1', 'proj-1', 'src-1')
+    KEY = ('=team/team-1', 'proj-1', 'src-1')
 
     def test_sync_drops_skip_counts_when_disabled(self, scheduler):
         """Disabling/removing a deployment drops its skip counts, not just its schedule entries."""
@@ -345,8 +473,8 @@ class TestSkipVisibility:
                 }
             ),
         )
-        key1 = ('team-1', 'proj-1', 'src-1')
-        key2 = ('team-1', 'proj-1', 'src-2')
+        key1 = ('=team/team-1', 'proj-1', 'src-1')
+        key2 = ('=team/team-1', 'proj-1', 'src-2')
         scheduler._skip_counts[key1] = 5
         scheduler._skip_counts[key2] = 7
 

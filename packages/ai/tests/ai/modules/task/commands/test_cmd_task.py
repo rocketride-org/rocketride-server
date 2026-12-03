@@ -1,3 +1,25 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
 """
 Unit tests for ai.modules.task.commands.cmd_task.TaskCommands and the
 file-storage handlers extracted into ai.modules.task.commands.cmd_store.StoreCommands.
@@ -21,6 +43,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from ai.modules.task.commands.cmd_task import TaskCommands
+from ai.modules.task.task_control import RESOLVE_ATTACH
+
+#: The control id the requests name in their token slot.
+CONTROL_ID = '=control/0123456789abcdef0123456789abcdef'
 from ai.modules.task.commands.cmd_store import StoreCommands
 
 
@@ -47,15 +73,18 @@ def _make_conn(*, account_info=None, server=None, connection_id=1):
     conn._account_info = account_info
     conn._server = server or MagicMock()
     conn._connection_id = connection_id
+    conn._authenticated = account_info is not None
+    conn._session_epoch = 0
     conn.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
     conn.debug_message = MagicMock()
     conn.verify_permission = MagicMock()  # granted by default
     conn.verify_team_permission = MagicMock()  # granted by default
     conn.verify_plans = MagicMock(return_value=True)
     conn.get_task = MagicMock()
-    # on_launch replies via send_response; on_terminate resolves its token.
+    conn.get_control = MagicMock()
+    # on_launch replies via send_response; on_terminate reads its token slot.
     conn.send_response = AsyncMock()
-    conn.get_task_token = MagicMock(return_value='tk_x')
+    conn.get_token_slot = MagicMock(return_value=CONTROL_ID)
     # Bind the REAL org resolver (defined on TaskConn, next to
     # verify_team_permission) so on_execute exercises real membership-based
     # resolution against the stub AccountInfo's organization.
@@ -101,7 +130,9 @@ def _account_info(*, user_id='user-1', auth='ak_x', dev_team='team-1', organizat
         auth=auth,
         userToken='token-' + user_id,
         devTeam=dev_team,
-        organization=organization if organization is not None else {'id': 'org-1', 'teams': [{'id': dev_team}]},
+        organization=organization
+        if organization is not None
+        else {'id': 'org-1', 'teams': [{'id': dev_team}], 'developerId': 'acme'},
         sysPermissions=[],
     )
 
@@ -114,11 +145,11 @@ def _account_info(*, user_id='user-1', auth='ak_x', dev_team='team-1', organizat
 @pytest.mark.asyncio
 async def test_on_execute_starts_task_with_resolved_org_id():
     """on_execute resolves org_id from the user's default team and calls start_task."""
-    organization = {'id': 'org-B', 'teams': [{'id': 'team-1'}, {'id': 'team-other'}]}
+    organization = {'id': 'org-B', 'teams': [{'id': 'team-1'}, {'id': 'team-other'}], 'developerId': 'acme'}
     account = _account_info(user_id='user-1', dev_team='team-1', organization=organization)
 
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
 
     conn = _make_conn(account_info=account, server=server)
     response = await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
@@ -128,8 +159,10 @@ async def test_on_execute_starts_task_with_resolved_org_id():
     assert call_kwargs['org_id'] == 'org-B'
     assert call_kwargs['team_id'] == 'team-1'
     assert call_kwargs['user_id'] == 'user-1'
+    # The session org's developer id is the address namespace start_task requires
+    assert call_kwargs['developer_id'] == 'acme'
     assert call_kwargs['wait_for_running'] is True
-    assert response == {'type': 'response', 'body': {'token': 'tk_new'}}
+    assert response == {'type': 'response', 'body': {'token': 'acme.pipe.new'}}
 
 
 def _assert_says_how_to_set_a_dev_team(message: str) -> None:
@@ -177,7 +210,7 @@ async def test_on_execute_ignores_client_team_override(monkeypatch):
 
     organization = {'id': 'org-1', 'teams': [{'id': 'team-1'}, {'id': 'team-target'}]}
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(dev_team='team-1', organization=organization), server=server)
 
     # A stray teamId must NOT raise — it is silently ignored.
@@ -202,7 +235,7 @@ async def test_on_execute_accepts_team_id_matching_session_team(monkeypatch):
     monkeypatch.setattr(account_mod, 'get_merged_env', AsyncMock(return_value={}))
 
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
 
     await TaskCommands.on_execute(conn, {'arguments': {'teamId': 'team-1'}})
@@ -223,17 +256,16 @@ async def test_on_execute_foreign_team_secrets_resolve_to_dev_team(monkeypatch):
     monkeypatch.setattr(account_mod, 'get_merged_env', merged_env)
 
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
 
     await TaskCommands.on_execute(conn, {'arguments': {'teamId': 'team-foreign'}})
 
-    # The task loads its env when it starts; load it as the task would.
-    await server.start_task.await_args.kwargs['env_source']()
-
-    # The secret merge used the session's default team, not the foreign one.
-    assert merged_env.await_args.kwargs['team_id'] == 'team-1'
-    assert server.start_task.await_args.kwargs['team_id'] == 'team-1'
+    # The control's environment chain (resolved by start_task, plan 6.2) has
+    # the session's home team as its team layer, never the foreign one.
+    kwargs = server.start_task.await_args.kwargs
+    assert (kwargs['team_id'], kwargs['env_team']) == ('team-1', 'team-1')
+    merged_env.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -249,58 +281,63 @@ async def test_on_execute_run_kind_cannot_be_spoofed_via_dap(monkeypatch):
     monkeypatch.setattr(account_mod, 'get_merged_env', AsyncMock(return_value={}))
 
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
 
     await TaskCommands.on_execute(
         conn, {'arguments': {'pipeline': {'components': []}, 'run_kind': 'deploy', 'trigger': 'schedule'}}
     )
 
+    # A client's own run is always a @spec run: nothing it sends classifies it
     kwargs = server.start_task.call_args.kwargs
-    assert kwargs['run_kind'] == 'dev'
-    assert kwargs['trigger'] == ''
+    assert 'run_kind' not in kwargs and 'trigger' not in kwargs and 'rung' not in kwargs
 
 
 @pytest.mark.asyncio
 async def test_on_execute_trusted_attributes_classify_deploy_runs(monkeypatch):
-    """The in-process dispatch sets _trusted_run_kind/_trusted_trigger on its
-    connection; on_execute forwards them to start_task and SKIPS the user
-    env layer (a deployment's config must not depend on who deployed it).
+    """The in-process dispatch sets the run's row of the rung table on its
+    connection (plan 8.3); on_execute forwards it to start_task whole: an
+    unattended team run has no user layer, no caller and no caller env.
     """
-    from ai.account import account as account_singleton
-
-    merged = AsyncMock(return_value={})
-    monkeypatch.setattr(account_singleton, 'get_merged_env', merged)
+    from ai.modules.task.task_control import unattended_attribution
 
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn._trusted_run_kind = 'deploy'
+    conn._trusted_attribution = unattended_attribution('=team/team-1', org_id='org-1')
     conn._trusted_trigger = 'schedule'
 
-    await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    await TaskCommands.on_execute(
+        conn, {'arguments': {'pipeline': {'components': []}, 'env': {'ROCKETRIDE_X': 'spoofed'}}}
+    )
 
     kwargs = server.start_task.call_args.kwargs
-    assert kwargs['run_kind'] == 'deploy'
-    assert kwargs['trigger'] == 'schedule'
-    # No user layer for deploy runs.
-    await kwargs['env_source']()
-    assert merged.await_args.kwargs['user_id'] == ''
+    assert (kwargs['run_kind'], kwargs['trigger'], kwargs['rung']) == ('deploy', 'schedule', 'team')
+    assert (kwargs['owner_kind'], kwargs['user_id'], kwargs['team_id'], kwargs['org_id']) == (
+        'team',
+        '',
+        'team-1',
+        'org-1',
+    )
+    assert (kwargs['caller_id'], kwargs['env_team']) == ('', 'team-1')
+    assert 'caller_env' not in kwargs
+    conn.verify_team_permission.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_on_execute_hands_the_task_a_loader_not_the_values(monkeypatch):
-    """on_execute decrypts nothing itself: the task gets a loader and calls it
-    at each (re)start, so the values are current and not kept on the task.
+    """on_execute decrypts nothing itself: the server's ONE chain loads the
+    values at each (re)start, so they are current and not kept on the task.
     Caller ROCKETRIDE_* values still override the saved ones.
     """
     from ai.account import account as account_mod
+    from ai.modules.task.task_server import TaskServer
 
     merged = AsyncMock(side_effect=[{'ROCKETRIDE_A': 'v1', 'ROCKETRIDE_B': 'saved'}, {'ROCKETRIDE_A': 'v2'}])
     monkeypatch.setattr(account_mod, 'get_merged_env', merged)
 
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
 
     await TaskCommands.on_execute(
@@ -309,11 +346,13 @@ async def test_on_execute_hands_the_task_a_loader_not_the_values(monkeypatch):
     )
 
     kwargs = server.start_task.await_args.kwargs
-    assert 'env' not in kwargs
+    assert 'env' not in kwargs and 'env_source' not in kwargs
+    assert kwargs['caller_env'] == {'ROCKETRIDE_B': 'caller'}
     merged.assert_not_awaited()
 
-    assert await kwargs['env_source']() == {'ROCKETRIDE_A': 'v1', 'ROCKETRIDE_B': 'caller'}
-    assert await kwargs['env_source']() == {'ROCKETRIDE_A': 'v2', 'ROCKETRIDE_B': 'caller'}
+    chain = TaskServer._env_chain(kwargs['org_id'], kwargs['env_team'], kwargs['user_id'], kwargs['caller_env'])
+    assert await chain() == {'ROCKETRIDE_A': 'v1', 'ROCKETRIDE_B': 'caller'}
+    assert await chain() == {'ROCKETRIDE_A': 'v2', 'ROCKETRIDE_B': 'caller'}
 
 
 @pytest.mark.asyncio
@@ -321,7 +360,7 @@ async def test_on_execute_checks_plan_for_pipeline():
     """When the request includes a pipeline, verify_plans is invoked."""
     account = _account_info()
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
 
     conn = _make_conn(account_info=account, server=server)
     await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
@@ -333,7 +372,7 @@ async def test_on_execute_checks_plan_for_pipeline():
 async def test_on_execute_skips_plan_check_without_pipeline():
     """If the request omits pipeline, verify_plans is not invoked."""
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
 
     conn = _make_conn(account_info=_account_info(), server=server)
     await TaskCommands.on_execute(conn, {'arguments': {}})
@@ -372,13 +411,15 @@ async def test_on_execute_passes_a_non_object_pipeline_on_to_the_server_guard(pi
 async def test_on_launch_starts_task_with_resolved_org():
     """on_launch resolves org_id from devTeam and delegates to start_task."""
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'id': 'task-99', 'token': 'tk_99'})
-    conn = _make_conn(account_info=_account_info(), server=server)
+    server.start_task = AsyncMock(return_value={'id': 'task-99', 'token': 'acme.pipe.99'})
+    organization = {'id': 'org-1', 'teams': [{'id': 'team-1'}], 'developerId': 'acme'}
+    conn = _make_conn(account_info=_account_info(organization=organization), server=server)
 
     await TaskCommands.on_launch(conn, {'arguments': {}})
 
     server.start_task.assert_awaited_once()
     assert server.start_task.call_args.kwargs['org_id'] == 'org-1'
+    assert server.start_task.call_args.kwargs['developer_id'] == 'acme'
     conn.send_response.assert_awaited_once()
 
 
@@ -388,14 +429,14 @@ async def test_on_launch_replies_via_send_response_and_returns_none():
     to send — there is no 'initialized' event any more.
     """
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'id': 'task-99', 'token': 'tk_99'})
+    server.start_task = AsyncMock(return_value={'id': 'task-99', 'token': 'acme.pipe.99'})
     conn = _make_conn(account_info=_account_info(), server=server)
 
     result = await TaskCommands.on_launch(conn, {'arguments': {}})
 
     assert result is None
     conn.send_response.assert_awaited_once()
-    assert conn.send_response.call_args.kwargs['body'] == {'id': 'task-99', 'token': 'tk_99'}
+    assert conn.send_response.call_args.kwargs['body'] == {'id': 'task-99', 'token': 'acme.pipe.99'}
 
 
 @pytest.mark.asyncio
@@ -450,7 +491,7 @@ async def test_on_launch_rejects_client_team_override():
 async def test_on_launch_checks_task_debug_on_dev_team():
     """on_launch verifies task.debug against the development team."""
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'id': 'task-1', 'token': 'tk_1'})
+    server.start_task = AsyncMock(return_value={'id': 'task-1', 'token': 'acme.pipe.1'})
     conn = _make_conn(account_info=_account_info(dev_team='team-1'), server=server)
     await TaskCommands.on_launch(conn, {'arguments': {}})
     conn.verify_team_permission.assert_called_once_with('team-1', 'task.debug')
@@ -462,16 +503,18 @@ async def test_on_launch_checks_task_debug_on_dev_team():
 
 
 @pytest.mark.asyncio
-async def test_on_terminate_stops_task_with_request_token():
-    """on_terminate stops the task named by the request's token."""
+async def test_on_terminate_stops_the_control_the_request_names():
+    """on_terminate stops the control the request's token slot names, by its key (its id)."""
     server = MagicMock()
     server.stop_task = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_task_token = MagicMock(return_value='tk_active')
+    conn.get_control = MagicMock(return_value=SimpleNamespace(key=CONTROL_ID))
 
-    response = await TaskCommands.on_terminate(conn, {'token': 'tk_active', 'arguments': {}})
+    request = {'arguments': {'token': CONTROL_ID}}
+    response = await TaskCommands.on_terminate(conn, request)
 
-    server.stop_task.assert_awaited_once_with('tk_active')
+    conn.get_control.assert_called_once_with(request, 'task.control')
+    server.stop_task.assert_awaited_once_with(CONTROL_ID)
     assert response['type'] == 'response'
 
 
@@ -479,24 +522,23 @@ async def test_on_terminate_stops_task_with_request_token():
 async def test_on_terminate_denied_does_not_stop_the_task():
     """A failed authorization must stop the handler before stop_task runs.
 
-    get_task is what enforces task.control ownership here, so a caller
+    get_control is what enforces task.control ownership here, so a caller
     without it must not be able to terminate someone else's task — the
     refusal has to happen before any side effect.
     """
     server = MagicMock()
     server.stop_task = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_task_token = MagicMock(return_value='tk_foreign')
-    conn.get_task = MagicMock(side_effect=PermissionError("Permission 'task.control' denied"))
+    conn.get_control = MagicMock(side_effect=PermissionError("Permission 'task.control' denied"))
 
-    request = {'token': 'tk_foreign', 'arguments': {}}
+    request = {'arguments': {'token': CONTROL_ID}}
     with pytest.raises(PermissionError, match='denied'):
         await TaskCommands.on_terminate(conn, request)
 
     # Pin the permission itself, not just that some check ran — the mock
     # raises on any call, so without this the test would pass even if
     # on_terminate asked for the wrong right.
-    conn.get_task.assert_called_once_with(request, 'task.control')
+    conn.get_control.assert_called_once_with(request, 'task.control')
     server.stop_task.assert_not_awaited()
 
 
@@ -508,17 +550,18 @@ async def test_on_terminate_denied_does_not_stop_the_task():
 @pytest.mark.asyncio
 async def test_on_restart_rechecks_the_callers_access_to_the_team():
     """A restart decrypts the team's current secrets again, so a caller who
-    passes get_task (the run's owner) but no longer holds task.control on the
-    team is refused before the task restarts and loads anything.
+    passes get_control (the run's owner) but no longer holds task.control on
+    the team is refused before the task restarts and loads anything. The team
+    is the CONTROL's: the engine may be held by controls of other teams.
     """
     server = MagicMock()
     server.restart_task = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_task = MagicMock(return_value=MagicMock(team_id='team-9'))
+    conn.get_control = MagicMock(return_value=SimpleNamespace(teamId='team-9'))
     conn.verify_team_permission = MagicMock(side_effect=PermissionError("Permission 'task.control' denied"))
 
     with pytest.raises(PermissionError, match='denied'):
-        await TaskCommands.on_restart(conn, {'arguments': {'token': 'tk_x'}})
+        await TaskCommands.on_restart(conn, {'arguments': {'token': 'acme.pipe.x'}})
     conn.verify_team_permission.assert_called_once_with('team-9', 'task.control')
     server.restart_task.assert_not_awaited()
 
@@ -529,7 +572,7 @@ async def test_on_restart_delegates_to_restart_task():
     server = MagicMock()
     server.restart_task = AsyncMock(return_value={'restarted': True})
     conn = _make_conn(account_info=_account_info(), server=server)
-    response = await TaskCommands.on_restart(conn, {'arguments': {'token': 'tk_x'}})
+    response = await TaskCommands.on_restart(conn, {'arguments': {'token': 'acme.pipe.x'}})
     server.restart_task.assert_awaited_once()
     assert response == {'type': 'response', 'body': {'restarted': True}}
 
@@ -547,20 +590,20 @@ async def test_on_restart_propagates_server_errors():
 
 @pytest.mark.asyncio
 async def test_on_restart_authorizes_against_the_tasks_team():
-    """on_restart routes authorization through get_task (task-team resolution)
-    and never reaches restart_task when the caller lacks task.control on the
-    TASK's team — the cross-team restart hole this closes.
+    """on_restart routes authorization through get_control (task-team
+    resolution) and never reaches restart_task when the caller lacks
+    task.control on the TASK's team — the cross-team restart hole this closes.
     """
     server = MagicMock()
     server.restart_task = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_task = MagicMock(side_effect=PermissionError('denied for this task'))
+    conn.get_control = MagicMock(side_effect=PermissionError('denied for this task'))
 
     with pytest.raises(PermissionError, match='denied for this task'):
-        await TaskCommands.on_restart(conn, {'arguments': {'token': 'tk_other_team'}})
+        await TaskCommands.on_restart(conn, {'arguments': {'token': 'acme.pipe.other_team'}})
 
-    conn.get_task.assert_called_once()
-    assert conn.get_task.call_args.args[1] == 'task.control'
+    conn.get_control.assert_called_once()
+    assert conn.get_control.call_args.args[1] == 'task.control'
     server.restart_task.assert_not_called()
 
 
@@ -571,19 +614,31 @@ async def test_on_restart_authorizes_against_the_tasks_team():
 
 @pytest.mark.asyncio
 async def test_on_rrext_get_task_status_returns_task_status_dict():
-    """Retrieves task via get_task and returns its model_dump()."""
-    status = MagicMock()
-    status.model_dump = MagicMock(return_value={'name': 'task-1', 'state': 3})
-
-    task = MagicMock()
-    task.get_status.return_value = status
-
+    """Resolves the caller's control and returns its own view of the status."""
     conn = _make_conn(account_info=_account_info())
-    conn.get_task = MagicMock(return_value=task)
+    # The control's view (``status_view``: its engine's status projected to it)
+    conn.get_control = MagicMock(
+        return_value=SimpleNamespace(
+            engine_state='running',
+            status_view=lambda: {'name': 'task-1', 'state': 3},
+            control_id=CONTROL_ID,
+            address='acme.pipe.x',
+        )
+    )
 
-    response = await TaskCommands.on_rrext_get_task_status(conn, {'arguments': {'token': 'tk_x'}})
-    conn.get_task.assert_called_once()
-    assert response == {'type': 'response', 'body': {'name': 'task-1', 'state': 3}}
+    response = await TaskCommands.on_rrext_get_task_status(conn, {'arguments': {'token': CONTROL_ID}})
+    conn.get_control.assert_called_once_with({'arguments': {'token': CONTROL_ID}}, 'task.monitor')
+    # The body names the control: its id and its address beside the status
+    assert response == {
+        'type': 'response',
+        'body': {
+            'name': 'task-1',
+            'state': 3,
+            'engineState': 'running',
+            'controlId': CONTROL_ID,
+            'address': 'acme.pipe.x',
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -592,35 +647,73 @@ async def test_on_rrext_get_task_status_returns_task_status_dict():
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_get_token_returns_token_from_server():
-    """The handler queries the server with project_id + source and returns the token."""
+async def test_on_rrext_get_token_resolves_the_address_through_the_one_resolver():
+    """The handler forms the address from the caller's developer id and resolves it like every verb."""
     server = MagicMock()
-    server.get_task_control_by_project = MagicMock(return_value=SimpleNamespace(token='tk_found'))
+    server.resolve_target = AsyncMock(
+        return_value=SimpleNamespace(control=SimpleNamespace(address='acme.proj-1.src-1', control_id=CONTROL_ID))
+    )
 
     conn = _make_conn(account_info=_account_info(), server=server)
     response = await TaskCommands.on_rrext_get_token(conn, {'arguments': {'projectId': 'proj-1', 'source': 'src-1'}})
-    assert response == {'type': 'response', 'body': {'token': 'tk_found'}}
-    server.get_task_control_by_project.assert_called_once_with(
-        'proj-1', 'src-1', conn._account_info, require='task.monitor', team_id='', run_kind=''
+    assert response == {'type': 'response', 'body': {'token': CONTROL_ID, 'address': 'acme.proj-1.src-1'}}
+    server.resolve_target.assert_awaited_once_with(
+        conn._account_info, 'acme.proj-1.src-1', 'task.monitor', mode=RESOLVE_ATTACH
     )
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_get_token_team_scope_resolves_deploy_run():
-    """A teamId argument scopes the lookup (and permission check) to that team."""
+async def test_on_rrext_get_token_team_scope_roots_the_address_at_that_team():
+    """A teamId argument scopes the permission check and roots the resolution at that team."""
     server = MagicMock()
-    server.get_task_control_by_project = MagicMock(return_value=SimpleNamespace(token='tk_deploy'))
+    server.resolve_target = AsyncMock(
+        return_value=SimpleNamespace(control=SimpleNamespace(address='acme.proj-1.src-1', control_id=CONTROL_ID))
+    )
 
     conn = _make_conn(account_info=_account_info(), server=server)
     conn.verify_team_permission = MagicMock()
     response = await TaskCommands.on_rrext_get_token(
         conn, {'arguments': {'projectId': 'proj-1', 'source': 'src-1', 'teamId': 'team-1'}}
     )
-    assert response == {'type': 'response', 'body': {'token': 'tk_deploy'}}
+    assert response == {'type': 'response', 'body': {'token': CONTROL_ID, 'address': 'acme.proj-1.src-1'}}
     conn.verify_team_permission.assert_called_once_with('team-1', 'task.monitor')
-    server.get_task_control_by_project.assert_called_once_with(
-        'proj-1', 'src-1', conn._account_info, require='task.monitor', team_id='team-1', run_kind=''
+    server.resolve_target.assert_awaited_once_with(
+        conn._account_info, '=team/team-1/acme.proj-1.src-1', 'task.monitor', mode=RESOLVE_ATTACH
     )
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_get_token_a_rows_audience_roots_the_address_at_its_rung():
+    """A deployment row's audience passed back unchanged: a team's at its team, the caller's own at @me."""
+    server = MagicMock()
+    server.resolve_target = AsyncMock(
+        return_value=SimpleNamespace(control=SimpleNamespace(address='acme.proj-1.src-1', control_id=CONTROL_ID))
+    )
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.verify_team_permission = MagicMock()
+    conn.verify_permission = MagicMock()
+    user_id = conn._account_info.userId
+    for team_id, target in (
+        ('=team/team-1', '=team/team-1/acme.proj-1.src-1'),
+        (f'=user/{user_id}', '@me/acme.proj-1.src-1'),
+    ):
+        server.resolve_target.reset_mock()
+        await TaskCommands.on_rrext_get_token(
+            conn, {'arguments': {'projectId': 'proj-1', 'source': 'src-1', 'teamId': team_id}}
+        )
+        server.resolve_target.assert_awaited_once_with(conn._account_info, target, 'task.monitor', mode=RESOLVE_ATTACH)
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_get_token_without_a_developer_id_cannot_form_an_address():
+    """No developer id, no address: the handler says so instead of resolving a malformed one."""
+    server = MagicMock()
+    conn = _make_conn(
+        account_info=_account_info(organization={'id': 'org-1', 'teams': [{'id': 'team-1'}]}), server=server
+    )
+    with pytest.raises(ValueError, match='developer id'):
+        await TaskCommands.on_rrext_get_token(conn, {'arguments': {'projectId': 'proj-1', 'source': 'src-1'}})
+    server.resolve_target.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -630,39 +723,47 @@ async def test_on_rrext_get_token_team_scope_resolves_deploy_run():
 
 @pytest.mark.asyncio
 async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
-    """The list includes only RUNNING tasks the caller has team access to."""
+    """The list includes only live tasks the caller has team access to; a finished run is not listed."""
     from rocketride import TASK_STATE
 
     running_status = SimpleNamespace(state=TASK_STATE.RUNNING.value, status='running')
     completed_status = SimpleNamespace(state=TASK_STATE.COMPLETED.value, status='completed')
 
     def _ctrl(token, team_id, status, run_kind='dev'):
-        """Build a TASK_CONTROL stub with the given team_id + status."""
+        """Build a TaskControl stub with the given team_id + status (running, or finished and not dormant)."""
         task = MagicMock()
         task.get_status = MagicMock(return_value=status)
-        # owner_kind/owner_id mirror TASK_CONTROL: the team owns a deploy
+        # owner_kind/owner_id mirror TaskControl: the team owns a deploy
         # run, the user owns a dev run.
         owner_kind = 'team' if run_kind == 'deploy' else 'user'
         owner_id = team_id if run_kind == 'deploy' else 'user-1'
         return SimpleNamespace(
-            token=token,
+            address=token,
+            control_id=f'{abs(hash(token)):032x}'[:32],
             userId='user-1',
             teamId=team_id,
             run_kind=run_kind,
             owner_kind=owner_kind,
             owner_id=owner_id,
+            owner=f'={owner_kind}/{owner_id}',
+            pinned_version=None,
+            audience=f'=team/{team_id}' if run_kind == 'deploy' else '',
             source='src',
             pipeline={'name': 'my-pipeline', 'description': 'desc'},
+            deployment=None,
             task=task,
+            engine_state='running' if status is running_status else 'stopped',
+            status_view=lambda: vars(status),
+            dormant=False,
         )
 
     server = MagicMock()
     # tk_running_other is a TEAM-owned deploy run in a team the caller cannot
     # access — the only run here the caller neither owns nor has team rights to.
     server._task_control = {
-        'tk_running_mine': _ctrl('tk_running_mine', 'team-1', running_status),
-        'tk_done_mine': _ctrl('tk_done_mine', 'team-1', completed_status),
-        'tk_running_other': _ctrl('tk_running_other', 'team-other', running_status, run_kind='deploy'),
+        'acme.pipe.running_mine': _ctrl('acme.pipe.running_mine', 'team-1', running_status),
+        'acme.pipe.done_mine': _ctrl('acme.pipe.done_mine', 'team-1', completed_status),
+        'acme.pipe.running_other': _ctrl('acme.pipe.running_other', 'team-other', running_status, run_kind='deploy'),
     }
 
     # Caller has access to team-1 only; team-other is invisible.
@@ -674,12 +775,18 @@ async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
     conn = _make_conn(account_info=_account_info(user_id='user-1', organization=organization), server=server)
     response = await TaskCommands.on_rrext_get_tasks(conn, {})
 
-    tokens = [t['token'] for t in response['body']['tasks']]
-    assert tokens == ['tk_running_mine']
-    assert response['body']['tasks'][0]['name'] == 'my-pipeline'
+    assert [t['address'] for t in response['body']['tasks']] == ['acme.pipe.running_mine']
+    # The token slot carries the control id, and the row names it beside the address
+    (row,) = response['body']['tasks']
+    assert row['token'] == row['controlId'] == server._task_control['acme.pipe.running_mine'].control_id
+    assert row['name'] == 'my-pipeline'
     # Run classification rides every row — clients must not infer deploy-ness
     # from a non-empty teamId (dev runs carry an attribution team too).
     assert response['body']['tasks'][0]['runKind'] == 'dev'
+    assert response['body']['tasks'][0]['engineState'] == 'running'
+    # The owner and the audience as the server composes them (plan 2.5): a
+    # dev run is its user's and serves through no publication
+    assert (row['owner'], row['audience']) == ('=user/user-1', '')
 
 
 @pytest.mark.asyncio
@@ -691,19 +798,27 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
     task = MagicMock()
     task.get_status = MagicMock(return_value=status)
     control = SimpleNamespace(
-        token='tk_1',
+        address='acme.pipe.1',
+        control_id=CONTROL_ID,
         userId='user-1',
         teamId='team-1',
         run_kind='dev',
         owner_kind='user',
         owner_id='user-1',
+        owner='=user/user-1',
+        pinned_version=None,
+        audience='',
         source='my-source',
         pipeline=None,
+        deployment=None,
         task=task,
+        engine_state='running',
+        status_view=lambda: vars(status),
+        dormant=False,
     )
 
     server = MagicMock()
-    server._task_control = {'tk_1': control}
+    server._task_control = {'acme.pipe.1': control}
 
     organization = {
         'id': 'org-1',
@@ -714,6 +829,76 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
     response = await TaskCommands.on_rrext_get_tasks(conn, {})
     assert response['body']['tasks'][0]['name'] == 'my-source'
     assert response['body']['tasks'][0]['description'] == 'RocketRide DTC MCP Tool'
+
+
+# ---------------------------------------------------------------------------
+# A published pipeline's source is its publisher's (R176)
+# ---------------------------------------------------------------------------
+
+#: The caller's organization in the tests below
+_ORG = {'id': 'org-1', 'permissions': [], 'teams': [{'id': 'team-1', 'permissions': ['task.monitor']}]}
+
+
+def _published_control(publisher_org):
+    """A running control of the caller's, serving through a publication of ``publisher_org`` (None: the caller's spec)."""
+    from rocketride import TASK_STATE
+
+    from ai.modules.task.task_control import DeploymentRef
+
+    status = SimpleNamespace(state=TASK_STATE.RUNNING.value, status='running')
+    deployment = (
+        None if publisher_org is None else DeploymentRef(org_id=publisher_org, team_id='@public', project_id='docBrain')
+    )
+    return SimpleNamespace(
+        address='acme.docBrain.webhook_1',
+        control_id=CONTROL_ID,
+        userId='user-1',
+        teamId='team-1',
+        run_kind='deploy' if deployment else 'dev',
+        owner_kind='user',
+        owner_id='user-1',
+        owner='=user/user-1',
+        pinned_version=None,
+        audience='@public' if deployment else '',
+        source='webhook_1',
+        pipeline={'name': 'Doc brain', 'components': [{'id': 'webhook_1', 'provider': 'webhook'}]},
+        deployment=deployment,
+        task=MagicMock(),
+        engine_state='running',
+        status_view=lambda: vars(status),
+        dormant=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('publisher_org', 'reads'), [(None, True), ('org-1', True), ('org-2', False)], ids=['spec', 'own-org', 'other-org']
+)
+async def test_a_pipeline_is_read_by_its_spec_owner_or_its_publishers_org_only(publisher_org, reads):
+    """rrext_get_pipeline answers the caller's own spec and their own org's publication; another org's is refused."""
+    control = _published_control(publisher_org)
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG))
+    conn.get_control = MagicMock(return_value=control)
+
+    if reads:
+        response = await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+        assert response['body']['pipeline'] is control.pipeline
+    else:
+        with pytest.raises(PermissionError, match='published by another organization'):
+            await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+
+
+@pytest.mark.asyncio
+async def test_the_task_list_withholds_the_source_of_another_orgs_published_pipeline():
+    """The row of a run of another org's agent lists the run, with no pipeline; the caller's own rows keep theirs."""
+    server = MagicMock()
+    server._task_control = {'mine': _published_control('org-1'), 'theirs': _published_control('org-2')}
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+
+    rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
+
+    assert [row['pipeline'] is not None for row in rows] == [True, False]
+    assert rows[1]['name'] == 'Doc brain' and rows[1]['address'] == 'acme.docBrain.webhook_1'
 
 
 # ---------------------------------------------------------------------------
@@ -806,7 +991,7 @@ async def test_store_fs_read_clamps_negative_offset(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Virtual scope mounts ('@' / '@/Team') in fs_list_dir / fs_stat
+# Virtual roots ('@' lists one entry per root) in fs_list_dir / fs_stat
 # ---------------------------------------------------------------------------
 
 
@@ -852,8 +1037,10 @@ async def test_root_listing_is_pure_and_filters_reserved_names(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_at_listing_shows_mounts_by_capability(monkeypatch):
-    """Joined mode: '@' lists User/Team always, Org only for org.admin."""
+async def test_at_listing_shows_one_entry_per_root_by_capability(monkeypatch):
+    """'@' lists one entry per root (plan 2.5): @me always, one @<team> per
+    membership, @org only for org.admin.
+    """
     server = MagicMock()
     fs = MagicMock()
     fs.list_dir = AsyncMock()
@@ -861,43 +1048,49 @@ async def test_at_listing_shows_mounts_by_capability(monkeypatch):
 
     conn = _make_conn(account_info=_org_account(org_perms=['org.admin']), server=server)
     response = await StoreCommands._store_fs_list_dir(conn, {}, {'path': '@'})
-    assert [e['name'] for e in response['body']['entries']] == ['User', 'Team', 'Org']
+    assert [e['name'] for e in response['body']['entries']] == ['@me', '@Development', '@org']
 
     conn = _make_conn(account_info=_org_account(), server=server)
     response = await StoreCommands._store_fs_list_dir(conn, {}, {'path': '@'})
-    assert [e['name'] for e in response['body']['entries']] == ['User', 'Team']
+    assert [e['name'] for e in response['body']['entries']] == ['@me', '@Development']
 
-    # The mounts are virtual — the store is never consulted.
+    # The roots are virtual — the store is never consulted.
     fs.list_dir.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_listing_team_mount_returns_memberships_not_storage(monkeypatch):
-    """Listing '@/Team' is VIRTUAL: the caller's teams by display name with the
-    id in the entry body — never a physical teams/ listing.
+async def test_at_listing_names_teams_with_their_ids_not_storage(monkeypatch):
+    """A team's entry is VIRTUAL: its root by display name with the id in the
+    entry body — never a physical teams/ listing. An = root is never listed,
+    and a team whose name the grammar cannot carry stays reachable by id only.
     """
     server = MagicMock()
     fs = MagicMock()
     fs.list_dir = AsyncMock()
     _patch_store_file_store(monkeypatch, fs)
 
-    conn = _make_conn(account_info=_org_account(), server=server)
-    response = await StoreCommands._store_fs_list_dir(conn, {}, {'path': '@/Team'})
+    account = _org_account()
+    account.organization['teams'].append({'id': 'team-9', 'name': 'Public', 'permissions': ['task.store']})
+    conn = _make_conn(account_info=account, server=server)
+    response = await StoreCommands._store_fs_list_dir(conn, {}, {'path': '@'})
 
     fs.list_dir.assert_not_called()
-    assert response['body']['entries'] == [{'name': 'Development', 'type': 'dir', 'id': 'team-1', 'virtual': True}]
+    assert response['body']['entries'] == [
+        {'name': '@me', 'type': 'dir', 'virtual': True},
+        {'name': '@Development', 'type': 'dir', 'id': 'team-1', 'virtual': True},
+    ]
 
 
 @pytest.mark.asyncio
 async def test_stat_scope_mounts_synthesize_directories(monkeypatch):
-    """fs_stat on the bare mounts reports a virtual directory."""
+    """fs_stat on '@' and on the @me and @org roots reports a virtual directory."""
     server = MagicMock()
     fs = MagicMock()
     fs.stat = AsyncMock()
     _patch_store_file_store(monkeypatch, fs)
 
     conn = _make_conn(account_info=_org_account(), server=server)
-    for path in ('@', '@/User', '@/Team', '@/Org', '/@/Team/'):
+    for path in ('@', '@me', '@ME', '@org', '/@me/', '\\@org'):
         response = await StoreCommands._store_fs_stat(conn, {}, {'path': path})
         assert response['body'] == {'exists': True, 'type': 'dir', 'virtual': True}
     fs.stat.assert_not_called()
@@ -905,8 +1098,8 @@ async def test_stat_scope_mounts_synthesize_directories(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_no_org_session_at_listing(monkeypatch):
-    """A session without an organization still gets User/Team (its team
-    list is simply empty) but never Org.
+    """A session without an organization still gets @me (it has no teams)
+    but never @org.
     """
     server = MagicMock()
     fs = MagicMock()
@@ -916,7 +1109,7 @@ async def test_no_org_session_at_listing(monkeypatch):
     conn = _make_conn(account_info=_account_info(), server=server)
     response = await StoreCommands._store_fs_list_dir(conn, {}, {'path': '@'})
 
-    assert [e['name'] for e in response['body']['entries']] == ['User', 'Team']
+    assert [e['name'] for e in response['body']['entries']] == ['@me']
 
 
 # ---------------------------------------------------------------------------
@@ -951,18 +1144,22 @@ async def test_listing_hides_system_trees_from_ordinary_sessions(monkeypatch):
     conn = _make_conn(account_info=_org_account(), server=MagicMock())
     # The tail of the matrix is the normalization-bypass family: spellings
     # that reach a scope root only AFTER normalize_path collapses them
-    # ('@//User', '@/./User', '\\@\\User', '/'). The filter and the store
-    # must judge the SAME normalized path — filtering on the raw spelling
-    # would let these list the user root with the system trees visible.
+    # ('@me//', '/@me/.', '\\@me', '/'). The filter and the store must judge
+    # the SAME normalized path — filtering on the raw spelling would let
+    # these list the user root with the system trees visible.
     for path in (
         '',
-        '@/User',
-        '@/Org',
-        '@/Team/=team-1',
-        '@/User/=other-user',
-        '@//User',
-        '@/./User',
-        '\\@\\User',
+        '@me',
+        '@ME',
+        '@org',
+        '@Development',
+        '=team/team-1',
+        '=org/org-1',
+        '=user/other-user',
+        '@me//',
+        '/@me/.',
+        '\\@me',
+        '\\=team\\team-1',
         '/',
     ):
         response = await StoreCommands._store_fs_list_dir(conn, {}, {'path': path})
@@ -1045,11 +1242,182 @@ async def test_on_execute_never_exposes_server_settings_to_sys_admin(monkeypatch
     account = _account_info(dev_team='team-1')
     account.sysPermissions = ['sys.admin']
     server = MagicMock()
-    server.start_task = AsyncMock(return_value={'token': 'tk_new'})
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=account, server=server)
 
     await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
 
-    env = await server.start_task.await_args.kwargs['env_source']()
+    from ai.modules.task.task_server import TaskServer
+
+    kwargs = server.start_task.await_args.kwargs
+    env = await TaskServer._env_chain(kwargs['org_id'], kwargs['env_team'], kwargs['user_id'], kwargs['caller_env'])()
     assert env == {'ROCKETRIDE_SAVED': 'ok'}
     assert 'must-not-leak' not in env.values()
+
+
+# ---------------------------------------------------------------------------
+# R314: a session replaced while a handler awaits
+# ---------------------------------------------------------------------------
+
+
+def _replace_session(conn) -> None:
+    """What a second `auth` on the connection does: TaskConn._end_session bumps the epoch, on_auth installs the next identity."""
+    conn._session_epoch += 1
+    conn._account_info = _account_info(
+        user_id='user-2',
+        dev_team='team-9',
+        organization={'id': 'org-2', 'teams': [{'id': 'team-9'}], 'developerId': 'other'},
+    )
+
+
+def _foreign_team_conn(server):
+    """A session whose dev team is outside its own team list, so the org lookup awaits the account backend."""
+    organization = {'id': 'org-1', 'teams': [{'id': 'team-other'}], 'developerId': 'acme'}
+    return _make_conn(account_info=_account_info(dev_team='team-1', organization=organization), server=server)
+
+
+@pytest.mark.asyncio
+async def test_on_execute_starts_nothing_when_the_session_is_replaced_while_the_org_resolves(monkeypatch):
+    """The plain (non-app) path: a second auth during the org lookup is refused, no run mixing two sessions."""
+    from ai.account import account as account_mod
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
+    conn = _foreign_team_conn(server)
+
+    async def get_team(team_id):
+        _replace_session(conn)
+        return {'orgId': 'org-1'}
+
+    monkeypatch.setattr(account_mod, 'get_team', get_team)
+    with pytest.raises(SessionChanged, match='session changed.*run it again'):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    server.start_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_execute_starts_with_one_sessions_identity_when_the_org_resolves_from_the_backend(monkeypatch):
+    """The same lookup without a replacement starts the run with the snapshot's user, team, org and owner."""
+    from ai.account import account as account_mod
+
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
+    conn = _foreign_team_conn(server)
+    info = conn._account_info
+    monkeypatch.setattr(account_mod, 'get_team', AsyncMock(return_value={'orgId': 'org-1'}))
+
+    await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    kwargs = server.start_task.await_args.kwargs
+    assert (kwargs['user_id'], kwargs['team_id'], kwargs['org_id'], kwargs['developer_id']) == (
+        'user-1',
+        'team-1',
+        'org-1',
+        'acme',
+    )
+    assert kwargs['owner_account'] is info
+
+
+@pytest.mark.asyncio
+async def test_on_launch_starts_nothing_when_the_session_is_replaced_while_the_org_resolves(monkeypatch):
+    """on_launch has the same shape: a second auth during the org lookup is refused, nothing started or replied."""
+    from ai.account import account as account_mod
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
+    conn = _foreign_team_conn(server)
+
+    async def get_team(team_id):
+        _replace_session(conn)
+        return {'orgId': 'org-1'}
+
+    monkeypatch.setattr(account_mod, 'get_team', get_team)
+    with pytest.raises(SessionChanged, match='session changed.*launch it again'):
+        await TaskCommands.on_launch(conn, {'arguments': {}})
+    server.start_task.assert_not_called()
+    conn.send_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_execute_answers_no_one_when_the_session_is_replaced_while_the_run_starts():
+    """The start awaits (the wait for running can take seconds): the run is the first session's, and the next
+    session never receives its control id and address.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    async def started_then_replaced(*args, **kwargs):
+        _replace_session(conn)
+        return {'token': CONTROL_ID, 'address': 'acme.pipe.src'}
+
+    server.start_task = AsyncMock(side_effect=started_then_replaced)
+    with pytest.raises(SessionChanged, match="session changed.*previous session's"):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    # The run started for the first session, and nothing carrying it was built for the next
+    assert server.start_task.await_args.kwargs['user_id'] == 'user-1'
+    conn.build_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_launch_answers_no_one_when_the_session_is_replaced_while_the_run_starts():
+    """on_launch has the same shape: no reply carrying the run's control id to the next session."""
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    async def started_then_replaced(*args, **kwargs):
+        _replace_session(conn)
+        return {'token': CONTROL_ID, 'address': 'acme.pipe.src'}
+
+    server.start_task = AsyncMock(side_effect=started_then_replaced)
+    with pytest.raises(SessionChanged, match="session changed.*previous session's"):
+        await TaskCommands.on_launch(conn, {'arguments': {}})
+    conn.send_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_get_token_issues_nothing_when_the_session_is_replaced_while_it_resolves():
+    """The control was resolved for the session that asked: one replaced during the resolver's await gets no token."""
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    info = conn._account_info
+    asked = []
+
+    async def resolve_target(account_info, target, perm, mode=None):
+        asked.append(account_info)
+        _replace_session(conn)
+        return SimpleNamespace(control=SimpleNamespace(address='acme.proj-1.src-1', control_id=CONTROL_ID))
+
+    server.resolve_target = resolve_target
+    with pytest.raises(SessionChanged, match='session changed.*token again'):
+        await TaskCommands.on_rrext_get_token(conn, {'arguments': {'projectId': 'proj-1', 'source': 'src-1'}})
+    conn.build_response.assert_not_called()
+    # The resolution was asked for the snapshot's session
+    assert asked == [info]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_whose_session_is_replaced_while_it_reads_goes_to_no_one(monkeypatch):
+    """The tree was the first session's, filtered by its permissions: a second auth meanwhile (here a sys.admin) gets nothing."""
+    from ai.modules.task.types import SessionChanged
+
+    fs = _fs_with_system_entries()
+    listed = fs.list_dir.return_value
+    _patch_store_file_store(monkeypatch, fs)
+    conn = _make_conn(account_info=_org_account(), server=MagicMock())
+
+    async def listed_then_replaced(path):
+        _replace_session(conn)
+        conn._account_info.sysPermissions = ['sys.admin']
+        return listed
+
+    fs.list_dir = AsyncMock(side_effect=listed_then_replaced)
+    with pytest.raises(SessionChanged, match='session changed.*list it again'):
+        await StoreCommands._store_fs_list_dir(conn, {}, {'path': '@me'})
+    conn.build_response.assert_not_called()

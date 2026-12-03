@@ -22,49 +22,38 @@
 # SOFTWARE.
 # =============================================================================
 
-from rocketlib import IGlobalBase, OPEN_MODE, warning
-from ai.common.config import Config
+"""
+Global handler for the Depth Estimation node.
 
-# Bounds for the input long-edge: default, and the clamp range applied to maxEdge.
-DEFAULT_MAX_EDGE = 1024
-MIN_MAX_EDGE = 256
-MAX_MAX_EDGE = 4096
+The control's profile pins the model and its revision, which are the weights
+loaded here once per control. The inference edge is a per-call parameter: the
+instance reads it from its settings and resizes each frame before the
+estimator sees it.
+"""
+
+from rocketlib import IGlobalBase
+from ai.common.models.vision.depth import DepthEstimator
 
 
 class IGlobal(IGlobalBase):
+    """One control's depth estimator: the loaded model and the lock that serializes local inference."""
+
     estimator = None
     device_lock = None
-    max_edge = DEFAULT_MAX_EDGE
 
     def beginGlobal(self):
-        """Build the shared DepthEstimator facade and parse the clamped maxEdge config."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Build the shared DepthEstimator facade for the control's profile.
 
-        from ai.common.models.vision.depth import DepthEstimator, DEFAULT_MODEL
-
-        node_cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        # max_edge: bound input resolution so inference cost stays predictable.
-        try:
-            self.max_edge = int(node_cfg.get('maxEdge', DEFAULT_MAX_EDGE))
-        except (TypeError, ValueError):
-            self.max_edge = DEFAULT_MAX_EDGE
-        self.max_edge = min(MAX_MAX_EDGE, max(MIN_MAX_EDGE, self.max_edge))
-
-        model_name = (node_cfg.get('model') or '').strip()
-        if not model_name:
-            warning(f'depth_estimate: no model configured, using default {DEFAULT_MODEL}')
-            model_name = DEFAULT_MODEL
-        revision = (node_cfg.get('revision') or '').strip() or None
+        The selected profile pins the model and its revision.
+        """
+        config = self.config
 
         # device=None -> model server when --modelserver is set, else local.
-        self.estimator = DepthEstimator(model_name, device=None, revision=revision)
+        self.estimator = DepthEstimator(config.model, device=None, revision=config.revision)
 
-        # Local inference must serialize GPU access
-        from ai.common.models.base import make_device_lock
-
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op
+        self.device_lock = self.estimator.lock
 
     def endGlobal(self):
         """Disconnect the facade and release shared state on teardown."""

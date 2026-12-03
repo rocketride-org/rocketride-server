@@ -98,6 +98,12 @@ export interface ServiceSummary {
 	input?: ServiceInputLane[];
 	/** Control-plane invoke slot definitions. */
 	invoke?: Record<string, ServiceInvokeSlot>;
+	/**
+	 * How work reaches a source: every unit of work arrives as a caller's
+	 * request, it listens on an outside channel, or it reads a store on its
+	 * own. Declared by sources only; a source that declares none is a scan.
+	 */
+	sourceKind?: 'request' | 'listener' | 'scan';
 	/** Tile/card rendering hint for the pipeline editor. */
 	tile?: Record<string, unknown>;
 	/**
@@ -112,12 +118,68 @@ export interface ServiceSummary {
 }
 
 /**
+ * One resolved configuration property of a service, as the engine emits
+ * it in the full definition's `properties`. Besides the authored members
+ * (`type`, `title`, `enum`, a group's `properties`, ...) every leaf
+ * carries its `path`.
+ */
+export interface ServiceProperty {
+	/** The property's (short) name. */
+	name: string;
+	/**
+	 * The dotted key the leaf's value is stored under in a node's config
+	 * (e.g. `access`, `service.customerId`). A property referenced by the
+	 * identical specifier in every branch of a selector is hoisted to the
+	 * parent path; otherwise a branch property is at `parent.branch.leaf`.
+	 * Absent on a grouped subsection, whose children carry the dotted path.
+	 */
+	path?: string;
+	/** The remaining authored members, passed through by the engine. */
+	[member: string]: unknown;
+}
+
+/**
+ * The value space of a pipeline parameter. `param` is legal only on
+ * plain-field and enum-selector scalars, so a parameter value is always
+ * one of these.
+ */
+export type ServiceParamValue = string | number | boolean;
+
+/**
+ * The self-contained descriptor of one pipeline parameter: a property the
+ * node flagged `"param": true`. Copied from the resolved leaf, so a value
+ * is validated from the descriptor alone.
+ */
+export interface ServiceParamDescriptor {
+	/** The target leaf's `path` (the `configKey` of a `parameters` map entry). */
+	field: string;
+	/** The leaf's type (`string`, `integer`, `number`, `boolean`, ...). */
+	type: string | null;
+	/** Display title. */
+	title: string | null;
+	/** Description. */
+	description: string | null;
+	/** The leaf's default; `null` when the node declares none. */
+	default: ServiceParamValue | null;
+	/** Allowed values, when the leaf is an enum. */
+	enum?: ServiceParamValue[];
+	/** Lower bound, when the leaf declares one. */
+	minimum?: number;
+	/** Upper bound, when the leaf declares one. */
+	maximum?: number;
+}
+
+/**
  * A FULL service definition, returned by the single-service
  * `rrext_services` call (`getService()`). Extends the summary with the
- * dynamic configuration section keys (e.g. "Pipe", "Source", "Global")
- * that each hold a {@link ServiceSection} with `schema` and `ui`.
+ * resolved configuration schema: the `properties` tree and the `params`
+ * descriptors.
  */
 export interface ServiceDefinition extends ServiceSummary {
+	/** The resolved configuration properties, every leaf with its `path`. */
+	properties?: ServiceProperty[];
+	/** Descriptors of the `param`-flagged properties, in schema order. */
+	params?: ServiceParamDescriptor[];
 	/** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
 	[section: string]: unknown;
 }
@@ -136,6 +198,19 @@ export interface ServicesResponse {
 	 * DOM.
 	 */
 	icons?: Record<string, string>;
+	/** Engine services version. */
+	version?: number;
+}
+
+/**
+ * Response from `getServices({ definitions: true })`: every service's FULL
+ * definition (configuration properties and `params` descriptors included).
+ * There is no icon table in this form; each definition carries its own
+ * `icon`.
+ */
+export interface ServiceDefinitionsResponse {
+	/** Map of logical type name to its full definition. */
+	services: Record<string, ServiceDefinition>;
 	/** Engine services version. */
 	version?: number;
 }
@@ -166,8 +241,30 @@ export interface ValidationResult {
 	errors: ValidationError[];
 	/** Validation warnings — pipeline may still execute. */
 	warnings: ValidationError[];
+	/** The pipeline rewritten to the current config format, present when it was in the old one. */
+	converted?: Record<string, unknown>;
+	/** What the conversion changed or dropped, present when it ran. */
+	conversion?: ValidationError[];
 	/** Additional fields from the engine response. */
 	[key: string]: unknown;
+}
+
+/**
+ * Result of `convert()`: a pipeline rewritten from the old node-config format.
+ *
+ * `pipeline` is the text to use (the input when `touched` is false); `errors`
+ * names every component the converter would not guess at, which keeps its
+ * original config.
+ */
+export interface ConvertResult {
+	/** The converted pipeline (the input when nothing changed). */
+	pipeline: Record<string, unknown>;
+	/** What was changed, dropped or filled in, per component. */
+	warnings: ValidationError[];
+	/** Components that could not be converted. */
+	errors: ValidationError[];
+	/** Whether anything changed. */
+	touched: boolean;
 }
 
 // ============================================================================
@@ -244,4 +341,7 @@ export enum PROTOCOL_CAPS {
 
 	/** Driver is experimental */
 	EXPERIMENTAL = 1 << 16,
+
+	/** Retired: the server sets it on no node and reads it nowhere (engines share by shape) */
+	MULTITENANT = 1 << 17,
 }

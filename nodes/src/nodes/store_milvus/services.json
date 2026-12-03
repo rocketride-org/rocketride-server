@@ -53,14 +53,14 @@
 	//	  The icon is the icon to display in the UI for this node
 	//
 	"icon": "milvus.svg",
-	"documentation": "https://docs.rocketride.org/nodes/store_milvus",
+	"documentation": "https://docs.rocketride.ai/nodes/store_milvus",
 	//
 	//
 	//  Optional:
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
 	//
-	"tile": ["Host/Port: ${parameters.milvus.${profile}.host}:${parameters.milvus.${profile}.port}", "Collection: ${parameters.milvus.${profile}.collection}"],
+	"tile": ["Collection: ${parameters.milvus.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -74,7 +74,14 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none): the local test Milvus, which
+		// takes no key, so the connection holds none
+		//
+		"connection": {
+			"fields": { "url": "http://localhost:19530" }
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -125,15 +132,42 @@
 		]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
+	// Optional:
+	//     Local property definitions. Where the server is and its key are
+	//     the node's connection's (see "credentials"), never its config.
 	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
+	"propertyDefinitions": {
+		"milvus.serverName": {
+			"type": "string",
+			"title": "Tool Server Name",
+			"description": "Label for this store in tool-response messages (for example, a refused write names milvus.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
+			"default": "milvus",
+			"minLength": 1,
+			"param": true,
+			"tool": false
+		}
+	},
+	//
+	// Required:
+	//     Defines the properties shown in the node's config panel, in order
+	//
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "milvus.serverName"],
+	//
+	// Optional:
+	//     The connection this node reaches Milvus with: a keyring connection
+	//     of the shared "milvus" type (core/services.credentials.json), which
+	//     holds the cluster's URL (a Zilliz Cloud cluster or your own Milvus)
+	//     and its key, if it takes one. The node's config names none and
+	//     holds no key: each level (a person, a team, the workspace) chooses
+	//     a connection for the node, and the egress proxy's gRPC listener
+	//     writes its key into each call. The type has no scopes: the proxy
+	//     cannot read a collection's name inside a gRPC message, so the
+	//     collection stays a per-call parameter.
+	//
+	"credentials": { "type": "milvus" },
+	"legacy": {
+		"selector": "profile",
 		"default": "cloud",
-		// Defines profiles used with the "profile": key
 		"profiles": {
 			"local": {
 				"mode": "local",
@@ -152,95 +186,30 @@
 				"collection": "ROCKETRIDE",
 				"serverName": "milvus"
 			}
-		}
-	},
-	//
-	// Optional:
-	//     Local fields definitions - these define fields only for the
-	//     current service. You may specify them here, or directly
-	//     in the shape
-	//
-	"fields": {
-		"vector.cloud.host": {
-			"description": "Enter the server IP address e.g. <your-instance-name>.<region>.zillizcloud.com"
 		},
-		"vector.cloud.port": {
-			"default": 443
-		},
-		"vector.local.host": {
-			"default": "localhost"
-		},
-		"vector.local.port": {
-			"default": 19530
-		},
-		"milvus.serverName": {
-			"type": "string",
-			"title": "Tool Server Name",
-			"description": "Label for this store in tool-response messages (for example, a refused write names milvus.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
-			"default": "milvus",
-			"minLength": 1
-		},
-		"milvus.cloud": {
-			"object": "cloud",
-			"properties": ["vector.cloud.host", "vector.cloud.port", "vector.apikey", "vector.score", "vector.collection", "milvus.serverName"]
-		},
-		"milvus.local": {
-			"object": "local",
-			"properties": ["vector.local.host", "vector.local.port", "vector.score", "vector.collection", "milvus.serverName"]
-		},
-		"milvus.profile": {
-			"title": "Type of Milvus host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "cloud",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "cloud",
-					"properties": ["milvus.cloud"]
-				},
-				{
-					"value": "local",
-					"properties": ["milvus.local"]
-				}
-			]
-		},
-		"milvus.provider": {
-			"type": "string",
-			"const": "milvus",
-			"default": "milvus"
-		},
-		"milvus.milvus": {
-			"object": "milvus",
-			"properties": ["milvus.profile"]
-		},
-		"milvus.store": {
-			"object": "store",
-			"title": "Store",
-			"properties": ["milvus.provider", "milvus.milvus"]
-		},
-		"milvus.target.autopipe": {
-			"object": "parameters",
-			"properties": ["remote", "milvus.store", "all.embedding"]
-		},
-		"milvus.target.parameters": {
-			"object": "parameters",
-			"properties": ["milvus.target.autopipe"]
-		}
-	},
-	//
-	// Required:
-	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Milvus VectorDB",
-			"properties": ["milvus.profile"]
-		},
-		{
-			"section": "Transform",
-			"title": "Milvus",
-			"properties": ["type", "milvus.target.parameters", "target.mode"]
-		}
-	]
+		// The server and its key are the connection's now. The key goes without a
+		// word; where the pipe connected is named, so the connection is made for it:
+		// the host type too, since a local pipe that kept the defaults stored no host
+		"dropped": [
+			"mode",
+			"provider",
+			"host",
+			"port",
+			"apikey"
+		],
+		"warn": [
+			{
+				"key": "profile",
+				"message": "this pipe used the Milvus host type {value} (local: your own server, at localhost:19530 unless it named another; cloud: a Zilliz Cloud cluster): choose a Milvus connection to that server in Settings > Agent Connections"
+			},
+			{
+				"key": "host",
+				"message": "this pipe connected to the Milvus server {value}: choose a Milvus connection to that server in Settings > Agent Connections"
+			},
+			{
+				"key": "port",
+				"message": "this pipe connected to Milvus on port {value}: the Milvus connection's URL names that port"
+			}
+		]
+	}
 }

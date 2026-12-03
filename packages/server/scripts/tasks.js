@@ -42,6 +42,7 @@ const {
 	formatSyncStats,
 	execCommand,
 	runPytest,
+	pytestPatternArgs,
 	PROJECT_ROOT,
 	BUILD_ROOT,
 	DIST_ROOT,
@@ -233,6 +234,18 @@ async function isConfigured(cmakeConfig) {
 	if (!(await exists(vcpkgInstalled))) return false;
 
 	return true;
+}
+
+/**
+ * The build type of the engine in dist/server. A downloaded engine is Release,
+ * since server:package packs nothing else; a compiled one has the type the
+ * tree was configured for, Release when the state predates that field.
+ * @returns {Promise<string>} e.g. 'Release' or 'Sanitize'
+ */
+async function distEngineType() {
+	const buildHash = await getState('server.buildHash');
+	if (buildHash && (await getState('server.downloadHash')) === buildHash) return 'Release';
+	return (await getState('server.buildType')) || 'Release';
 }
 
 // Static copy helpers removed - now using existence checks instead of state
@@ -525,19 +538,39 @@ function makeDownloadAction(options = {}) {
 
 			// Get local vcpkg version
 			const localVcpkgVersion = await vcpkg.getVcpkgVersion();
+			const cmakeConfig = options.cmakeConfig || 'Release';
 
 			if (
 				(await getState('server.buildHash')) === localHash &&
 				(await getState('vcpkg.version')) === localVcpkgVersion
 			) {
+				const builtType = await distEngineType();
+				if (builtType !== cmakeConfig) {
+					throw new Error(
+						`dist/server holds a ${builtType} engine built from these sources: ` +
+							`pass --cmake-config=${builtType} to use it, ` +
+							`or rerun with --force to rebuild it as ${cmakeConfig}`
+					);
+				}
 				task.output = 'Server already built';
 				ctx.serverReady = true;
 				return;
 			}
 
+			// A non-Release request always compiles, so dist/server's engine is
+			// unmarked before any later step can fail
+			if (cmakeConfig !== 'Release') {
+				await updateState({ 'server.buildHash': null, 'server.downloadHash': null });
+			}
+
 			if (options.nodownload) {
 				task.output = 'Download skipped (--nodownload)';
 				await setState('server.downloadHash', null);
+				return;
+			}
+
+			if (cmakeConfig !== 'Release') {
+				task.output = `Cached engines are Release builds; compiling ${cmakeConfig}`;
 				return;
 			}
 
@@ -631,6 +664,12 @@ function makeConfigureServerAction(options = {}) {
 			if (!options.force && (await isConfigured(cmakeConfig))) {
 				task.output = 'Already configured';
 				return;
+			}
+
+			// distEngineType() reads a compiled engine's type from buildType, so a
+			// type change unmarks dist/server's engine even when no compile follows
+			if (((await getState('server.buildType')) || 'Release') !== cmakeConfig) {
+				await updateState({ 'server.buildHash': null, 'server.downloadHash': null });
 			}
 
 			await mkdir(BUILD_ROOT);
@@ -805,6 +844,8 @@ function makeCompileEngineAction(options = {}) {
 			}
 
 			const cmakeConfig = options.cmakeConfig || 'Release';
+			// A compile that fails or is stopped leaves no engine marked as built
+			await updateState({ 'server.buildHash': null, 'server.downloadHash': null });
 			await execCommand('cmake', cmake.getBuildArgs(BUILD_ROOT, cmakeConfig, { target: 'engine' }), {
 				task,
 				env,
@@ -999,8 +1040,19 @@ function makeSetupTestDepsAction() {
 		run: async (ctx, task) => {
 			const enginePath = path.join(DIST_DIR, 'engine');
 			const buildReq = path.join(SERVER_DIR, 'build-requirements.txt');
+			// The node packages' shared baseline too: the root `nodes` package no
+			// longer installs it at import (a validator import resolves no pip), the
+			// engine installs it on its run path, and the test harness imports nodes
+			// without that path
+			const nodesReq = path.join(PACKAGES_DIR, '..', 'nodes', 'src', 'nodes', 'requirements.txt');
 			task.output = 'Installing test/runtime deps via depends...';
-			await execCommand(enginePath, ['-c', `from depends import depends; depends(${JSON.stringify(buildReq)})`], {
+			const installBoth =
+				'from depends import depends; ' +
+				`depends(${JSON.stringify(buildReq)}); depends(${JSON.stringify(nodesReq)})`;
+			await execCommand(
+				enginePath,
+				['-c', installBoth],
+				{
 				task,
 				cwd: DIST_DIR,
 			});
@@ -1283,6 +1335,9 @@ function makeTestAction() {
 					),
 					'server:compile-tests',
 					'server:copy-test-data',
+					// The engine's own tests build pipelines over Python nodes (parse to
+					// response): unpacked from the node archive, as EaaS does for a run
+					'nodes:place',
 					parallel(
 						[
 							'java:submodule-test',
@@ -1300,23 +1355,30 @@ function makeTestAction() {
 	};
 }
 
-// Pytest runner for the rocketlib Python package
-// (packages/server/engine-lib/rocketlib-python). Lives in the ``server``
-// namespace because ``server:setup-python`` is what makes ``rocketlib``
-// importable in dist — the test step is just the natural follow-up.
-//
-// Mirrors the structure of ``syncRocketlibPythonLib`` above: a single
-// top-level function, source path inlined, early-return on missing source.
-// ``rocketlib-python/lib`` has already been synced into ``dist/server`` by
-// the time we run, so ``from rocketlib import ...`` resolves at runtime —
-// the only thing pytest still needs from the source tree is the ``tests/``
-// directory itself (not copied to dist).
+/**
+ * Pytest runner for the rocketlib Python package
+ * (packages/server/engine-lib/rocketlib-python). Lives in the ``server``
+ * namespace because ``server:setup-python`` is what makes ``rocketlib``
+ * importable in dist — the test step is just the natural follow-up.
+ *
+ * Mirrors the structure of ``syncRocketlibPythonLib`` above: a single
+ * top-level function, source path inlined, early-return on missing source.
+ * ``rocketlib-python/lib`` has already been synced into ``dist/server`` by
+ * the time we run, so ``from rocketlib import ...`` resolves at runtime —
+ * the only thing pytest still needs from the source tree is the ``tests/``
+ * directory itself (not copied to dist).
+ *
+ * @param {object} [options]  Builder options: `pytest` (arguments, split on spaces)
+ *                            and `pytestPattern` (a `-k` expression).
+ * @returns {object} The action, its run step.
+ */
 function makeRocketlibPythonTestAction(options = {}) {
 	return {
 		run: async (_ctx, task) => {
 			const rocketrideTests = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'tests');
 			const engine = path.join(DIST_DIR, getExecName('engine'));
 
+			// --pytest values are split into arguments on spaces
 			const extraArgs = ['-v'];
 			if (options.pytest) {
 				const tokens =
@@ -1325,6 +1387,8 @@ function makeRocketlibPythonTestAction(options = {}) {
 						: options.pytest.flatMap((o) => String(o).split(/\s+/).filter(Boolean));
 				extraArgs.push(...tokens);
 			}
+			// --pytest-pattern goes last, so it wins over a -k given through --pytest
+			extraArgs.push(...pytestPatternArgs(options));
 
 			await runPytest({
 				engine,
@@ -1346,7 +1410,16 @@ function makePackageAction(options = {}) {
 			const packageHash = await getState('server.packageHash');
 			if (!sourceHash) {
 				throw new Error('Content hash not found — build server first');
-			} else if (!options.force && sourceHash === packageHash && (await exists(distFile))) {
+			}
+			// A download takes every published engine to be Release
+			const engineType = await distEngineType();
+			if (engineType !== 'Release') {
+				throw new Error(
+					`server:package packs only Release engines; dist/server holds a ${engineType} engine ` +
+						'(build with --cmake-config=Release, add --force if needed)'
+				);
+			}
+			if (!options.force && sourceHash === packageHash && (await exists(distFile))) {
 				_task.output = `Server package ${distFilename} is up to date`;
 				return;
 			}

@@ -74,8 +74,8 @@ export interface INewAppFormProps {
 	/** Close the wizard without creating anything. */
 	onCancel: () => void;
 	/** Claim the org's developer id. When set and no org id exists yet, the
-	 *  Developer ID row becomes an editable field instead of the 'local' chip.
-	 *  Rejects with the server's reason, shown under the field. */
+	 *  Developer ID row becomes an editable field instead of the placeholder
+	 *  chip. Rejects with the server's reason, shown under the field. */
 	onRegisterDeveloper?: (developerId: string) => Promise<void>;
 }
 
@@ -319,8 +319,6 @@ export interface IFooterNoteState {
 	noWorkspaceNote?: string;
 	/** The Developer ID field is editable (no org id, host can claim one). */
 	canRegister: boolean;
-	/** The field holds an id that is not registered yet (Create waits for it). */
-	pendingId: boolean;
 	/** The host could not confirm the org's developer id. */
 	lookupFailed: boolean;
 	source: NewAppIdentity['source'];
@@ -335,16 +333,14 @@ export interface IFooterNoteState {
 export function footerNote(state: IFooterNoteState): string {
 	if (!state.workspaceOpen) {
 		return state.noWorkspaceNote ?? 'Open a workspace folder first. The app is scaffolded into it.';
-	} else if (state.pendingId) {
-		return 'Register the id or clear the field to create the app.';
 	} else if (state.lookupFailed) {
-		return "Could not confirm your organization's developer id with the server. Create checks again; if it still fails, check your connection.";
+		return "Could not confirm your organization's developer id with the server. The files carry the app slug only, so the app can still be created; the id is attached at deploy.";
 	} else if (state.canRegister) {
-		return 'No developer id yet. Register one above, or create the app under "local".';
+		return 'The files carry the app slug only. Deploying needs a registered organization developer id; claim one above, or later on the Deploy tab.';
 	} else if (state.source === 'default') {
-		return 'No organization developer id. Using the "local" default.';
+		return 'The files carry the app slug only. Deploying needs a registered organization developer id; claim one on the Deploy tab.';
 	}
-	return 'Developer ID is read from the organization account profile.';
+	return 'The files carry the app slug only; the organization developer id is attached at deploy.';
 }
 
 /**
@@ -385,13 +381,12 @@ export interface ICreateState {
 	creating: boolean;
 	/** A register request is in flight. */
 	registering: boolean;
-	/** The Developer ID field holds an id that is not registered yet. */
-	pendingId: boolean;
 }
 
 /**
- * Whether Create is enabled. An unregistered id in the field blocks it, so
- * an app is never silently created as local.<name> when the user meant an id.
+ * Whether Create is enabled. A claim in flight holds it, so the claim's
+ * answer is not lost when the wizard closes. Text in the Developer ID field
+ * never does: the files carry the slug, and the id is attached at deploy.
  *
  * @param state - See {@link ICreateState}.
  * @returns True when the app can be created now.
@@ -399,10 +394,8 @@ export interface ICreateState {
 export function canCreateApp(state: ICreateState): boolean {
 	if (!state.nameValid || state.collision || state.displayName.trim() === '') {
 		return false;
-	} else if (!state.workspaceOpen || state.creating || state.registering) {
-		return false;
 	}
-	return !state.pendingId;
+	return state.workspaceOpen && !state.creating && !state.registering;
 }
 
 // =============================================================================
@@ -447,16 +440,14 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 	const regSlug = registration.slug.trim();
 	const regSlugValid = isValidDeveloperId(regSlug);
 	const isSlugInvalid = regSlug !== '' && !regSlugValid;
-	// Text in the field that is not registered yet blocks Create (no silent local).
-	const pendingId = canRegister && regSlug !== '';
-	const canCreate = canCreateApp({ nameValid, collision, displayName, workspaceOpen, creating, registering: registration.busy, pendingId });
+	const canCreate = canCreateApp({ nameValid, collision, displayName, workspaceOpen, creating, registering: registration.busy });
 
 	// step: compute the identity summary values
-	const developerId = identity.developerId || 'local';
+	const developerId = identity.developerId || '<developerId>';
 	const shownName = nameValid ? appName : '<name>';
-	const linkageName = row === 'unconfirmed' ? `<developerId>.${shownName}` : `${developerId}.${shownName}`;
+	const linkageName = `${developerId}.${shownName}`;
 	let chipText = developerId;
-	let chipSource = identity.source === 'organization' ? 'from organization profile' : 'default (no organization developer id)';
+	let chipSource = identity.source === 'organization' ? 'from organization profile' : 'none registered yet';
 	if (row === 'unconfirmed') {
 		chipText = 'not confirmed';
 		chipSource = 'the server lookup failed';
@@ -477,7 +468,7 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 	// ── Render ───────────────────────────────────────────────────────────
 
 	// step: pick the footer note for the current state
-	const note = footerNote({ workspaceOpen, noWorkspaceNote, canRegister, pendingId, lookupFailed: row === 'unconfirmed', source: identity.source });
+	const note = footerNote({ workspaceOpen, noWorkspaceNote, canRegister, lookupFailed: row === 'unconfirmed', source: identity.source });
 
 	return (
 		<div style={styles.page}>
@@ -562,7 +553,7 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 									{registration.busy ? 'Registering...' : 'Register'}
 								</Button>
 							</div>
-							<div style={styles.devHint}>Every app id is &lt;developerId&gt;.&lt;name&gt;. Only an org admin can claim it, and it is permanent (lowercase letters and underscores, starting with a letter).</div>
+							<div style={styles.devHint}>An app is deployed as &lt;developerId&gt;.&lt;name&gt;. Only an org admin can claim the id, and it is permanent (lowercase letters and underscores, starting with a letter).</div>
 							{isSlugInvalid ? <div style={{ ...styles.fieldError, ...styles.devMsg }}>Must start with a lowercase letter; lowercase letters and underscores only.</div> : null}
 							{registration.error ? <div style={{ ...styles.fieldError, ...styles.devMsg }}>{registration.error}</div> : null}
 						</div>
@@ -574,7 +565,7 @@ export const NewAppForm: React.FC<INewAppFormProps> = ({ identity, creating, err
 						</div>
 					)}
 					<div style={styles.identityRow}>
-						<span style={styles.identityKey}>Linkage name</span>
+						<span style={styles.identityKey}>Registry name (at deploy)</span>
 						<span style={{ ...styles.identityValue, ...styles.linkage }}>{linkageName}</span>
 					</div>
 					<div style={styles.identityRow}>

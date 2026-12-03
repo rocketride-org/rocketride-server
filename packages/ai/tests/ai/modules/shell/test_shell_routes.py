@@ -144,6 +144,7 @@ def test_legacy_pages_contain_home_ui_pages():
     for route in (
         '/',
         '/pricing',
+        '/catalog',
         '/marketplace',
         '/build-publish-earn',
         '/store',
@@ -228,13 +229,19 @@ def test_mcp_api_paths_are_not_shell_pages():
 
 
 def test_unlisted_pages_are_served_but_not_listed():
-    # /oss, /mcp-server, /marketplace and /build-publish-earn are `unlisted` on
-    # the client, and /store is the legacy alias of /marketplace.
-    assert sorted(UNLISTED_PATHS) == sorted(['/oss', '/mcp-server', '/store', '/marketplace', '/build-publish-earn'])
+    # /oss, /mcp-server, /catalog and /build-publish-earn are `unlisted` on the
+    # client, and /marketplace and /store are the legacy aliases of /catalog.
+    assert sorted(UNLISTED_PATHS) == sorted(
+        ['/oss', '/mcp-server', '/store', '/marketplace', '/catalog', '/build-publish-earn']
+    )
 
 
-def test_marketplace_pair_is_hidden_for_now():
-    for route in ('/marketplace', '/store', '/build-publish-earn'):
+def test_catalog_pair_is_hidden_for_now():
+    # The Catalog pair (the browse page with its /marketplace and /store
+    # aliases, and the producer-side /build-publish-earn page) is pulled from
+    # the anonymous site until it relaunches: still served, absent from
+    # /sitemap.xml and /llms.txt.
+    for route in ('/catalog', '/marketplace', '/store', '/build-publish-earn'):
         assert route in LEGACY.exact
         assert route not in LISTED_PATHS
 
@@ -279,9 +286,8 @@ def test_sitemap_lists_exactly_the_listed_pages(app_url):
         assert f'<loc>{BASE}{route}</loc>' in resp.text
     for route in UNLISTED_PATHS:
         assert f'<loc>{BASE}{route}</loc>' not in resp.text
-    # Deterministic: sorted by path.
-    paths = [line.split(BASE, 1)[1].split('</loc>')[0] for line in resp.text.splitlines() if '<loc>' in line]
-    assert paths == sorted(paths)
+    # Exactly those, once each, sorted by path: no extra or repeated entry.
+    assert re.findall(r'<loc>([^<]*)</loc>', resp.text) == [BASE + route for route in sorted(LISTED_PATHS)]
 
 
 def test_sitemap_follows_the_listed_flag_of_published_pages(app_url):
@@ -396,12 +402,15 @@ def test_llms_lists_listed_pages_with_absolute_urls(app_url):
     resp = _client().get('/llms.txt')
     assert resp.status_code == 200
     assert resp.headers['content-type'] == 'text/plain; charset=utf-8'
-    assert resp.text.startswith('# RocketRide\n\n> Build, run, and harness AI at rocket speed.')
+    assert resp.text.startswith(
+        '# RocketRide\n\n> RocketRide is an AI meta-harness with an enterprise-grade runtime built on C++, '
+        'for companies and pro-builders building durable AI at production scale.\n'
+    )
     assert '## Pages' in resp.text
     for page in LEGACY.pages():
         line = f'- [{page.title}]({BASE}{page.path}): {page.description}'
         assert (line in resp.text) == page.listed, page.path
-    assert resp.text.endswith('## Documentation\n\n- [Docs](https://docs.rocketride.org/llms.txt)\n')
+    assert resp.text.endswith('## Documentation\n\n- [Docs](https://docs.rocketride.ai/llms.txt)\n')
 
 
 def test_llms_header_and_docs_link_come_from_the_site_block(app_url):

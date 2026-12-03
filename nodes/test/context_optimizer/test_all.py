@@ -22,7 +22,7 @@ engine runtime (via ``depends``); they are absent from the unit-test
 interpreter, so a deterministic test-local stub is injected below ONLY when the
 real lib is missing. They are intentionally NOT placed under
 ``nodes/test/mocks/`` -- the engine loads that dir engine-wide via
-ROCKETRIDE_MOCK, which would shadow the real libs during the dynamic run.
+RR_MOCK, which would shadow the real libs during the dynamic run.
 """
 
 from __future__ import annotations
@@ -149,17 +149,19 @@ from context_optimizer.optimizer import (  # noqa: E402
 
 import rocketlib  # noqa: E402  -- the engine binding the catalog is read through
 
+from ..framework.controls import assert_config_refuses, bind_call, control_config  # noqa: E402
+
 
 # ===========================================================================
 # Engine-registry substitutes
 # ===========================================================================
 #
 # The catalog is read through ``rocketlib.getServiceDefinitions()`` (the
-# engine's index of registered services) and ``rocketlib.getServiceDefinition``
-# (one node's raw services*.json). Outside the engine those are the C++
-# binding's stubs, so the tests below install substitutes on the ``rocketlib``
-# module and exercise the production ``_engine_model_definitions`` path
-# unchanged.
+# engine's index of registered services) and ``rocketlib.getServiceSchema``
+# (one node's resolved schema). The tests below install substitutes on the
+# ``rocketlib`` module and exercise the production
+# ``_engine_model_definitions`` path unchanged; ``engine_registry`` uses the
+# real engine instead.
 
 
 def _load_jsonc(path: Path) -> dict:
@@ -201,34 +203,48 @@ def _load_jsonc(path: Path) -> dict:
     return json.loads(re.sub(r',(\s*[}\]])', r'\1', ''.join(out)))
 
 
-def _source_tree_registry() -> tuple[dict, dict]:
-    """(index, definitions) for every node in the source tree.
+def _schema(profiles) -> dict:
+    """A resolved schema in the engine's shape: a ``model`` selector whose branches pin their windows.
 
-    Mirrors what the engine registry returns: the index carries each
-    logical type's ``classType``; the definitions are the raw files. The
-    optimizer decides by content which of them publish a model catalog.
+    Args:
+        profiles: ``[(model id, modelTotalTokens), ...]``.
     """
-    index: dict[str, dict] = {}
-    definitions: dict[str, dict] = {}
-    for path in sorted(_NODES_SRC.glob('*/services*.json')):
-        try:
-            definition = _load_jsonc(path)
-        except ValueError:
-            continue
-        protocol = definition.get('protocol') if isinstance(definition, dict) else None
-        logical_type = protocol[:-3] if isinstance(protocol, str) and protocol.endswith('://') else path.parent.name
-        index[logical_type] = {'classType': definition.get('classType', []), 'title': definition.get('title', '')}
-        definitions[logical_type] = definition
-    return index, definitions
+    return {
+        'capabilities': 0,
+        'params': [],
+        'properties': [
+            {
+                'name': 'model',
+                'path': 'model',
+                'type': 'string',
+                'default': profiles[0][0] if profiles else '',
+                'enum': {
+                    model: {
+                        'title': model,
+                        'properties': [
+                            {
+                                'name': 'modelTotalTokens',
+                                'path': f'{model}.modelTotalTokens',
+                                'type': 'constant',
+                                'default': window,
+                            }
+                        ],
+                    }
+                    for model, window in profiles
+                },
+            }
+        ],
+    }
 
 
-def _install_registry(monkeypatch, index, definitions, *, calls=None, envelope=True):
+def _install_registry(monkeypatch, index, schemas, *, calls=None, envelope=True):
     """Point ``rocketlib`` at a fake engine registry.
 
     By default the index is served in the engine's real shape -- the
     ``{"services": {...}, "version": N}`` envelope that
     ``IServices::getServiceSchemas`` builds; ``envelope=False`` serves a bare
-    index to exercise the tolerance path.
+    index to exercise the tolerance path. ``schemas`` maps each logical type
+    to the resolved schema ``getServiceSchema`` returns for it.
     """
 
     def get_definitions():
@@ -236,27 +252,22 @@ def _install_registry(monkeypatch, index, definitions, *, calls=None, envelope=T
             calls.append(('index',))
         return {'services': index, 'version': 'test'} if envelope else index
 
-    def get_definition(logical_type):
+    def get_schema(logical_type):
         if calls is not None:
-            calls.append(('definition', logical_type))
-        return definitions[logical_type]
+            calls.append(('schema', logical_type))
+        return schemas[logical_type]
 
     monkeypatch.setattr(rocketlib, 'getServiceDefinitions', get_definitions)
-    monkeypatch.setattr(rocketlib, 'getServiceDefinition', get_definition)
+    monkeypatch.setattr(rocketlib, 'getServiceSchema', get_schema)
 
 
 def _definitions(class_types, **nodes):
-    """Build a synthetic (index, definitions) pair: name -> [(model, window), ...]."""
-    index, definitions = {}, {}
+    """Build a synthetic (index, schemas) pair: name -> [(model, window), ...]."""
+    index, schemas = {}, {}
     for name, profiles in nodes.items():
         index[name] = {'classType': list(class_types)}
-        definitions[name] = {
-            'classType': list(class_types),
-            'preconfig': {
-                'profiles': {f'p{i}': {'model': m, 'modelTotalTokens': w} for i, (m, w) in enumerate(profiles)}
-            },
-        }
-    return index, definitions
+        schemas[name] = _schema(profiles)
+    return index, schemas
 
 
 def _llm_definitions(**nodes):
@@ -265,22 +276,15 @@ def _llm_definitions(**nodes):
 
 
 @pytest.fixture
-def engine_registry(monkeypatch):
-    """The real source-tree llm_* catalog, served through the registry seam."""
-    index, definitions = _source_tree_registry()
-    _install_registry(monkeypatch, index, definitions)
-    return index, definitions
+def engine_registry():
+    """The real engine registry: the resolved schema of every node the engine loaded."""
+    return ContextOptimizer._engine_model_definitions()
 
 
 @pytest.fixture
 def empty_registry(monkeypatch):
     """An engine with no LLM nodes registered (the catalog is empty)."""
     _install_registry(monkeypatch, {}, {})
-
-
-# ===========================================================================
-# Fixtures
-# ===========================================================================
 
 
 @pytest.fixture
@@ -794,7 +798,7 @@ class TestModelLimits:
         if not catalog:
             pytest.skip('no llm_* catalog in this build')
         shared = sorted(set(catalog) & set(ContextOptimizer.MODEL_LIMITS))
-        assert shared, 'expected MODEL_LIMITS and the catalog to overlap on at least one id'
+        assert shared, 'MODEL_LIMITS and the catalog share no model id'
         disagreements = {
             model: (ContextOptimizer.MODEL_LIMITS[model], catalog[model])
             for model in shared
@@ -833,45 +837,48 @@ class TestModelCatalog:
     """Tests for the live model catalog read through the engine registry."""
 
     @staticmethod
-    def _declared_ids_by_node() -> dict[str, set[str]]:
-        """Model ids each source-tree ``llm_*`` node declares, read independently.
+    def _model_selectors(service: dict):
+        """Every ``model`` selector a converted services file declares (its enum keyed by model id)."""
+        candidates = list(service.get('propertyDefinitions', {}).items())
+        candidates += [(spec.get('name', ''), spec) for spec in service.get('properties', []) if isinstance(spec, dict)]
+        for name, field in candidates:
+            if isinstance(field, dict) and name.rsplit('.', 1)[-1] == 'model' and isinstance(field.get('enum'), dict):
+                yield field
+
+    @classmethod
+    def _declared_ids_by_node(cls) -> dict[str, set[str]]:
+        """Model ids each converted source-tree ``llm_*`` node declares, read independently.
 
         Parsed straight from the services files by the test's own loader
         rather than through :meth:`ContextOptimizer._load_model_catalog`, so
         the assertions below are a real check on the loader and not a
-        restatement of it.
+        restatement of it. A node in the ``propertyDefinitions`` format
+        declares its models as the branches of a ``model`` selector and the
+        window as a ``modelTotalTokens`` default; a file still in the old
+        format declares nothing the catalog can read.
         """
         declared: dict[str, set[str]] = {}
         for path in sorted(_NODES_SRC.glob('llm_*/services*.json')):
             service = _load_jsonc(path)
-            profiles = service.get('preconfig', {}).get('profiles', {})
-            ids = {
-                profile['model']
-                for profile in profiles.values()
-                if isinstance(profile, dict)
-                and isinstance(profile.get('model'), str)
-                and profile['model']
-                and isinstance(profile.get('modelTotalTokens'), int)
-                and not isinstance(profile.get('modelTotalTokens'), bool)
-                and profile['modelTotalTokens'] > 0
-            }
+            if 'properties' not in service or 'modelTotalTokens' not in path.read_text(encoding='utf-8'):
+                continue
+            ids = {model for selector in cls._model_selectors(service) for model in selector['enum'] if model}
             if ids:
                 declared.setdefault(path.parent.name, set()).update(ids)
         return declared
 
     def test_catalog_is_discovered(self, engine_registry):
-        """Every source-tree llm_* node's profiles reach the catalog via the registry.
+        """Every converted source-tree llm_* node's models reach the catalog via the registry.
 
         Asserted structurally on purpose: no individual model id is named
         here. The catalog contents are owned by ``tools/sync_models`` and
         move whenever a provider renames or retires a model, so pinning ids
         would make an unrelated model-sync PR red-line this suite. What must
-        hold is the shape -- a non-empty mapping of ids to positive integer
-        windows -- and that no discovered provider is silently dropped.
+        hold is the shape -- a mapping of ids to positive integer windows --
+        and that no converted provider is silently dropped.
         """
         catalog = ContextOptimizer.model_catalog()
         assert isinstance(catalog, dict)
-        assert catalog, 'expected at least one llm_* profile with modelTotalTokens'
         for model, limit in catalog.items():
             assert isinstance(model, str) and model, f'non-string catalog key: {model!r}'
             assert isinstance(limit, int) and not isinstance(limit, bool) and limit > 0, (
@@ -879,12 +886,12 @@ class TestModelCatalog:
             )
 
         declared = self._declared_ids_by_node()
-        assert declared, 'expected at least one llm_* node to declare a model'
+        assert declared, 'no llm_* node declares its models in the propertyDefinitions format'
         for node, ids in declared.items():
             assert ids & set(catalog), f'no model id from {node} reached the catalog'
 
     def test_catalog_is_read_through_the_engine_registry(self, monkeypatch):
-        """Discovery goes index -> every registered type -> raw definition, by content.
+        """Discovery goes index -> every registered type -> resolved schema, by content.
 
         This is the review's ask: no globbing relative to ``__file__``, so an
         installed or run-materialised node with no sibling
@@ -900,16 +907,20 @@ class TestModelCatalog:
             'image_vision_gamma': {'classType': ['image']},
             'store_vector': {'classType': ['store']},
         }
-        definitions = {
-            'llm_alpha': {'preconfig': {'profiles': {'p': {'model': 'alpha-1', 'modelTotalTokens': 32000}}}},
-            'image_vision_gamma': {'preconfig': {'profiles': {'p': {'model': 'gamma-1', 'modelTotalTokens': 2048}}}},
-            'store_vector': {'preconfig': {'profiles': {'p': {'dimensions': 1536}}}},
+        schemas = {
+            'llm_alpha': _schema([('alpha-1', 32000)]),
+            'image_vision_gamma': _schema([('gamma-1', 2048)]),
+            'store_vector': {
+                'capabilities': 0,
+                'params': [],
+                'properties': [{'name': 'dimensions', 'path': 'dimensions', 'type': 'integer', 'default': 1536}],
+            },
         }
-        _install_registry(monkeypatch, index, definitions, calls=calls)
+        _install_registry(monkeypatch, index, schemas, calls=calls)
         catalog = ContextOptimizer.model_catalog()
         assert catalog == {'alpha-1': 32000, 'gamma-1': 2048}
         assert calls[0] == ('index',)
-        fetched = {name for kind, *rest in calls if kind == 'definition' for name in rest}
+        fetched = {name for kind, *rest in calls if kind == 'schema' for name in rest}
         assert fetched == set(index), 'every registered type is consulted; content decides'
         assert not hasattr(ContextOptimizer, '_CATALOG_ROOT'), 'no filesystem-relative discovery may remain'
 
@@ -938,7 +949,7 @@ class TestModelCatalog:
     )
     def test_unusable_registry_index_yields_empty_catalog(self, monkeypatch, raw):
         monkeypatch.setattr(rocketlib, 'getServiceDefinitions', lambda: raw)
-        monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda lt: pytest.fail('must not be called'))
+        monkeypatch.setattr(rocketlib, 'getServiceSchema', lambda lt: pytest.fail('must not be called'))
         assert ContextOptimizer.model_catalog() == {}
 
     def test_registry_envelope_is_unwrapped(self, monkeypatch):
@@ -947,7 +958,7 @@ class TestModelCatalog:
         index, definitions = _llm_definitions(llm_env=[('env-1', 12000)])
         _install_registry(monkeypatch, index, definitions, calls=calls, envelope=True)
         assert ContextOptimizer.model_catalog() == {'env-1': 12000}
-        fetched = [rest[0] for kind, *rest in calls if kind == 'definition']
+        fetched = [rest[0] for kind, *rest in calls if kind == 'schema']
         assert fetched == ['llm_env'], 'the envelope keys ("services", "version") must never be looked up as types'
 
     def test_bare_index_is_tolerated(self, monkeypatch):
@@ -978,13 +989,13 @@ class TestModelCatalog:
 
         index = {'llm_ok': {'classType': ['llm']}, 'llm_broken': {'classType': ['llm']}}
 
-        def get_definition(logical_type):
+        def get_schema(logical_type):
             if logical_type == 'llm_broken':
                 raise RuntimeError('engine says no')
-            return {'preconfig': {'profiles': {'p': {'model': 'ok-1', 'modelTotalTokens': 5000}}}}
+            return _schema([('ok-1', 5000)])
 
         monkeypatch.setattr(rocketlib, 'getServiceDefinitions', lambda: index)
-        monkeypatch.setattr(rocketlib, 'getServiceDefinition', get_definition)
+        monkeypatch.setattr(rocketlib, 'getServiceSchema', get_schema)
         assert ContextOptimizer.model_catalog() == {'ok-1': 5000}
 
     def test_registry_refresh_is_seen_without_a_restart(self, monkeypatch):
@@ -1041,18 +1052,18 @@ class TestModelCatalog:
         assert opt._total_limit == ContextOptimizer.MODEL_LIMITS['claude-sonnet']
 
     def test_malformed_definitions_are_ignored(self, monkeypatch):
-        """Definitions without usable profiles degrade to the fallback table."""
+        """Schemas without a usable model window degrade to the fallback table."""
         index = {
             'llm_broken': {'classType': ['llm']},
             'llm_odd': {'classType': ['llm']},
             'llm_none': {'classType': ['llm']},
         }
-        definitions = {
+        schemas = {
             'llm_broken': 'not a dict',
-            'llm_odd': {'preconfig': {'profiles': [1, 2]}},
-            'llm_none': {'preconfig': {'profiles': {'p': {'model': 'm', 'modelTotalTokens': True}}}},
+            'llm_odd': {'capabilities': 0, 'params': [], 'properties': 'not a list'},
+            'llm_none': _schema([('m', True)]),
         }
-        _install_registry(monkeypatch, index, definitions)
+        _install_registry(monkeypatch, index, schemas)
         assert ContextOptimizer.model_catalog() == {}
         opt = ContextOptimizer({'model_name': 'gpt-5.4', 'max_context_tokens': 0})
         assert opt._total_limit == ContextOptimizer.MODEL_LIMITS['gpt-5.4']
@@ -1114,39 +1125,69 @@ class TestEdgeCases:
 # ===========================================================================
 
 
+def _control(conn_config, monkeypatch):
+    """One control on a stored config (the real resolver), its catalog loads counted."""
+    loads = []
+    real_load = ContextOptimizer.load_catalog.__func__
+
+    def counting_load(cls):
+        loads.append(1)
+        return real_load(cls)
+
+    monkeypatch.setattr(ContextOptimizer, 'load_catalog', classmethod(counting_load))
+    iglobal = IGlobal()
+    iglobal.glb = types.SimpleNamespace(logicalType='context_optimizer', id='node_1', connConfig=conn_config)
+    iglobal.beginGlobal()
+    return iglobal, loads
+
+
 class TestIGlobalLifecycle:
-    """Test the IGlobal class lifecycle with mocks."""
+    """One control: the catalog is loaded once; each call builds its optimizer from its settings."""
 
-    def test_begin_global_config_mode(self):
-        """In CONFIG mode, optimizer should not be created."""
-        iglobal = IGlobal.__new__(IGlobal)
-        iglobal.optimizer = None
-        iglobal.config = None
-        # Mock the IEndpoint and glb
-        endpoint_mock = MagicMock()
-        endpoint_mock.endpoint.openMode = 'config'  # CONFIG mode
+    def test_a_call_builds_its_optimizer_from_the_resolved_settings(self, monkeypatch):
+        """The resolver's view (mode flattened, defaults applied) is what the call's optimizer is built from."""
+        iglobal, _ = _control({'mode': 'manual', 'manual': {'max_context_tokens': 112}}, monkeypatch)
+        inst = bind_call(IInstance(), iglobal)
+        inst.beginInstance()
 
-        class _OPEN_MODE:
-            CONFIG = 'config'
+        opt = inst.optimizer
+        assert (opt.model_name, opt.max_context_tokens) == ('custom', 112)
+        assert (opt.system_prompt_budget_pct, opt.query_budget_pct) == (10, 15)
+        assert (opt.document_budget_pct, opt.history_budget_pct) == (50, 25)
 
-        iglobal.IEndpoint = endpoint_mock
-        iglobal.glb = MagicMock()
+    def test_one_control_serves_two_calls_with_their_own_budgets(self, monkeypatch):
+        """Two calls with different model, window and budgets share one catalog load."""
+        iglobal, loads = _control({}, monkeypatch)
+        first = bind_call(IInstance(), iglobal)
+        second = bind_call(
+            IInstance(),
+            iglobal,
+            {'mode': 'manual', 'manual.max_context_tokens': 4000, 'document_budget_pct': 70},
+        )
+        for inst in (first, second):
+            inst.beginInstance()
 
-        with patch('context_optimizer.IGlobal.OPEN_MODE', _OPEN_MODE):
-            iglobal.beginGlobal()
+        assert loads == [1]
+        assert (first.optimizer.model_name, first.optimizer.max_context_tokens) == ('gpt-5', 0)
+        assert first.optimizer.document_budget_pct == 50
+        assert (second.optimizer.model_name, second.optimizer.max_context_tokens) == ('custom', 4000)
+        assert second.optimizer.document_budget_pct == 70
+        assert first.optimizer._catalog is second.optimizer._catalog is iglobal.catalog.windows
 
-        assert iglobal.optimizer is None
+    def test_the_control_config_refuses_every_budget(self):
+        assert_config_refuses(
+            control_config('context_optimizer'),
+            ['mode', 'model_name', 'system_prompt_budget_pct', 'query_budget_pct', 'document_budget_pct'],
+        )
 
     def test_end_global_cleanup(self):
-        """EndGlobal should set optimizer and config to None."""
+        """EndGlobal should release the catalog."""
         iglobal = IGlobal.__new__(IGlobal)
-        iglobal.optimizer = MagicMock()
-        iglobal.config = {'model_name': 'test'}
+        iglobal.catalog = MagicMock()
 
         iglobal.endGlobal()
 
-        assert iglobal.optimizer is None
-        assert iglobal.config is None
+        assert iglobal.catalog is None
 
 
 def _write_questions(inst, question) -> None:
@@ -1166,13 +1207,11 @@ def _write_questions(inst, question) -> None:
 
 
 class TestIInstanceLifecycle:
-    """Test the IInstance class with mocked IGlobal/optimizer."""
+    """Test the IInstance class with a mocked optimizer."""
 
     def _make_instance(self, optimizer=None):
         inst = IInstance.__new__(IInstance)
-        iglobal = MagicMock()
-        iglobal.optimizer = optimizer
-        inst.IGlobal = iglobal
+        inst.optimizer = optimizer  # built by beginInstance from the call's settings
         inst.instance = MagicMock()
         return inst
 
@@ -1192,7 +1231,7 @@ class TestIInstanceLifecycle:
         inst = self._make_instance(optimizer=MagicMock())
 
         # Configure the mock optimizer to return a result
-        inst.IGlobal.optimizer.optimize.return_value = {
+        inst.optimizer.optimize.return_value = {
             'system_prompt': 'opt_sys',
             'question': 'opt_q',
             'documents': [],
@@ -1612,9 +1651,7 @@ class TestMultiEntryQuestions:
     @staticmethod
     def _instance(optimizer):
         inst = IInstance.__new__(IInstance)
-        iglobal = MagicMock()
-        iglobal.optimizer = optimizer
-        inst.IGlobal = iglobal
+        inst.optimizer = optimizer  # built by beginInstance from the call's settings
         inst.instance = MagicMock()
         return inst
 
@@ -1758,11 +1795,11 @@ def _model_name_warnings(mock_warning) -> list:
 
 
 class TestModelNameValidation:
-    """``model_name`` is declared a string but nothing coerces one on the way in.
+    """``model_name`` is declared a string, and the optimizer guards it on its own too.
 
-    ``Config.getNodeConfig`` merges the profile defaults into the raw pipeline
-    config without type-checking, so a hand-written ``"model_name": null``
-    reached ``resolve_model_limit`` and raised
+    The resolver types the node config, but ``ContextOptimizer`` is also built
+    straight from dicts (callers, these tests), where a ``"model_name": null``
+    once reached ``resolve_model_limit`` and raised
     ``AttributeError: 'NoneType' object has no attribute 'rsplit'`` inside
     ``beginGlobal``, taking the whole node down.
     """
@@ -1817,9 +1854,7 @@ class TestModelNameValidation:
 def _make_iinstance(optimizer) -> IInstance:
     """An IInstance wired to *optimizer* with a mocked downstream."""
     inst = IInstance.__new__(IInstance)
-    iglobal = MagicMock()
-    iglobal.optimizer = optimizer
-    inst.IGlobal = iglobal
+    inst.optimizer = optimizer  # built by beginInstance from the call's settings
     inst.instance = MagicMock()
     return inst
 

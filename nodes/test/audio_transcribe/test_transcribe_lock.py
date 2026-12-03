@@ -12,7 +12,9 @@ for in-process inference (one copy, one CTranslate2 worker), a no-op with
 instead of queueing here across the whole round trip.
 
 ``IGlobal.py`` is loaded by file path under a synthetic package. The Whisper model
-wrapper is stubbed; ``ai.common.models.base.make_device_lock`` is the real one.
+wrapper is stubbed. The guard is the Whisper facade's own lock (R27: the shared copy's
+lock in-process, a no-op with ``--modelserver``; ai.common.models.shared and its
+tests), which the stub carries for the run mode.
 
 Usage:
     ./builder.cmd nodes:test --pytest-pattern=audio_transcribe --verbose
@@ -52,12 +54,6 @@ _mod = _load_iglobal_module()
 IGlobal = _mod.IGlobal
 
 
-class _Config:
-    @staticmethod
-    def getNodeConfig(*_a: object, **_kw: object) -> dict:
-        return {}
-
-
 class _StubWhisper:
     """Stand-in for ``ai.common.models.Whisper``; ``on_transcribe`` runs inside every call."""
 
@@ -73,13 +69,15 @@ class _StubWhisper:
 
 @pytest.fixture
 def make_global(monkeypatch):
-    """Build an ``IGlobal`` through the real ``beginGlobal``, in the given run mode."""
+    """Build an ``IGlobal`` through the real ``beginGlobal`` (and the real resolver), in the given run mode."""
 
     def _make(model_server: bool) -> IGlobal:
         argv = ['node.py'] + (['--modelserver=5590'] if model_server else [])
         monkeypatch.setattr(sys, 'argv', argv)
-        monkeypatch.setattr(_mod, 'Config', _Config)
         monkeypatch.setattr(_mod, 'Whisper', _StubWhisper)
+        monkeypatch.setattr(
+            _StubWhisper, 'lock', contextlib.nullcontext() if model_server else threading.Lock(), raising=False
+        )
 
         glb = IGlobal.__new__(IGlobal)
         glb.glb = types.SimpleNamespace(logicalType='audio_transcribe', connConfig={})
@@ -95,7 +93,8 @@ def _run_threads(n: int, glb: IGlobal) -> list:
 
     def work() -> None:
         try:
-            results.append(glb.transcribe(b'\x00\x01' * 1600))
+            # A call with no params of its own decodes by the stored values (the full resolved view)
+            results.append(glb.transcribe(b'\x00\x01' * 1600, glb._resolved()))
         except Exception as e:  # surfaced through the assert below
             errors.append(e)
 
@@ -110,11 +109,13 @@ def _run_threads(n: int, glb: IGlobal) -> list:
 
 def test_local_guard_is_a_lock(make_global) -> None:
     glb = make_global(model_server=False)
+    assert glb.transcribe_lock is glb._whisper.lock
     assert isinstance(glb.transcribe_lock, type(threading.Lock()))
 
 
 def test_model_server_guard_is_a_no_op(make_global) -> None:
     glb = make_global(model_server=True)
+    assert glb.transcribe_lock is glb._whisper.lock
     assert isinstance(glb.transcribe_lock, contextlib.nullcontext)
 
 

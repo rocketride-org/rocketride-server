@@ -31,7 +31,7 @@
  * publish and pointer change is recorded immutably in the audit history.
  */
 
-import type { PipelineConfig } from './pipeline.js';
+import type { PipelineConfig, PipelineTraceLevel } from './pipeline.js';
 export type { PipelineConfig };
 
 // =============================================================================
@@ -57,6 +57,28 @@ export interface DeployArtifact {
 	publishedAt?: number;
 	/** Optional "what changed" note supplied at publish time. */
 	comment?: string;
+	/**
+	 * Whether `deploy.delete` would take this version right now: no rung pins
+	 * it, it is not in review, its build is not queued/running. Computed by
+	 * the server on every read; the version card shows its delete mark only
+	 * when this is true.
+	 */
+	deletable?: boolean;
+}
+
+/** Body of `deploy.delete`: what was removed from the server. */
+export interface DeployDeleteResult {
+	projectId?: string;
+	version?: number;
+	/** 'pipe' | 'app' | 'node' */
+	kind?: string;
+	/** The deleted artifact's content hash — the history row carries it too. */
+	sha256?: string;
+	deleted?: boolean;
+	/** Unix timestamp (seconds). */
+	deletedAt?: number;
+	/** The organization whose registry the version left. */
+	orgId?: string;
 }
 
 /** Per-source schedule on a team deployment. */
@@ -69,7 +91,7 @@ export interface DeploymentSchedule {
 	ttl?: number | null;
 	/** Trace verbosity for this source's deploy runs; null/absent = the
 	    deploy default (full). */
-	traceLevel?: 'none' | 'metadata' | 'summary' | 'full' | null;
+	traceLevel?: PipelineTraceLevel | null;
 	/** Full task debug output (--trace=debugOut) for this source. */
 	debugOut?: boolean;
 	/** Unix timestamp (seconds) of the last scheduler dispatch, or null. */
@@ -78,7 +100,18 @@ export interface DeploymentSchedule {
 
 /** One team's deployment of a project, joined with registry info. */
 export interface Deployment {
+	/** The publication's audience, composed by the server: `=user/<uid>`,
+	    `=team/<tid>`, `=org/<oid>` or `@public` (the same string as `audience`;
+	    the wire keeps this name). Pass it back unchanged; never parse it. */
 	teamId?: string;
+	/** The publication's audience (same value as `teamId`). */
+	audience?: string;
+	/** The rung as the reader sees it: `me` (their own personal space),
+	    `personal` (another user's), `team`, `org` or `public`. */
+	rung?: 'me' | 'personal' | 'team' | 'org' | 'public';
+	/** What to show for the audience: `@me`, `@<team>`, `@org`, `@public`,
+	    `=team/<tid>` for a team the reader cannot name, or `Personal`. */
+	handle?: string;
 	projectId?: string;
 	/** The registry version this team currently points at. */
 	version?: number;
@@ -111,23 +144,30 @@ export interface DeployHistoryEntry {
 	/** Unix timestamp (seconds). */
 	at?: number;
 	/** `pause`/`resume` appear only on rows written before the
-	    enable/disable vocabulary (the trail is immutable). NOTE: app rails
-	    additionally carry the review vocabulary (`request`/`approved`/
-	    `rejected`/`withdrawn`/`failed`) and the human `reply` row at runtime —
-	    the union names the pipe-rail actions only and stays as the frozen
-	    v1.3 floor wrote it (widening a returned union would break floor
-	    assignability); compare raw strings for the app-rail extras. */
+	    enable/disable vocabulary (the trail is immutable). App rails also
+	    carry `delete`, a binding's lifecycle as its state (`enabled`/
+	    `disabled`/`removed`), the review transitions (`request`/`approved`/
+	    `rejected`/`withdrawn`/`failed`) and the human `reply` row at runtime:
+	    the union names the pipe-rail actions only, because the shell contract
+	    (append-only) re-exports this type; compare raw strings for the rest,
+	    widening first: `(entry.action as string | undefined) === 'delete'`
+	    (a literal outside the union does not compile against it directly). */
 	action?: 'publish' | 'deploy' | 'rollback' | 'enable' | 'disable' | 'pause' | 'resume' | 'errored' | 'remove';
-	/** `''` on org-wide rows (publish); the team id on pointer changes. */
+	/** `''` on org-wide rows (publish); the audience on pointer changes. */
 	teamId?: string;
+	/** On pointer changes: the audience, the reader's rung and the handle to
+	    show, exactly as on a `Deployment` row. */
+	audience?: string;
+	rung?: 'me' | 'personal' | 'team' | 'org' | 'public';
+	handle?: string;
 	version?: number;
 	actor?: DeployActor;
 	/** Row payload — self-describing by contract (rows render without a
 	    second lookup). `reply` rows carry the review-thread message and its
 	    side. App audience rows (publish binds, removed/disabled/enabled)
 	    carry the audience WITH its server-dereferenced display facts
-	    (`name`, `handle`), plus `previousVersion` when a publish repointed
-	    an existing binding. A `publish` row without an audience is the
+	    (`name`, `handle`), plus `previousVersion` when a publish moved an
+	    existing binding's pointer. A `publish` row without an audience is the
 	    registry write (the DEPLOY) and rides the deploy `comment`; review
 	    transitions carry both endpoints (`from`/`to`). */
 	data?: {

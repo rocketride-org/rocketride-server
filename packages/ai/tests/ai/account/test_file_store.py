@@ -13,7 +13,7 @@ import pytest
 import tempfile
 import shutil
 
-from ai.account.store import Store, StorageError
+from ai.account.store import Store, StorageError, StorageNotFoundError
 from ai.account.file_store import FileStore, DIR_MARKER
 from ai.account.models import RequestContext
 from ai.account.store_providers.filesystem import FilesystemStore
@@ -215,6 +215,44 @@ class TestReadWrite:
         """Reading a nonexistent file raises StorageError."""
         with pytest.raises(StorageError):
             await fs.read('does-not-exist.txt')
+
+
+class TestCreateJson:
+    """create_json: a JSON document created only when no file is at the path, by the backend's atomic create."""
+
+    @pytest.mark.asyncio
+    async def test_the_first_create_stores_and_a_later_one_leaves_it(self, fs):
+        """The first call creates the document; a later one is told a file is there and changes nothing."""
+        assert await fs.create_json('owner/id.json', {'id': 'first'}) is True
+        assert await fs.create_json('owner/id.json', {'id': 'second'}) is False
+        assert await fs.get_json('owner/id.json') == {'id': 'first'}
+
+    @pytest.mark.asyncio
+    async def test_a_file_put_there_before_is_left_as_it_is(self, fs):
+        """A document put_json wrote is a file there: the create refuses to replace it."""
+        await fs.put_json('owner/id.json', {'id': 'put'})
+        assert await fs.create_json('owner/id.json', {'id': 'created'}) is False
+        assert await fs.get_json('owner/id.json') == {'id': 'put'}
+
+    @pytest.mark.asyncio
+    async def test_each_account_creates_its_own(self, fs, fs2):
+        """One path in two accounts' trees is two files: each account's first create stores its own."""
+        assert await fs.create_json('id.json', {'id': 'one'}) is True
+        assert await fs2.create_json('id.json', {'id': 'two'}) is True
+        assert (await fs.get_json('id.json'), await fs2.get_json('id.json')) == ({'id': 'one'}, {'id': 'two'})
+
+    @pytest.mark.asyncio
+    async def test_a_value_that_cannot_be_stored_or_a_path_open_for_writing_is_refused(self, fs):
+        """The same refusals put_json makes: an unserialisable value, a path a handle holds open for writing."""
+        # 1. A value JSON cannot hold
+        with pytest.raises(StorageError, match='not JSON-serialisable'):
+            await fs.create_json('bad.json', {'n': float('nan')})
+
+        # 2. A path open for writing, until its handle closes
+        handle = await fs.open_write('open.json')
+        with pytest.raises(StorageError, match='already open for writing'):
+            await fs.create_json('open.json', {'id': 'x'})
+        await fs.close_write(handle)
 
 
 class TestDelete:
@@ -519,6 +557,36 @@ class TestRmdirGuards:
         with pytest.raises(StorageError, match='non-empty path'):
             await fs.rmdir('/', recursive=True)
         assert await fs.read('survivor.txt') == b'stay'
+
+    @pytest.mark.asyncio
+    async def test_rmdir_never_deletes_a_sibling_sharing_its_name_prefix(self, fs, istore, monkeypatch):
+        """An object store lists 'kb/' by the raw prefix 'kb' (normpath drops the '/'): 'kbx/' must survive."""
+        await fs.write('kb/a.txt', b'gone')
+        await fs.write('kbx/b.txt', b'stay')
+        listed = istore.list_files
+
+        async def by_raw_prefix(prefix=''):
+            return [f for f in await listed('') if f.startswith(prefix.rstrip('/'))]
+
+        monkeypatch.setattr(istore, 'list_files', by_raw_prefix)
+        await fs.rmdir('kb', recursive=True)
+        assert await fs.read('kbx/b.txt') == b'stay'
+        with pytest.raises(StorageNotFoundError):
+            await fs.read('kb/a.txt')
+
+    @pytest.mark.asyncio
+    async def test_list_dir_never_lists_a_sibling_sharing_its_name_prefix(self, fs, istore, monkeypatch):
+        """An object store lists 'kb/' by the raw prefix 'kb': 'kbx/' is not one of its entries."""
+        await fs.write('kb/a.txt', b'mine')
+        await fs.write('kbx/b.txt', b'other')
+        listed = istore.list_files
+
+        async def by_raw_prefix(prefix=''):
+            return [f for f in await listed('') if f.startswith(prefix.rstrip('/'))]
+
+        monkeypatch.setattr(istore, 'list_files', by_raw_prefix)
+        names = [entry['name'] for entry in (await fs.list_dir('kb'))['entries']]
+        assert names == ['a.txt']
 
     @pytest.mark.asyncio
     async def test_rmdir_refuses_when_writer_open(self, fs):

@@ -34,6 +34,8 @@ Command surface (kept in exact parity with the TypeScript client's CLI):
     diff <old> <new>           Semantic .pipe diff (fully local; no server)
     store dir/type/write/...   File store operations
     app create/deploy/verify   App lifecycle
+    pipe new                   Pipeline scaffold (no connection)
+    node convert <files...>    Convert an old-format node definition (no connection)
     deploy add/list/publish/.. Deploy lifecycle (deployment target)
     profile run/start/tree/..  Profile the server process or a pipeline
 
@@ -51,6 +53,7 @@ ROCKETRIDE_DEPLOY_URI/ROCKETRIDE_DEPLOY_APIKEY for deploy verbs), which
 import argparse
 import asyncio
 import os
+import re
 import sys
 
 from .utils.env import (
@@ -111,6 +114,29 @@ def _add_deploy_connection_args(parser: argparse.ArgumentParser) -> None:
         help=f'Deployment target API key (can use {ENV_DEPLOY_APIKEY} env var)',
     )
     _add_json_arg(parser)
+
+
+def _registry_version(text: str) -> int:
+    """
+    Parse a registry version argument: the WHOLE value is digits, with an optional ``v``.
+
+    ``int()`` would accept ``'0'`` and the TypeScript CLI's ``parseInt`` once
+    read ``'3.5'`` as 3: a typo must never address a neighbouring version.
+    Mirrors ``executeDeployDelete`` in the TypeScript CLI (``3`` and ``v3``).
+
+    Args:
+        text: The argument as typed.
+
+    Returns:
+        The positive registry version.
+
+    Raises:
+        argparse.ArgumentTypeError: Anything else.
+    """
+    match = re.fullmatch(r'v?(\d+)', text.strip(), re.IGNORECASE)
+    if match is None or int(match.group(1)) < 1:
+        raise argparse.ArgumentTypeError(f"invalid version '{text}': name the registry version number, e.g. 3")
+    return int(match.group(1))
 
 
 def _add_json_arg(parser: argparse.ArgumentParser) -> None:
@@ -192,8 +218,10 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     start_parser.add_argument(
         '--token',
-        default=os.getenv('ROCKETRIDE_TOKEN'),
-        help='Optional existing task token (can use ROCKETRIDE_TOKEN in .env or env var)',
+        help=(
+            "Override the pipeline-id segment of the run's address (the pipeline's project_id): "
+            'the run is addressed developerId.<token>.source; not a credential'
+        ),
     )
     start_parser.add_argument('--threads', type=int, default=4, help='Number of threads (default: %(default)s)')
     start_parser.add_argument(
@@ -506,9 +534,6 @@ def setup_parser() -> argparse.ArgumentParser:
     app_create_parser.add_argument('slug', help='App slug')
     app_create_parser.add_argument('--template', default='Blank', help='Template: Blank or Dashboard')
     app_create_parser.add_argument('--name', help='Display name (default: title-cased slug)')
-    app_create_parser.add_argument(
-        '--developer', help="Developer id for <developerId>.<slug> (default: the connected account's, else 'local')"
-    )
     app_create_parser.add_argument('--sidebar', action='store_true', help='Two-column layout with a navigation sidebar')
     app_create_parser.add_argument(
         '--no-status-footer', dest='status_footer', action='store_false', help='Omit the bottom status bar'
@@ -530,6 +555,37 @@ def setup_parser() -> argparse.ArgumentParser:
         '--workspace', help='Workspace root the pack would be rooted at (default: current directory)'
     )
 
+    # ── pipe ─────────────────────────────────────────────────────────────
+    pipe_parser = subparsers.add_parser('pipe', help='Pipeline workspace operations (deploying: rocketride deploy)')
+    pipe_subparsers = pipe_parser.add_subparsers(dest='pipe_subcommand', help='Pipe commands', metavar='COMMAND')
+
+    pipe_new_parser = pipe_subparsers.add_parser(
+        'new',
+        help='Scaffold a new pipeline under ./pipelines/<id>/: the .pipe with its store block, README.md and assets/',
+    )
+    _add_json_arg(pipe_new_parser)
+    pipe_new_parser.add_argument('id', help='Pipeline id: one dot-free segment of letters, digits, _ or -')
+    pipe_new_parser.add_argument('--name', help='Display name (default: the id)')
+    pipe_new_parser.add_argument('--dir', help='Pipelines directory, relative to the workspace (default: pipelines)')
+    pipe_new_parser.add_argument('--workspace', help='Workspace root (default: current directory)')
+
+    # ── node ─────────────────────────────────────────────────────────────
+    node_parser = subparsers.add_parser('node', help='Custom node operations (no connection)')
+    node_subparsers = node_parser.add_subparsers(dest='node_subcommand', help='Node commands', metavar='COMMAND')
+
+    node_convert_parser = node_subparsers.add_parser(
+        'convert',
+        help='Convert an old-format services.json (preconfig/fields/shape) to the current format and add its legacy block',
+    )
+    _add_json_arg(node_convert_parser)
+    node_convert_parser.add_argument(
+        'files', nargs='+', help='The services*.json files to convert (rewritten in place)'
+    )
+    node_convert_parser.add_argument('--out', help='Write the converted definition here instead (one input file only)')
+    node_convert_parser.add_argument(
+        '--dry-run', action='store_true', help='Print the converted definition instead of writing it'
+    )
+
     # ── deploy ───────────────────────────────────────────────────────────
     deploy_parser = subparsers.add_parser('deploy', help='Deploy lifecycle operations (deployment target)')
     deploy_subparsers = deploy_parser.add_subparsers(
@@ -537,10 +593,11 @@ def setup_parser() -> argparse.ArgumentParser:
     )
 
     d_add = deploy_subparsers.add_parser(
-        'add', help='Deploy an artifact file as the next registry version (deploying activates nothing)'
+        'add',
+        help='Deploy a pipeline (.pipe) or a node package as the next registry version (deploying activates nothing)',
     )
     _add_deploy_connection_args(d_add)
-    d_add.add_argument('file', help='Artifact file (pipeline JSON, or node package JSON)')
+    d_add.add_argument('file', help='The .pipe file, or a node package JSON')
     d_add.add_argument('--kind', default='pipe', help='Artifact kind: pipe or node (default: %(default)s)')
     d_add.add_argument('--comment', help='What-changed note kept in the registry')
     d_add.add_argument('--deploy-to', dest='deploy_to', help='Also point this team at the new version in the same call')
@@ -582,6 +639,16 @@ def setup_parser() -> argparse.ArgumentParser:
     d_artifact.add_argument('project', help='Project id')
     d_artifact.add_argument('version', type=int, help='Registry version number')
 
+    d_interfaces = deploy_subparsers.add_parser(
+        'interfaces',
+        help='The callable nodes of the publication that answers an address, by classType (no engine started)',
+    )
+    _add_deploy_connection_args(d_interfaces)
+    d_interfaces.add_argument(
+        'address',
+        help='Pipe address: [<root>/]developerId.pipelineId[.source]; a root (@<team>/, =team/<tid>/) reads one rung',
+    )
+
     for verb, help_text in (
         ('enable', 'Enable a disabled deployment'),
         ('disable', 'Disable a deployment (whole-deployment kill switch)'),
@@ -591,6 +658,15 @@ def setup_parser() -> argparse.ArgumentParser:
         _add_deploy_connection_args(verb_parser)
         verb_parser.add_argument('project', help='Project id')
         verb_parser.add_argument('--team', default='', help='Team the deployment belongs to')
+
+    d_delete = deploy_subparsers.add_parser(
+        'delete',
+        help='Delete one deployed version from the server (refused while a rung pins it, in review, or building)',
+    )
+    _add_deploy_connection_args(d_delete)
+    d_delete.add_argument('project', help='Project id (a pipe id or an app id)')
+    d_delete.add_argument('version', type=_registry_version, help='Registry version to delete (3 or v3)')
+    d_delete.add_argument('--yes', action='store_true', help='Skip the confirmation (required when not on a terminal)')
 
     d_log = deploy_subparsers.add_parser('log', help="Read an app version's build log")
     _add_deploy_connection_args(d_log)
@@ -645,7 +721,9 @@ async def _dispatch(args) -> int:
     from .commands.auth import run_init, run_login
     from .commands.deploy import run_deploy
     from .commands.diff import run_diff
+    from .commands.node import run_node
     from .commands.otel import run_otel
+    from .commands.pipe import run_pipe
     from .commands.profile import run_profile
     from .commands.store import run_store
     from .commands.tasks import run_list, run_start, run_stop, run_upload
@@ -687,10 +765,20 @@ async def _dispatch(args) -> int:
             print('Error: App subcommand is required (create, deploy, verify)', file=sys.stderr)
             return 1
         return await run_app(args)
+    if args.command == 'pipe':
+        if not getattr(args, 'pipe_subcommand', None):
+            print('Error: Pipe subcommand is required (new)', file=sys.stderr)
+            return 1
+        return await run_pipe(args)
+    if args.command == 'node':
+        if not getattr(args, 'node_subcommand', None):
+            print('Error: Node subcommand is required (convert)', file=sys.stderr)
+            return 1
+        return await run_node(args)
     if args.command == 'deploy':
         if not getattr(args, 'deploy_subcommand', None):
             print(
-                'Error: Deploy subcommand is required (add, list, get, versions, history, publish, run, artifact, enable, disable, remove, log, schedule)',
+                'Error: Deploy subcommand is required (add, list, get, versions, history, publish, run, artifact, enable, disable, remove, delete, log, schedule)',
                 file=sys.stderr,
             )
             return 1
@@ -703,7 +791,7 @@ async def _dispatch(args) -> int:
 
 
 # Commands that never connect to the engine and read no configuration.
-_LOCAL_ONLY_COMMANDS = frozenset({'diff'})
+_LOCAL_ONLY_COMMANDS = frozenset({'diff', 'node'})
 
 
 def _is_local_only_command(argv: list) -> bool:

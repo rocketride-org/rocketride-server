@@ -24,7 +24,11 @@
 """Hotdata node - per-instance tool surface.
 
 Exposes schema introspection, read-only SQL, natural-language querying, data
-loading and index building, plus the questions and answers lanes.
+loading and index building, plus the questions and answers lanes. They work on
+the configured existing database, or on the caller's own scratch database:
+its id is kept in the caller's node state, so the caller's later requests find
+it again until its TTL deletes it, and it is created on the first call that
+needs one.
 """
 
 from __future__ import annotations
@@ -32,14 +36,17 @@ from __future__ import annotations
 import json
 import hashlib
 import re
+import threading
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ai.common.schema import Answer, Question
 from ai.common.utils import normalize_tool_input
 from rocketlib import IInstanceBase, debug, error, tool_function, warning
 from rocketlib.types import IInvokeLLM
 
+from .hotdata_client import HotdataClient
+from .IGlobal import TTL_SECONDS
 from .hotdata_schema import (
     format_schema_for_prompt,
     get_dialect_prompt_text,
@@ -92,6 +99,23 @@ _ENDED_NOT_BY_THE_SQL = frozenset({'interrupted', 'cancelled', 'canceled'})
 _JOB_PENDING = frozenset({'pending', 'running'})
 _JOB_OK = frozenset({'succeeded', 'ready'})
 _JOB_BAD = frozenset({'failed', 'cancelled', 'canceled'})
+
+#: The state key of the append registry: {fingerprint: [outcome, written-at]}
+#: for the appends the caller already sent, read by every replica serving them.
+_LOADS_KEY = 'db_hotdata.loads'
+
+#: Seconds before a scratch database's own expiry that its saved id is
+#: forgotten, so a request never starts on a database about to be deleted
+_EXPIRY_MARGIN_S = 600
+
+#: The fields of a created database a later request needs: what it is, where
+#: its tables go, and the connection index creation and introspection use
+_DATABASE_FIELDS = ('id', 'default_schema', 'default_catalog', 'default_connection_id')
+
+#: The most fingerprints the registry keeps (a few hundred bytes each, far
+#: under the state value cap); past it the oldest settled entries go first,
+#: and a pending reservation is never evicted.
+_LOADS_MAX = 512
 
 #: Load modes Hotdata accepts, and the subset that needs key columns.
 _LOAD_MODES = frozenset({'append', 'replace', 'upsert', 'update', 'delete'})
@@ -228,6 +252,16 @@ class RunInterrupted(RuntimeError):
     ``_run_sql`` can run the same statement again for this status and no other,
     and a RuntimeError so that everything that already treats it as "not the
     statement's fault" keeps doing so.
+    """
+
+
+class JobUnsettled(RuntimeError):
+    """The server accepted a job, and this call never saw it end.
+
+    The poll ran out of time, or reading the job's status failed. The job may
+    still be running, so its outcome is unknown: for a load, rows may yet land.
+    Its own type so that ``load_data`` keeps the append's reservation for it,
+    where a job that ended ``failed`` releases it.
     """
 
 
@@ -506,6 +540,24 @@ def _rows_to_markdown(rows: List[Any], limit: int = 100) -> str:
     return table
 
 
+def _bounded_loads(loads: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep at most ``_LOADS_MAX`` entries of the append registry, evicting settled entries only.
+
+    The registry is one state value (a caller's state is one pool of 64 keys
+    every node shares, so the fingerprints share one): past the bound the oldest settled entries go
+    first. A pending reservation is never evicted, because its load may still
+    be running; ``_seen_load`` refuses a new reservation instead once every
+    slot is pending, so the registry never grows past the bound.
+    """
+    if len(loads) <= _LOADS_MAX:
+        return loads
+    # Oldest settled first; pending reservations are not candidates
+    settled = sorted((fp for fp in loads if loads[fp][0] != 'pending'), key=lambda fp: loads[fp][1])
+    for fingerprint in settled[: len(loads) - _LOADS_MAX]:
+        del loads[fingerprint]
+    return loads
+
+
 def _leading_verb(sql: str) -> str:
     cleaned = _strip_sql_noise(sql).strip()
     if not cleaned:
@@ -518,6 +570,178 @@ def _leading_verb(sql: str) -> str:
 
 class IInstance(IInstanceBase):
     """Tool surface for db_hotdata."""
+
+    # This call's view of the control's client, built on first use (see _client)
+    _call_client: Optional[HotdataClient] = None
+    # This request's database, once found or created, and the lock that does
+    # it once: agents issue parallel tool calls, and an unsynchronized
+    # check-then-act would create two billed databases and orphan one
+    _database_record: Optional[Dict[str, Any]] = None
+    _database_lock: Optional[threading.Lock] = None
+
+    def beginInstance(self) -> None:
+        """Start the request with no database resolved; the first call that needs one finds or creates it."""
+        # Step 1: nothing is held until a call needs the database
+        self._database_record = None
+        self._database_lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # The call's client, its database and the append registry (the caller's state)
+    # ------------------------------------------------------------------
+
+    def _client(self) -> HotdataClient:
+        """Return the control's client with this call's retry budget (its ``job_timeout_secs``)."""
+        if self._call_client is None:
+            self._call_client = self.IGlobal.client.with_retry_budget(float(self.settings['job_timeout_secs']))
+        return self._call_client
+
+    def _database_key(self) -> str:
+        """The caller's node-state key that holds this configuration's scratch database."""
+        return f'db_hotdata.database.{self.IGlobal.area}'
+
+    def _database(self) -> Dict[str, Any]:
+        """This request's database: the attached one, or the caller's scratch database, found again or created.
+
+        A scratch database's record is kept in the caller's state for its
+        lifetime less a margin, so while it is there the database is still
+        alive: the caller's later requests reuse it, and once it is gone the
+        next request creates a new one.
+        """
+        # Step 1: an attached database is the configuration's, the same for every caller
+        glb = self.IGlobal
+        if glb.attached:
+            return glb.attached_database()
+
+        with self._database_lock:
+            # Step 2: a request that already resolved its database keeps it
+            if self._database_record is not None:
+                return self._database_record
+
+            # Step 3: the caller's saved database while its TTL lasts
+            seen = self.state.get(self._database_key())
+            if isinstance(seen, dict) and seen.get('id'):
+                self._database_record = seen
+                return self._database_record
+
+            # Step 4: else a new one, saved; one whose save failed is deleted
+            # unless the save landed after all, so a retry never leaves a
+            # billed database nobody can find
+            created = glb.create_database()
+            try:
+                self._database_record = self._claim(created, seen)
+            except Exception:
+                self._drop_unclaimed(created)
+                raise
+            return self._database_record
+
+    def _claim(self, created: Dict[str, Any], seen: Any) -> Dict[str, Any]:  # noqa: ANN401
+        """Save ``created`` as the caller's database, unless a concurrent request of the caller saved one first.
+
+        The create runs outside the state lock, so two first requests of one
+        caller can each create a database. The one saved first wins; the other
+        request uses it and deletes its own, so the caller has one database.
+        """
+        # Step 1: a record saved since this request looked is a concurrent request's
+        key = self._database_key()
+        with self.state.lock(key):
+            saved = self.state.get(key)
+            if not (isinstance(saved, dict) and saved.get('id') and saved != seen):
+                # Step 2: none: this request's database becomes the caller's,
+                # kept until shortly before the database's own expiry
+                record = {name: created[name] for name in _DATABASE_FIELDS if created.get(name)}
+                ttl = TTL_SECONDS[self.IGlobal.ttl] - _EXPIRY_MARGIN_S
+                self.state.put(key, record, ttl=ttl)
+                return created
+
+        # Step 3: the other request won: use its database and delete this one, so it never bills unused
+        try:
+            self._client().delete_database(created['id'])
+        except Exception as e:
+            warning(f'db_hotdata: could not delete database {created.get("id")}, created alongside another: {e}')
+        return saved
+
+    def _drop_unclaimed(self, created: Dict[str, Any]) -> None:
+        """Delete a database this request created and could not save as the caller's, unless the save landed.
+
+        A save that raised may still have stored the record (the write went
+        through and its answer was lost), and then another request of the
+        caller may already use the database: it is kept. Only a database no
+        saved record names is deleted. When the record cannot be read
+        either, nothing can tell, so the database is left to its own TTL.
+        """
+        # Step 1: what the caller's state names now; unreadable, the database ends by its TTL
+        try:
+            saved = self.state.get(self._database_key())
+        except Exception as e:
+            warning(
+                f'db_hotdata: database {created.get("id")} was created but could not be saved for the caller, '
+                f'and whether it was cannot be read ({e}); it is deleted when its lifetime ends'
+            )
+            return
+
+        # Step 2: the save landed: the database is the caller's, and stays
+        if isinstance(saved, dict) and saved.get('id') == created.get('id'):
+            return
+
+        # Step 3: nothing names it: delete it now, so it never bills unused
+        try:
+            self._client().delete_database(created['id'])
+        except Exception as e:
+            warning(f'db_hotdata: could not delete database {created.get("id")}, which was never saved: {e}')
+
+    def _seen_load(self, fingerprint: str) -> Optional[str]:
+        """Reserve an append payload; return the prior outcome if there was one.
+
+        Append is not idempotent on Hotdata's side, so a repeated identical load
+        would duplicate rows. The registry is the caller's node state: every
+        request of the caller, on any replica, reads and writes the one record,
+        and the check and the reservation happen under its lock because agents
+        fire tool calls in parallel. A ``pending`` reservation is never taken
+        over by another call, however old: no one but its own load can say
+        whether that load is still sending rows, and a replica that stopped
+        mid-load left an unknown subset behind, the same as a ``partial`` load.
+        It leaves the registry only when its own load records or releases it,
+        or when the record expires.
+
+        Returns:
+            None when this payload is new (and is now reserved), otherwise the
+            stored outcome: ``pending``, ``complete`` or ``partial``. The caller
+            must call ``_release_load`` if the load then fails in a way that
+            shows no row landed, or ``_record_load`` with the final outcome once
+            it settles; a load whose end it never saw stays ``pending``.
+
+        Raises:
+            RuntimeError: Every slot of the registry holds a pending
+                reservation, so a new one could only be made by dropping a
+                load that may still be running.
+        """
+        with self.state.lock(_LOADS_KEY):
+            loads = self.state.get(_LOADS_KEY) or {}
+            existing = loads.get(fingerprint)
+            if existing is not None:
+                return existing[0]
+            if sum(1 for entry in loads.values() if entry[0] == 'pending') >= _LOADS_MAX:
+                raise RuntimeError(
+                    f'db_hotdata: {_LOADS_MAX} appends are already in flight on this node, so this one was not '
+                    'sent. Wait for one of them to finish, then call load_data again.'
+                )
+            loads[fingerprint] = ['pending', time.time()]
+            self.state.put(_LOADS_KEY, _bounded_loads(loads))
+            return None
+
+    def _record_load(self, fingerprint: str, outcome: str) -> None:
+        """Record how a reserved load finished: 'complete' or 'partial'."""
+        with self.state.lock(_LOADS_KEY):
+            loads = self.state.get(_LOADS_KEY) or {}
+            loads[fingerprint] = [outcome, time.time()]
+            self.state.put(_LOADS_KEY, _bounded_loads(loads))
+
+    def _release_load(self, fingerprint: str) -> None:
+        """Undo a reservation whose load landed no row, so a retry can run."""
+        with self.state.lock(_LOADS_KEY):
+            loads = self.state.get(_LOADS_KEY) or {}
+            if loads.pop(fingerprint, None) is not None:
+                self.state.put(_LOADS_KEY, loads)
 
     # ------------------------------------------------------------------
     # Internals
@@ -543,8 +767,8 @@ class IInstance(IInstanceBase):
 
     def _run_sql_once(self, sql: str, limit: int) -> Dict[str, Any]:
         """Execute one statement, following the async job if the server defers it."""
-        glb = self.IGlobal
-        database = glb.get_database()
+        # Step 1: this request's database, found or created on first use
+        database = self._database()
         database_id = database.get('id')
         if not database_id:
             raise RuntimeError('db_hotdata: database was created without an id')
@@ -556,10 +780,10 @@ class IInstance(IInstanceBase):
         # duplicate every row, which is precisely what the cache prevents. The
         # fingerprint is scoped to the database id, so a genuinely new database
         # already gets a fresh load without this.
-        response = glb.client.query(
+        response = self._client().query(
             sql=sql,
             database_id=database_id,
-            async_after_ms=glb.async_after_ms,
+            async_after_ms=self.settings['async_after_ms'],
         )
 
         # result_id names the WHOLE server-side result, while `rows` is only the
@@ -608,9 +832,11 @@ class IInstance(IInstanceBase):
                 return {'rows': preview[:limit], 'row_count': len(preview[:limit]), 'sql': sql}
             response = run
 
+        # A saved result is read back as one window of at most `limit` rows;
+        # with none, the rows the response carried are the result
         result_id = response.get('result_id')
         if result_id:
-            payload = glb.client.get_result(result_id, database_id=database_id, offset=0, limit=limit)
+            payload = self._client().get_result(result_id, database_id=database_id, offset=0, limit=limit)
             raw = payload.get('rows') or payload.get('data') or []
             rows = _rows_as_objects(raw, payload.get('columns'))
             result = {'rows': rows[:limit], 'row_count': len(rows[:limit]), 'sql': sql}
@@ -629,7 +855,7 @@ class IInstance(IInstanceBase):
 FROM information_schema.columns
 WHERE table_schema NOT IN ('information_schema')
 ORDER BY table_schema, table_name, ordinal_position"""
-        rows = self._run_sql(sql, self.IGlobal.max_execute_rows).get('rows') or []
+        rows = self._run_sql(sql, self.settings['max_execute_rows']).get('rows') or []
         grouped: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
         for row in rows:
             if not isinstance(row, dict):
@@ -660,7 +886,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
                 f"WHERE table_name = '{table}' AND table_schema = '{schema}' "
                 'ORDER BY ordinal_position'
             )
-            rows = self._run_sql(sql, self.IGlobal.max_execute_rows).get('rows') or []
+            rows = self._run_sql(sql, self.settings['max_execute_rows']).get('rows') or []
         except Exception as e:  # noqa: BLE001
             warning(f'db_hotdata: could not read the columns of {schema}.{table}: {e}')
             return []
@@ -678,11 +904,10 @@ ORDER BY table_schema, table_name, ordinal_position"""
 
     def _await_run(self, run_id: str, database_id: str = '') -> Dict[str, Any]:
         """Poll a query run to a terminal state under a monotonic deadline."""
-        glb = self.IGlobal
-        deadline = time.monotonic() + glb.job_timeout_secs
+        deadline = time.monotonic() + self.settings['job_timeout_secs']
         delay = _POLL_BASE_S
         while True:
-            run = glb.client.get_query_run(run_id, database_id=database_id)
+            run = self._client().get_query_run(run_id, database_id=database_id)
             status = str(run.get('status') or '').lower()
             if status in _TERMINAL_BAD:
                 message = _run_failure_text(run, status)
@@ -710,7 +935,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             if status in _TERMINAL_OK:
                 return run
             if time.monotonic() + delay > deadline:
-                raise RuntimeError(f'db_hotdata: query did not finish within {glb.job_timeout_secs}s')
+                raise RuntimeError(f'db_hotdata: query did not finish within {self.settings["job_timeout_secs"]}s')
             time.sleep(delay)
             delay = min(delay * 2, _POLL_MAX_S)
 
@@ -733,7 +958,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             },
         },
         description=(
-            "Inspect the live schema of this run's Hotdata database. "
+            'Inspect the live schema of your Hotdata database. '
             'Call this before writing SQL so column names and types are exact. '
             'Names are three-part (catalog.schema.table); the run\'s own catalog answers to "default". '
             'Types are Arrow types (Utf8, Int64, Timestamp, ...), not Postgres types. '
@@ -741,17 +966,20 @@ ORDER BY table_schema, table_name, ordinal_position"""
         ),
     )
     def get_schema(self, args: Any) -> Dict[str, Any]:
+        """The live schema of this request's database, optionally one schema or table of it."""
+        # Step 1: this request's database, found or created on first use, and its connection
         args = normalize_tool_input(args, tool_name='get_schema')
-        glb = self.IGlobal
-        database = glb.get_database()
+        database = self._database()
         database_id = database.get('id')
         connection_id = database.get('default_connection_id')
 
+        # Step 2: the optional narrowing the agent asked for
         schema = str(args.get('schema') or '').strip()
         table = str(args.get('table') or '').strip()
 
+        # Step 3: the introspection endpoint when a connection id is known, else information_schema over SQL
         if connection_id:
-            payload = glb.client.information_schema(
+            payload = self._client().information_schema(
                 connection_id=connection_id,
                 schema=schema,
                 table=table,
@@ -790,7 +1018,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             },
         },
         description=(
-            "Run one read-only SQL statement against this run's Hotdata database. "
+            'Run one read-only SQL statement against your Hotdata database. '
             'The engine is Apache DataFusion with the PostgreSQL parser dialect: Postgres syntax, '
             'DataFusion semantics and function library. The SQL surface is read-only - INSERT, UPDATE, DELETE '
             'and all DDL are rejected. Exactly one statement per call, no semicolon-separated batches. '
@@ -803,9 +1031,8 @@ ORDER BY table_schema, table_name, ordinal_position"""
     )
     def execute(self, args: Any) -> Dict[str, Any]:
         args = normalize_tool_input(args, tool_name='execute')
-        glb = self.IGlobal
 
-        if not glb.allow_execute:
+        if not self.settings['allow_execute']:
             warning('db_hotdata: execute is disabled (allow_execute is off)')
             raise RuntimeError('db_hotdata: raw SQL execution is disabled; enable allow_execute on the node')
 
@@ -891,7 +1118,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             if not items:
                 debug('db_hotdata: no items to load')
                 return
-            self.load_data({'table': self.IGlobal.table, 'rows': items, 'mode': 'append'})
+            self.load_data({'table': self.settings['table'].strip(), 'rows': items, 'mode': 'append'})
         except Exception as e:
             # Re-raise rather than only logging. The answers lane has no output
             # lane to emit to, so swallowing here would let the run report
@@ -969,11 +1196,14 @@ ORDER BY table_schema, table_name, ordinal_position"""
         still produce something reasonable, and the execute step surfaces any
         real problem with a server error the retry loop can act on.
         """
+        # Step 1: this request's database's tables, through the introspection
+        # endpoint when its connection id is known, else over SQL; any failure
+        # is logged and the prompt says the schema could not be read
         try:
-            database = self.IGlobal.get_database()
+            database = self._database()
             connection_id = database.get('default_connection_id')
             if connection_id:
-                payload = self.IGlobal.client.information_schema(
+                payload = self._client().information_schema(
                     connection_id=connection_id,
                     include_columns=True,
                 )
@@ -1012,7 +1242,6 @@ ORDER BY table_schema, table_name, ordinal_position"""
                 'No LLM is connected to this Hotdata node. Natural-language questions need an llm '
                 'connection; raw SQL through the execute tool (client.database.query) works without one.'
             )
-        glb = self.IGlobal
 
         q = Question(role='You are a Hotdata SQL query generator.')
         q.addInstruction(
@@ -1026,7 +1255,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
         )
         q.addContext(self._schema_context())
 
-        db_desc = (getattr(glb, 'db_description', '') or '').strip()
+        db_desc = (self.settings['db_description'] or '').strip()
         if db_desc:
             q.addContext(f'Data context: {db_desc}')
 
@@ -1074,7 +1303,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
 
     def _resolve_limit(self, raw_limit: Any) -> int:
         """Clamp a caller-supplied row limit, rejecting JSON booleans."""
-        cap = self.IGlobal.max_execute_rows
+        cap = self.settings['max_execute_rows']
         if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
             return min(250, cap)
         return max(1, min(raw_limit, cap))
@@ -1095,7 +1324,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             },
         },
         description=(
-            "Translate a plain-language question into SQL for this run's Hotdata database "
+            'Translate a plain-language question into SQL for your Hotdata database '
             'WITHOUT running it. Use this when you want to inspect or explain the query first; '
             'use get_data when you want the answer.'
         ),
@@ -1106,7 +1335,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
         if not question_text:
             raise ValueError('db_hotdata: question is required')
         limit = self._resolve_limit(args.get('limit'))
-        attempts = max(1, int(getattr(self.IGlobal, 'max_attempts', 3) or 3))
+        attempts = max(1, int(self.settings['max_attempts']))
 
         previous_sql = ''
         last_error = ''
@@ -1146,7 +1375,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             },
         },
         description=(
-            "Answer a plain-language question about the data in this run's Hotdata database. "
+            'Answer a plain-language question about the data in your Hotdata database. '
             'The connected LLM writes the SQL, it runs, and the rows come back. '
             'Load data with load_data first - a fresh database is empty. '
             'If a generated query fails it is retried with the error fed back in. '
@@ -1162,7 +1391,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             raise ValueError('db_hotdata: question is required')
 
         limit = self._resolve_limit(args.get('limit'))
-        attempts = max(1, int(getattr(self.IGlobal, 'max_attempts', 3) or 3))
+        attempts = max(1, int(self.settings['max_attempts']))
 
         previous_sql = ''
         last_error = ''
@@ -1217,7 +1446,14 @@ ORDER BY table_schema, table_name, ordinal_position"""
     # ------------------------------------------------------------------
 
     def _await_job(self, response: Dict[str, Any]) -> Dict[str, Any]:
-        """Follow a 202 job to completion, or pass a synchronous result straight through."""
+        """Follow a 202 job to completion, or pass a synchronous result straight through.
+
+        Raises:
+            RuntimeError: The job ended failed or cancelled.
+            JobUnsettled: The job did not end within the call's
+                ``job_timeout_secs``, or reading its status failed; it may
+                still be running.
+        """
         # The polled status is lowercased below, so the envelope casing is not
         # guaranteed either. A 'Pending' envelope would otherwise be treated as
         # a finished job and the caller would keep a dedup reservation for rows
@@ -1227,27 +1463,35 @@ ORDER BY table_schema, table_name, ordinal_position"""
         if not job_id:
             return response
 
-        glb = self.IGlobal
-        deadline = time.monotonic() + glb.job_timeout_secs
+        deadline = time.monotonic() + self.settings['job_timeout_secs']
         delay = _POLL_BASE_S
         while True:
-            job = glb.client.get_job(job_id)
+            # The job is accepted from here on: a status read that fails leaves its outcome unknown
+            try:
+                job = self._client().get_job(job_id)
+            except Exception as exc:
+                raise JobUnsettled(
+                    f'db_hotdata: job {job_id} was accepted, but reading its status failed: {exc}'
+                ) from exc
             status = str(job.get('status') or '').lower()
             if status in _JOB_BAD:
                 message = job.get('error_message') or status
                 raise RuntimeError(f'db_hotdata: job {job_id} failed: {message}')
             if status == 'partially_succeeded':
                 warning(f'db_hotdata: job {job_id} only partially succeeded')
-                # Flag it so load_data releases the dedup reservation: only some
-                # rows landed, so a retry of the same payload must not be
-                # skipped as a duplicate.
+                # Flag it so load_data records the append as partial: an
+                # unknown subset of the rows landed, so a retry of the same
+                # payload is refused rather than duplicating that subset.
                 job = dict(job)
                 job['partial'] = True
                 return job
             if status in _JOB_OK:
                 return job
             if time.monotonic() + delay > deadline:
-                raise RuntimeError(f'db_hotdata: job {job_id} did not finish within {glb.job_timeout_secs}s')
+                raise JobUnsettled(
+                    f'db_hotdata: job {job_id} did not finish within {self.settings["job_timeout_secs"]}s '
+                    'and may still be running'
+                )
             time.sleep(delay)
             delay = min(delay * 2, _POLL_MAX_S)
 
@@ -1259,7 +1503,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
         success for our purposes.
         """
         try:
-            self.IGlobal.client.create_table(
+            self._client().create_table(
                 database_id=database_id,
                 schema=schema,
                 name=table,
@@ -1300,24 +1544,24 @@ ORDER BY table_schema, table_name, ordinal_position"""
             },
         },
         description=(
-            "Load data into a table in this run's Hotdata database, creating the table if needed. "
+            'Load data into a table in your Hotdata database, creating the table if needed. '
             'Pass rows as a list of flat objects, or result_id to load a previous query result without '
             're-uploading it. This is the ONLY way to get data in - the SQL surface is read-only, so '
             'INSERT does not work. Use mode=append to add, replace to overwrite, or upsert with key columns. '
             'Do not call this twice for the same data: append adds rows again rather than replacing them. '
-            'An identical append repeated within one run is skipped and returns deduplicated=true. '
-            'In the default ephemeral mode the data lives only for this pipeline run; when the node '
-            'is attached to an existing database the data outlives the run.'
+            'An identical append you repeat into the same database is skipped and returns deduplicated=true. '
+            'In the default scratch mode the database is yours: it is kept for your later requests until its '
+            'lifetime ends and then deleted with its data; when the node is attached to an existing database '
+            'the data outlives that.'
         ),
     )
     def load_data(self, args: Any) -> Dict[str, Any]:
+        """Load rows, or a saved query result, into a table of this request's database."""
+        # Step 1: the target table, and exactly one source of data
         args = normalize_tool_input(args, tool_name='load_data')
-        glb = self.IGlobal
-
         table = str(args.get('table') or '').strip()
         if not table:
             raise ValueError('db_hotdata: table is required')
-
         rows = args.get('rows')
         result_id = str(args.get('result_id') or '').strip()
         if not result_id and not isinstance(rows, list):
@@ -1325,10 +1569,11 @@ ORDER BY table_schema, table_name, ordinal_position"""
         if result_id and isinstance(rows, list) and rows:
             raise ValueError('db_hotdata: provide rows or result_id, not both')
 
+        # Step 2: the mode, gated by the call's destructive-load switch, and the key columns a keyed mode needs
         mode = str(args.get('mode') or 'append').strip().lower()
         if mode not in _LOAD_MODES:
             raise ValueError(f'db_hotdata: mode must be one of {", ".join(sorted(_LOAD_MODES))}')
-        if mode in _DESTRUCTIVE_MODES and not glb.allow_destructive_load:
+        if mode in _DESTRUCTIVE_MODES and not self.settings['allow_destructive_load']:
             raise ValueError(
                 f'db_hotdata: mode "{mode}" overwrites or removes existing rows and is disabled; '
                 'enable allow_destructive_load on the node, or use append or upsert'
@@ -1340,14 +1585,16 @@ ORDER BY table_schema, table_name, ordinal_position"""
         if mode in _KEYED_MODES and not key:
             raise ValueError(f'db_hotdata: mode "{mode}" requires key columns')
 
-        database = glb.get_database()
+        # Step 3: this request's database, found or created on first use, and the table in it
+        database = self._database()
         database_id = database.get('id')
         schema = str(args.get('schema') or '').strip() or database.get('default_schema') or 'main'
-
         if not database_id:
             raise RuntimeError('db_hotdata: database was created without an id')
         self._ensure_table(database_id, schema, table, key)
 
+        # Step 4: an append is fingerprinted and reserved in the caller's
+        # registry, so an identical one already sent is not sent again
         upload_id = ''
         data_format = ''
         # Bound on every path: the failure handler below releases it.
@@ -1362,21 +1609,21 @@ ORDER BY table_schema, table_name, ordinal_position"""
             fingerprint = hashlib.sha256(
                 f'{database_id}|{schema}.{table}|result:{result_id}'.encode('utf-8')
             ).hexdigest()
-            prior = glb.seen_load(fingerprint)
+            prior = self._seen_load(fingerprint)
             if prior is not None:
                 out = {'table': table, 'schema': schema, 'mode': mode, 'result_id': result_id}
                 if prior == 'pending':
                     out['in_progress'] = True
                     out['note'] = (
-                        'A load of this same query result into this table is already running in this '
-                        'pipeline. It was NOT sent again, because append is not idempotent. Query the '
-                        'table to confirm what landed.'
+                        'A load of this same query result into this table is already running. It was '
+                        'NOT sent again, because append is not idempotent. Query the table to confirm '
+                        'what landed.'
                     )
                     warning(f'db_hotdata: identical result load into {schema}.{table} is already in flight')
                     return out
                 out['deduplicated'] = True
                 out['note'] = (
-                    'This query result was already appended to this table during this run, so it was '
+                    'This query result was already appended to this table earlier, so it was '
                     'not loaded again. The table already contains these rows.'
                 )
                 warning(f'db_hotdata: identical result load into {schema}.{table} already ran; skipping')
@@ -1400,7 +1647,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
                 # says nothing about this one, and skipping the load would leave the
                 # table missing entirely.
                 fingerprint = hashlib.sha256(f'{database_id}|{schema}.{table}|'.encode('utf-8') + payload).hexdigest()
-                prior = glb.seen_load(fingerprint)
+                prior = self._seen_load(fingerprint)
                 if prior is not None:
                     out = {'table': table, 'schema': schema, 'mode': mode}
                     if prior == 'pending':
@@ -1410,20 +1657,20 @@ ORDER BY table_schema, table_name, ordinal_position"""
                         warning(f'db_hotdata: identical append to {schema}.{table} is already in flight')
                         out['in_progress'] = True
                         out['note'] = (
-                            'An identical append to this table is already running in this pipeline. '
+                            'An identical append to this table is already running. '
                             'It was NOT sent again, because append is not idempotent. Wait for that '
                             'load to finish and query the table to confirm what landed - this call '
                             'makes no claim about the rows being present.'
                         )
                         return out
-                    warning(f'db_hotdata: identical append to {schema}.{table} already ran this session; skipping')
+                    warning(f'db_hotdata: identical append to {schema}.{table} already ran; skipping')
                     out['deduplicated'] = True
                     if prior == 'partial':
                         # The landed subset is unknown, so no row_count: reporting
                         # the full input size would overstate what is in the table.
                         out['partial'] = True
                         out['note'] = (
-                            'This exact payload was already attempted during this run and only '
+                            'This exact payload was already attempted earlier and only '
                             'partially succeeded: an unknown subset of the rows landed. It was NOT '
                             'loaded again, because append is not idempotent and a retry would '
                             'duplicate whatever did land. Query the table to see what is present '
@@ -1432,25 +1679,26 @@ ORDER BY table_schema, table_name, ordinal_position"""
                     else:
                         out['row_count'] = len(rows)
                         out['note'] = (
-                            'This exact payload was already appended to this table during this run, '
+                            'This exact payload was already appended to this table earlier, '
                             'so it was not loaded again. The table already contains these rows.'
                         )
                     return out
 
-            upload_id = glb.client.upload_bytes(
-                payload,
-                filename=f'{table}.ndjson',
-                content_type='application/x-ndjson',
-            )
-            data_format = 'json'
-
-        # The dedup fingerprint above is a reservation. If anything from here on
-        # fails, release it: otherwise the agent's retry is skipped as a
-        # duplicate and the rows are silently never loaded.
+        # Step 5: the upload and the load. The dedup fingerprint above is a
+        # reservation. A failure that shows no row landed releases it: otherwise
+        # the agent's retry is skipped as a
+        # duplicate and the rows are silently never loaded. The upload is inside
+        # this scope, because a failed upload sent no load at all.
         try:
+            if not result_id:
+                upload_id = self._client().upload_bytes(
+                    payload,
+                    filename=f'{table}.ndjson',
+                    content_type='application/x-ndjson',
+                )
+                data_format = 'json'
             try:
                 result = self._perform_load(
-                    glb,
                     database_id=database_id,
                     schema=schema,
                     table=table,
@@ -1504,14 +1752,13 @@ ORDER BY table_schema, table_name, ordinal_position"""
                     missing = [c for c in columns if not any(c in row for row in rows)]
                     debug(f'db_hotdata: widening {len(rows)} row(s) to the {len(columns)} columns of {schema}.{table}')
                     # A fresh upload: the failed load has already consumed the old one.
-                    upload_id = glb.client.upload_bytes(
+                    upload_id = self._client().upload_bytes(
                         _to_ndjson(projected),
                         filename=f'{table}.ndjson',
                         content_type='application/x-ndjson',
                     )
                     try:
                         result = self._perform_load(
-                            glb,
                             database_id=database_id,
                             schema=schema,
                             table=table,
@@ -1543,22 +1790,36 @@ ORDER BY table_schema, table_name, ordinal_position"""
                             'have every producer emit every column. '
                             f'Server said: {widen_error}'
                         ) from widen_error
+        except JobUnsettled as e:
+            # The server accepted the load and this call never saw it end, so its
+            # rows may still land. The reservation stays pending: releasing it
+            # would let an identical retry append them a second time.
             if fingerprint:
-                glb.record_load(fingerprint, 'partial' if result.get('partial') else 'complete')
-            # A partial append deliberately KEEPS its reservation. Append is not
-            # idempotent, so an unknown subset of the payload already landed and
-            # a blind retry would duplicate exactly those rows. There is no safe
-            # automatic action here: the caller has to reconcile. Releasing would
-            # trade silent data loss for silent duplication.
-            return result
+                raise JobUnsettled(
+                    f'{e}. Its rows may still land, so an identical load_data reports in_progress instead '
+                    f'of sending them again; query {schema}.{table} to see what landed.'
+                ) from e
+            raise
         except Exception:
             if fingerprint:
-                glb.release_load(fingerprint)
+                self._release_load(fingerprint)
             raise
+
+        # Step 6: outside the release scope: the load has ended and rows are in
+        # the table (all of them, or for a partial load some), so if recording that
+        # fails the reservation stays pending rather than being released for a
+        # retry that would append them again.
+        if fingerprint:
+            self._record_load(fingerprint, 'partial' if result.get('partial') else 'complete')
+        # A partial append deliberately KEEPS its reservation. Append is not
+        # idempotent, so an unknown subset of the payload already landed and
+        # a blind retry would duplicate exactly those rows. There is no safe
+        # automatic action here: the caller has to reconcile. Releasing would
+        # trade silent data loss for silent duplication.
+        return result
 
     def _perform_load(
         self,
-        glb,
         *,
         database_id,
         schema,
@@ -1570,10 +1831,10 @@ ORDER BY table_schema, table_name, ordinal_position"""
         key,
         rows,
     ) -> Dict[str, Any]:
-        """Issue the load and wait for it. Split out so load_data can release the
-        dedup reservation on any failure below the upload.
+        """Issue the load and wait for it. Split out so load_data can settle the
+        dedup reservation by how the load failed (see ``JobUnsettled``).
         """
-        response = glb.client.load_table(
+        response = self._client().load_table(
             database_id=database_id,
             schema=schema,
             table=table,
@@ -1582,7 +1843,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             result_id=result_id,
             data_format=data_format,
             key=key,
-            async_after_ms=glb.async_after_ms,
+            async_after_ms=self.settings['async_after_ms'],
         )
         finished = self._await_job(response)
         row_count = finished.get('row_count')
@@ -1641,36 +1902,37 @@ ORDER BY table_schema, table_name, ordinal_position"""
         ),
     )
     def build_index(self, args: Any) -> Dict[str, Any]:
+        """Build a search index on one column of a table in this request's database."""
+        # Step 1: the table, the column and a known index type
         args = normalize_tool_input(args, tool_name='build_index')
-        glb = self.IGlobal
-
         table = str(args.get('table') or '').strip()
         column = str(args.get('column') or '').strip()
         if not table or not column:
             raise ValueError('db_hotdata: table and column are required')
-
         index_type = str(args.get('index_type') or 'bm25').strip().lower()
         if index_type not in _INDEX_TYPES:
             raise ValueError(f'db_hotdata: index_type must be one of {", ".join(sorted(_INDEX_TYPES))}')
 
-        database = glb.get_database()
+        # Step 2: this request's database and its connection id, which index creation needs
+        database = self._database()
         connection_id = database.get('default_connection_id')
         if not connection_id:
             # Two different causes, and guessing at the wrong one sends the caller
             # looking in the wrong place. Only an attached run is *expected* to
             # lack the id; a database we created ourselves and still has none is
             # an unexpected create response.
-            if glb.attached:
+            if self.IGlobal.attached:
                 raise ValueError(
                     "db_hotdata: index creation needs the database's connection id, which a Database "
                     'API Token cannot read back for an attached database; build indexes in the run '
                     'that created the database'
                 )
             raise RuntimeError('db_hotdata: database has no default_connection_id; cannot create an index')
+
+        # Step 3: create the index and wait for its job to finish
         schema = str(args.get('schema') or '').strip() or database.get('default_schema') or 'main'
         index_name = str(args.get('index_name') or '').strip() or f'{table}_{column}_{index_type}'
-
-        response = glb.client.create_index(
+        response = self._client().create_index(
             connection_id=connection_id,
             schema=schema,
             table=table,
@@ -1678,7 +1940,7 @@ ORDER BY table_schema, table_name, ordinal_position"""
             columns=[column],
             index_type=index_type,
             metric=str(args.get('metric') or '').strip(),
-            async_after_ms=glb.async_after_ms,
+            async_after_ms=self.settings['async_after_ms'],
         )
         finished = self._await_job(response)
         debug(f'db_hotdata: built {index_type} index {index_name} on {schema}.{table}.{column}')

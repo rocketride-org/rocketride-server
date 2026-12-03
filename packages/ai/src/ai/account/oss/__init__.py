@@ -23,7 +23,7 @@
 # =============================================================================
 # OPEN-SOURCE ACCOUNT
 # Used when the `account/auth/` SaaS subpackage is not present.
-# Single shared secret from ROCKETRIDE_APIKEY — no database, no OAuth.
+# Single shared secret from RR_APIKEY — no database, no OAuth.
 # =============================================================================
 
 """
@@ -32,8 +32,9 @@ OSS (open-source) Account implementation.
 This module provides a minimal ``Account`` class used when the proprietary
 ``account/auth/`` subpackage has not been overlaid by a SaaS build.
 
-Authentication is performed against the ``ROCKETRIDE_APIKEY`` environment
-variable using a constant-time comparison to prevent timing attacks.  All
+Authentication is performed against the ``RR_APIKEY`` environment variable,
+the server's own setting (``ROCKETRIDE_APIKEY`` is the key a CLIENT sends;
+see ``ai.common.server_env``).  All
 account-management methods (user profile, API keys, organisations, teams,
 billing) raise ``NotImplementedError`` because they require the SaaS backend.
 
@@ -41,6 +42,7 @@ The single authenticated identity is a local "Developer" user who belongs to
 a synthetic ``local`` organisation and team with full admin permissions.
 """
 
+import hmac
 import os
 from depends import depends as _depends
 
@@ -53,7 +55,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rocketlib import debug
 
-from ..base import ENV_MASK, AccountBase, env_changes
+from ..base import ENV_MASK, AccountBase, InventoryUnavailableError, env_changes
 
 
 def _env_line(name: str, value: str) -> str:
@@ -138,11 +140,23 @@ def _merged_env(changes: Dict[str, Optional[str]], fold_case: bool) -> Tuple[Dic
     return env, None
 
 
+# The ONE developer id (address namespace) of a standalone server: every
+# task address and every published artifact on this install lives under it.
+CONST_DEVELOPER_ID = 'rocketride'
+
+# A server with the client's key name and not its own: configured for a key,
+# so it neither starts nor accepts a login until the operator names the key.
+_CLIENT_KEY_ONLY = (
+    'This server reads its API key from RR_APIKEY. ROCKETRIDE_APIKEY is the key a client '
+    'sends; set RR_APIKEY to the key this server requires (or unset both for an open local server).'
+)
+
+
 class Account(AccountBase):
     """
     Open-source authentication and account management.
 
-    Authentication:   ROCKETRIDE_APIKEY environment variable.
+    Authentication:   RR_APIKEY environment variable.
     Account mgmt:     Not available — all methods raise NotImplementedError.
     """
 
@@ -159,7 +173,7 @@ class Account(AccountBase):
 
     async def authenticate(self, credential: str) -> Union[Any, Tuple[int, str]]:
         """
-        Authenticate a credential against the ``ROCKETRIDE_APIKEY`` environment variable.
+        Authenticate a credential against the ``RR_APIKEY`` environment variable.
 
         Uses ``hmac.compare_digest`` for a constant-time comparison that avoids
         leaking the secret key length or content via timing side-channels.
@@ -171,25 +185,37 @@ class Account(AccountBase):
             AccountInfo: A fully-populated AccountInfo for the local developer
                 identity if the credential matches.
             Tuple[int, str]: A ``(401, message)`` error tuple if authentication
-                fails or no key has been configured.
+                fails, or when only the client's ``ROCKETRIDE_APIKEY`` is set
+                (``init_account`` refuses that start; this refuses it again).
         """
         # Import AccountInfo here (not at module level) to avoid a circular
         # import because ai.account.__init__ imports this module.
         from ai.account.models import AccountInfo
 
-        # Read the expected key from the environment; empty string means
-        # authentication has not been configured at all.
-        oss_key = os.environ.get('ROCKETRIDE_APIKEY', '')
+        # Step 1: the server's key; empty means authentication is not
+        # configured and every credential is accepted. Never fall open on the
+        # client's spelling: a server that has only ROCKETRIDE_APIKEY was
+        # configured for a key and must not start accepting anyone
+        oss_key = os.environ.get('RR_APIKEY', '')
+        if not oss_key and os.environ.get('ROCKETRIDE_APIKEY'):
+            return (401, _CLIENT_KEY_ONLY)
 
-        # OSS is a lot looser on the key -- whatever is specified in ROCKETRIDE_APIKEY
-        # on the server env is what we expect. Up to 3rd part and key rotation
-        if oss_key and oss_key != credential:
-            # Key is configured but the credential doesn't match — reject.
+        # Step 2: a configured key must match, compared in constant time.
+        # Whatever is in RR_APIKEY is the key; rotation is the operator's
+        if oss_key and not hmac.compare_digest(oss_key.encode('utf-8'), (credential or '').encode('utf-8')):
             return (401, 'Invalid API key')
+
+        # The app list: a registry that cannot answer must never block
+        # sign-in — the connect proceeds with no apps (the shell has nothing
+        # to register), and the desktop is NOT seeded from the outage.
+        try:
+            apps = await self._assemble_apps()
+        except InventoryUnavailableError:
+            apps = []
 
         # Credential matched — synthesise a local AccountInfo that grants the
         # connecting developer full admin access to the single 'local' team.
-        return AccountInfo(
+        info = AccountInfo(
             auth=credential,
             userToken=credential,
             userId='local',
@@ -203,6 +229,7 @@ class Account(AccountBase):
             phoneNumberVerified=False,
             locale='',
             devTeam='local',
+            teamOrder=['local'],
             # Single synthetic organisation with org.admin so that
             # resolve_team_permissions expands to the full permission set.
             organization={
@@ -216,7 +243,7 @@ class Account(AccountBase):
                 # single-operator server). Upstreaming a change to the
                 # common apps still happens via PR, and every rung is local
                 # to this install, so the namespace grant never leaves it.
-                'developerId': 'rocketride',
+                'developerId': CONST_DEVELOPER_ID,
                 'permissions': ['org.admin'],
                 'teams': [
                     {
@@ -236,13 +263,22 @@ class Account(AccountBase):
                     }
                 ],
             },
-            # OSS: all apps are on the desktop and free — return full manifest
-            # entries so the shell can register MF remotes after auth. The
+            # OSS: full manifest entries, free, with the user's real desktop
+            # membership (seeded with the whole inventory on the first
+            # sign-in) — so the shell can register MF remotes after auth. The
             # scope walk resolves EVERY app (built-ins are seeded registry
             # rows) so the INITIAL connect sees them, not just refreshes.
-            apps=await self._assemble_apps(),
+            apps=apps,
             capabilities=self.capabilities,
         )
+        # The desktop's agents (plan 9.1, Step 6b.4): the pipe addresses on
+        # the stored list, each as this identity reaches it now. Resolved
+        # with the identity itself (the one resolver needs the caller), so
+        # appended once it exists; never fails the sign-in.
+        tiles = await self.desktop_pipe_tiles(info)
+        if tiles:
+            info.apps = [*info.apps, *tiles]
+        return info
 
     async def _assemble_apps(self) -> List[Dict]:
         """The full OSS app list — registry-only (single source of truth).
@@ -252,26 +288,43 @@ class Account(AccountBase):
         apps.json: every app — seeded or user-published — resolves through
         the ONE scope walk over the publish bindings. Dev previews are
         LOCAL-FIRST (client-side registration in the preview page) — no
-        server-side overlay exists. OSS decoration: everything is free and
-        on the desktop.
+        server-side overlay exists. OSS decoration (``decorate_desktop``):
+        everything is free; ``onDesktop`` is the local user's stored desktop,
+        seeded with this whole inventory on the first sign-in.
+
+        Raises:
+            InventoryUnavailableError: The registry did not answer. Distinct
+                from an empty inventory so no caller seeds a desktop from an
+                outage; the first successful assembly seeds.
         """
         from ai.account.app_deploy import resolve_app_pins
 
         try:
-            entries = await resolve_app_pins('local', 'local', ['local'])
+            # strict: the resolver's own publish_list guard answers [] to
+            # every other caller; here an outage must stay distinguishable
+            # from an empty inventory (the desktop seeds from this list).
+            entries = await resolve_app_pins('local', 'local', ['local'], strict=True)
+        except InventoryUnavailableError:
+            raise
         except Exception as exc:
-            # A broken publish store must never block sign-in — but say so.
+            # A broken publish store must never block sign-in — but say so,
+            # and say it as a failure, never as "no apps".
             debug(f'[oss] app pin resolution failed: {exc}')
-            entries = []
-        apps: List[Dict] = []
-        for entry in entries:
-            if not entry.get('id'):
-                # Skip ONE malformed pin, not the whole set.
-                continue
-            entry['appStatus'] = 'free'
-            entry['onDesktop'] = True
-            apps.append(entry)
-        return apps
+            raise InventoryUnavailableError(str(exc)) from exc
+        # Skip ONE malformed pin, not the whole set. A genuinely empty
+        # inventory still seeds (an empty desktop is a real answer).
+        apps: List[Dict] = [entry for entry in entries if entry.get('id')]
+        try:
+            return await self.decorate_desktop('local', 'local', apps)
+        except Exception as exc:
+            # A desktop store that cannot be read must not block sign-in
+            # either: the inventory is shown, nothing is marked on the
+            # desktop, and the next read seeds again.
+            debug(f'[oss] desktop read failed: {exc}')
+            for entry in apps:
+                entry['appStatus'] = 'free'
+                entry['onDesktop'] = False
+            return apps
 
     # =========================================================================
     # INIT — seed built-ins into the registry (apps.json is the seed)
@@ -279,16 +332,26 @@ class Account(AccountBase):
 
     async def init_account(self, server) -> None:
         """
-        OSS startup: seed the built-in apps from apps.json into the registry.
+        OSS startup: refuse a server configured with only the client's key name, then seed the built-in apps.
 
         Single process, so seeding rides the init sequence directly (SaaS
         runs the shared seeder from its pod-deploy tool instead — many pods
-        must not race at boot). Failures never block startup: the engine is
-        useful without the app rail.
+        must not race at boot). Seeding failures never block startup: the
+        engine is useful without the app rail.
 
         Args:
             server: ``WebServer`` instance (unused by OSS).
+
+        Raises:
+            SystemExit: ``ROCKETRIDE_APIKEY`` is set and ``RR_APIKEY`` is not;
+                the server would otherwise accept every credential.
         """
+        # Step 1: a key configured under the client's name is the one start
+        # this server refuses; serving would accept everyone
+        if not os.environ.get('RR_APIKEY') and os.environ.get('ROCKETRIDE_APIKEY'):
+            raise SystemExit(_CLIENT_KEY_ONLY)
+
+        # Step 2: the built-in apps
         try:
             await self._seed_builtin_apps()
         except Exception as exc:
@@ -398,7 +461,10 @@ class Account(AccountBase):
     async def update_user(self, user_id: str, display_name: str):
         self._saas_only()
 
-    async def set_dev_team(self, user_id: str, team_id: str):
+    async def set_team_order(self, user_id: str, order: List[str]):
+        self._saas_only()
+
+    async def set_home_team(self, user_id: str, team_id: str):
         self._saas_only()
 
     async def list_keys(self, user_id: str) -> List:
@@ -412,6 +478,10 @@ class Account(AccountBase):
 
     async def get_organization(self, org_id: str) -> Optional[Dict]:
         self._saas_only()
+
+    async def get_developer_id(self, org_id: str) -> Optional[str]:
+        """The fixed standalone namespace — there is one org and it is this one."""
+        return CONST_DEVELOPER_ID
 
     async def update_organization(self, org_id: str, name: str):
         self._saas_only()
@@ -467,7 +537,7 @@ class Account(AccountBase):
     # audit() is inherited from AccountBase as a no-op — OSS has no database.
 
     # resolve_db_dsn is inherited from AccountBase: env-gated broker call
-    # (ROCKETRIDE_DB_BROKER_URL/_TOKEN); raises NotImplementedError when
+    # (RR_DB_BROKER_URL/_TOKEN); raises NotImplementedError when
     # the environment is not configured — the open-source default.
 
     # =========================================================================
@@ -506,7 +576,8 @@ class Account(AccountBase):
 
         Registry-only: the SAME single scope walk as the login assembly —
         built-ins are seeded rows, so there is no static merge and the two
-        paths can never disagree.
+        paths can never disagree. Raises ``InventoryUnavailableError`` when
+        the registry did not answer (callers decorate without seeding).
 
         Args:
             user_id:       Internal user ID (always 'local' in OSS).
@@ -523,13 +594,15 @@ class Account(AccountBase):
 
     async def handle_account(self, conn, request):
         """
-        Handle ``rrext_account_me`` for env subcommands only.
+        Handle ``rrext_account_me`` env subcommands and the empty publication breakdown.
 
         OSS supports ``get_env`` (the ROCKETRIDE_* names in os.environ, values
         masked) and ``update_env`` (merges into os.environ and the .env file: a
         value is set, None deletes, the mask keeps what is stored). ``set_env``
         is the same merge, for clients that predate ``update_env``.
-        All other account commands raise NotImplementedError.
+        ``rrext_account_billing`` ``usage_by_publication`` answers the base's
+        empty breakdown (no ledger standalone). All other account commands
+        raise NotImplementedError.
 
         Args:
             conn:    TaskConn instance.
@@ -575,6 +648,12 @@ class Account(AccountBase):
             if sub == 'env_keys':
                 keys = sorted(k for k in os.environ if k.startswith('ROCKETRIDE_'))
                 return conn.build_response(request, body={'keys': keys})
+
+        # Served by publication answers its local shape: OSS keeps no ledger,
+        # so the breakdown is the base's empty list, never an edition error
+        if command == 'rrext_account_billing' and sub == 'usage_by_publication':
+            rows = await self.get_usage_by_publication(args.get('orgId', ''))
+            return conn.build_response(request, body={'usage': rows})
 
         raise NotImplementedError('Account management requires SaaS mode')
 
@@ -626,5 +705,3 @@ class Account(AccountBase):
         except BaseException:
             os.unlink(tmp)
             raise
-
-    # generate_token is inherited from AccountBase.

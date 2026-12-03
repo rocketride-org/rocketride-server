@@ -1,0 +1,2427 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Credential types: what a connection of each type is, and how the proxy uses one (plan Appendix M.3.3).
+
+The engine is the only parser of the types' file
+(``nodes/src/nodes/core/services.credentials.json``) and of a type a node
+declares for itself. It hands the proxy ``{type: resolved type}``
+(``rocketlib.getCredentialTypes``), which :func:`load_credential_types`
+asks for and keeps from its first answer that holds a type (the engine
+reads its services once, as it starts). This module checks each type again
+for what the proxy relies on (RE2 compiles every rule, the engine checks
+their shape only) and builds the proxy's table from it once:
+:func:`credential_types`, one object every holder keeps. A type
+the proxy cannot serve (a signer or an OAuth flow it does not run yet, a rule
+RE2 refuses) is kept out of the table with its reason, so a node that names
+it is refused with that reason.
+
+A resolved type holds, as the engine hands it over:
+
+- ``type``: its name. ``label`` and ``description``: text for people.
+- ``properties``: the connection's fields, expanded as in a resolved schema
+  (``name``, ``path``, ``type``, ``secret`` ...), in declaration order. A
+  field at ``scopes`` (``<type>.scopes``, an array of text items) makes the
+  type one with scopes: what a connection allows (empty allows nothing).
+- ``origin``: a fixed ``https://host[:port]`` URL, or exactly ``$field``: the
+  connection's field holding it. The node never chooses it.
+- ``auth``: where the credential goes, a list of placements. ``header``
+  (``name``, ``value``), ``query`` (``name``, ``value``), ``url`` (``value``, a
+  path prefix such as ``/bot$token``), ``frame`` (``pointer``, ``value``,
+  ``when``: a WebSocket frame, Discord's IDENTIFY) and ``sign`` (``sign``, a
+  named signer, and ``values``). A value such as ``"Bearer $apikey"`` names a
+  connection's field by its short name after each ``$``, secret or not;
+  there is no escape. A ``header`` or ``query`` placement may say
+  ``"optional": true``: when a field it names is missing or empty, the whole
+  placement is left out (a keyless local server's), never written half. It
+  may name only fields the type does not require.
+- ``allow`` and ``deny``: rules over the requests the proxy sends on
+  (:mod:`ai.egress.rules`).
+- ``bodyTargets``: for a type with scopes, the requests whose JSON body names
+  a target, and the paths it is named at (``url``, ``method``, ``paths``):
+  each value there must be one of the grant's targets (:mod:`ai.egress.rules`).
+- ``objectPaths``: for an HTTP type with scopes, the paths where its provider
+  takes an object's name as data after a scope (``/{scope}/{object*}``,
+  ``/storage/v1/b/{scope}/o/{object}``): the scope is judged strictly and
+  the name forwarded untouched (``rules.object_path_verdict``, R261).
+- ``tls``: ``{"ca": "$field", "verify": "$field"}``, the store's own TLS
+  (O7): a plain field holding a CA its certificate is checked against (beside
+  the usual roots), and, on a type whose requests are signed only, a plain
+  boolean field that turns the check off (the key never travels, only a
+  signature; any other type would hand its secret to whoever answers).
+- ``usage``: the named parser reading the provider's token counts;
+  ``includeUsage``: whether the relay asks a stream to report them.
+- ``clientBase``: the path a client's base URL ends with (``/v1``), so the
+  value a node's config carries is a URL its SDK uses as it is.
+- ``authorize``, ``token``, ``refresh``: the named OAuth flows. A ``token``
+  flow's fields are the type's, and those it reads as secrets (a client
+  secret, a key file) are declared ``secret: true``.
+- ``regions``: in place of ``origin``, the places a connection may pick its
+  provider's API at, 1 to 16 of ``{id, label, origin}``: ``id`` a built-in's
+  name (lowercase letters, digits, ``_`` or ``-``), unique among them;
+  ``label`` text for people; ``origin`` a fixed origin as above with an
+  optional base path (``https://qianfan.baidubce.com/v2``) holding no ``?``,
+  ``#``, ``$`` or space. The first is the default, the type's origin before
+  it had regions, so a connection that names none keeps its endpoint. The
+  engine adds the field the connection picks with, ``region`` (a string enum
+  of the ids, by label, defaulting to the first); a type with regions
+  declares no ``region`` of its own, and no frame placement (a frame's socket
+  opens at a fixed origin). A type that signs has no base path in any region
+  (its signer refuses a pathed endpoint). ``clientBase`` is the part every
+  region shares.
+- A host template: ``origin`` as ``https://$field.<suffix>``, the
+  connection's field (one field at the type's top level, a plain string,
+  never secret) as the host's leftmost labels
+  and a fixed suffix of at least two lowercase DNS labels (Pipedrive's
+  ``https://$company.pipedrive.com``). https only, no port, path, query or
+  user information, and no regions, sign or frame placement beside it.
+  ``hostLabels`` (1 to 4, default 1, only beside a template) is how many
+  labels the field may hold. The suffix is always appended, so no value
+  leaves the provider's domain; an empty field takes its declared default.
+
+A login type (plan §18 R75) is one with a ``protocol``: the database wire
+protocol its connections speak (``postgres``, ``mysql``, ``mariadb``). The
+login lane (:mod:`ai.egress.login`) serves it, not the HTTP relays: a node's
+own driver logs in to the proxy, which logs in to the database and relays the
+bytes. It reads no request, so it takes none of the HTTP members above
+(``allow``, ``deny``, ``bodyTargets``, ``usage``, ``includeUsage``,
+``clientBase``, ``authorize``, ``token``, ``refresh``), nor regions or a
+host template (the login lane resolves its origin itself), and holds instead:
+
+- ``origin``: ``{"host": V, "port": V}``, each one ``$field`` or a literal
+  (a host name or an IPv6 address, in ASCII, with no scheme or port; a port
+  from 1 to 65535).
+- ``auth``: one ``login`` placement, ``{"type": "login", "user": V,
+  "password": "$field"}``; the user may be a literal name, the password never,
+  and the password's field is one with ``"secret": true``.
+- ``tiers`` (optional): ``{"read": {"user": "$field", "password": "$field"}}``,
+  the read-only user a connection that allows ``read`` and not ``write``
+  logs in as; its password's field is a secret one too.
+- A ``scopes`` field, required: a connection lists there ``read`` and/or
+  ``write`` (its tiers) and the databases it may log in to (its targets).
+- ``transport``: ``http`` (the default) or ``grpc``. A ``grpc`` type is served
+  by the gRPC relay (:mod:`ai.egress.grpc_relay`), takes header placements
+  only (written as gRPC metadata) and lists ``grpcServices``, the gRPC
+  services whose streams it serves: the relay picks a stream's type by the
+  service its ``:path`` names, so no service may be claimed by two types.
+- ``unprefixed``: also served by the HTTP listener at a path with no
+  ``/h/<type>/`` prefix, hook headers only (an SDK that cannot add one);
+  header placements only.
+- A header placement's ``encoding``: ``base64`` writes the rendered value's
+  UTF-8 bytes in base64 (Milvus's ``authorization``).
+"""
+
+from __future__ import annotations
+
+import base64
+import ipaddress
+import re
+import ssl
+import threading
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
+from urllib.parse import urlsplit
+
+from .rules import (
+    SCOPES,
+    BodyTarget,
+    ObjectPath,
+    RuleError,
+    RuleSet,
+    parse_body_targets,
+    parse_object_paths,
+    parse_rules,
+)
+from .flows import FLOWS, TokenFlow
+from .signers import SIGNERS, Signer
+from .usage import USAGE_KINDS
+
+#: A type's name: a path segment of ``/h/<type>/`` and a scope-short name, as a node's block names it.
+TYPE_NAME = re.compile(r'[a-z0-9_]{1,64}')
+
+#: A field a placement's value names: the field's short name.
+FIELD_NAME = r'[A-Za-z_][A-Za-z0-9_]*'
+
+#: The keys a resolved type may hold.
+SCHEMA_KEYS = frozenset(
+    {
+        'type',
+        'label',
+        'description',
+        'properties',
+        'origin',
+        'auth',
+        'allow',
+        'deny',
+        'bodyTargets',
+        'usage',
+        'includeUsage',
+        'clientBase',
+        'authorize',
+        'token',
+        'refresh',
+        'protocol',
+        'tiers',
+        'regions',
+        'hostLabels',
+        'transport',
+        'grpcServices',
+        'unprefixed',
+        'grpcMetadata',
+        'objectPaths',
+        'tls',
+    }
+)
+
+#: The field the engine adds to a type with regions: the connection's choice among them.
+REGION_FIELD = 'region'
+
+#: The most regions a type offers, and the most labels a host template's field holds.
+MAX_REGIONS = 16
+MAX_HOST_LABELS = 4
+
+#: The longest host name (RFC 1035): a template's labels and its suffix together.
+MAX_HOST = 253
+
+#: How a type's requests reach the proxy: ``http`` (the HTTP and WebSocket
+#: relays, the default) or ``grpc`` (the gRPC relay, HTTP/2 end to end).
+TRANSPORTS = ('http', 'grpc')
+
+#: How a header placement's value is written: as rendered (none), or the
+#: rendered text's UTF-8 bytes in base64 (Milvus's ``authorization``).
+ENCODINGS = ('base64',)
+
+#: A gRPC service's full name, as ``:path`` carries it: dotted identifiers
+#: (``milvus.proto.milvus.MilvusService``).
+_GRPC_SERVICE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*')
+
+#: The longest gRPC service name taken, as the engine takes it.
+_GRPC_SERVICE_MAX = 256
+
+#: Metadata a gRPC type may never let through from the engine: credential-shaped names.
+_CREDENTIAL_METADATA = frozenset({'authorization', 'x-api-key', 'api-key', 'proxy-authorization', 'cookie'})
+
+#: The keys each kind of placement holds.
+PLACEMENT_KEYS: Mapping[str, FrozenSet[str]] = {
+    'header': frozenset({'type', 'name', 'value', 'optional', 'encoding'}),
+    'query': frozenset({'type', 'name', 'value', 'optional'}),
+    'url': frozenset({'type', 'value'}),
+    'frame': frozenset({'type', 'pointer', 'when', 'value'}),
+    'sign': frozenset({'type', 'sign', 'values'}),
+}
+
+#: The usage parser that may ask a stream for its usage
+#: (``stream_options.include_usage``, ``includeUsage``): OpenAI-compatible
+#: streams only, the one the relay knows how to ask.
+INCLUDE_USAGE_PARSER = 'openai'
+
+#: The OAuth flows the proxy runs (``authorize``, ``token``, ``refresh``):
+#: none yet (plan §15, E3), so a type that names one is refused, saying which.
+OAUTH_FLOWS: FrozenSet[str] = frozenset()
+
+
+#: The login protocols the proxy has a terminator for (:mod:`ai.egress.login`).
+LOGIN_PROTOCOLS: FrozenSet[str] = frozenset({'postgres', 'mysql', 'mariadb'})
+
+#: The login protocols the engine knows of that the proxy has no terminator
+#: for yet (plan §18 R75), so a type that speaks one is refused, saying which.
+UNBUILT_PROTOCOLS: FrozenSet[str] = frozenset({'clickhouse', 'redis', 'bolt', 'mongo', 'iggy'})
+
+#: The keys a login placement holds, and a tier.
+LOGIN_KEYS: FrozenSet[str] = frozenset({'type', 'user', 'password'})
+TIER_KEYS: FrozenSet[str] = frozenset({'user', 'password'})
+
+#: The members only an HTTP or gRPC type takes: they read requests, or pick
+#: the relay that serves them, which the login lane never sees.
+_HTTP_ONLY_KEYS = frozenset(
+    {
+        'allow',
+        'deny',
+        'bodyTargets',
+        'clientBase',
+        'usage',
+        'includeUsage',
+        'authorize',
+        'token',
+        'refresh',
+        'transport',
+        'grpcServices',
+        'unprefixed',
+        'grpcMetadata',
+        'objectPaths',
+        'tls',
+    }
+)
+
+#: What a login origin's literal host may not hold, besides a space or a
+#: control character: a scheme's "/", a path, a query, a fragment, user
+#: information, a backslash, or a "$" (which only a whole "$field" holds).
+_BAD_HOST = frozenset('$/?#@\\')
+
+#: Headers a placement may never write: the request's own framing, and the proxy's.
+_RESERVED_HEADERS = frozenset(
+    {
+        'host',
+        'connection',
+        'content-length',
+        'transfer-encoding',
+        'upgrade',
+        'te',
+        'trailer',
+        'keep-alive',
+        'proxy-authorization',
+        'proxy-connection',
+        'x-rr-credential',
+        'x-rr-engine',
+    }
+)
+
+#: A header's and a query parameter's name, as the engine allows them.
+_HEADER_NAME = re.compile(r'[A-Za-z0-9._-]{1,128}')
+_QUERY_NAME = re.compile(r'[A-Za-z0-9._~-]{1,128}')
+_TEMPLATE = re.compile(r'\$(' + FIELD_NAME + r')?')
+_ORIGIN_FIELD = re.compile(r'\$(' + FIELD_NAME + r')')
+_LOOPBACK = ('127.0.0.1', 'localhost', '::1')
+
+#: A region's id: a built-in's name, as the engine reads one.
+_REGION_ID = re.compile(r'[a-z0-9_-]{1,64}')
+
+#: One lowercase DNS label, and a host template: one field as the leftmost labels, then a suffix of two or more.
+_DNS_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_HOST_TEMPLATE = re.compile(r'https://\$(' + FIELD_NAME + r')\.(' + _DNS_LABEL + r'(?:\.' + _DNS_LABEL + r')+)')
+
+#: What a host template's field may hold, by how many labels it may be: 1 to that many, joined by ".".
+_HOST_LABELS = {
+    count: re.compile(_DNS_LABEL + r'(?:\.' + _DNS_LABEL + r'){0,' + str(count - 1) + r'}')
+    for count in range(1, MAX_HOST_LABELS + 1)
+}
+
+#: What a person may paste in front of a host template's labels.
+_PASTED_SCHEME = re.compile(r'^https?://', re.IGNORECASE)
+
+
+class CredentialTypeError(ValueError):
+    """A credential type the proxy cannot serve, or a name no type has; the message says why, never a secret."""
+
+
+class FieldMissing(Exception):
+    """
+    A placement names a field the connection does not hold.
+
+    Attributes:
+        name: The field's short name; a name, never a value.
+    """
+
+    def __init__(self, name: str) -> None:
+        """
+        Args:
+            name: The field's short name.
+        """
+        super().__init__(name)
+        self.name = name
+
+
+class ConnectionFieldError(ValueError):
+    """
+    A connection's field its type cannot take: a region it does not offer, a host it cannot reach.
+
+    Attributes:
+        field: The field's path; the message names it, never its value.
+    """
+
+    def __init__(self, field: str, message: str) -> None:
+        """
+        Args:
+            field: The field's path.
+            message: Why, naming the field and never its value.
+        """
+        super().__init__(message)
+        self.field = field
+
+
+# ==== Values ==========================================================================
+
+
+@dataclass(frozen=True)
+class Template:
+    """
+    A placement's value: literal text and the fields it names, ``"Bearer $apikey"``.
+
+    Attributes:
+        text: The value as declared.
+        literals: The literal text around the fields: one more than ``names``.
+        names: The fields, by short name, in order.
+    """
+
+    text: str
+    literals: Tuple[str, ...]
+    names: Tuple[str, ...]
+
+    @classmethod
+    def parse(cls, text: Any, where: str) -> 'Template':
+        """
+        Read a placement's value.
+
+        Args:
+            text: The value as declared.
+            where: What a refusal names.
+
+        Returns:
+            The template.
+
+        Raises:
+            CredentialTypeError: Not text, or a ``$`` that names no field (there is no escape).
+        """
+        if not isinstance(text, str) or not text:
+            raise CredentialTypeError(f'{where} is text, such as "Bearer $apikey"')
+        literals: List[str] = []
+        names: List[str] = []
+        position = 0
+        for found in _TEMPLATE.finditer(text):
+            if not found.group(1):
+                raise CredentialTypeError(f'{where} has a "$" that names no field')
+            literals.append(text[position : found.start()])
+            names.append(found.group(1))
+            position = found.end()
+        literals.append(text[position:])
+        return cls(text, tuple(literals), tuple(names))
+
+    def render(self, value_of: Callable[[str], Optional[str]]) -> str:
+        """
+        The value with every field filled in.
+
+        Args:
+            value_of: A field's value by short name, or None when the connection has none.
+
+        Returns:
+            The text.
+
+        Raises:
+            FieldMissing: A field the connection does not hold.
+        """
+        parts = [self.literals[0]]
+        for name, literal in zip(self.names, self.literals[1:]):
+            value = value_of(name)
+            if value is None:
+                raise FieldMissing(name)
+            parts.append(value)
+            parts.append(literal)
+        return ''.join(parts)
+
+    def label_in(self, text: Optional[str]) -> Optional[str]:
+        """
+        The label a client with no hook sent where this value's one field goes.
+
+        The literal text around the field is taken off when it is there
+        (compared without case, as ``Bearer`` is), and the rest is the label.
+
+        Args:
+            text: What the request carries in the placement's slot.
+
+        Returns:
+            The label's text, or None when the slot is empty or the value names more than one field.
+        """
+        if text is None or len(self.names) != 1:
+            return None
+        prefix, suffix = self.literals
+        if prefix and text[: len(prefix)].lower() == prefix.lower():
+            text = text[len(prefix) :]
+        if suffix and text[-len(suffix) :].lower() == suffix.lower():
+            text = text[: -len(suffix)]
+        return text.strip() or None
+
+
+@dataclass(frozen=True)
+class Placement:
+    """
+    One place a type's credential goes.
+
+    Attributes:
+        kind: ``header``, ``query``, ``url``, ``frame`` or ``sign``.
+        value: What is written there; None for ``sign``, which writes its signature.
+        name: The header's or the query parameter's name.
+        pointer: For ``frame``, the JSON pointer (RFC 6901) of the value in the frame.
+        when: For ``frame``, the frames it goes into: pairs of a JSON pointer
+            and the values it may hold (Discord: ``(('/op', (2, 6)),)``).
+        signer: For ``sign``, the signer (:mod:`ai.egress.signers`).
+        values: For ``sign``, what it signs with: pairs of the signer's value
+            name and its template over the connection's fields.
+        optional: For ``header`` and ``query``, whether the placement is
+            left out whole when a field its value names is missing or
+            empty (:meth:`left_out`), rather than refused.
+        encoding: For ``header``, how the rendered value is written: ``''``
+            as it is, ``base64`` as its UTF-8 bytes in base64 (applied after
+            the :meth:`left_out` skip, so a left-out value is never encoded).
+    """
+
+    kind: str
+    value: Optional[Template] = None
+    name: str = ''
+    pointer: str = ''
+    when: Tuple[Tuple[str, Tuple[Any, ...]], ...] = ()
+    signer: Optional[Signer] = None
+    values: Tuple[Tuple[str, Template], ...] = ()
+    optional: bool = False
+    encoding: str = ''
+
+    def left_out(self, value_of: Callable[[str], Optional[str]]) -> bool:
+        """
+        Whether an optional placement is left out for a connection: a field its value names is missing or empty.
+
+        Args:
+            value_of: A field's value by short name, or None when the connection has none.
+
+        Returns:
+            True for an optional placement naming a field the connection
+            holds no text in, so nothing of it is written (never a bare
+            ``Bearer``); False for every other, which is written, or refused
+            for a missing field.
+        """
+        return self.optional and self.value is not None and not all(value_of(name) for name in self.value.names)
+
+    def encode(self, text: str) -> str:
+        """
+        A rendered value as the slot carries it.
+
+        Args:
+            text: The value with its fields written in.
+
+        Returns:
+            The text itself, or its UTF-8 bytes in base64 for a ``base64`` placement.
+        """
+        if self.encoding == 'base64':
+            return base64.b64encode(text.encode('utf-8')).decode('ascii')
+        return text
+
+    def slot_text(self, text: Optional[str]) -> Optional[str]:
+        """
+        What a client with no hook wrote in this header slot, decoded as the placement encodes it.
+
+        Args:
+            text: The slot's value as the request carries it.
+
+        Returns:
+            The text where the key would go (:meth:`Template.label_in`), or
+            None when the slot is empty, does not decode as strict base64 of
+            UTF-8 text, or the value names more than one field.
+        """
+        if text is None or self.value is None:
+            return None
+        if self.encoding == 'base64':
+            try:
+                text = base64.b64decode(text.strip(), validate=True).decode('utf-8')
+            except (ValueError, UnicodeDecodeError):
+                return None
+        return self.value.label_in(text)
+
+    def split_path(self, path: str) -> Optional[Tuple[str, str]]:
+        """
+        For a ``url`` placement, the label a client put in the path where the key goes, and the path without it.
+
+        ``/bot$token`` reads ``/bot<label>/sendMessage`` as the label and
+        ``/sendMessage``. The label runs to the next ``/`` (or the value's
+        literal end), and only text a label can be is taken.
+
+        Args:
+            path: The request's path after ``/h/<type>``, from its first ``/``.
+
+        Returns:
+            ``(label text, the rest of the path)``, or None when the path does not start with the slot.
+        """
+        # Step 1: one field, its prefix where the path starts
+        if self.kind != 'url' or len(self.value.names) != 1:
+            return None
+        prefix, suffix = self.value.literals
+        if not path.startswith(prefix):
+            return None
+
+        # Step 2: the label, to the literal end or the next "/"
+        rest = path[len(prefix) :]
+        end = rest.find(suffix) if suffix else rest.find('/')
+        end = len(rest) if end < 0 else end
+        text, rest = rest[:end], rest[end + len(suffix) if suffix else end :]
+        if not _LABEL_SHAPED.fullmatch(text):
+            return None
+        return text, rest if rest.startswith('/') else '/' + rest
+
+
+#: Text a label can be (``label.py``'s three parts): a url slot holds nothing else.
+_LABEL_SHAPED = re.compile(r'[0-9a-f]{32}~[A-Za-z0-9_-]{1,64}~[a-z0-9_.]*')
+
+
+@dataclass(frozen=True)
+class LoginOrigin:
+    """
+    Where a login type's connection logs in: its host and its port.
+
+    Attributes:
+        host: The host: one field (``$host``), or a literal name or address.
+        port: The port: one field (``$port``), or a literal number from 1 to 65535.
+    """
+
+    host: Template
+    port: Template
+
+
+@dataclass(frozen=True)
+class LoginAuth:
+    """
+    The database user a login type's connection logs in as, and its password.
+
+    Attributes:
+        user: The user: one field (``$user``) or, for the login placement, a literal name.
+        password: The password: one field (``$password``), never a literal.
+    """
+
+    user: Template
+    password: Template
+
+
+# ==== Types ===========================================================================
+
+
+@dataclass(frozen=True)
+class Region:
+    """
+    One place a type with regions serves its provider's API at.
+
+    Attributes:
+        id: What a connection's ``region`` field holds.
+        label: Its name for people.
+        origin: Where its requests go: a fixed origin and an optional base path.
+    """
+
+    id: str
+    label: str
+    origin: str
+
+
+@dataclass(frozen=True)
+class HostTemplate:
+    """
+    A type's origin as ``https://$field.<suffix>``: the connection's field as the host's leftmost labels.
+
+    Attributes:
+        field: The field holding the labels (Pipedrive's ``company``).
+        suffix: The fixed suffix, always appended (``pipedrive.com``).
+        labels: How many labels the field may hold (``hostLabels``).
+        default: The field's declared default, taken when a connection's is empty; ``''`` for none.
+    """
+
+    field: str
+    suffix: str
+    labels: int = 1
+    default: str = ''
+
+
+@dataclass(frozen=True)
+class TlsFields:
+    """
+    The fields a type reads its store's own TLS from (``tls``, O7).
+
+    Attributes:
+        ca: The plain field holding a CA's PEM text, trusted beside the usual roots; ``''`` for none.
+        verify: The plain boolean field that turns certificate checks off
+            when false (a signing type's only); ``''`` for none.
+    """
+
+    ca: str = ''
+    verify: str = ''
+
+
+@dataclass(frozen=True)
+class CredentialType:
+    """
+    One credential type, as the proxy serves it.
+
+    Attributes:
+        name: The type's name: ``/h/<name>/`` and what a node's block names.
+        auth: Where its credential goes.
+        rules: Its allow and deny rules, and whether it has scopes.
+        body_targets: The requests whose JSON body names a target, and where
+            (``bodyTargets``); empty when no body does.
+        tls: The fields its store's own TLS is read from (``tls``); None
+            when it is checked against the usual roots alone.
+        object_paths: The paths where its provider takes an object's name
+            as data after a scope (``objectPaths``, R261): on them the
+            scope is judged strictly and the name forwarded untouched
+            (``rules.object_path_verdict``); empty when it takes none.
+        origin: The fixed upstream origin, or ``''`` when a connection's field,
+            a host template or a region gives it.
+        origin_field: The field holding a connection's whole origin; ``''`` otherwise.
+        client_base: The path a client's base URL ends with (``/v1``).
+        usage: The tap reading its token counts (``openai``, ``anthropic``, ``gemini``), or ``''``.
+        include_usage: Whether the relay asks its streams to report their usage.
+        label: Its name for people.
+        description: A sentence for people.
+        fields: Its fields' short names, in declaration order.
+        token_flow: The token trade minting the fields its placements write
+            for each request (``token``, :mod:`ai.egress.flows`); None when
+            the keyring's fields are written as they are.
+        protocol: For a login type, the database wire protocol its connections
+            speak (``postgres``, ``mysql``, ``mariadb``); None for an HTTP type.
+            A login type has no placement in ``auth`` and its ``origin`` is ``''``.
+        login_origin: For a login type, the host and port it logs in to.
+        login: For a login type, the user and password it logs in as.
+        read_tier: For a login type, the read-only user and password a
+            connection that allows ``read`` and not ``write`` logs in as; None
+            when the type has no read tier.
+        regions: The regions a connection picks among (``regions``), the
+            first its default; empty for a type with an origin.
+        host_template: Its origin as a host template over a connection's
+            field; None for any other origin.
+        transport: ``http`` or ``grpc``: the relay that serves it.
+        grpc_services: For ``grpc``, the gRPC services whose streams it serves.
+        grpc_metadata: For ``grpc``, the engine metadata names it lets through
+            beyond gRPC's own (``grpcMetadata``); every other name is dropped.
+        unprefixed: Whether the HTTP listener also serves it at a path with
+            no ``/h/<type>/`` prefix (an SDK that cannot add one: weaviate-client's
+            REST half), hook headers only, the engine's token required.
+    """
+
+    name: str
+    auth: Tuple[Placement, ...]
+    rules: RuleSet = field(default_factory=RuleSet)
+    body_targets: Tuple[BodyTarget, ...] = ()
+    object_paths: Tuple[ObjectPath, ...] = ()
+    tls: Optional[TlsFields] = None
+    origin: str = ''
+    origin_field: str = ''
+    client_base: str = ''
+    usage: str = ''
+    include_usage: bool = False
+    label: str = ''
+    description: str = ''
+    fields: Tuple[str, ...] = ()
+    token_flow: Optional[TokenFlow] = None
+    protocol: Optional[str] = None
+    login_origin: Optional[LoginOrigin] = None
+    login: Optional[LoginAuth] = None
+    read_tier: Optional[LoginAuth] = None
+    regions: Tuple[Region, ...] = ()
+    host_template: Optional[HostTemplate] = None
+    transport: str = 'http'
+    grpc_services: Tuple[str, ...] = ()
+    unprefixed: bool = False
+    grpc_metadata: Tuple[str, ...] = ()
+
+    def region(self, region_id: Any) -> Optional[Region]:
+        """
+        One of its regions by id; for a connection that names none, the first.
+
+        Args:
+            region_id: A connection's ``region`` field: an id, or empty (None, blank text) for the default.
+
+        Returns:
+            The region; None for a type without regions, or an id it does not offer.
+        """
+        if not self.regions:
+            return None
+        if region_id is None or (isinstance(region_id, str) and not region_id.strip()):
+            return self.regions[0]
+        return next((region for region in self.regions if region.id == region_id), None)
+
+    @property
+    def scoped(self) -> bool:
+        """Whether a connection of this type holds scopes: what it allows."""
+        return self.rules.scoped
+
+    @property
+    def signing(self) -> Optional[Placement]:
+        """Its ``sign`` placement, the only one a type that signs has; None for a type whose credential is placed."""
+        return next((p for p in self.auth if p.kind == 'sign'), None)
+
+    @property
+    def frames(self) -> Tuple[Placement, ...]:
+        """Its ``frame`` placements: a type with any takes its credential inside a WebSocket's frames only."""
+        return tuple(p for p in self.auth if p.kind == 'frame')
+
+    def placements(self, kind: str) -> Tuple[Placement, ...]:
+        """
+        Its placements of one kind.
+
+        Args:
+            kind: ``header``, ``query``, ``url`` or ``frame``.
+
+        Returns:
+            Those placements, in declaration order.
+        """
+        return tuple(p for p in self.auth if p.kind == kind)
+
+
+def check_fixed_origin(origin: Any, where: str = 'origin') -> str:
+    """
+    A type's fixed origin: exactly ``https://host[:port]``, plain http on loopback only.
+
+    Judged by the parsed host: in ``http://127.0.0.1:80@api.example.com`` the
+    text before ``@`` is user information and the host is ``api.example.com``.
+
+    Args:
+        origin: The origin as declared.
+        where: What a refusal names.
+
+    Returns:
+        The origin.
+
+    Raises:
+        CredentialTypeError: Anything else: user information, a path, a query,
+            a fragment, a port that is not one, plain http elsewhere.
+    """
+    message = f'{where} is https://host[:port] or $field, not {origin!r}'
+    if not isinstance(origin, str):
+        raise CredentialTypeError(message)
+    try:
+        url = urlsplit(origin)
+        port = url.port
+    except ValueError:
+        raise CredentialTypeError(message) from None
+    loopback = url.hostname in _LOOPBACK
+    if (
+        not url.hostname
+        or '@' in url.netloc
+        or port == 0
+        or origin != f'{url.scheme}://{url.netloc}'
+        or not (url.scheme == 'https' or (url.scheme == 'http' and loopback))
+    ):
+        raise CredentialTypeError(message)
+    return origin
+
+
+def check_connection_origin(origin: Any) -> Optional[str]:
+    """
+    A connection's own origin, as a person typed it: ``http(s)://host[:port][/base path]``.
+
+    Where the origin may lead (no metadata or link-local address, a private
+    one only where allowed, TLS to a public one) is checked when the proxy
+    connects, at the address it connects to (``http_relay._PublicBackend``).
+
+    Args:
+        origin: The field's value.
+
+    Returns:
+        The origin without a trailing ``/``, or None when it is not one:
+        not text, another scheme, no host, user information, a query, a
+        fragment, a port that is not one, a space or a control character.
+    """
+    if not isinstance(origin, str) or not origin or any(c.isspace() or ord(c) < 0x20 for c in origin):
+        return None
+    try:
+        url = urlsplit(origin)
+        port = url.port
+    except ValueError:
+        return None
+    if url.scheme not in ('http', 'https') or not url.hostname or '@' in url.netloc or port == 0:
+        return None
+    if url.query or url.fragment or '?' in origin or '#' in origin:
+        return None
+    return origin.rstrip('/')
+
+
+def check_region_origin(origin: Any, where: str = 'origin') -> str:
+    """
+    A region's origin: a fixed origin (:func:`check_fixed_origin`) and an optional base path.
+
+    Args:
+        origin: The origin as declared.
+        where: What a refusal names.
+
+    Returns:
+        The origin.
+
+    Raises:
+        CredentialTypeError: Not a fixed origin, or a ``?``, ``#``, ``$`` or
+            space anywhere in it (a base path holds none).
+    """
+    if not isinstance(origin, str) or any(c in '?#$' or c.isspace() for c in origin):
+        raise CredentialTypeError(f'{where} is https://host[:port][/base path], holding no ?, #, $ or space')
+    scheme_end = origin.find('://')
+    slash = origin.find('/', scheme_end + 3) if scheme_end >= 0 else -1
+    check_fixed_origin(origin if slash < 0 else origin[:slash], where)
+    return origin
+
+
+def host_labels(template: HostTemplate, value: Any) -> Optional[str]:
+    """
+    A host template's field as the relay sends it, or None when it is not one: the strict half of the field's check.
+
+    The value is lowercased and a trailing dot taken off; it must then be 1
+    to ``template.labels`` DNS labels (``[a-z0-9]``, ``-`` inside, 63 at
+    most each) joined by ``.``, a host of at most 253 characters with the
+    suffix. The suffix is always appended to it, so no value leaves the
+    provider's domain.
+
+    Args:
+        template: The type's host template.
+        value: The field's value.
+
+    Returns:
+        The labels, lowercased; None for anything else.
+    """
+    if not isinstance(value, str) or not value.isascii():
+        return None
+    labels = value.lower()
+    if labels.endswith('.'):
+        labels = labels[:-1]
+    if not _HOST_LABELS[template.labels].fullmatch(labels) or len(labels) + 1 + len(template.suffix) > MAX_HOST:
+        return None
+    return labels
+
+
+def _pasted_labels(ctype: CredentialType, value: str) -> str:
+    """
+    What a person pasted into a host template's field, reduced to the labels it names.
+
+    In any case: a leading ``http://`` or ``https://``, a trailing ``/``,
+    the type's ``clientBase`` path after the host, and the suffix are taken
+    off, so ``https://acme.pipedrive.com/`` reads ``acme`` and
+    ``https://x.gmi-serving.com/v1`` reads ``x``. A URL (one with a scheme)
+    names a host, so its host must be on the suffix: ``https://outside.example``
+    is left whole, for :func:`host_labels` to refuse, never read as the labels
+    ``outside.example`` under the suffix. Labels pasted with no scheme are
+    labels, the suffix always appended to them. Anything else is left for
+    :func:`host_labels` to refuse.
+
+    Args:
+        ctype: The connection's type, which has a host template.
+        value: The text pasted.
+
+    Returns:
+        The rest.
+    """
+    # Step 1: the scheme, then the path after the host: none, or the type's base path
+    pasted = value.strip()
+    text = _PASTED_SCHEME.sub('', pasted, count=1)
+    host, slash, path = text.partition('/')
+    path = (slash + path).rstrip('/')
+    if path and path.lower() != ctype.client_base.rstrip('/').lower():
+        return text
+    # Step 2: the suffix, after a trailing dot; a URL's host must be on it
+    host = host[:-1] if host.endswith('.') else host
+    suffix = '.' + ctype.host_template.suffix
+    if host.lower().endswith(suffix):
+        return host[: -len(suffix)]
+    return pasted if text != pasted else host
+
+
+def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    A connection's fields as they are kept: its region one the type offers, its host template's field its labels.
+
+    The one check of both, for every keyring (``cmd_credentials`` runs it
+    on create and update); the relay holds a connection to the same rules
+    (:func:`host_labels`, :meth:`CredentialType.region`). An empty field is
+    kept as it is: the region's default, the template field's default.
+
+    Args:
+        ctype: The connection's type.
+        fields: Its non-secret fields, by path.
+
+    Returns:
+        A copy of the fields, a host template's field reduced to its labels.
+
+    Raises:
+        ConnectionFieldError: A region the type does not offer, or a host
+            template's field that is no 1 to ``hostLabels`` labels once what
+            a person pastes is taken off (:func:`_pasted_labels`); the
+            message names the field, never its value.
+    """
+    normalized = dict(fields)
+
+    # Step 1: a region the type offers, or none (its first)
+    if ctype.regions and normalized.get(REGION_FIELD) is not None and ctype.region(normalized[REGION_FIELD]) is None:
+        offered = ', '.join(region.id for region in ctype.regions)
+        raise ConnectionFieldError(
+            REGION_FIELD, f'{REGION_FIELD} is no region a {ctype.name} connection offers: {offered}'
+        )
+
+    # Step 2: a host template's field, as pasted, reduced to its labels
+    template = ctype.host_template
+    held = normalized.get(template.field) if template is not None else None
+    if template is not None and held is not None and not (isinstance(held, str) and not held.strip()):
+        labels = host_labels(template, _pasted_labels(ctype, held)) if isinstance(held, str) else None
+        if labels is None:
+            raise ConnectionFieldError(
+                template.field,
+                f'{template.field} is 1 to {template.labels} host name labels before .{template.suffix} '
+                '(letters, digits and "-"), or a URL on it',
+            )
+        normalized[template.field] = labels
+    return normalized
+
+
+def allowed_scopes(ctype: CredentialType, scopes: Iterable[str]) -> FrozenSet[str]:
+    """
+    What a connection of a type allows: its scopes for a type that has them, nothing for one that has none.
+
+    Args:
+        ctype: The connection's type.
+        scopes: The connection's scopes (``AccountRef.scopes``).
+
+    Returns:
+        The names and targets it allows.
+    """
+    return frozenset(scopes) if ctype.scoped else frozenset()
+
+
+# ==== Reading a schema ================================================================
+
+
+def _text(schema: Mapping[str, Any], key: str, where: str) -> str:
+    """A schema's optional text member, a list of lines joined; ``''`` when absent."""
+    value = schema.get(key, '')
+    if isinstance(value, list) and all(isinstance(line, str) for line in value):
+        value = ' '.join(value)
+    if not isinstance(value, str):
+        raise CredentialTypeError(f'{where}: {key} is text')
+    return value
+
+
+def _field_names(
+    properties: Any,
+    names: List[str],
+    where: str,
+    required: Optional[Set[str]] = None,
+    secret: Optional[Set[str]] = None,
+) -> None:
+    """
+    Collect the short names of a type's expanded fields that hold a value, as the engine does.
+
+    Every field with a ``path``, inside groups and selector branches; an
+    array's item is not one (the array is the value).
+
+    Args:
+        properties: The expanded fields of one level.
+        names: Where each field's short name is added.
+        where: What a refusal names.
+        required: Where the short name of each field the type requires
+            (``required: true``) is added as well; None collects none.
+        secret: Where the short name of each secret field (``secret: true``)
+            is added as well; None collects none.
+
+    Raises:
+        CredentialTypeError: A field that is not an object, or names nothing.
+    """
+    for prop in properties:
+        if not isinstance(prop, Mapping):
+            raise CredentialTypeError(f'{where}: properties lists the expanded fields as objects')
+        if 'path' in prop:
+            if not isinstance(prop.get('name'), str) or not prop['name']:
+                raise CredentialTypeError(f'{where}: a field has a path and no name')
+            names.append(prop['name'])
+            if required is not None and prop.get('required') is True:
+                required.add(prop['name'])
+            if secret is not None and prop.get('secret') is True:
+                secret.add(prop['name'])
+        if isinstance(prop.get('properties'), list):
+            _field_names(prop['properties'], names, where, required, secret)
+        branches = prop.get('enum')
+        if isinstance(branches, Mapping):
+            for branch in branches.values():
+                if isinstance(branch, Mapping) and isinstance(branch.get('properties'), list):
+                    _field_names(branch['properties'], names, where, required, secret)
+
+
+def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool, FrozenSet[str]]:
+    """
+    A type's fields, expanded by the engine: their short names, whether one is the type's scopes, and those it requires.
+
+    Args:
+        raw: ``properties`` as the engine hands it over: a list of expanded fields.
+        where: What a refusal names.
+
+    Returns:
+        ``(short names, scoped, required)``: scoped when a top-level field's
+        path is ``scopes`` (``<type>.scopes``, what a connection allows);
+        required, the short names of the fields marked ``required: true``,
+        which no optional placement may name.
+
+    Raises:
+        CredentialTypeError: Not a non-empty list of field objects, or a
+            scopes field that is not a list of names.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise CredentialTypeError(f"{where}: properties lists the connection's fields")
+    names: List[str] = []
+    required: Set[str] = set()
+    _field_names(raw, names, where, required)
+    scopes = [prop for prop in raw if isinstance(prop, Mapping) and prop.get('path') == 'scopes']
+
+    # The scopes field holds what a connection allows, a list of names, as
+    # the server saves it (cmd_credentials._scope_list): a field of another
+    # shape would load, and no connection of the type could be saved
+    for prop in scopes:
+        item = prop.get('item')
+        if prop.get('type') != 'array' or (
+            'item' in prop and (not isinstance(item, Mapping) or item.get('type') != 'string')
+        ):
+            raise CredentialTypeError(
+                f'{where}: its scopes field is a list of names ("type": "array" of "string" items), '
+                'where a connection lists what it allows'
+            )
+    return tuple(names), bool(scopes), frozenset(required)
+
+
+#: The refusal of a ``tls`` member that is not one or both of its two references.
+_TLS_FORM = 'has a "tls" that is not {"ca": "$field", "verify": "$field"}'
+
+
+def _tls(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], placements: Tuple[Placement, ...]
+) -> Optional[TlsFields]:
+    """
+    A type's ``tls``: the plain fields its store's own TLS is read from (O7).
+
+    ``ca`` names a field holding a CA's PEM text, trusted beside the usual
+    roots; ``verify`` a boolean field that, false, turns the certificate
+    check off: only on a type whose requests are signed, since the key never
+    travels (only a signature), where any other type's secret would go to
+    whoever answers. Both are plain fields, listed and shown. The same check
+    as the engine's (services.cpp, checkTypeShape and checkTlsFields), in
+    the same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        fields: Its fields' short names.
+        placements: Its placements.
+
+    Returns:
+        The fields; None when the type has no ``tls``.
+
+    Raises:
+        CredentialTypeError: Another form, a field it does not have or a
+            secret one, ``verify`` on a type that does not sign, or a frame type.
+    """
+    # Absent is none; present, even null, is checked (the engine refuses "tls": null too)
+    if 'tls' not in schema:
+        return None
+    raw = schema['tls']
+    if not isinstance(raw, Mapping) or not raw or any(key not in ('ca', 'verify') for key in raw):
+        raise CredentialTypeError(f'{where} {_TLS_FORM}')
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} takes its credential in a frame, so it has no "tls"')
+    names: Dict[str, str] = {}
+    for key in ('ca', 'verify'):
+        if key not in raw:
+            continue
+        value = raw[key]
+        if not isinstance(value, str) or not value.startswith('$') or not value[1:]:
+            raise CredentialTypeError(f'{where} {_TLS_FORM}')
+        names[key] = value[1:]
+    if 'verify' in names and not any(p.kind == 'sign' for p in placements):
+        raise CredentialTypeError(
+            f'{where} has a "tls" verify, which only a type whose requests are signed may name: '
+            'any other would send its secret to whoever answers'
+        )
+    sealed: Set[str] = set()
+    _field_names(schema.get('properties'), [], where, secret=sealed)
+    for name in names.values():
+        if name not in fields:
+            raise CredentialTypeError(f'{where} reads ${name}, which is none of its fields')
+        if name in sealed:
+            raise CredentialTypeError(
+                f'{where} has a "tls" that reads ${name}, a field with "secret": true - '
+                'a CA and the verify switch are plain fields'
+            )
+    return TlsFields(names.get('ca', ''), names.get('verify', ''))
+
+
+def pem_problem(field: str, value: Any) -> Optional[str]:
+    """
+    What is wrong with a connection's CA certificate field, or None when it loads (O7).
+
+    The one check, made when a connection is saved (so the form refuses a bad
+    one) and again when the relay builds the connection's TLS context.
+
+    Args:
+        field: The field's name, which the sentence names.
+        value: The field's value.
+
+    Returns:
+        A sentence naming the field, never its value; None for PEM text of at
+        most 64 KB holding at least one certificate.
+    """
+    if not isinstance(value, str):
+        return f'{field} is the PEM text of one or more certificates'
+    if len(value) > 64 * 1024:
+        return f'{field} is over 64 KB'
+    try:
+        ssl.create_default_context().load_verify_locations(cadata=value)
+    except (ssl.SSLError, ValueError, TypeError):
+        return f'{field} is not the PEM text of a certificate'
+    return None
+
+
+def tls_field_problem(ctype: 'CredentialType', fields: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """
+    Why a connection's TLS fields cannot be used, as it is saved: the field and a sentence; None when they can.
+
+    Args:
+        ctype: The connection's type.
+        fields: The plain fields given.
+
+    Returns:
+        ``(field, sentence)`` for a CA that is not PEM or a verify switch
+        that is not true or false; None otherwise (or for a type with no ``tls``).
+    """
+    if ctype.tls is None:
+        return None
+    ca = fields.get(ctype.tls.ca) if ctype.tls.ca else None
+    if ca not in (None, ''):
+        problem = pem_problem(ctype.tls.ca, ca)
+        if problem:
+            return ctype.tls.ca, problem
+    if ctype.tls.verify and ctype.tls.verify in fields and not isinstance(fields[ctype.tls.verify], bool):
+        return ctype.tls.verify, f'{ctype.tls.verify} is true or false'
+    return None
+
+
+def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[str], what: str) -> str:
+    """
+    A named built-in the type relies on (an OAuth flow), refused unless the proxy runs it.
+
+    Returns:
+        The name; ``''`` when the type names none.
+
+    Raises:
+        CredentialTypeError: A name that is not text, or one the proxy does not run, saying which.
+    """
+    # Text before the lookup: a list would raise TypeError, which
+    # from_mapping(strict=False) does not catch
+    name = schema.get(key, '')
+    if not isinstance(name, str) or (name and name not in known):
+        raise CredentialTypeError(f'{where}: {key} names {name!r}, which is no {what} the proxy runs yet')
+    return name
+
+
+def _when(raw: Any, where: str) -> Tuple[Tuple[str, Tuple[Any, ...]], ...]:
+    """
+    A frame placement's condition: ``{pointer: [values]}``, held as pairs of tuples so the type stays hashable.
+
+    Raises:
+        CredentialTypeError: Not a non-empty object of JSON pointers to non-empty lists of JSON scalars.
+    """
+    if not isinstance(raw, Mapping) or not raw:
+        raise CredentialTypeError(f'{where} names the frames the key goes into: {{"/op": [2, 6]}}')
+    pairs = []
+    for pointer, values in raw.items():
+        if not isinstance(pointer, str) or not pointer.startswith('/'):
+            raise CredentialTypeError(f'{where} names frames by JSON pointer, not {pointer!r}')
+        if (
+            not isinstance(values, list)
+            or not values
+            or not all(v is None or isinstance(v, (str, int, float, bool)) for v in values)
+        ):
+            raise CredentialTypeError(f'{where} lists the values {pointer} may hold')
+        pairs.append((pointer, tuple(values)))
+    return tuple(pairs)
+
+
+def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSet[str] = frozenset()) -> Placement:
+    """
+    Read one ``auth`` entry.
+
+    Args:
+        raw: The entry.
+        where: What a refusal names.
+        fields: The type's fields' short names: the only names a value may read.
+        required: The short names of the fields the type requires: none of
+            them may be read by an optional placement.
+
+    Returns:
+        The placement.
+
+    Raises:
+        CredentialTypeError: An entry the proxy cannot apply: ``optional``
+            on a placement that is not a ``header`` or ``query``, not true
+            or false, or on one that reads a field the type requires, among
+            the rest.
+    """
+    # Step 1: an object of a known kind, holding only that kind's keys; the
+    # kind is text before the lookup, which a list would make raise TypeError
+    if not isinstance(raw, Mapping):
+        raise CredentialTypeError(f'{where} is an object')
+    kind = raw.get('type')
+    if not isinstance(kind, str) or kind not in PLACEMENT_KEYS:
+        raise CredentialTypeError(f'{where} is of type {", ".join(sorted(PLACEMENT_KEYS))}, not {kind!r}')
+    unknown = sorted(str(key) for key in raw if key not in PLACEMENT_KEYS[kind])
+    if unknown:
+        raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a {kind} placement does not take')
+
+    # Step 2: a signer the proxy runs, and the values it signs with, each a
+    # template over the type's fields: every one it needs, none it does not take
+    if kind == 'sign':
+        name = raw.get('sign')
+        signer = SIGNERS.get(name) if isinstance(name, str) else None
+        if signer is None:
+            raise CredentialTypeError(f'{where} names {name!r}, which is no signer the proxy knows')
+        raw_values = raw.get('values', {})
+        if not isinstance(raw_values, Mapping):
+            raise CredentialTypeError(f'{where}\'s values are an object of templates, such as {{"key": "$apikey"}}')
+        missing = sorted(signer.required - set(raw_values))
+        if missing:
+            raise CredentialTypeError(f'{where} gives the {name} signer no {", ".join(missing)}')
+        extra = sorted(str(key) for key in raw_values if key not in signer.required | signer.optional)
+        if extra:
+            raise CredentialTypeError(f'{where} gives the {name} signer {", ".join(extra)}, which it does not take')
+        values = []
+        for key in sorted(raw_values):
+            template = Template.parse(raw_values[key], f"{where}'s value {key}")
+            unread = sorted(set(template.names) - set(fields))
+            if unread:
+                raise CredentialTypeError(
+                    f"{where}'s value {key} reads {', '.join(unread)}, which is no field of the type"
+                )
+            values.append((key, template))
+        return Placement(kind, signer=signer, values=tuple(values))
+
+    # Step 3: the value, reading only the type's fields, then where it goes
+    value = Template.parse(raw.get('value'), f"{where}'s value")
+    unknown = sorted(set(value.names) - set(fields))
+    if unknown:
+        raise CredentialTypeError(f"{where}'s value reads {', '.join(unknown)}, which is no field of the type")
+    if kind in ('header', 'query'):
+        # Optional: left out whole when a field it reads is missing or empty,
+        # so it reads none the type requires. Said outright, never inferred
+        # from "required", so no type takes keyless requests by an omission
+        optional = raw.get('optional', False)
+        if not isinstance(optional, bool):
+            raise CredentialTypeError(f"{where}'s optional is true or false")
+        demanded = sorted(set(value.names) & required) if optional else []
+        if demanded:
+            raise CredentialTypeError(
+                f'{where} is optional, but its value reads {", ".join(demanded)}, which the type requires'
+            )
+        name = raw.get('name')
+        if not isinstance(name, str) or not name:
+            raise CredentialTypeError(f'{where} names its {kind}')
+        if kind == 'query' and not _QUERY_NAME.fullmatch(name):
+            raise CredentialTypeError(f'{where} names {name!r}, which is not a query parameter name')
+        encoding = ''
+        if kind == 'header':
+            if not _HEADER_NAME.fullmatch(name):
+                raise CredentialTypeError(f'{where} names {name!r}, which is not a header name')
+            if name.lower() in _RESERVED_HEADERS:
+                raise CredentialTypeError(f'{where} names {name!r}, a header the proxy writes itself')
+            name = name.lower()
+            # Given, it names an encoding: an empty one is refused, as the engine refuses it
+            encoding = raw.get('encoding', '')
+            if 'encoding' in raw and encoding not in ENCODINGS:
+                raise CredentialTypeError(f'{where} has the encoding {encoding!r}, not {", ".join(ENCODINGS)}')
+        return Placement(kind, value, name=name, optional=optional, encoding=encoding)
+    if kind == 'url':
+        if not value.text.startswith('/') or any(c in value.text for c in '?#'):
+            raise CredentialTypeError(f'{where}\'s value is a path prefix starting with "/", such as "/bot$token"')
+        return Placement(kind, value)
+    pointer = raw.get('pointer')
+    if not isinstance(pointer, str) or not pointer.startswith('/'):
+        raise CredentialTypeError(f'{where} names a JSON pointer, such as "/d/token", not {pointer!r}')
+    return Placement(kind, value, pointer=pointer, when=_when(raw.get('when'), where))
+
+
+def _fields_named(properties: Any, name: str, found: List[Mapping[str, Any]]) -> None:
+    """
+    Collect a type's expanded fields of one short name, where :func:`_field_names` finds them.
+
+    Args:
+        properties: The expanded fields (already checked by :func:`_fields`).
+        name: The short name.
+        found: Where the fields go.
+    """
+    for prop in properties:
+        if not isinstance(prop, Mapping):
+            continue
+        if 'path' in prop and prop.get('name') == name:
+            found.append(prop)
+        if isinstance(prop.get('properties'), list):
+            _fields_named(prop['properties'], name, found)
+        branches = prop.get('enum')
+        if isinstance(branches, Mapping):
+            for branch in branches.values():
+                if isinstance(branch, Mapping) and isinstance(branch.get('properties'), list):
+                    _fields_named(branch['properties'], name, found)
+
+
+def _regions(schema: Mapping[str, Any], where: str, placements: Tuple[Placement, ...]) -> Tuple[Region, ...]:
+    """
+    A type's regions, checked as the engine checks them, with the ``region`` field the engine adds.
+
+    Args:
+        schema: The resolved type.
+        where: What a refusal names.
+        placements: Its placements, already read.
+
+    Returns:
+        The regions, in order; empty for a type without them.
+
+    Raises:
+        CredentialTypeError: Regions beside an origin or a frame placement;
+            not 1 to 16 of ``{id, label, origin}``; an id that is no
+            built-in's name or is named twice; an empty label; an origin
+            :func:`check_region_origin` refuses; a base path in any region
+            of a type that signs; or a ``region`` field that is not exactly
+            the one the engine adds (a type declares none).
+    """
+    # Step 1: in place of an origin, 1 to 16 of them; a frame's socket opens at a fixed origin
+    if 'regions' not in schema:
+        return ()
+    if 'origin' in schema:
+        raise CredentialTypeError(f'{where}: a type with regions has no origin; each region names its own')
+    raw = schema['regions']
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_REGIONS:
+        raise CredentialTypeError(f'{where}: regions lists 1 to {MAX_REGIONS} regions')
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(
+            f'{where}: a type that takes its credential in a frame has a fixed origin, not regions'
+        )
+
+    # Step 2: each region: a unique id, a label, an origin with an optional base path
+    regions: List[Region] = []
+    for index, entry in enumerate(raw):
+        at = f'{where}: region {index + 1}'
+        if not isinstance(entry, Mapping) or set(entry) != {'id', 'label', 'origin'}:
+            raise CredentialTypeError(f'{at} is {{id, label, origin}}')
+        region_id, label = entry['id'], entry['label']
+        if not isinstance(region_id, str) or not _REGION_ID.fullmatch(region_id):
+            raise CredentialTypeError(f'{at} has an id of 1 to 64 lowercase letters, digits, "_" or "-"')
+        if any(region.id == region_id for region in regions):
+            raise CredentialTypeError(f'{at} has the id {region_id!r}, which another region has')
+        if not isinstance(label, str) or not label:
+            raise CredentialTypeError(f'{at} has a label')
+        regions.append(Region(region_id, label, check_region_origin(entry['origin'], f'{at}: origin')))
+
+    # Step 3: a type that signs reaches a service's root in every region: its
+    # signer refuses a pathed endpoint at every request, so it is refused here
+    if any(p.kind == 'sign' for p in placements):
+        for region in regions:
+            if urlsplit(region.origin).path not in ('', '/'):
+                raise CredentialTypeError(
+                    f"{where}: region {region.id}'s origin has a base path, which a signing type's requests "
+                    'cannot carry (the signer refuses a pathed endpoint)'
+                )
+
+    # Step 4: the one region field, as the engine adds it among the type's own: never one the type declares,
+    # nor anything else of that name at its top level (a group has no path, but its name is the field's)
+    properties = schema.get('properties') or []
+    found: List[Mapping[str, Any]] = []
+    _fields_named(properties, REGION_FIELD, found)
+    named = [prop for prop in properties if isinstance(prop, Mapping) and prop.get('name') == REGION_FIELD]
+    expected = {
+        'path': REGION_FIELD,
+        'type': 'string',
+        'enum': [[region.id, region.label] for region in regions],
+        'default': regions[0].id,
+    }
+    if (
+        len(found) != 1
+        or len(named) != 1
+        or not any(found[0] is prop for prop in properties)
+        or any(found[0].get(key) != value for key, value in expected.items())
+        or found[0].get('secret')
+    ):
+        raise CredentialTypeError(
+            f'{where}: a type with regions holds the {REGION_FIELD} field the engine adds, and declares none of its own'
+        )
+    return tuple(regions)
+
+
+def _host_template(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], placements: Tuple[Placement, ...]
+) -> Optional[HostTemplate]:
+    """
+    A type's origin as a host template, checked as the engine checks it; ``hostLabels`` only beside one.
+
+    Args:
+        schema: The resolved type.
+        where: What a refusal names.
+        fields: Its fields' short names.
+        placements: Its placements, already read.
+
+    Returns:
+        The template; None when the origin is none.
+
+    Raises:
+        CredentialTypeError: ``hostLabels`` without a template, or not 1 to
+            4; an origin holding a ``$`` that is no whole field and no
+            template (http, a port, path, query or user information, two
+            fields, a field not the leftmost labels, a one-label suffix); a
+            field the type does not declare, one that is not one field at
+            its top level, or one that is no plain string; a sign or a frame
+            placement beside it.
+    """
+    # Step 1: an origin holding a "$" that is not the whole of it
+    origin = schema.get('origin')
+    is_template = isinstance(origin, str) and '$' in origin and not origin.startswith('$')
+    count = schema.get('hostLabels', 1)
+    if not is_template:
+        if 'hostLabels' in schema:
+            raise CredentialTypeError(f'{where}: hostLabels is for a host template origin only')
+        return None
+    if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= MAX_HOST_LABELS:
+        raise CredentialTypeError(f'{where}: hostLabels is 1 to {MAX_HOST_LABELS}')
+
+    # Step 2: https://$field.<suffix>, and nothing else
+    match = _HOST_TEMPLATE.fullmatch(origin)
+    if match is None:
+        raise CredentialTypeError(
+            f'{where}: origin is a host template https://$field.<suffix>: https, one field as the leftmost '
+            'labels, a suffix of two or more lowercase DNS labels, and no port, path, query or user information'
+        )
+    name, suffix = match.groups()
+
+    # Step 3: one plain string field the type declares at its top level: a connection's
+    # fields are kept by path, and the field's value is read at its name
+    properties = schema.get('properties') or []
+    found: List[Mapping[str, Any]] = []
+    _fields_named(properties, name, found)
+    if name not in fields or not found:
+        raise CredentialTypeError(f'{where}: origin reads {name}, which is no field of the type')
+    if len(found) != 1 or not any(found[0] is prop for prop in properties) or found[0].get('path') != name:
+        raise CredentialTypeError(f'{where}: origin reads {name}, which is not one top-level field of the type')
+    if any(prop.get('type') != 'string' or prop.get('secret') is True for prop in found):
+        raise CredentialTypeError(f'{where}: origin reads {name}, which is not a plain string field')
+
+    # Step 4: placed, never signed or framed (regions beside it are refused by _regions)
+    if any(p.kind in ('sign', 'frame') for p in placements):
+        raise CredentialTypeError(f'{where}: a host template origin takes no sign or frame placement')
+    default = found[0].get('default')
+    return HostTemplate(name, suffix, count, default if isinstance(default, str) else '')
+
+
+def parse_type(name: Any, schema: Any) -> CredentialType:
+    """
+    Read one type's schema, as the engine hands it over.
+
+    Args:
+        name: The type's name.
+        schema: Its schema.
+
+    Returns:
+        The type.
+
+    Raises:
+        CredentialTypeError: A schema the proxy cannot serve; the message names
+            the type and what is wrong, never a value of a connection.
+    """
+    # Step 1: a name and an object of known keys, naming itself if it names a type
+    if not isinstance(name, str) or not TYPE_NAME.fullmatch(name):
+        raise CredentialTypeError(
+            f'A credential type is named by 1 to 64 lowercase letters, digits or "_", not {name!r}'
+        )
+    where = f'Credential type {name!r}'
+    if not isinstance(schema, Mapping):
+        raise CredentialTypeError(f'{where} is an object')
+    unknown = sorted(str(key) for key in schema if key not in SCHEMA_KEYS)
+    if unknown:
+        raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a credential type does not take')
+    if schema.get('type', name) != name:
+        raise CredentialTypeError(f'{where} names itself {schema.get("type")!r}')
+
+    # A login type, one with a protocol, is read on its own; a read tier is a login type's alone
+    if 'protocol' in schema:
+        return _parse_login_type(name, schema, where)
+    if 'tiers' in schema:
+        raise CredentialTypeError(f'{where} holds tiers, which only a login type (one with a protocol) takes')
+
+    # Step 2: its fields; one at "scopes" makes it a type with scopes
+    fields, scoped, required = _fields(schema.get('properties'), where)
+
+    # Step 3: where its credential goes; an optional placement reads no field it requires
+    auth = schema.get('auth')
+    if not isinstance(auth, list) or not auth:
+        raise CredentialTypeError(f'{where}: auth lists where the credential goes')
+    placements = tuple(
+        _placement(entry, f'{where}: auth entry {index + 1}', fields, required) for index, entry in enumerate(auth)
+    )
+    frames = [p for p in placements if p.kind == 'frame']
+    if frames and len(frames) != len(placements):
+        raise CredentialTypeError(f'{where}: a type that takes its credential in a frame takes it nowhere else')
+    if len([p for p in placements if p.kind == 'url']) > 1:
+        raise CredentialTypeError(f'{where}: auth holds one url placement at most')
+    if any(p.kind == 'sign' for p in placements) and len(placements) != 1:
+        raise CredentialTypeError(f'{where}: a type whose requests are signed takes its credential nowhere else')
+
+    # Step 4: its origin, fixed or a connection's field; a frame socket opens before any grant, so it is fixed.
+    # A type may instead offer regions, or build its host from a field (a host template)
+    regions = _regions(schema, where, placements)
+    host_template = _host_template(schema, where, fields, placements)
+    origin = schema.get('origin')
+    field_match = _ORIGIN_FIELD.fullmatch(origin) if isinstance(origin, str) else None
+    if regions or host_template is not None:
+        fixed, origin_field = '', ''
+    elif field_match is not None:
+        if frames:
+            raise CredentialTypeError(f'{where}: a type that takes its credential in a frame has a fixed origin')
+        fixed, origin_field = '', field_match.group(1)
+        if origin_field not in fields:
+            raise CredentialTypeError(f'{where}: origin reads {origin_field}, which is no field of the type')
+    else:
+        fixed, origin_field = check_fixed_origin(origin, f'{where}: origin'), ''
+
+    # Step 5: the client's base path
+    client_base = _text(schema, 'clientBase', where)
+    if client_base and (not client_base.startswith('/') or any(c.isspace() or c in '?#' for c in client_base)):
+        raise CredentialTypeError(f'{where}: clientBase is a path starting with "/", not {client_base!r}')
+
+    # Step 6: its rules and where its bodies name targets; $scopes, and a
+    # body's targets, only where there are scopes to stand for
+    try:
+        allow = parse_rules(schema['allow'], 'allow', allow=True) if 'allow' in schema else None
+        deny = parse_rules(schema.get('deny', []), 'deny', allow=False)
+        body_targets = parse_body_targets(schema['bodyTargets'], 'bodyTargets') if 'bodyTargets' in schema else ()
+        object_paths = parse_object_paths(schema['objectPaths'], 'objectPaths') if 'objectPaths' in schema else ()
+    except RuleError as error:
+        raise CredentialTypeError(f'{where}: {error}') from None
+    if object_paths and not scoped:
+        raise CredentialTypeError(
+            f'{where}: objectPaths names where an object follows a scope, but the type has no {name}.scopes'
+        )
+    if object_paths and frames:
+        raise CredentialTypeError(f'{where}: a type that takes its credential in a frame has no objectPaths')
+    if not scoped and any(rule.url and SCOPES in rule.url for rule in (*(allow or ()), *deny)):
+        raise CredentialTypeError(f'{where}: a rule names {SCOPES}, but the type has no {name}.scopes')
+    if not scoped and body_targets:
+        raise CredentialTypeError(
+            f'{where}: bodyTargets names where a body names a target, but the type has no {name}.scopes'
+        )
+
+    # Step 7: the named built-ins: its usage parser, whether it asks a stream
+    # for its usage, and its OAuth flows
+    usage = schema.get('usage', '')
+    if not isinstance(usage, str) or (usage and usage not in USAGE_KINDS):
+        raise CredentialTypeError(f'{where}: usage names {usage!r}, which is no usage parser the proxy runs')
+    include_usage = schema.get('includeUsage', False)
+    if not isinstance(include_usage, bool):
+        raise CredentialTypeError(f'{where}: includeUsage is true or false')
+    if include_usage and usage != INCLUDE_USAGE_PARSER:
+        raise CredentialTypeError(
+            f'{where}: includeUsage asks a stream for its usage, which the proxy does for {INCLUDE_USAGE_PARSER} only'
+        )
+    # Step 8: its token trade, which reads fields the type declares and mints
+    # fields its placements write; then the person's sign-in and its refresh,
+    # which the proxy does not run yet
+    token_flow = None
+    flow_name = schema.get('token', '')
+    if not isinstance(flow_name, str):
+        raise CredentialTypeError(f'{where}: token names {flow_name!r}, which is no OAuth flow the proxy runs yet')
+    if flow_name:
+        token_flow = FLOWS.get(flow_name)
+        if token_flow is None:
+            raise CredentialTypeError(f'{where}: token names {flow_name!r}, which is no OAuth flow the proxy runs yet')
+        undeclared = sorted((token_flow.required | token_flow.provides) - set(fields))
+        if undeclared:
+            raise CredentialTypeError(
+                f'{where}: its {flow_name} token flow reads or mints {", ".join(undeclared)}, which is no field of the type'
+            )
+        # A field the flow reads as a secret (a client secret, a key file) is
+        # declared secret: a plain one would be stored unsealed and listed (R318)
+        sealed: Set[str] = set()
+        _field_names(schema.get('properties'), [], where, secret=sealed)
+        plain = sorted(token_flow.secret - sealed)
+        if plain:
+            raise CredentialTypeError(
+                f'{where}: its {flow_name} token flow reads {", ".join(plain)} as a secret, which the type '
+                'declares as a plain field ("secret": true is missing)'
+            )
+    for key in ('authorize', 'refresh'):
+        _builtin(schema, key, where, OAUTH_FLOWS, 'OAuth flow')
+
+    # Step 8b: its transport. A gRPC type's credential is gRPC metadata, so
+    # header placements only; its requests are protobuf streams to fixed
+    # method paths, so no client base, no body targets, no usage tap and no
+    # query; and the services it lists are how the gRPC relay picks it
+    transport, grpc_services, grpc_metadata = _transport(
+        schema, where, placements, allow, deny, client_base, body_targets, usage
+    )
+    # No regions or host template on a gRPC type yet (R269 beside E4): the
+    # relay's origin rules were built for one fixed or field origin
+    if transport == 'grpc' and (regions or host_template is not None):
+        raise CredentialTypeError(f'{where}: a grpc type takes no regions or host template (yet)')
+
+    # Step 8c: served unprefixed on the HTTP listener as well. Such a request
+    # names no type, so its label comes from the hooks' header only: a type
+    # whose key goes in a query or the path (where a label could sit in a
+    # request no hook built), in a frame or a signature, is not served so
+    unprefixed = schema.get('unprefixed', False)
+    if not isinstance(unprefixed, bool):
+        raise CredentialTypeError(f'{where}: unprefixed is true or false')
+    if unprefixed:
+        kinds = sorted({p.kind for p in placements if p.kind != 'header'})
+        if kinds:
+            raise CredentialTypeError(
+                f'{where}: an unprefixed type takes its credential in headers only, not {", ".join(kinds)}'
+            )
+
+    # Step 8d: its store's own TLS (O7): a CA, and on a signing type the switch that turns the check off
+    tls = _tls(schema, where, fields, placements)
+
+    # Step 9: what its rules judge is what the relay holds when it judges: a
+    # request is judged before a token is minted (with a stand-in where the
+    # minted fields go, so a refused request mints nothing) and before it is
+    # signed. A rule on a header or query parameter a placement writes from
+    # a minted field would judge the stand-in, and one on a header the signer
+    # writes would judge nothing, refusing what the request as sent passes
+    judged = {
+        (kind, name.lower())
+        for rule in (*(allow or ()), *deny)
+        for kind, conditions in (('header', rule.headers), ('query', rule.query))
+        for name, _ in conditions
+    }
+    if token_flow is not None:
+        minted_at = {
+            (placement.kind, placement.name.lower())
+            for placement in placements
+            if placement.kind in ('header', 'query')
+            and placement.value is not None
+            and set(placement.value.names) & token_flow.provides
+        }
+        clash = sorted(f'{kind} {name}' for kind, name in minted_at & judged)
+        if clash:
+            raise CredentialTypeError(
+                f'{where}: a rule judges the {", ".join(clash)} its {flow_name} token flow mints, '
+                'which the proxy judges before the token is minted'
+            )
+    signer = next((p.signer for p in placements if p.kind == 'sign' and p.signer is not None), None)
+    if signer is not None:
+        clash = sorted(name for kind, name in judged if kind == 'header' and name in signer.drops)
+        if clash:
+            raise CredentialTypeError(
+                f'{where}: a rule judges the {", ".join(clash)} header, which the {signer.name} signer '
+                'writes after the rules judge a request'
+            )
+
+    return CredentialType(
+        name=name,
+        auth=placements,
+        rules=RuleSet(allow, deny, scoped),
+        body_targets=body_targets,
+        object_paths=object_paths,
+        tls=tls,
+        origin=fixed,
+        origin_field=origin_field,
+        client_base=client_base,
+        usage=usage,
+        include_usage=include_usage,
+        label=_text(schema, 'label', where),
+        description=_text(schema, 'description', where),
+        fields=fields,
+        token_flow=token_flow,
+        regions=regions,
+        host_template=host_template,
+        transport=transport,
+        grpc_services=grpc_services,
+        grpc_metadata=grpc_metadata,
+        unprefixed=unprefixed,
+    )
+
+
+# ==== Reading a login type ============================================================
+
+
+def _field_ref(raw: Any, where: str, fields: Tuple[str, ...]) -> Optional[Template]:
+    """
+    A login type's value that is exactly one ``$field``, as a template reading it.
+
+    Args:
+        raw: The value as declared.
+        where: What a refusal names.
+        fields: The type's fields' short names: the only names it may read.
+
+    Returns:
+        The template; None when the value is not one ``$field`` (a literal, or not text).
+
+    Raises:
+        CredentialTypeError: It names a field the type does not have.
+    """
+    if not isinstance(raw, str) or not _ORIGIN_FIELD.fullmatch(raw):
+        return None
+    value = Template.parse(raw, where)
+    if value.names[0] not in fields:
+        raise CredentialTypeError(f'{where} reads {value.names[0]}, which is no field of the type')
+    return value
+
+
+def _is_literal_host(text: str) -> bool:
+    """
+    Whether a login origin's literal host is one the proxy can log in to: a host name or an IPv6 address.
+
+    It holds no ``/``, ``?``, ``#``, ``@``, ``\\``, ``$``, space or control
+    character, and nothing outside printable ASCII: an internationalised
+    name is written in punycode (``xn--...``), so no Unicode space or
+    look-alike character reaches the login, which would refuse it as
+    ``bad_origin``. The proxy reads a host holding a colon as an IPv6 address
+    (``task_identity``), so ``db.example.com:5432`` is no host; brackets
+    stand only around a whole IPv6 address (``[::1]``). An address with a
+    zone (``fe80::1%eth0``) is refused: a type never names one machine's
+    interface. The engine reads a literal host by the same rule
+    (``services.cpp``, ``checkLoginOrigin``).
+
+    Args:
+        text: The host as declared.
+
+    Returns:
+        Whether it is a host name or an IPv6 address, bracketed or not.
+    """
+    if not text or any(c in _BAD_HOST or ord(c) <= 0x20 or ord(c) >= 0x7F for c in text):
+        return False
+    bracketed = len(text) > 1 and text[0] == '[' and text[-1] == ']'
+    bare = text[1:-1] if bracketed else text
+    if '[' in bare or ']' in bare:
+        return False
+    if not bracketed and ':' not in bare:
+        return True
+    if '%' in bare:
+        return False
+    try:
+        ipaddress.IPv6Address(bare)
+    except ValueError:
+        return False
+    return True
+
+
+def _read_login_origin(raw: Any, where: str, fields: Tuple[str, ...]) -> LoginOrigin:
+    """
+    A login type's origin: exactly ``{"host": V, "port": V}``, each one ``$field`` or a literal.
+
+    A literal host is a host name or an IPv6 address, bracketed or not
+    (:func:`_is_literal_host`): no scheme, no port, and no ``/``, ``?``,
+    ``#``, ``@``, ``\\``, ``$``, space, control or non-ASCII character. A literal port is
+    a whole number from 1 to 65535 (a JSON number, not text).
+
+    Args:
+        raw: ``origin`` as declared.
+        where: What a refusal names.
+        fields: The type's fields' short names.
+
+    Returns:
+        The origin, each part a template; a literal one names no field.
+
+    Raises:
+        CredentialTypeError: Anything else.
+    """
+    # Step 1: an object of a host and a port, and nothing else
+    if not isinstance(raw, Mapping):
+        raise CredentialTypeError(f'{where}: origin is {{"host": ..., "port": ...}} for a login type, not {raw!r}')
+    unknown = sorted(str(key) for key in raw if key not in ('host', 'port'))
+    if unknown:
+        raise CredentialTypeError(f'{where}: origin holds {", ".join(unknown)}, which a login origin does not take')
+    missing = [key for key in ('host', 'port') if key not in raw]
+    if missing:
+        raise CredentialTypeError(f'{where}: origin names no {" and no ".join(missing)}')
+
+    # Step 2: the host, a field, a host name, or an IPv6 address
+    host = _field_ref(raw['host'], f"{where}: origin's host", fields)
+    if host is None:
+        text = raw['host']
+        if not isinstance(text, str) or not _is_literal_host(text):
+            raise CredentialTypeError(
+                f"{where}: origin's host is one $field, a host name, or an IPv6 address (bracketed or not), "
+                f'in ASCII with no scheme or port, not {text!r}'
+            )
+        host = Template.parse(text, f"{where}: origin's host")
+
+    # Step 3: the port, a field or a number from 1 to 65535 (bool is no number here)
+    port = _field_ref(raw['port'], f"{where}: origin's port", fields)
+    if port is None:
+        number = raw['port']
+        if type(number) is not int or not 1 <= number <= 65535:
+            raise CredentialTypeError(f"{where}: origin's port is one $field or a port from 1 to 65535, not {number!r}")
+        port = Template.parse(str(number), f"{where}: origin's port")
+    return LoginOrigin(host, port)
+
+
+def _secret_password(password: Template, where: str, secrets: FrozenSet[str]) -> Template:
+    """
+    A login password's field, refused unless it is a secret one.
+
+    A connection's secret fields are kept in the keyring; any other field is
+    saved in plain text and listed to everyone who sees the connection, so a
+    password read from one would be shown to them. The engine refuses the
+    same type (``services.cpp``, ``checkLoginSecrets``).
+
+    Args:
+        password: The password, one ``$field`` already checked against the type's fields.
+        where: What a refusal names.
+        secrets: The short names of the type's fields marked ``secret: true``.
+
+    Returns:
+        The password, as given.
+
+    Raises:
+        CredentialTypeError: Its field is not marked ``secret: true``.
+    """
+    name = password.names[0]
+    if name not in secrets:
+        raise CredentialTypeError(
+            f'{where} reads {name}, a field without "secret": true: a password is read from a secret field only'
+        )
+    return password
+
+
+def _read_login(raw: Any, where: str, fields: Tuple[str, ...], secrets: FrozenSet[str]) -> LoginAuth:
+    """
+    A login type's ``auth``: exactly one login placement, ``{"type": "login", "user": V, "password": "$field"}``.
+
+    Args:
+        raw: ``auth`` as declared.
+        where: What a refusal names.
+        fields: The type's fields' short names.
+        secrets: The short names of its fields marked ``secret: true``.
+
+    Returns:
+        The user (one ``$field`` or a literal name) and the password (one
+        secret ``$field``: a password is never written in a type).
+
+    Raises:
+        CredentialTypeError: Anything else: another placement, a second one,
+            a key a login placement does not take, a password read from a
+            field that is not secret.
+    """
+    # Step 1: one placement, a login one, holding only its keys; the kind is
+    # compared, never looked up, so a list there cannot raise TypeError
+    if not isinstance(raw, list) or len(raw) != 1:
+        raise CredentialTypeError(
+            f'{where}: auth is one login placement, [{{"type": "login", "user": ..., "password": ...}}]'
+        )
+    entry, where = raw[0], f'{where}: auth entry 1'
+    if not isinstance(entry, Mapping):
+        raise CredentialTypeError(f'{where} is an object')
+    kind = entry.get('type')
+    if kind != 'login':
+        raise CredentialTypeError(f'{where} is of type login, the one placement a login type takes, not {kind!r}')
+    unknown = sorted(str(key) for key in entry if key not in LOGIN_KEYS)
+    if unknown:
+        raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a login placement does not take')
+
+    # Step 2: the user, a field or a literal name
+    user = _field_ref(entry.get('user'), f"{where}'s user", fields)
+    if user is None:
+        text = entry.get('user')
+        if not isinstance(text, str) or not text or '$' in text:
+            raise CredentialTypeError(f'{where}\'s user is one $field or a literal name with no "$", not {text!r}')
+        user = Template.parse(text, f"{where}'s user")
+
+    # Step 3: the password, a secret field only; what it holds is never named here
+    password = _field_ref(entry.get('password'), f"{where}'s password", fields)
+    if password is None:
+        raise CredentialTypeError(f"{where}'s password is one $field: a password is never written in a type")
+    return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets))
+
+
+def _read_tiers(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], secrets: FrozenSet[str]
+) -> Optional[LoginAuth]:
+    """
+    A login type's read tier: ``tiers`` is ``{"read": {"user": "$field", "password": "$field"}}``.
+
+    Args:
+        schema: The type's schema.
+        where: What a refusal names.
+        fields: The type's fields' short names.
+        secrets: The short names of its fields marked ``secret: true``.
+
+    Returns:
+        The read-only user and password; None when the type has no ``tiers``.
+
+    Raises:
+        CredentialTypeError: A tier other than ``read``, an empty ``tiers``,
+            a tier whose user or password is not one ``$field``, or whose
+            password's field is not secret.
+    """
+    # Step 1: an object naming the read tier and no other
+    if 'tiers' not in schema:
+        return None
+    tiers = schema['tiers']
+    if not isinstance(tiers, Mapping) or not tiers:
+        raise CredentialTypeError(f'{where}: tiers is {{"read": {{"user": "$field", "password": "$field"}}}}')
+    unknown = sorted(str(key) for key in tiers if key != 'read')
+    if unknown:
+        raise CredentialTypeError(f'{where}: tiers holds {", ".join(unknown)}; a login type has a read tier only')
+
+    # Step 2: the read tier, a user and a password, each one field
+    read, where = tiers['read'], f'{where}: the read tier'
+    if not isinstance(read, Mapping):
+        raise CredentialTypeError(f'{where} is {{"user": "$field", "password": "$field"}}')
+    unknown = sorted(str(key) for key in read if key not in TIER_KEYS)
+    if unknown:
+        raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a tier does not take')
+    user = _field_ref(read.get('user'), f"{where}'s user", fields)
+    password = _field_ref(read.get('password'), f"{where}'s password", fields)
+    if user is None or password is None:
+        raise CredentialTypeError(f"{where}'s user and password are each one $field")
+    return LoginAuth(user, _secret_password(password, f"{where}'s password", secrets))
+
+
+def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> CredentialType:
+    """
+    Read a login type's schema: one whose ``protocol`` names the database wire protocol its connections speak.
+
+    The login lane (:mod:`ai.egress.login`) serves it: a node's own driver
+    logs in to the proxy, which logs in to the database as the connection's
+    user (or, for a connection that allows ``read`` and not ``write``, its
+    read-only user) and relays the bytes. It reads no request, so it takes
+    none of an HTTP type's members, and it resolves its origin itself, so it
+    takes no regions and no host template.
+
+    Args:
+        name: The type's name, already checked.
+        schema: Its schema: an object of known keys that names itself.
+        where: What a refusal names.
+
+    Returns:
+        The type: no placement in ``auth``, ``origin`` ``''``, and its
+        protocol, login origin, login and read tier.
+
+    Raises:
+        CredentialTypeError: A schema the proxy cannot serve; the message names
+            the type and what is wrong, never a value of a connection.
+    """
+    # Step 1: a protocol the proxy has a terminator for; one the engine knows
+    # of and the proxy does not yet is refused, saying which
+    protocol = schema.get('protocol')
+    if isinstance(protocol, str) and protocol in UNBUILT_PROTOCOLS:
+        raise CredentialTypeError(
+            f'{where} speaks {protocol}, whose login lane the proxy does not have yet: this type cannot be used'
+        )
+    if not isinstance(protocol, str) or protocol not in LOGIN_PROTOCOLS:
+        raise CredentialTypeError(f'{where}: protocol names {protocol!r}, which is no login protocol the proxy knows')
+
+    # Step 2: none of an HTTP type's members, which read requests the login lane never sees
+    http = sorted(key for key in schema if key in _HTTP_ONLY_KEYS)
+    if http:
+        raise CredentialTypeError(f'{where} holds {", ".join(http)}, which a login type does not take')
+
+    # Step 2b: no regions and no host template: the login lane resolves a login type's origin itself
+    origin = schema.get('origin')
+    template = isinstance(origin, str) and '$' in origin and not origin.startswith('$')
+    if 'regions' in schema or 'hostLabels' in schema or template:
+        raise CredentialTypeError(
+            f'{where} is a login type, whose login lane resolves its origin itself: it takes no regions, '
+            'host template or hostLabels'
+        )
+
+    # Step 3: its fields (the required ones matter only to an optional HTTP placement, which a login type has none of)
+    fields, scoped, _required = _fields(schema.get('properties'), where)
+    secret: Set[str] = set()
+    _field_names(schema['properties'], [], where, secret=secret)
+
+    # Step 4: where it logs in, as whom, and as whom to read only; each
+    # password is read from a secret field
+    login_origin = _read_login_origin(schema.get('origin'), where, fields)
+    login = _read_login(schema.get('auth'), where, fields, frozenset(secret))
+    read_tier = _read_tiers(schema, where, fields, frozenset(secret))
+
+    # Step 5: its scopes field, at the top of its fields: a connection lists
+    # there its tiers (read, write) and the databases it may log in to, so
+    # a type without one could never log in
+    if not scoped:
+        raise CredentialTypeError(
+            f'{where} has no {name}.scopes: a login connection lists there read and/or write and the '
+            'databases it may log in to, so without one it could never log in'
+        )
+
+    return CredentialType(
+        name=name,
+        auth=(),
+        rules=RuleSet(scoped=True),
+        label=_text(schema, 'label', where),
+        description=_text(schema, 'description', where),
+        fields=fields,
+        protocol=protocol,
+        login_origin=login_origin,
+        login=login,
+        read_tier=read_tier,
+    )
+
+
+def _transport(
+    schema: Mapping[str, Any],
+    where: str,
+    placements: Tuple[Placement, ...],
+    allow: Any,
+    deny: Any,
+    client_base: str,
+    body_targets: Tuple[BodyTarget, ...],
+    usage: str,
+) -> Tuple[str, Tuple[str, ...], Tuple[str, ...]]:
+    """
+    Read a type's ``transport`` and, for ``grpc``, its ``grpcServices`` and ``grpcMetadata``.
+
+    Args:
+        schema: The type's schema.
+        where: What a refusal names.
+        placements: Its placements, read.
+        allow: Its allow rules, read (None when it has none).
+        deny: Its deny rules, read.
+        client_base: Its client base, read.
+        body_targets: Its body targets, read.
+        usage: Its usage parser's name, read.
+
+    Returns:
+        ``(transport, the gRPC services it serves, the engine metadata it lets through)``.
+
+    Raises:
+        CredentialTypeError: A transport the proxy has no relay for; a
+            ``grpcServices`` or ``grpcMetadata`` on an HTTP type; a gRPC type
+            with a non-header placement, a client base, body targets (an
+            empty list included), a usage parser, a rule on the query, no
+            well-formed services, metadata names that are not header names,
+            or that name a credential, a slot or a header the proxy writes;
+            or one that is also unprefixed.
+    """
+    # Step 1: the transport, HTTP unless it says otherwise
+    transport = schema.get('transport', 'http')
+    if not isinstance(transport, str) or transport not in TRANSPORTS:
+        raise CredentialTypeError(f'{where}: transport is {" or ".join(TRANSPORTS)}, not {transport!r}')
+    if transport == 'http':
+        for key in ('grpcServices', 'grpcMetadata'):
+            if key in schema:
+                raise CredentialTypeError(f'{where}: {key} is for a type whose transport is grpc')
+        return transport, (), ()
+
+    # Step 2: what a gRPC stream can carry: metadata, and nothing of HTTP's.
+    # Never served unprefixed too: that route is HTTP's, and would carry a
+    # query a gRPC type's rules never judge
+    kinds = sorted({p.kind for p in placements if p.kind != 'header'})
+    if kinds:
+        raise CredentialTypeError(f'{where}: a grpc type takes its credential in headers only, not {", ".join(kinds)}')
+    if schema.get('unprefixed') is True:
+        raise CredentialTypeError(f'{where}: a grpc type is not served unprefixed (that route is HTTP)')
+    if client_base:
+        raise CredentialTypeError(f'{where}: a grpc type has no clientBase')
+    if body_targets or 'bodyTargets' in schema:
+        raise CredentialTypeError(f'{where}: a grpc type has no bodyTargets (its bodies are protobuf)')
+    if 'objectPaths' in schema:
+        raise CredentialTypeError(f'{where}: a grpc type has no objectPaths (its paths are fixed methods)')
+    if 'tls' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "tls"')
+    if usage:
+        raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
+    if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):
+        raise CredentialTypeError(f"{where}: a grpc type's rules judge no query (a gRPC request has none)")
+
+    # Step 3: the services it serves, each a full name, none twice
+    services = schema.get('grpcServices')
+    if not isinstance(services, list) or not services:
+        raise CredentialTypeError(f'{where}: a grpc type lists the gRPC services it serves in grpcServices')
+    for service in services:
+        if not isinstance(service, str) or len(service) > _GRPC_SERVICE_MAX or not _GRPC_SERVICE.fullmatch(service):
+            raise CredentialTypeError(
+                f'{where}: grpcServices holds {service!r}, which is not a gRPC service name '
+                '(dotted identifiers, such as "milvus.proto.milvus.MilvusService")'
+            )
+    if len(set(services)) != len(services):
+        raise CredentialTypeError(f'{where}: grpcServices names a service twice')
+
+    # Step 4: the engine metadata it lets through beyond gRPC's own: header
+    # names, none a credential, one of its slots or one the proxy writes
+    metadata = schema.get('grpcMetadata', [])
+    if not isinstance(metadata, list):
+        raise CredentialTypeError(f'{where}: grpcMetadata lists the metadata names the proxy lets through')
+    slots = {p.name for p in placements if p.kind == 'header'}
+    names = []
+    for entry in metadata:
+        if not isinstance(entry, str) or not _HEADER_NAME.fullmatch(entry) or entry != entry.lower():
+            raise CredentialTypeError(f'{where}: grpcMetadata holds {entry!r}, which is not a lower-case header name')
+        if entry in _RESERVED_HEADERS or entry in _CREDENTIAL_METADATA or entry in slots:
+            raise CredentialTypeError(
+                f'{where}: grpcMetadata names {entry!r}, a credential, one of its slots or a header the proxy writes'
+            )
+        names.append(entry)
+    if len(set(names)) != len(names):
+        raise CredentialTypeError(f'{where}: grpcMetadata names a header twice')
+    return transport, tuple(services), tuple(names)
+
+
+class CredentialTypes:
+    """The proxy's table of credential types by name, and why each declared type it cannot serve is left out."""
+
+    def __init__(self, types: Iterable[CredentialType] = (), refused: Optional[Mapping[str, str]] = None) -> None:
+        """
+        Args:
+            types: The types; a name may appear once.
+            refused: Declared types left out, each with its reason.
+
+        Raises:
+            CredentialTypeError: A name appears twice.
+        """
+        self._types: Dict[str, CredentialType] = {}
+        for ctype in types:
+            if ctype.name in self._types:
+                raise CredentialTypeError(f'Credential type {ctype.name!r} is declared twice')
+            self._types[ctype.name] = ctype
+        self._refused: Dict[str, str] = dict(refused or {})
+
+        # The gRPC relay picks a stream's type by its service: a service two
+        # types claim would make that choice ambiguous, so every type that
+        # claims it is left out, each with the reason (none is preferred)
+        claims: Dict[str, List[str]] = {}
+        for ctype in self._types.values():
+            for service in ctype.grpc_services:
+                claims.setdefault(service, []).append(ctype.name)
+        for service, names in claims.items():
+            if len(names) > 1:
+                for name in names:
+                    self._types.pop(name, None)
+                    self._refused[name] = (
+                        f'Credential type {name!r} claims the gRPC service {service!r}, '
+                        f'as {" and ".join(repr(n) for n in names if n != name)} also does'
+                    )
+        self._by_service: Dict[str, CredentialType] = {
+            service: ctype for ctype in self._types.values() for service in ctype.grpc_services
+        }
+
+    def for_grpc_service(self, service: str) -> Optional[CredentialType]:
+        """
+        The one gRPC type that serves a service, or None when no type served here does.
+
+        Args:
+            service: The service's full name, from a stream's ``:path``.
+
+        Returns:
+            The type, or None.
+        """
+        return self._by_service.get(service)
+
+    @classmethod
+    def from_mapping(cls, raw: Any, *, strict: bool = False) -> 'CredentialTypes':
+        """
+        Build the table from ``{type: schema}``, as the engine hands it over.
+
+        Args:
+            raw: The schemas by type name.
+            strict: Raise at the first type that cannot be served, rather
+                than leave it out with its reason.
+
+        Returns:
+            The table.
+
+        Raises:
+            CredentialTypeError: ``raw`` is not an object; with ``strict``, a type the proxy cannot serve.
+        """
+        if not isinstance(raw, Mapping):
+            raise CredentialTypeError('The credential types are an object of schemas by type name')
+        types: List[CredentialType] = []
+        refused: Dict[str, str] = {}
+        for name, schema in raw.items():
+            try:
+                types.append(parse_type(name, schema))
+            except CredentialTypeError as error:
+                if strict:
+                    raise
+                refused[str(name)] = str(error)
+        return cls(types, refused)
+
+    def get(self, name: str) -> Optional[CredentialType]:
+        """
+        The type of that name, or None when it is unknown or cannot be served.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The type, or None.
+        """
+        return self._types.get(name)
+
+    def refusal(self, name: str) -> Optional[str]:
+        """
+        Why a declared type is left out of the table, or None when it is in it or not declared.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The reason.
+        """
+        return self._refused.get(name)
+
+    def __contains__(self, name: object) -> bool:
+        """Whether the table serves the type."""
+        return name in self._types
+
+    def __iter__(self) -> Iterator[CredentialType]:
+        """The types, in the order they were declared."""
+        return iter(self._types.values())
+
+
+# ==== The engine's types ==============================================================
+
+# The engine reads its services, the shared types' file and each node's own,
+# as it starts (``IServices::init``, in ``engine::init``, before any Python
+# script runs) and never again, so its answer and the table built from it
+# stand for the process. An empty answer is never kept: it is what a process
+# with no engine gets, or one whose registry is not filled, and it is asked
+# again at the next lookup, so a table taken too early can never stand for
+# the process. Reentrant: building the table reads the answer under the same lock
+_cache_lock = threading.RLock()
+_answer: Optional[Mapping[str, Any]] = None
+_built: Optional[CredentialTypes] = None
+
+
+def _ask_engine() -> Mapping[str, Any]:
+    """
+    Ask the engine for its credential types: the one place that does.
+
+    Returns:
+        ``rocketlib.getCredentialTypes([])`` as plain dicts; ``{}`` in a
+        process with no engine (the egress package run on its own).
+    """
+    # Imported here: the egress package stands alone, and rocketlib's binding
+    # exists only inside the engine's process
+    try:
+        from rocketlib import IJson, getCredentialTypes
+    except ImportError:
+        return {}
+    return IJson.toDict(getCredentialTypes([]))
+
+
+def load_credential_types() -> Mapping[str, Any]:
+    """
+    The credential types the engine declares, ``{type: resolved type}``, asked for once per process.
+
+    The engine parses ``services.credentials.json`` and the types the
+    registered nodes declare for themselves (``rocketlib.getCredentialTypes``).
+    A call's custom services are not asked for: the proxy serves the types
+    every caller sees. Kept beside the table, so a caller that reads a type
+    as the engine resolved it (each node's scope rule at every start,
+    validation and requirements read) costs a lookup, not an engine call.
+    An empty answer is not kept: the engine is asked again next time.
+
+    Returns:
+        The resolved types by name, shared by every caller: a read-only
+        mapping whose types are read, never changed. Empty in a process
+        with no engine, so every credential fails closed there.
+    """
+    global _answer
+    with _cache_lock:
+        if _answer is not None:
+            return _answer
+        answer = MappingProxyType(dict(_ask_engine()))
+        if answer:
+            _answer = answer
+        return answer
+
+
+def _engine_table() -> CredentialTypes:
+    """
+    The table built from the engine's answer: once, from the first answer that holds a type.
+
+    Returns:
+        The table; built afresh (and not kept) while the engine answers none.
+    """
+    global _built
+    with _cache_lock:
+        if _built is not None:
+            return _built
+        answer = load_credential_types()
+        table = CredentialTypes.from_mapping(answer)
+        if answer:
+            _built = table
+        return table
+
+
+class _EngineTypes(CredentialTypes):
+    """
+    The engine's table as :func:`credential_types` hands it out: one object for the process, read at each lookup.
+
+    A holder built as the server starts (the egress proxy, its relays and its
+    account store) keeps this object, never a copy of the table, so it serves
+    what the engine declares however early it was built: each lookup reads
+    the table :func:`_engine_table` holds, built once from the first answer
+    that holds a type.
+    """
+
+    def __init__(self) -> None:
+        """Hold no types of its own: every lookup reads the engine's table."""
+        super().__init__()
+
+    def get(self, name: str) -> Optional[CredentialType]:
+        """
+        The type of that name in the engine's table, or None when it is unknown or cannot be served.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The type, or None.
+        """
+        return _engine_table().get(name)
+
+    def refusal(self, name: str) -> Optional[str]:
+        """
+        Why the engine's table leaves a declared type out, or None.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The reason.
+        """
+        return _engine_table().refusal(name)
+
+    def for_grpc_service(self, service: str) -> Optional[CredentialType]:
+        """
+        The one gRPC type in the engine's table that serves a service, or None.
+
+        Args:
+            service: The service's full name.
+
+        Returns:
+            The type, or None.
+        """
+        return _engine_table().for_grpc_service(service)
+
+    def __contains__(self, name: object) -> bool:
+        """Whether the engine's table serves the type."""
+        return name in _engine_table()
+
+    def __iter__(self) -> Iterator[CredentialType]:
+        """The engine's types, in the order they were declared."""
+        return iter(_engine_table())
+
+
+#: The one table object every holder keeps.
+_ENGINE_TYPES = _EngineTypes()
+
+
+def credential_types() -> CredentialTypes:
+    """
+    The engine's credential types: one object for the process, built once from :func:`load_credential_types`.
+
+    Returns:
+        The table: the same object for the life of the process, which reads
+        the engine's types at each lookup until they hold one, and keeps
+        them from then on.
+    """
+    return _ENGINE_TYPES
+
+
+def forget_credential_types() -> None:
+    """Drop the engine's answer and the table built from it, so the next lookup asks the engine again."""
+    global _answer, _built
+    with _cache_lock:
+        _answer = None
+        _built = None

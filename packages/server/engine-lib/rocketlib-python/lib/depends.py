@@ -690,8 +690,22 @@ def bootstrap():
 # ---------------------------------------------------------------------------
 
 
+# Written into a node unpacked from its package (ai.common.node_packages.DIGEST_FILE)
+_UNPACKED_MARKER = '.rrnode.sha256'
+
+
+def _unpacked(path: str, executable_dir: str) -> bool:
+    """A file of a node unpacked at run time: the server already ships its copy in nodes/node-requirements."""
+    folder = os.path.dirname(path)
+    while folder.startswith(executable_dir) and folder != executable_dir:
+        if os.path.isfile(os.path.join(folder, _UNPACKED_MARKER)):
+            return True
+        folder = os.path.dirname(folder)
+    return False
+
+
 def _find_requirement_files() -> list[str]:
-    """Find all requirement files matching the glob patterns."""
+    """Find all requirement files matching the glob patterns, but an unpacked node's, so the lock's hash keeps."""
     executable_dir = _get_executable_dir()
     found = []
 
@@ -700,7 +714,7 @@ def _find_requirement_files() -> list[str]:
         matches = glob(full_pattern, recursive=True)
         for path in matches:
             abs_path = os.path.abspath(path)
-            if os.path.isfile(abs_path) and abs_path not in found:
+            if os.path.isfile(abs_path) and abs_path not in found and not _unpacked(abs_path, executable_dir):
                 found.append(abs_path)
 
     return found
@@ -714,7 +728,7 @@ def _find_override_files() -> list[str]:
         full_pattern = os.path.join(executable_dir, pattern)
         for path in glob(full_pattern, recursive=True):
             abs_path = os.path.abspath(path)
-            if os.path.isfile(abs_path) and abs_path not in found:
+            if os.path.isfile(abs_path) and abs_path not in found and not _unpacked(abs_path, executable_dir):
                 found.append(abs_path)
     return found
 
@@ -864,10 +878,24 @@ def _excludes_content() -> str:
     Excludes `uv` (bootstrapped by depends.py; pip-installing it crashes on Windows)
     and, on non-Darwin, plain `onnxruntime` (it clobbers onnxruntime-gpu in the same
     folder; the gpu build provides `import onnxruntime`).
+
+    Excludes, on every platform, the three opencv wheels that are not
+    `opencv-contrib-python`. All four opencv wheels write the same `cv2` folder and
+    each keeps its own install record, so two of them installed together leave one
+    wheel's binary under another's record. Packages name them as dependencies
+    (easyocr, python-doctr, surya-ocr); with these excluded no resolve can bring one
+    in, and `opencv-contrib-python`, the superset, is the only wheel that ever
+    writes `cv2`. `ai.common.opencv` installs it.
     """
+    # uv itself: bootstrapped here, never installed through a resolve
     excludes = 'uv\n'
+
+    # plain onnxruntime would overwrite the gpu build that shares its folder
     if platform.system() != 'Darwin':
         excludes += 'onnxruntime\n'
+
+    # every opencv wheel but the contrib one, so only one wheel can own cv2
+    excludes += 'opencv-python\nopencv-python-headless\nopencv-contrib-python-headless\n'
     return excludes
 
 

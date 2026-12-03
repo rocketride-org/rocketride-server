@@ -29,6 +29,7 @@ import type { CSSProperties } from 'react';
 import { commonStyles } from '../../themes/styles';
 import { ConnectionManager } from '../../connection/connection';
 import SettingsProvider from '../../providers/SettingsProvider';
+import { takeSettingsLink } from '../../util/settingsLink';
 
 // =============================================================================
 // TYPES
@@ -164,6 +165,18 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 		setOverlayState('settings');
 		setSettingsSection(ACCOUNT_SECTION_ID);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only: the flag is consumed once per (re)mount
+	}, []);
+
+	// --- Settings deep link ----------------------------------------------------
+	// `?settings=<section id>` (a server's credential refusal links one as its
+	// authUrl): the shell held it at boot, past any sign-in round trip, and the
+	// first mount that finds it opens Settings at that section. A section not
+	// listed yet (a rich source still loading) is selected once it appears.
+	useEffect(() => {
+		const section = takeSettingsLink();
+		if (!section) return;
+		setOverlayState('settings');
+		setSettingsSection(section);
 	}, []);
 
 	// --- Open-overlay requests from guest apps -------------------------------

@@ -46,14 +46,14 @@ import { DEFAULT_MODEL, parseModelChoice, type ModelChoice } from './model';
 import { openChatModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
-import { configureSessions, deleteSession as deleteStoredSession, getAgentSessions, getContext, isNotFound, saveSession } from './sessions';
-import type { AgentSessionFile, AgentSessionMeta } from './sessions';
+import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, isNotFound, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
+import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { looksLikeCredential, redactDeep, redactText } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
 import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, OPEN_VARIABLES, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
 import type { AppPrompts } from './wave/plan';
 
-export type { AgentSessionFile, AgentSessionMeta } from './sessions';
+export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 export { AGENTS_DIR } from './sessions';
 
 // =============================================================================
@@ -223,6 +223,8 @@ export class AgentSession {
 	private latest: { turnId: string; record: UndoRecord } | null = null;
 	/** Called when what the cards show changes outside the chat's rows (Undo became ready, or ran). */
 	private readonly listeners = new Set<() => void>();
+	/** The group the session belongs to, for hosts that group their sessions. */
+	readonly group?: string;
 
 	/**
 	 * Builds an in-memory session; private — hosts go through the statics.
@@ -233,8 +235,9 @@ export class AgentSession {
 	 * @param contextRefs - Workspace-relative context paths.
 	 * @param messages - The stored conversation.
 	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one.
+	 * @param group - The session's group, if any.
 	 */
-	private constructor(sessionId: string, title: string, date: number, contextRefs: string[], messages: ChatMessage[], scopeKey?: string, turns: TurnRecord[] = [], runsStarted: RunRecord[] = [], model?: unknown) {
+	private constructor(sessionId: string, title: string, date: number, contextRefs: string[], messages: ChatMessage[], scopeKey?: string, turns: TurnRecord[] = [], runsStarted: RunRecord[] = [], model?: unknown, group?: string) {
 		this.sessionId = sessionId;
 		this.title = title;
 		this.date = date;
@@ -244,6 +247,7 @@ export class AgentSession {
 		this.turns = turns;
 		this.runsStarted = runsStarted;
 		this.chosen = parseModelChoice(model) ?? findAgentHost()?.lastModel?.read() ?? DEFAULT_MODEL;
+		this.group = group;
 	}
 
 	// ── Statics — session management ─────────────────────────────────────
@@ -264,10 +268,59 @@ export class AgentSession {
 	 *
 	 * @param offset - Rows to skip. Defaults to 0.
 	 * @param count - Maximum rows to return. Defaults to 100.
+	 * @param group - Only this group's sessions; omitted = every session.
 	 * @returns The catalog page for the sidebar session list.
 	 */
-	static getSessions(offset = 0, count = 100): Promise<AgentSessionMeta[]> {
-		return getAgentSessions(offset, count);
+	static getSessions(offset = 0, count = 100, group?: string): Promise<AgentSessionMeta[]> {
+		return getAgentSessions(offset, count, group);
+	}
+
+	/**
+	 * Lists the groups (host-defined session folders), most recently touched first.
+	 *
+	 * @returns Every group row.
+	 */
+	static getGroups(): Promise<AgentSessionGroup[]> {
+		return getAgentGroups();
+	}
+
+	/**
+	 * Upserts one group row.
+	 *
+	 * @param group - The group to store.
+	 */
+	static saveGroup(group: AgentSessionGroup): Promise<void> {
+		return saveAgentGroup(group);
+	}
+
+	/**
+	 * Deletes one group with every session in it (files and rows).
+	 *
+	 * @param groupId - The group's id.
+	 */
+	static deleteGroup(groupId: string): Promise<void> {
+		return deleteAgentGroup(groupId);
+	}
+
+	/**
+	 * Deletes one group only when it holds no session, decided inside the
+	 * catalog's queue (a conversation committed meanwhile keeps it).
+	 *
+	 * @param groupId - The group's id.
+	 * @returns True when the group was removed.
+	 */
+	static deleteGroupIfEmpty(groupId: string): Promise<boolean> {
+		return deleteAgentGroupIfEmpty(groupId);
+	}
+
+	/**
+	 * Upserts one session's catalog row — the commit side of a save made with
+	 * `catalog: false` (a dev tool's controller owns the catalog).
+	 *
+	 * @param meta - The row to store.
+	 */
+	static saveSessionMeta(meta: AgentSessionMeta): Promise<void> {
+		return saveSessionMeta(meta);
 	}
 
 	/**
@@ -321,7 +374,7 @@ export class AgentSession {
 		const stored = JSON.parse(raw) as AgentSessionFile;
 		// step: a version 1 file has no turns and no runs, so its runs are nobody's
 		const v2 = stored.version === 2;
-		const session = new AgentSession(sessionId, stored.title ?? UNTITLED, stored.date ?? Date.now(), stored.contextRefs ?? [], stored.messages ?? [], stored.scopeKey, v2 ? (stored.turns ?? []) : [], v2 ? (stored.runsStarted ?? []) : [], stored.model);
+		const session = new AgentSession(sessionId, stored.title ?? UNTITLED, stored.date ?? Date.now(), stored.contextRefs ?? [], stored.messages ?? [], stored.scopeKey, v2 ? (stored.turns ?? []) : [], v2 ? (stored.runsStarted ?? []) : [], stored.model, stored.group);
 		session.stored = true;
 		return session;
 	}
@@ -330,10 +383,11 @@ export class AgentSession {
 	 * Mints a brand-new session. Nothing is written to disk until the first
 	 * send — abandoned empty sessions leave no files.
 	 *
+	 * @param group - The group the session belongs to, for hosts that group sessions.
 	 * @returns The new in-memory session.
 	 */
-	static newSession(): AgentSession {
-		return new AgentSession(crypto.randomUUID(), UNTITLED, Date.now(), [], []);
+	static newSession(group?: string): AgentSession {
+		return new AgentSession(crypto.randomUUID(), UNTITLED, Date.now(), [], [], group);
 	}
 
 	/**
@@ -777,13 +831,23 @@ export class AgentSession {
 	 * only as `[redacted]` (the history a turn sends is redacted in run.ts).
 	 *
 	 * @param messages - The full conversation as rendered by the chat hook.
+	 * @param options - `catalog: false` writes the file only (see saveSession).
 	 */
-	async save(messages: ChatMessage[]): Promise<void> {
-		await this.persist(messages);
+	async save(messages: ChatMessage[], options?: { catalog?: boolean }): Promise<void> {
+		await this.persist(messages, options);
+	}
+
+	/**
+	 * This session's catalog row, as {@link save} would write it.
+	 *
+	 * @returns The row.
+	 */
+	meta(): AgentSessionMeta {
+		return { sessionId: this.sessionId, date: this.date, title: redactText(this.title), ...(this.group !== undefined ? { group: this.group } : {}) };
 	}
 
 	/** Writes the session file (version 2: rows with cards, turns, runs, the model); writes land in the order asked. */
-	private async persist(messages: ChatMessage[]): Promise<void> {
+	private async persist(messages: ChatMessage[], options?: { catalog?: boolean }): Promise<void> {
 		const rows = this.withCards(messages, false).map((m) => ({ ...m, text: redactText(m.text), ...(m.card ? { card: redactDeep(m.card) } : {}) }));
 		this.messages = rows;
 		const file: AgentSessionFile = {
@@ -797,8 +861,9 @@ export class AgentSession {
 			turns: redactDeep(this.turns),
 			runsStarted: redactDeep(this.runsStarted),
 			model: this.chosen,
+			...(this.group !== undefined ? { group: this.group } : {}),
 		};
-		const write = this.saving.then(() => saveSession(file));
+		const write = this.saving.then(() => saveSession(file, options));
 		this.saving = write.catch(() => undefined);
 		await write;
 		this.stored = true;

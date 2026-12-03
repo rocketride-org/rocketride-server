@@ -36,6 +36,14 @@ class IInstance(LLMBase):
     # Raw image data accumulated across AVI chunks
     image_data: bytearray | None = None
 
+    def open(self, object):
+        """Reset the per-object buffers so nothing from a previous caller's object carries over.
+
+        Args:
+            object: The entry being opened (unused; the reset is the point).
+        """
+        self.image_data = None
+
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         # Handle AVI_BEGIN action
         if action == AVI_ACTION.BEGIN:
@@ -68,10 +76,10 @@ class IInstance(LLMBase):
             question.addContext(image_data_url)
 
             # Add the configured prompt as a question
-            question.addQuestion(self.IGlobal._chat._prompt)
+            question.addQuestion(self.settings.prompt)
 
             # Call the vision model and emit text output
-            answer = self.IGlobal._chat.chat(question)
+            answer = self._question(question)
             self.instance.writeText(answer.getText())
 
             # Clear the buffer
@@ -107,10 +115,10 @@ class IInstance(LLMBase):
             # page_content is base64-encoded PNG (frame grabber always outputs PNG)
             image_data_url = f'data:image/png;base64,{doc.page_content}'
             question.addContext(image_data_url)
-            question.addQuestion(self.IGlobal._chat._prompt)
+            question.addQuestion(self.settings.prompt)
 
             try:
-                answer = self.IGlobal._chat.chat(question)
+                answer = self._question(question)
             except Exception as e:
                 warning(f'Ollama Vision: inference failed for chunk {doc.metadata.chunkId}: {e}')
                 continue

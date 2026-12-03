@@ -30,8 +30,10 @@ from .engine import configureLogger
 from .engine import debug
 from .engine import error
 from .engine import expand
+from .engine import getCredentialTypes
 from .engine import getServiceDefinition
 from .engine import getServiceDefinitions
+from .engine import getServiceSchema
 from .engine import getTask
 from .engine import isCancelled
 from .engine import getVersion
@@ -41,8 +43,9 @@ from .engine import Lvl
 from .engine import monitorCompleted
 from .engine import monitorFailed
 from .engine import monitorMetrics
+from .engine import busyCpuMs
 from .engine import monitorOther
-from .engine import monitorSSE
+from .engine import monitorUser
 from .engine import monitorStatus
 from .engine import monitorDependencyDownload
 from .engine import outputEndpointParameters
@@ -51,14 +54,31 @@ from .engine import outputException
 from .engine import outputField
 from .engine import processArguments
 from .engine import readLine
+from .engine import releaseGlobals
 from .engine import resolveSecureParameters
 from .engine import validatePipeline
 from .engine import warning
 from .error import APERR
 from .error import Ec
+from .config import ConfigError
+from .config import ConfigView
+from .config import NodeInfo
+from .config import resolveConfig
+from .doors import DoorError
+from .doors import NodeFiles
+from .doors import NodeState
+from .doors import setNodeChannel
+from .gateway import GatewayError
+from .gateway import NodeServer
+from .gateway import setNodeGateway
+from .filters import BindingLogger
+from .filters import Caller
+from .filters import freeze_caller
+from .filters import NO_CALLER
 from .filters import IEndpointBase
 from .filters import IGlobalBase
 from .filters import IInstanceBase
+from .filters import IValidatorBase
 from .filters import IServiceEndpoint
 from .filters import IServiceFilterPipe
 from .filters import ILoader
@@ -96,9 +116,13 @@ __all__ = [
     'APERR',
     'args',
     'AVI_ACTION',
+    'Caller',
+    'ConfigError',
+    'ConfigView',
     'configureLogger',
     'debug',
     'DEFAULT_MAX_COMPONENT',
+    'DoorError',
     'Ec',
     'error',
     'Entry',
@@ -108,12 +132,17 @@ __all__ = [
     'extended_length_path',
     'Filters',
     'FLAGS',
+    'freeze_caller',
+    'GatewayError',
     'getObject',
+    'getCredentialTypes',
     'getServiceDefinition',
     'getServiceDefinitions',
+    'getServiceSchema',
     'getTask',
     'isCancelled',
     'getVersion',
+    'BindingLogger',
     'IControl',
     'IDict',
     'IEndpointBase',
@@ -131,16 +160,23 @@ __all__ = [
     'IInvokeMemory',
     'IJson',
     'ILoader',
+    'IValidatorBase',
     'isAppMonitor',
     'isLevelEnabled',
     'Lvl',
     'monitorCompleted',
     'monitorFailed',
     'monitorMetrics',
+    'busyCpuMs',
     'monitorOther',
-    'monitorSSE',
+    'monitorUser',
     'monitorStatus',
     'monitorDependencyDownload',
+    'NO_CALLER',
+    'NodeFiles',
+    'NodeInfo',
+    'NodeServer',
+    'NodeState',
     'OPEN_MODE',
     'outputEndpointParameters',
     'outputEntry',
@@ -148,9 +184,13 @@ __all__ = [
     'outputField',
     'processArguments',
     'readLine',
+    'releaseGlobals',
+    'resolveConfig',
     'resolveSecureParameters',
     'PROTOCOL_CAPS',
     'SERVICE_MODE',
+    'setNodeChannel',
+    'setNodeGateway',
     'shorten_path_component',
     'shorten_path_components',
     'TAG',

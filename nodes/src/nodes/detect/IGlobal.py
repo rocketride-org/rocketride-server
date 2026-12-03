@@ -22,63 +22,37 @@
 # SOFTWARE.
 # =============================================================================
 
-from rocketlib import IGlobalBase, OPEN_MODE, warning
-from ai.common.config import Config
+"""
+Global handler for the Object Detection node.
+
+The control's configuration picks the backend (the selected profile's
+``engine`` constant), which is the model whose weights load here, once per
+control. The threshold and the prompt are per-call parameters: the instance
+reads them from its settings and passes them to ``Detector.detect``.
+"""
+
+from rocketlib import IGlobalBase
+from ai.common.models.vision.detection import Detector
 
 
 class IGlobal(IGlobalBase):
+    """One control's detector: the loaded backend and the lock that serializes local inference."""
+
     detector = None
     device_lock = None
 
     def beginGlobal(self):
-        """Build the shared Detector facade from node config; validate the open-vocab prompt."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Build the shared Detector facade for the control's backend.
 
-        from ai.common.models.vision.detection import (
-            Detector,
-            DEFAULT_BACKEND,
-            BACKENDS,
-            OPEN_VOCAB_BACKENDS,
-            DEFAULT_THRESHOLD,
-        )
+        The selected profile pins the backend engine, which is the model
+        identity. The facade's own threshold and prompt stay at their defaults:
+        every call passes its own.
+        """
+        self.detector = Detector(backend=self.config.engine, device=None)
 
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        conn = self.glb.connConfig
-
-        backend = str(config.get('engine', DEFAULT_BACKEND)).lower().strip()
-        if backend not in BACKENDS:
-            warning(f'detect: unknown engine "{backend}", defaulting to {DEFAULT_BACKEND}')
-            backend = DEFAULT_BACKEND
-
-        prompt = (config.get('prompt') or conn.get('detect.prompt') or conn.get('prompt') or '').strip()
-        # Check threshold
-        raw_threshold = conn.get('detect.threshold', config.get('threshold', DEFAULT_THRESHOLD))
-        try:
-            threshold = float(raw_threshold)
-        except (TypeError, ValueError):
-            threshold = None
-        if threshold is None or not (0.0 <= threshold <= 1.0):
-            warning(f'detect: invalid threshold {raw_threshold!r}, using default {DEFAULT_THRESHOLD}')
-            threshold = DEFAULT_THRESHOLD
-
-        classes = [c.strip() for c in prompt.replace('.', ',').split(',') if c.strip()]
-        if backend in OPEN_VOCAB_BACKENDS and not classes:
-            raise ValueError(
-                f'detect: engine "{backend}" requires a non-empty prompt (detect.prompt). '
-                'Set a prompt in the UI (e.g. "person . car . dog") and restart the pipeline.'
-            )
-
-        revision = (config.get('revision') or '').strip() or None
-
-        self.detector = Detector(
-            backend=backend, device=None, threshold=threshold, prompt=prompt or None, revision=revision
-        )
-
-        # Local inference must serialize GPU access
-        from ai.common.models.base import make_device_lock
-
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op
+        self.device_lock = self.detector.lock
 
     def endGlobal(self):
         """Disconnect the facade and release shared state on teardown."""

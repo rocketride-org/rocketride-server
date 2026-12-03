@@ -37,6 +37,7 @@ const path = require('path');
 const { glob } = require('glob');
 const {
 	execCommand,
+	execLocalBin,
 	removeDirs,
 	removeDirAndParents,
 	PROJECT_ROOT,
@@ -128,7 +129,7 @@ function makeCompileCjsAction() {
 				task.output = 'No changes detected';
 				return;
 			}
-			await execCommand('npx', ['tsc', '-p', 'tsconfig.cjs.json'], { task, cwd: PACKAGE_DIR });
+			await execLocalBin('tsc', ['-p', 'tsconfig.cjs.json'], { task, cwd: PACKAGE_DIR });
 		},
 	};
 }
@@ -142,7 +143,7 @@ function makeCompileEsmAction() {
 				task.output = 'No changes detected';
 				return;
 			}
-			await execCommand('npx', ['tsc', '-p', 'tsconfig.esm.json'], { task, cwd: PACKAGE_DIR });
+			await execLocalBin('tsc', ['-p', 'tsconfig.esm.json'], { task, cwd: PACKAGE_DIR });
 		},
 	};
 }
@@ -156,7 +157,7 @@ function makeGenerateTypesAction() {
 				task.output = 'No changes detected';
 				return;
 			}
-			await execCommand('npx', ['tsc', '-p', 'tsconfig.types.json'], { task, cwd: PACKAGE_DIR });
+			await execLocalBin('tsc', ['-p', 'tsconfig.types.json'], { task, cwd: PACKAGE_DIR });
 			// Strip private/protected members from the emitted declarations so the
 			// public .d.ts surface is structural (no nominal implementation brands
 			// leaking to consumers or into the frozen shell-api contract).
@@ -176,7 +177,7 @@ function makeCompileCliAction() {
 				task.output = 'No changes detected';
 				return;
 			}
-			await execCommand('npx', ['tsc', '-p', 'tsconfig.cli.json'], { task, cwd: PACKAGE_DIR });
+			await execLocalBin('tsc', ['-p', 'tsconfig.cli.json'], { task, cwd: PACKAGE_DIR });
 		},
 	};
 }
@@ -278,7 +279,8 @@ function makeStartTestServerAction(options = {}) {
 				// expect a shared API key between server and client. Default to the
 				// same local-dev key used by tests when ROCKETRIDE_APIKEY is unset.
 				env: {
-					ROCKETRIDE_APIKEY: apikey,
+					// The server's own key (RR_APIKEY); the tests send it as ROCKETRIDE_APIKEY
+					RR_APIKEY: apikey,
 				},
 				onOutput: (text) => {
 					if (taskComplete) return;
@@ -333,12 +335,12 @@ function makeRunJestAction(options = {}) {
 				ROCKETRIDE_APIKEY: bracket.apikey || process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
 			};
 
-			const jestArgs = ['jest', '--verbose', '--colors'];
+			const jestArgs = ['--verbose', '--colors'];
 			if (options.jest) {
 				jestArgs.push(...options.jest);
 			}
 
-			await execCommand('npx', jestArgs, {
+			await execLocalBin('jest', jestArgs, {
 				task,
 				cwd: PACKAGE_DIR,
 				env: testEnv,
@@ -363,6 +365,24 @@ function makeContractScriptAction(flag) {
 			await execCommand('node', args, { task, cwd: PACKAGE_DIR });
 		},
 	});
+}
+
+/**
+ * Action factory for the floor-scoping tests (scripts/contract-floors.test.js):
+ * per-major floor selection and CRLF-proof floor reads. Built-in runner only,
+ * no toolchain, so it runs ahead of the regen it guards.
+ *
+ * @returns {Object} Action with run method.
+ */
+function makeFloorsTestAction() {
+	return {
+		run: async (ctx, task) => {
+			await execCommand('node', ['--test', path.join(__dirname, 'contract-floors.test.js')], {
+				task,
+				cwd: PACKAGE_DIR,
+			});
+		},
+	};
 }
 
 // ============================================================================
@@ -392,6 +412,7 @@ module.exports = {
 		{ name: 'client-typescript:freeze-run', action: makeContractScriptAction() },
 		{ name: 'client-typescript:check-run', action: makeContractScriptAction('--check') },
 		{ name: 'client-typescript:regen-run', action: makeContractScriptAction('--regen') },
+		{ name: 'client-typescript:floors-test', action: makeFloorsTestAction },
 
 		// Public actions (have descriptions)
 		{
@@ -460,14 +481,16 @@ module.exports = {
 		},
 		{
 			// Regenerate the DERIVED contract artifacts (barrels + conformance
-			// file) from the immutable frozen floors, then verify the floors
-			// hold. Must be a no-op on a clean tree — CI pairs this with
-			// `git diff --exit-code` so a hand-edited floor cannot launder a
-			// breaking change past the tsc floors.
+			// file) from the immutable frozen floors of the package major, then
+			// verify the floors hold. Must be a no-op on a clean tree — CI
+			// pairs this with `git diff --exit-code` so a hand-edited check or
+			// barrel line cannot launder a breaking change past the tsc floors
+			// (an edit to a floor itself is `freeze-client-api.js --released`). The
+			// floor-scoping tests run first.
 			name: 'client-typescript:regen',
 			action: () => ({
 				description: 'Regenerate derived client SDK contract artifacts from the immutable floors',
-				steps: ['client-typescript:regen-run'],
+				steps: ['client-typescript:floors-test', 'client-typescript:regen-run'],
 			}),
 		},
 		{

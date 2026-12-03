@@ -49,6 +49,7 @@ import ai.modules.shell.data_sources as ds
 import ai.modules.shell.pages as pages
 import ai.modules.shell.public_pages as pp
 import ai.modules.shell.shell as shell_mod
+import ai.modules.shell.template as template_mod
 from ai.modules.shell.pages import FALLBACK_PATH, public_page
 from ai.modules.shell.public_pages import Aggregate, Page
 
@@ -419,7 +420,9 @@ def test_store_text_never_becomes_a_url(acct, shell_root):
 
 
 @pytest.mark.parametrize('entry', ['plans', 'plans:acme.brandy', 'app:acme.brandy'])
-def test_failed_binding_is_served_but_not_cached(acct, shell_root, warned, entry):
+def test_failed_binding_is_served_but_not_cached(acct, shell_root, warned, entry, monkeypatch):
+    # The render's own time counts against a bound page's max-age: keep the clock still.
+    monkeypatch.setattr(pages, 'monotonic', lambda: 1000.0)
     acct.plans['rocketride.home'] = acct.plans['acme.brandy'] = PLANS
     _seed()
     _serve(_page('/pricing', [entry]))
@@ -557,6 +560,26 @@ def test_bound_renders_expire_after_the_source_ttl(acct, shell_root, monkeypatch
     assert math.isinf(pages._render_cache.get(about).expires)
 
 
+def test_a_render_budget_refusal_lasts_only_as_long_as_the_bound_data(acct, shell_root, warned, monkeypatch):
+    # The bound plans spend the budget together with the snapshot, so the
+    # refusal is not remembered for the version: the fallback is cached like
+    # any response bound to that data, and with other data the snapshot renders.
+    monkeypatch.setattr(template_mod, 'MAX_RENDER_CHARS', 2000)
+    acct.plans['acme.brandy'] = [{'name': f'Plan {n}', 'price': '1'} for n in range(100)]
+    _seed()
+    _serve(_page('/pricing', ['plans:acme.brandy']))
+    client = _client()
+    for _ in range(2):
+        assert 'SPA' in _crawl(client).text
+    # Refused once: the second crawl is answered from the render cache.
+    assert len(warned) == 1 and 'longer than 2000 characters' in warned[0]
+    acct.plans['acme.brandy'] = [{'name': 'Pro', 'price': '2'}]
+    ds.invalidate('plans')
+    body = _crawl(client).text
+    assert '<li>Pro: 2' in body and 'SPA' not in body
+    assert len(warned) == 1
+
+
 async def test_one_bind_reads_a_named_app_once(acct, monkeypatch):
     from ai.account import account as singleton
 
@@ -581,10 +604,10 @@ def test_caches_keep_a_bound_response_only_as_long_as_the_engine_would(acct, she
     _serve(_page('/pricing', ['plans:acme.brandy']), _page('/about', []))
     client = _client()
     assert _crawl(client).headers['cache-control'] == 'public, max-age=300'
-    # A hit carries what is left of the entry's lifetime, so the crawler's
-    # cache never holds the data past the TTL counted from the render.
+    # A hit carries what is left of the entry's lifetime, rounded down, so the
+    # crawler's cache never holds the data past the TTL counted from the render.
     clock[0] += 120.5
-    assert _crawl(client).headers['cache-control'] == 'public, max-age=180'
+    assert _crawl(client).headers['cache-control'] == 'public, max-age=179'
     clock[0] += 179.5
     assert _crawl(client).headers['cache-control'] == 'public, max-age=300'  # expired: rendered again
     # Data-free crawler responses and people's responses are unchanged.

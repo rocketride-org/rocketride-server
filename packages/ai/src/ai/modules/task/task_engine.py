@@ -1,3 +1,25 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
 """
 Task: Pipeline Task Execution and Lifecycle Management System.
 
@@ -10,7 +32,7 @@ Key Features:
 - Isolated subprocess execution with complete lifecycle management
 - Multi-interface communication (DAP, stdio) with the task subprocess
 - Real-time status monitoring and event broadcasting
-- Resource management (ports, temporary files, cleanup)
+- Resource management through the runtime's Launcher (task file, port, cleanup)
 - Multi-client support for collaborative debugging
 - Environment-aware configuration (development/production)
 
@@ -25,51 +47,47 @@ Constants:
 
 Global Resources:
     allocated_ports: Port allocation tracking to prevent conflicts
-    copied_python_shim: Development environment optimization flag
 """
 
 import os
 import asyncio
-import inspect
 import contextlib
+import inspect
 import sys
+import copy
 import json
-import tempfile
 import time
 import socket
 import hashlib
 import secrets
 import shlex
-import shutil
 import signal
 from collections import deque
-from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
 from rocketlib import debug, warning, args as startup_args
-from hosting import HOSTED_FLAG, SHARED_HOST_FLAG
 from ai.constants import (
     CONST_DEFAULT_MAX_THREADS,
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
     CONST_STATUS_UPDATE_FREQ,
     CONST_MAX_READY_TIME,
     CONST_READY_POLL_INTERVAL,
-    CONST_SUBPROCESS_BUFFER_LIMIT,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_STATUS_HISTORY_LIMIT,
     CONST_ANALYTICS_SLOWEST_DOCS,
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
-    CONST_TASK_TOKEN_KEY_ENV,
     CONST_CHANNEL_DATA_WAIT,
     CONST_CHANNEL_DIAL_LIMIT,
     CONST_CHANNEL_DIAL_WINDOW,
     CONST_CHANNEL_MAX_INFLIGHT,
     CONST_CHANNEL_REDIAL_DELAY,
+    CONST_FRAME_REFUSAL_REPORT_SECONDS,
 )
-from ai.account.base import OutOfCreditsError
-from ai import CONST_AI_NODE_SCRIPT
+from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
+from ai.common.node_config import resolve_node_config
 from ai.common.rocketride_db import DB_PROVIDERS, db_target, dsn_key, exposes_public_endpoint
 from ai.modules.task import node_store
 from ai.modules.task.pipeflow import apply_pipeflow_event
@@ -90,10 +108,22 @@ from rocketride import (
     EVENT_TYPE,
 )
 from .dbg_stdio import DbgStdio
-from .pipeline import references_env, resolve_pipeline_env
-from .types import LAUNCH_TYPE, TaskError
+from .launcher import Launch, Launcher, LaunchSpec
+from .engine_key import (
+    IndexMap,
+    index_map_of,
+    key_control,
+    pipeline_stack,
+    shape_spec,
+    stack_order,
+    written_config_digest,
+)
+from .interfaces import source_kind
+from .pipeline import references_env, resolve_pipeline_env, substituted_env
+from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
-from .task_metrics import TaskMetrics
+from . import node_doors, run_log
+from .task_metrics import TaskMetrics, TraceUsage
 
 # Serialized-size cap for one trace payload. Trace (and its derived flow)
 # is the only unbounded event payload — a component can attach whole
@@ -153,11 +183,24 @@ def cap_trace_payload(trace: Any) -> Any:
 
 
 if TYPE_CHECKING:
+    from ai.account.models import AccountInfo
+
+    from .task_control import TaskControl
     from .task_server import TaskServer
 
 
-# Development environment optimization
-copied_python_shim = False
+class AdmittedBinding(NamedTuple):
+    """
+    One binding EaaS sent an engine and has not ended (``TaskEngine.admit_binding``).
+
+    Attributes:
+        control_key: The registry key of the control the binding runs under.
+        caller: The account of the request that opened it; None for a binding
+            the server opens with no caller.
+    """
+
+    control_key: str
+    caller: Optional['AccountInfo']
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -235,33 +278,34 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'PROCESSOR_IDENTIFIER',
         'PROCESSOR_LEVEL',
         'PROCESSOR_REVISION',
-        # RocketRide services the child reaches itself: the object store
-        # behind tool_filesystem (Store.create reads the URL and secret), the
-        # public address + signing key FileStore.get_url needs to mint fetch
-        # URLs the engine will accept, the child's own web server CORS policy,
-        # and the OAuth broker the Google/Microsoft nodes dial directly.
-        'RR_STORE_URL',
-        'RR_STORE_SECRET_KEY',
-        'RR_BASE_URL',
-        'RR_SIGNING_KEY',
+        # RocketRide services the child reaches itself: its own web server's
+        # CORS policy and the OAuth broker the Google/Microsoft nodes dial
+        # directly. The object store, its secret, the public address and the
+        # fetch-URL signing key stay behind: a node's files go through the
+        # server (self.files, plan 5.7), which signs its links, and so does a
+        # node's state, whose store (Redis on a hosted engine) the child never
+        # reaches either.
         'RR_CORS_ORIGINS',
         'RR_OAUTH_BROKER_URL',
         # Operator opt-in that makes task processes hide their /proc entries
         # (ai.proc_privacy); non-secret, and tasks must see it to act on it
         'RR_PROC_PRIVATE',
+        # The test-mock module directory (test servers only): node.py puts it
+        # first on sys.path; a pipeline's avoidMocks removes it below
+        'RR_MOCK',
         # Executable override for the media toolkit nodes
         'MEDIA_TOOLKIT_FFMPEG',
         # Bare names individual node READMEs document as engine-host fallbacks
         # for their API keys (directly, or through the vendor SDK's own
-        # default). New nodes should read ROCKETRIDE_* instead.
+        # default). New nodes should read ROCKETRIDE_* instead. EXA_API_KEY
+        # and CRUSTDATA_API_KEY no longer pass: no node reads them, and the
+        # Exa and Crustdata keys are Agent Connections connections' (R290).
         'OPENAI_API_KEY',
         'ELEVENLABS_API_KEY',
         'RIME_API_KEY',
         'NOTION_API_KEY',
-        'EXA_API_KEY',
         'MEM0_API_KEY',
         'COGNEE_API_KEY',
-        'CRUSTDATA_API_KEY',
         'HYDRA_DB_API_KEY',
         'HYDRA_DB_BASE_URL',
         'HOTDATA_API_KEY',
@@ -285,10 +329,9 @@ CONST_SUBPROCESS_ENV_PREFIXES = (
     # Locale and XDG base dirs
     'LC_',
     'XDG_',
-    # The S3 store backend authenticates through boto3's environment chain —
-    # static keys, or the web-identity role Kubernetes injects — and the
-    # child opens the store itself (tool_filesystem), so it needs the same
-    # AWS identity the engine has.
+    # boto3's environment chain (static keys, or the web-identity role
+    # Kubernetes injects), which the AWS nodes fall back to when their own
+    # config names no keys
     'AWS_',
     # ML runtime caches and thread tuning
     'HF_',
@@ -321,9 +364,28 @@ def _subprocess_env_opt_in(environ: Mapping[str, str]) -> Tuple[frozenset, Tuple
 
 
 # Engine secrets no task subprocess ever gets, whatever RR_SUBPROCESS_ENV opts
-# in (a prefix such as 'RR_' or a bare '*' would otherwise pass them). The task
-# token key would let pipeline code mint any run's private token.
-CONST_SUBPROCESS_ENV_NEVER = frozenset({CONST_TASK_TOKEN_KEY_ENV})
+# in (a prefix such as 'RR_' or a bare '*' would otherwise pass them). The
+# datacore grant key would let pipeline code mint a grant for any tenant's
+# database, and the broker token is the provisioner's bearer (RR_DB_BROKER_TOKEN;
+# its URL, RR_DB_BROKER_URL, may carry credentials too).
+# rocketride-saas #975. The broker's retired ROCKETRIDE_ spellings refuse to
+# start the server (R29) and nothing reads them; they are kept out of every task
+# here too, as defence in depth: a process started without that startup check
+# (a harness, another entry point) would otherwise hand the bearer to pipeline
+# code through the ROCKETRIDE_ prefix every task gets. The server's own API key and its
+# MCP credential are what every client presents to this server: pipeline code
+# holding them could act as the server's operator.
+CONST_SUBPROCESS_ENV_NEVER = frozenset(
+    {
+        'RR_DATACORE_GRANT_KEY',
+        'RR_DB_BROKER_TOKEN',
+        'RR_DB_BROKER_URL',
+        'ROCKETRIDE_DB_BROKER_TOKEN',
+        'ROCKETRIDE_DB_BROKER_URL',
+        'RR_APIKEY',
+        'RR_MCP_ENGINE_AUTH',
+    }
+)
 
 
 def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
@@ -343,6 +405,14 @@ def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
         if key in CONST_SUBPROCESS_ENV_NAMES or key in opt_names or key.startswith(prefixes):
             allowed[name] = value
     return allowed
+
+
+# Set in every task subprocess's environment: python-dotenv (1.2+) then loads
+# no .env file. A library that calls load_dotenv() at import (pymilvus does)
+# would otherwise add a .env's names to the child's allowlisted environment:
+# one in its working directory, or the engine's own beside engine.exe, which
+# load_dotenv() reaches walking up from the library's directory.
+CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
 
 
 # Deployment secret the engine derives the parameter token key from. Like the
@@ -380,13 +450,56 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 
-# Task subprocesses of a hosted engine get these flags on their command line
-# (see the hosting module): --hosted always, --shared-host when the task shares
-# the engine's host. Pipeline-supplied args can add flags but not remove these,
-# so the task can rely on them.
-CONST_HOSTED_CHILD_FLAG = HOSTED_FLAG
-CONST_SHARED_HOST_CHILD_FLAG = SHARED_HOST_FLAG
+# What the credit gate answers a binding that names no caller on a shared
+# engine: the engine has no owner, so nobody would pay for the work
+CONST_NO_PAYING_UNIT = 'This pipe was opened for no caller; a shared engine opens pipes for its callers only'
 
+# What a self-driven start answers when a component's config carries secure
+# parameters: its task file would carry their values (decrypted, with the
+# deployment secret set), so it is refused before any file is written (R286
+# is the proper fix)
+CONST_SELF_DRIVEN_SECURE_PARAMETERS = (
+    'Refusing to run: secure parameters (secureParameters) on scan and listener sources are not supported yet'
+)
+
+# The config key a component's secure parameters sit under (rocketlib.config.ENGINE_OWNED_KEYS)
+CONST_SECURE_PARAMETERS_KEY = 'secureParameters'
+
+
+def secure_parameter_nodes(pipeline: Any) -> List[str]:
+    """
+    The ids of the components whose config carries secure parameters, in spec order.
+
+    Read from a spec as stored (a control's ``pipeline``, which is never
+    decrypted, so the block is there whether or not the deployment secret is
+    set) or from any copy of it. A self-driven source's spec with one is
+    refused, at admission (``TaskServer._build_spec``) and by the task-file
+    writer (``TaskEngine._self_driven_configs``), until R286.
+
+    Args:
+        pipeline: A spec, or anything else (which carries none).
+
+    Returns:
+        The component ids, empty when none carries the block.
+    """
+    if not isinstance(pipeline, dict):
+        return []
+    return [
+        str(component.get('id') or '')
+        for component in pipeline.get('components', []) or []
+        if isinstance(component, dict)
+        and isinstance(component.get('config'), dict)
+        and CONST_SECURE_PARAMETERS_KEY in component['config']
+    ]
+
+
+# The label a shared engine carries where a private one carries its starting
+# control's address (the DAP name, the task file's name, its metrics): a
+# shared engine names no user and no pipeline, only its shape
+CONST_SHARED_ENGINE_LABEL = 'engine'
+
+# How many characters of its key a shared engine's label carries
+CONST_SHARED_ENGINE_LABEL_HASH = 16
 # Signals that end a task process as a crash: the engine's crash signals and an OOM kill
 CONST_CRASH_SIGNALS = ('SIGSEGV', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGABRT', 'SIGKILL')
 
@@ -413,17 +526,18 @@ def _service_capabilities(service: Any) -> List[str]:
 def saas_pipeline_violation(
     pipeline: Dict[str, Any],
     get_service: Callable[[str], Any],
-    get_node_config: Callable[[str, Dict[str, Any]], Dict[str, Any]],
+    resolve_node_config: Callable[[str, Dict[str, Any]], Mapping],
     shared_host: bool = True,
 ) -> Optional[str]:
     """Return why a hosted engine must refuse ``pipeline``, or None if it may run.
 
-    ``get_service`` and ``get_node_config`` are ``rocketlib.getServiceDefinition``
-    and ``Config.getNodeConfig`` in production. The MCP transport is resolved the
-    way the node resolves it (profile defaults merged under the component config),
-    because the default profile is itself stdio. Anything that cannot be resolved
-    is refused. ``shared_host`` says the task will share the engine's host (the
-    task's ``--shared-host``); only then is stdio MCP refused.
+    ``get_service`` and ``resolve_node_config`` are ``rocketlib.getServiceDefinition``
+    and ``resolve_node_config`` (the resolver on the engine-resolved schema) in
+    production. The MCP transport is resolved the way the node resolves it (schema
+    defaults under the component config), because the schema default is itself
+    stdio. Anything that cannot be resolved is refused. ``shared_host`` says the
+    task will share the engine's host (the task's ``--shared-host``); only then is
+    stdio MCP refused.
     """
     for component in pipeline.get('components', []) or []:
         provider = str(component.get('provider') or '')
@@ -435,7 +549,9 @@ def saas_pipeline_violation(
 
         if shared_host and str((service or {}).get('path') or '').lower() == CONST_MCP_CLIENT_NODE_PATH:
             try:
-                transport = str(get_node_config(provider, component.get('config') or {}).get('transport') or 'stdio')
+                transport = str(
+                    resolve_node_config(provider, component.get('config') or {}).get('transport') or 'stdio'
+                )
             except Exception:
                 transport = 'unresolved'
             if transport.strip().lower() not in ('streamable-http', 'sse'):
@@ -444,6 +560,260 @@ def saas_pipeline_violation(
                     'Use streamable-http or sse.'
                 )
     return None
+
+
+def hosted_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
+    """
+    Why a hosted engine must refuse ``pipeline``, or None when it may run.
+
+    The server asks on EVERY control before it holds an engine, warm or cold
+    (``TaskServer.start_task``): the stdio MCP transport is a per-config
+    question, so an engine's own start cannot answer it for the controls
+    that attach later. A hosted engine's task always shares its host
+    (``TaskEngine._shares_host``).
+
+    Args:
+        pipeline: The control's spec, its placeholders expanded.
+
+    Returns:
+        The refusal, or None.
+    """
+    if not _is_saas_engine():
+        return None
+    from rocketlib import getServiceDefinition
+
+    # A node EaaS serves is not in the engine's registry, and the gate must see it too
+    # (its config resolves through node_config, which falls back to the node store itself)
+    return saas_pipeline_violation(
+        pipeline,
+        lambda provider: getServiceDefinition(provider) or node_store.served(provider),
+        resolve_node_config,
+        shared_host=True,
+    )
+
+
+def _is_saas_engine() -> bool:
+    """True when this engine is the hosted (SaaS) one.
+
+    Either signal is enough: the engine's own ``--saas`` launch flag (its argv,
+    which no pipeline can reach) or the account provider's ``saas`` capability.
+    """
+    if '--saas' in startup_args():
+        return True
+    try:
+        from ai.account import account
+
+        return 'saas' in (getattr(account, 'capabilities', None) or ())
+    except Exception:
+        return False
+
+
+async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
+    """
+    Answer a task's credit check: no refusal, or why the paying unit may not open a pipe.
+
+    The gate names the binding's CALLER (plan 8.3) when the data path opened
+    it: that caller's org is the paying unit, whoever started the engine. A
+    binding the engine opens itself (a scan source, a listener) names no
+    caller and is the engine owner's; a SHARED engine has no owner, so a
+    binding without a caller is refused there (nobody would pay for it).
+
+    The same answer carries the store gate (plan 8.4): a binding whose
+    control serves a subscription-priced publication is refused when the
+    caller's org holds no subscription, with ``code`` naming that refusal.
+    The control is found through the server's own record of the binding
+    (``binding_control``), never through what the subprocess says about it.
+    """
+    from ai.account import account
+
+    from . import store_gate
+
+    caller = (arguments or {}).get('caller') or {}
+    if task.shared and not caller:
+        return ChannelReply(body={'refusal': CONST_NO_PAYING_UNIT})
+    org_id = str(caller.get('orgId') or '') or task.org_id
+    # A binding with no caller (a scan, a listener) is the owner control's
+    # where one control holds a private engine (binding_control's fallback),
+    # so a lapsed subscription stops those bindings too
+    control = task.binding_control(caller.get('correlationId') if caller else None)
+    try:
+        # Step 1: the subscription to a paid listing, from the control's own
+        # cached verdict (asked once per allow window)
+        if control is not None:
+            unsubscribed = await store_gate.control_refusal(control)
+            if unsubscribed is not None:
+                return ChannelReply(body={'refusal': str(unsubscribed), 'code': unsubscribed.code})
+        # Step 2: credit, on the caller's paying unit
+        refusal = await account.check_spend(org_id)
+    except Exception as e:
+        # The ledger's error stays in the server log; the task gets a fixed one
+        warning(f'Credit check failed for org {org_id}: {e}')
+        raise ChannelRefused(CONST_BILLING_UNAVAILABLE) from None
+    return ChannelReply(body={'refusal': refusal})
+
+
+register_channel_command('spend.check', _check_spend)
+
+
+# ==== Engine identity: the catalog facts behind the content key =============
+
+
+def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+    """
+    What the node catalog says about one component, for the pure engine key.
+
+    The config is RESOLVED (defaults applied, the active branch only), so a
+    spec that spells out a default and one that leaves it out are one
+    control. ``${ROCKETRIDE_*}`` placeholders stay unexpanded: the identity
+    never depends on whose environment would fill them. The kind is the
+    service's declared ``sourceKind`` as ``interfaces.source_kind`` reads it,
+    the one rule for what a source is (the schedule rule reads the same);
+    the key reads it for the entry source only (a ``request`` source shares
+    by shape, a ``listener`` or ``scan`` does not; ``EngineContent.self_driven``),
+    and a service that declares none is a ``scan``. The key itself is computed
+    by ``engine_key.engine_content``; this is its one impure input (plan 7.2,
+    ALB seam 1).
+
+    Args:
+        provider: The component's provider.
+        stored: The component's stored config.
+
+    Returns:
+        The resolved config and the service's declared source kind.
+
+    Raises:
+        Exception: The service is unknown or the config does not fit its
+            schema. ``engine_content`` lets it through: a spec that cannot be
+            keyed is refused at start (``TaskServer._engine_shape``), never
+            run under a private key over its raw config.
+    """
+    from rocketlib import getServiceDefinition
+
+    # Step 1: the config as the node's schema resolves it (refuses an unknown
+    # node or a config outside its schema before anything else is read)
+    config = resolve_node_config(provider, stored).to_dict()
+
+    # Step 2: the kind the service declares, read by the same rule the
+    # schedule refusal reads, so the two never disagree on a source
+    service = getServiceDefinition(provider) or node_store.served(provider) or {}
+    return config, source_kind(service)
+
+
+# ==== RocketRide cloud databases: who may open which =========================
+
+
+def db_access(pipeline: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], bool]:
+    """
+    Every distinct ``(scope, target)`` the pipeline's DB nodes ask for, and whether it exposes a public endpoint.
+
+    Pass the resolved pipeline, the one the task runs: ``${...}`` expansion
+    rewrites every string, a node's provider included, so the raw pipeline
+    can name other nodes than the ones that start.
+
+    Targets are read through ``resolve_node_config``, the resolver the node
+    itself uses, so the server authorizes exactly the key the node will look
+    up. A malformed scope or target fails the start, and so does a config
+    that does not fit the node's schema (``ConfigError`` is a ``ValueError``).
+
+    Args:
+        pipeline: The resolved pipeline.
+
+    Returns:
+        The targets (empty without DB nodes) and the public-endpoint flag.
+    """
+    components = pipeline.get('components') or []
+    targets: List[Tuple[str, str]] = []
+    for component in components:
+        if not isinstance(component, dict) or component.get('provider') not in DB_PROVIDERS:
+            continue
+        try:
+            pair = db_target(resolve_node_config(component['provider'], component.get('config') or {}))
+        except ValueError as e:
+            raise ValueError(f'{component.get("id") or component["provider"]}: {e}') from e
+        if pair not in targets:
+            targets.append(pair)
+    return targets, exposes_public_endpoint(components)
+
+
+def db_identity(
+    *,
+    org_id: str,
+    user_id: str,
+    team_id: str,
+    run_kind: str,
+    owner_kind: str,
+    public_endpoint: bool,
+    task_id: str,
+) -> Dict[str, Any]:
+    """
+    A run's identity for ``authorize_db_target`` (SDD 4.4): an engine's at its start, a control's when it attaches.
+
+    Args:
+        org_id: The run's org.
+        user_id: The run's user ('' for a team-owned run).
+        team_id: The run's team.
+        run_kind: ``'dev'`` or ``'deploy'``.
+        owner_kind: ``'user'``, ``'team'`` or ``'org'`` (the account layer
+            decides what an org-owned run may reach; SaaS refuses it until
+            its database rule is defined).
+        public_endpoint: Whether the pipeline exposes a public endpoint.
+        task_id: The run's display id, for the audit trail.
+
+    Returns:
+        The identity dict the account layer reads.
+    """
+    return {
+        'org_id': org_id or '',
+        'user_id': user_id or '',
+        'team_id': team_id or '',
+        'run_kind': run_kind,
+        'owner_kind': owner_kind,
+        'public_endpoint': public_endpoint,
+        'path': 'pipeline',
+        'task_id': task_id,
+    }
+
+
+def db_owner(identity: Mapping[str, Any], scope: str, target: str) -> str:
+    """
+    The team or user id a ``(scope, target)`` names for the run ``identity``.
+
+    Args:
+        identity: ``db_identity`` of the run.
+        scope: ``'org'``, ``'team'`` or ``'user'``.
+        target: The node's target, or '' for the run's own.
+
+    Returns:
+        The target, or the run's own (team scope: the run's team; user scope:
+        the run's user, which a team deploy doesn't have). '' for the org scope.
+    """
+    if scope == 'org':
+        return ''
+    if target:
+        return target
+    return str((identity.get('team_id') if scope == 'team' else identity.get('user_id')) or '')
+
+
+def presenting_credential(conn: Any) -> Optional[str]:
+    """
+    The ``AccountInfo.auth`` of the connection a request came in on.
+
+    Used only as an argument to the database authorization
+    (``authorize_db_targets``); callers must not keep it.
+
+    Args:
+        conn: The connection, or None for a request the server makes itself.
+
+    Returns:
+        The credential; ``''`` for the trusted in-process deploy dispatch,
+        which holds none; None when there is no connection or it carries no
+        account info to read.
+    """
+    info = getattr(conn, '_account_info', None)
+    if info is None:
+        return None
+    auth = getattr(info, 'auth', None)
+    return auth if isinstance(auth, str) else None
 
 
 def _accepts_credential(authorize: Callable[..., Any]) -> bool:
@@ -465,39 +835,142 @@ def _accepts_credential(authorize: Callable[..., Any]) -> bool:
     return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
 
 
-def _is_saas_engine() -> bool:
-    """True when this engine is the hosted (SaaS) one.
-
-    Either signal is enough: the engine's own ``--saas`` launch flag (its argv,
-    which no pipeline can reach) or the account provider's ``saas`` capability.
+async def authorize_db_targets(
+    identity: Mapping[str, Any], targets: List[Tuple[str, str]], *, credential: Optional[str] = None
+) -> List[Tuple[str, str, str]]:
     """
-    if '--saas' in startup_args():
-        return True
-    try:
-        from ai.account import account
+    Authorize every database a pipeline's DB nodes use, as the run ``identity`` (SDD 4.4).
 
-        return 'saas' in (getattr(account, 'capabilities', None) or ())
-    except Exception:
-        return False
+    Runs before anything is provisioned, for the engine at its start and for
+    every control that attaches to a running engine. The account layer reads
+    membership live on every call; nothing is cached here.
 
+    Args:
+        identity: ``db_identity`` of the run asking.
+        targets: From ``db_access`` on the resolved pipeline.
+        credential: The ``AccountInfo.auth`` of the connection the request
+            came in on, handed to ``authorize_db_target`` so the account layer
+            can narrow the decision to what that credential may reach. A call
+            argument only: never stored on a control or an engine, written to
+            a task file, logged, or put in the identity. ``''`` is the trusted
+            deploy dispatch; ``None`` means there was no connection to read
+            (an engine the server starts again by itself).
 
-async def _check_spend(task: 'Task', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
-    """Answer a task's credit check: no refusal, or why its org may not open a pipe."""
+    Returns:
+        ``(scope, target, owner)`` per distinct node ``(scope, target)``,
+        where ``owner`` is the team or user id the decision approved
+        (``decision.owner_id``), never re-derived here.
+
+    Raises:
+        PermissionError: a database was denied; carries the reason.
+    """
     from ai.account import account
 
-    try:
-        refusal = await account.check_spend(task.org_id)
-    except Exception as e:
-        # The ledger's error stays in the server log; the task gets a fixed one
-        warning(f'Credit check failed for org {task.org_id}: {e}')
-        raise ChannelRefused(CONST_BILLING_UNAVAILABLE) from None
-    return ChannelReply(body={'refusal': refusal})
+    requested = [(scope, target, db_owner(identity, scope, target)) for scope, target in targets]
+    # An account implementation that predates the keyword (an older SaaS
+    # extension against this engine) gets the two-argument call it always
+    # had, instead of a TypeError that fails every DB-node start. Asked per
+    # call, not cached, so there is no module state; the warning names no
+    # credential
+    pass_credential = _accepts_credential(account.authorize_db_target)
+    if requested and not pass_credential:
+        warning(
+            'the account implementation predates credential-aware authorize_db_target; '
+            'authorizing the run databases without the presenting credential'
+        )
+    approved: Dict[Tuple[str, str], str] = {}
+    for scope, owner in dict.fromkeys((scope, owner) for scope, _, owner in requested):
+        request: Dict[str, Any] = {'scope': scope}
+        if scope == 'team':
+            request['team_id'] = owner
+        elif scope == 'user':
+            request['user_id'] = owner
+        if pass_credential:
+            decision = await account.authorize_db_target(dict(identity), request, credential=credential)
+        else:
+            decision = await account.authorize_db_target(dict(identity), request)
+        if not decision.allowed:
+            named = f' {owner!r}' if owner else ''
+            raise PermissionError(
+                f'this run may not use the RocketRide cloud {scope} database{named}: {decision.reason}'
+            )
+        approved[(scope, owner)] = decision.owner_id
+    return [(scope, target, approved[(scope, owner)]) for scope, target, owner in requested]
 
 
-register_channel_command('spend.check', _check_spend)
+# ==== Status notes ============================================================
 
 
-class Task(DAPBase):
+def _note_node_id(note: Any) -> Optional[str]:
+    """The ``nodeId`` a note is keyed on, or None for an unkeyed note."""
+    if isinstance(note, dict):
+        node_id = note.get('nodeId')
+        if isinstance(node_id, str) and node_id:
+            return node_id
+    return None
+
+
+def merge_status_notes(existing: List[Any], incoming: List[Any]) -> List[Any]:
+    """
+    Fold one ``apaevt_status_user`` message into the engine's notes.
+
+    The notes slot is engine-wide and every node writes it, so a message is
+    merged BY NODE rather than replacing the list (plan 3.6: a database node's
+    ``open-tool`` note lives beside the source's). A note carrying ``nodeId``
+    replaces only the earlier note of that node, in place; a new node's note
+    is appended. Notes without a ``nodeId`` keep the old replace semantics:
+    an unkeyed note in the message replaces every earlier unkeyed note, so a
+    source that publishes one note keeps publishing exactly that note. An
+    empty message clears everything (a source's shutdown).
+
+    Args:
+        existing: The notes stored so far (not modified).
+        incoming: The message's notes, as emitted (placeholders intact).
+
+    Returns:
+        The merged list, a new object.
+    """
+    if not incoming:
+        return []
+    # One note per node from the message: the first of a node wins
+    keyed: Dict[str, Any] = {}
+    unkeyed: List[Any] = []
+    for note in incoming:
+        key = _note_node_id(note)
+        if key is None:
+            unkeyed.append(note)
+        else:
+            keyed.setdefault(key, note)
+    merged: List[Any] = []
+    placed: set = set()
+    unkeyed_placed = False
+    # Step 1: walk the earlier notes in order, swapping each replaced note
+    # for its replacement where it stands (the unkeyed block takes the slot
+    # of the first earlier unkeyed note)
+    for note in existing:
+        key = _note_node_id(note)
+        if key is None:
+            if not unkeyed:
+                merged.append(note)
+            elif not unkeyed_placed:
+                merged.extend(unkeyed)
+                unkeyed_placed = True
+        elif key in keyed:
+            if key not in placed:
+                merged.append(keyed[key])
+                placed.add(key)
+        else:
+            merged.append(note)
+    # Step 2: whatever the message brought that replaced nothing
+    if unkeyed and not unkeyed_placed:
+        merged.extend(unkeyed)
+    for key, note in keyed.items():
+        if key not in placed:
+            merged.append(note)
+    return merged
+
+
+class TaskEngine(DAPBase):
     """
     Pipeline task execution and lifecycle management system.
 
@@ -524,11 +997,10 @@ class Task(DAPBase):
         token (str): Unique task identifier
         _server (TaskServer): Central orchestration server
         _status (TASK_STATUS): Task state and statistics
-        _engine_process (Optional[Process]): Subprocess handle
-        _debugger (Optional[TaskConn]): Primary debugging connection
+        _launch (Optional[Launch]): The running task — process, address, exit code
+        _launcher (Launcher): The runtime that starts it (shared by the process)
         _debug_stdio (Optional[DbgStdio]): stdio interface
         _data_client (Optional[DAPClient]): Data communication client
-        _data_port (Optional[int]): Data communication port
         _status_update_task (Optional[Task]): Background status broadcasting
         _is_terminating (bool): Termination state flag
         _termination_lock (asyncio.Lock): Atomic termination operations
@@ -537,10 +1009,20 @@ class Task(DAPBase):
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
-        def __init__(self, parent_task: 'Task', **kwargs):
+        def __init__(self, parent_task: 'TaskEngine', **kwargs):
             """Initialize stdio transport with parent task integration."""
             self._parent_task = parent_task
+            # True while start_task connects this reader (see on_disconnected)
+            self.connecting = False
             super().__init__(**kwargs)
+
+        async def connect(self, timeout: Optional[float] = None) -> None:
+            """Start reading the child's stdio, marked as connecting until this returns or raises."""
+            self.connecting = True
+            try:
+                await super().connect(timeout)
+            finally:
+                self.connecting = False
 
         async def on_event(self, event: Dict[str, Any]) -> None:
             """
@@ -551,9 +1033,25 @@ class Task(DAPBase):
             JSON events — then routes to the parent Task for broadcasting to
             connected clients and (L2) appending to the run log.
 
+            A frame that arrives after the Task let go of this reader (its
+            teardown sets ``_debug_stdio`` to None, a new start replaces it)
+            belongs to no run and is dropped. One always arrives when a task
+            ends by itself: it writes ``>EXIT*``, whose handler runs the whole
+            teardown (``on_disconnected``), and the reader then reaches EOF
+            and synthesizes ``>SVC*0``. Delivered, that service-down would
+            send a status after the final one and, the teardown having closed
+            every run-log continuum, open a new one: a run-begin and a chapter
+            for a run that is not starting, which nothing ever ends.
+
             Args:
                 event: DAP event message from subprocess
             """
+            # The Task's teardown let go of this reader (or a new start
+            # replaced it): the run's final status, terminal events and
+            # run-log close have gone out, so nothing more is delivered
+            if self._parent_task._debug_stdio is not self:
+                return
+
             # Stamp the TIME at true ingress so eventTime reflects emission,
             # not forwarding time. The logSeq is deliberately NOT assigned
             # here: some ingress events are consumed without ever being
@@ -572,13 +1070,23 @@ class Task(DAPBase):
 
             Called when subprocess terminates (normal exit, crash, kill, etc).
             Guaranteed to be called exactly once.
+
+            A connect that fails (no stdout or stderr to read, or the reader
+            cannot start) reports it here with an error and ends the run
+            before connect() raises, so start_task's handler would mark the
+            failed start only after the teardown read the run. The failure is
+            marked here first: a child that exited 0 meanwhile is never read
+            as a completed run. A clean end while connecting (a child that
+            exited 0 at once) carries no error and still completes.
             """
+            if has_error and self.connecting:
+                self._parent_task._start_failed = True
             await self._parent_task._terminated()
 
     class TaskData(DAPClient):
         """DAP client for data communication with pipeline; also answers the task's own requests."""
 
-        def __init__(self, parent_task: 'Task', channel_id: str, **kwargs):
+        def __init__(self, parent_task: 'TaskEngine', channel_id: str, **kwargs):
             """Initialize the data client with parent task integration.
 
             Args:
@@ -643,13 +1151,15 @@ class Task(DAPBase):
         id: str,
         project_id: str,
         source: str,
-        token: str,
-        public_auth: str,
+        engine_key: str,
+        address: str,
         pipeline: Dict[str, Any],
         launch_args: Dict[str, Any] = None,
         launch_type: LAUNCH_TYPE = LAUNCH_TYPE.LAUNCH,
         provider: str = None,
-        ttl: int = 900,
+        shared: bool = False,
+        threads: int = CONST_DEFAULT_MAX_THREADS,
+        trace_level: Optional[str] = None,
         client_id: str = '',
         team_id: str = '',
         org_id: str = '',
@@ -658,19 +1168,41 @@ class Task(DAPBase):
         owner_kind: str = '',
         trigger: str = 'manual',
         env_source: Optional[Callable[[], Awaitable[Dict[str, str]]]] = None,
+        self_driven: bool = False,
+        app_id: str = '',
         **kwargs,
     ) -> None:
         """
-        Initialize Task with configuration and resource setup.
+        Initialize the engine with configuration and resource setup.
+
+        On a PRIVATE engine (key ``hash:ownerId``) the identity arguments
+        (id, address, client/team/org, run_kind, owner_kind, trigger) describe
+        the control that STARTS it, which is its owner's. A SHARED engine (the
+        bare shape key of a published rung, plan 7.2) is nobody's: the server
+        hands it no user, team, org, address or project, a spec stripped to
+        its shape, no environment and no launch arguments
+        (``TaskServer._new_engine``). Per-control state (ttl, trace level,
+        parameters, billing, the run log) lives on the holding controls.
 
         Args:
             server: Central orchestration server
-            token: Token for task authentication
-            pipeline: Complete pipeline configuration
-            launch_args: Launch configuration parameters
+            engine_key: The engine's key (plan 7.2): the bare shape hash for
+                a shared engine, ``hash:ownerId`` for a private one. It is
+                the task file's ``taskId``.
+            address: The starting control's address ``developerId.pipelineId.source``
+                ('' on a shared engine)
+            pipeline: The pipeline spec (placeholders unexpanded); the shape
+                alone on a shared engine
+            launch_args: Launch configuration parameters (``name``, ``args``)
             launch_type: Task creation mode (launch/attach)
-            ttl: Time-to-live in seconds for idle tasks (default: 900 = 15 minutes; 0 = no timeout)
-            client_id: Account identifier for store access scoping
+            shared: True for a shared engine: it has no single owner, so
+                unclaimed work on it reaches no one's state or files (S13)
+            threads: The engine's thread count (policy outside @spec)
+            trace_level: The engine's DEFAULT trace level for work outside any
+                binding (``'none'`` on a shared engine, the starting
+                control's level on a private one; plan 7.4)
+            client_id: Account identifier for store access scoping (empty on a
+                shared engine)
             team_id: Owning team id (rides the task file as trusted identity)
             org_id: Owning org id (rides the task file as trusted identity)
             env: Fixed values for ${...} placeholders, used when no env_source is given
@@ -678,31 +1210,130 @@ class Task(DAPBase):
                 start and restart, so the values live only while the pipeline is resolved
             run_kind: Run classification ('dev' | 'deploy') — picks the
                 run-log continuum; only the trusted dispatch sets 'deploy'
-            trigger: What fired the run ('' | 'manual' | 'schedule');
+            trigger: What fired the run ('' | 'manual' | 'schedule' | 'submit');
                 '' is the interactive-dev spelling (only the trusted
                 dispatch stamps manual/schedule); stamped on the
                 run-begin marker
+            self_driven: The entry source drives itself (its declared
+                ``sourceKind`` is ``listener`` or ``scan``): the engine runs
+                work no caller sent (``EngineShape.self_driven``)
+            app_id: The app the starting control's spec run was started for
+                ('' for none, and on a shared engine). A private engine is
+                keyed by it (``TaskServer._engine_shape``), so every control
+                it serves runs for that app and its owner's debit rows carry it
             **kwargs: Additional DAP configuration (forwarded to DAPBase)
         """
+        # A shared engine is nobody's (plan 7.2 "Shared-engine identity"): it
+        # is built here, at the one construction choke point, with no user,
+        # team, org, address or project, the spec's shape alone, no
+        # environment, no trace by default and no launch arguments (threads
+        # and args are the server's on a published rung). Whatever the
+        # starting control would have lent it is dropped, so nothing of the
+        # first starter can reach another holder through the engine.
+        if shared:
+            id = f'{CONST_SHARED_ENGINE_LABEL}-{engine_key[:CONST_SHARED_ENGINE_LABEL_HASH]}'
+            project_id = address = client_id = team_id = org_id = app_id = ''
+            pipeline = shape_spec(pipeline or {})
+            launch_args = {}
+            trace_level = 'none'
+            env = None
+            env_source = None
+            owner_kind = ''
+            trigger = ''
+
         # Store authentication
         self.id = id
         self.project_id = project_id
         self.source = source
-        self.token = token
-        self.public_auth = public_auth
+        self.engine_key = engine_key
+        self.engine_id = 0  # This launch's id, minted by the server at every start (plan 7.4); 0 = never started
+        self.address = address
         self.client_id = client_id
         self.team_id = team_id
         self.org_id = org_id
+        self.app_id = app_id
+        self.shared = shared
 
-        # TTL management - count-up timer approach
-        self._ttl = ttl  # Maximum idle time in seconds
-        self._idle_time = 0  # Current idle time in seconds (resets on activity)
+        # Whether its entry source drives itself: work no caller sent runs
+        # here, so a change of its owner's values is a change of the engine
+        self.self_driven = self_driven
+
+        # The values a self-driven engine's own work runs on: the ones its
+        # start loaded (the server sets the building control's values when it
+        # builds one, and the start replaces them with what it loaded), so a
+        # control restarted with others never joins it. None otherwise
+        self.started_env: Optional[Dict[str, str]] = None
+
+        # The digest of the configs a self-driven engine's task file carries
+        # (``engine_key.written_config_digest``, set when the start writes
+        # them): its own work runs on exactly those, so a control restarted
+        # with another configuration never stays on it nor joins it (R284).
+        # None until a start writes them, and on every other engine
+        self.started_config: Optional[str] = None
+
+        # Holds: the key of every control that holds this engine, with
+        # whether that hold lets the engine age. A hold ENTITLES its control
+        # to the engine but does not keep it running (plan 7.2): the engine
+        # stops on its own inactivity timer, or at once when the last hold
+        # drops. A hold that does not age (a ttl-0 holder such as a listener
+        # source, or a run of the deploy rail: a schedule, a run-now) keeps
+        # the engine from aging at all; its own ttl, the run window, still
+        # ends it
+        self._holds: Dict[str, bool] = {}
+
+        # Refused output lines, per kind (_refuse_frame): when the last report
+        # went out, how many were refused since, the last one's description,
+        # and the task due to report them when the window ends. The teardown
+        # cancels those tasks, so a run that ended reports nothing more
+        self._refusal_reports: Dict[str, Dict[str, Any]] = {}
+
+        # Bindings: the server-minted correlationId of every binding EaaS has
+        # sent this engine and not yet ended, with its control's key and the
+        # account of the request that opened it (its caller). It is recorded
+        # BEFORE the first frame goes out, so a node's self.state and
+        # self.files resolve their scope from the open on (plan 5.7)
+        self._bindings: Dict[str, AdmittedBinding] = {}
+
+        # Why the engine is unavailable to its holders (an ops stop), or None
+        self.unavailable_reason: Optional[str] = None
+
+        # The RocketRide cloud databases this launch's process was handed, as
+        # dsn_key -> the owner the account approved (empty without DB nodes).
+        # The DSNs ride the subprocess environment, once per engine, so a
+        # control that attaches later must ask for exactly these
+        self.db_approved: Dict[str, str] = {}
+
+        # Idle management. Each CONTROL ages on its own ttl (plan 7.1); the
+        # ENGINE ages on its own inactivity timer (CONST_ENGINE_IDLE_TTL,
+        # plan 7.2): activity is any binding open/close/tool through any hold
+        # and, for a dev run, its pipeline events (monotonic seconds; 0.0 = never)
+        self._last_activity = time.monotonic()
+        self._last_pipeline_event = 0.0
+
+        # The engine's entry in the server's idle-expiry heap (0 = none)
+        self._expiry_gen = 0
+
+        # Why the engine is dormant, or None: 'ttl' once it stopped on its own
+        # inactivity timer, 'crash' once it exited abnormally after it had
+        # confirmed running. Its holds stay, and the next request through any
+        # of them starts a new engine under the same key (plan 7.2)
+        self.dormant_reason: Optional[str] = None
+
+        # The lifecycle state the engine owns (plan 7.2): NEW until start_task,
+        # STARTING until the pipeline reports its service up (the signal
+        # wait_for_running() waits for), then RUNNING; STOPPING on a requested
+        # stop; STOPPED or FAILED once the process is gone
+        self.state = EngineState.NEW
 
         # Have the final events been sent yet
         self._final_events_sent = False
 
         # Guard against _terminated() being called more than once
         self._terminated_called = False
+
+        # Set when _terminated() has finished its teardown: the final status,
+        # the terminal events and the run-log close have all gone out
+        self._teardown_done = asyncio.Event()
 
         # Whether the task sent its own >EXIT event this run. Without one,
         # _terminated() falls back to the process exit code.
@@ -712,8 +1343,13 @@ class Task(DAPBase):
         self._crash: Optional[str] = None
         self._process_killed = False
 
-        # Server reference
+        # Whether this run's start failed after it began (start_task's
+        # handler ends the run): it never completes, whatever its exit code
+        self._start_failed = False
+
+        # Server reference, and the runtime it starts tasks with
         self._server = server
+        self._launcher: Launcher = server.launcher()
 
         # Store configuration
         self._kwargs = kwargs
@@ -721,16 +1357,12 @@ class Task(DAPBase):
         # Save the source provider type
         self._provider = provider
 
-        # Status annotations for operational context
-        self._service_up_notes = []
-        self._service_down_notes = []
-
         # Execution configuration
         _args = launch_args or {}
-        self._threads = _args.get('threads', CONST_DEFAULT_MAX_THREADS)
-        self._pipelineTraceLevel = _args.get('pipelineTraceLevel', None)
+        self._threads = threads
+        self._pipelineTraceLevel = trace_level
         self._task_name: Optional[str] = _args.get('name', None)
-        self._engine_process: Optional[asyncio.subprocess.Process] = None
+        self._launch: Optional[Launch] = None
 
         # Status tracking
         self._status = TASK_STATUS()
@@ -743,13 +1375,15 @@ class Task(DAPBase):
 
         # Resource metrics tracking
         self._task_metrics: Optional[TaskMetrics] = None
+        # What each control was charged on the last run, read once its final
+        # report was through: shown after the metrics go, until the next
+        # launch replaces them (R234)
+        self._final_control_tokens: Dict[str, Dict[str, Any]] = {}
 
         # System identification
         self._hostname = socket.gethostname()
 
         # Lifecycle state
-        self._tmpfile = None
-        self._stop_requested = False
         # Bumped by every stop_task, so a restart can tell whether a stop arrived
         # while it loaded, even on a task whose last run was already stopped
         self._stop_count = 0
@@ -759,17 +1393,15 @@ class Task(DAPBase):
         self._stop_reason: 'str | None' = None
 
         # Client connections
-        self._debugger: Optional[TaskConn] = None
         self._monitors: Dict[TaskConn, EVENT_TYPE] = {}
 
         # Debug interfaces
-        self._debug_stdio: Optional[Task.TaskDbgStdio] = None
+        self._debug_stdio: Optional[TaskEngine.TaskDbgStdio] = None
 
         # Data communication
         self._data_lock: asyncio.Lock = asyncio.Lock()
-        self._data_port: Optional[int] = None
-        self._data_client: Optional[Task.TaskData] = None
-        # Per-run credential for the child's /task/data, separate from self.token
+        self._data_client: Optional[TaskEngine.TaskData] = None
+        # Per-run credential for the child's /task/data (engine<->EaaS only)
         self._data_token: Optional[str] = None
         self._reset_channel_state()
 
@@ -808,35 +1440,35 @@ class Task(DAPBase):
         # per-connection message stream; the continuum rides in `logSeq`.
         self._log_seq_next = 1
 
-        # The databases this run was authorized for, as ``_db_access`` returned
-        # them: ``(distinct (scope, target) pairs, public-endpoint flag)``. Team
-        # and user ids, never a credential or a DSN. Set at each (re)start and
-        # read back when another connection asks to reuse the running task
-        # (``authorize_reuse``). None until the first start reads it; a
-        # connection reusing a starting run waits on ``_db_seen_event``, which
-        # the ``_db_seen`` property keeps in step.
-        self._db_seen = None
-
         # Run-log writer — the per-task event continuum (created at subprocess
         # start; None if logging setup failed, which must never break the run).
         # run_kind separates the dev and deploy continua; the deploy feature's
         # trusted dispatch path sets 'deploy', everything else logs as 'dev'.
-        # Both classifications gate storage anchors, run-log scoping, and
-        # token ownership downstream — reject anything outside the closed
+        # Both classifications gate run-log scoping and token ownership
+        # downstream — reject anything outside the closed
         # vocabulary HERE, the one construction choke point, so a bad value
         # can never pick a storage scope. ('' trigger = an interactive dev
-        # run: only the trusted dispatch stamps manual/schedule.)
+        # run: only the trusted dispatch stamps manual/schedule/process.)
         if run_kind not in ('dev', 'deploy'):
             raise ValueError(f'invalid run_kind: {run_kind!r}')
-        if trigger not in ('', 'manual', 'schedule'):
+        if trigger not in ('', 'manual', 'schedule', 'submit'):
             raise ValueError(f'invalid trigger: {trigger!r}')
-        # owner_kind picks the storage/run-log tree exactly like run_kind picks
-        # the continuum: any value outside the closed vocabulary ('Team',
-        # 'teams', ...) would silently take the user branch and write a
-        # team-owned deploy's files into the dispatcher's user tree.
-        if owner_kind not in ('', 'user', 'team'):
+        # owner_kind is a closed vocabulary ('Team', 'teams', ... are refused):
+        # the run-log tree is chosen per CONTROL (run_log.scope_paths) and a
+        # node's storage per binding (door_scope), so here it reaches only the
+        # cloud-database identity, where the account layer decides; an
+        # org-owned run (the org rung, plan 8.3) is one of the kinds
+        if owner_kind not in ('', 'user', 'team', 'org'):
             raise ValueError(f'invalid owner_kind: {owner_kind!r}')
-        self._run_log: Optional[RunLogWriter] = None
+        # One run-log continuum per holding CONTROL (plan 7.5): writers by
+        # control key, opened at start for the controls holding the engine and
+        # on first event for a holder that joined later; keys whose writer
+        # could not open are not retried (the run continues unlogged there)
+        self._run_logs: Dict[str, RunLogWriter] = {}
+        self._run_log_failed: set = set()
+        # One open per control: two events forwarded together for a control
+        # without a writer must not open two (the displaced one would never close)
+        self._run_log_open_lock = asyncio.Lock()
         self._run_kind: str = run_kind
         # Owner scope: 'user' (interactive .use OR a personal @me deploy) vs
         # 'team' (a @team deploy). Decides where the run's working files and
@@ -848,9 +1480,6 @@ class Task(DAPBase):
         self._debug_subprocess = False
 
         # Termination management
-        self._is_restarting = False
-        # One restart at a time: two would share _restart_env and _is_restarting
-        self._restart_in_progress = False
         self._is_terminating = False
         self._termination_lock = asyncio.Lock()
 
@@ -858,6 +1487,9 @@ class Task(DAPBase):
         self._launch_args = launch_args
         self._launch_type: LAUNCH_TYPE = launch_type
         self._pipeline: Dict[str, Any] = pipeline
+        # Author id <-> stack index of the pipeline this engine runs (the
+        # first starter's ids), built on first use (``index_map``, C.23)
+        self._index_cache: Optional[IndexMap] = None
         # Where ${...} placeholders resolve from. The values are loaded at each
         # (re)start and dropped once the task file is written, so decrypted
         # variables are not held for the task's lifetime.
@@ -870,7 +1502,6 @@ class Task(DAPBase):
         self._env_source = env_source
 
         # Values a restart loaded before stopping the old process, for the next start only
-        self._restart_env: Optional[Dict[str, str]] = None
 
         # Initialize DAP base
         super().__init__(f'TASK-{self.id}', **kwargs)
@@ -881,16 +1512,44 @@ class Task(DAPBase):
             return {}
         return await self._env_source()
 
-    async def _resolve_pipeline(self, pipeline: Dict[str, Any]) -> Dict[str, Any]:
-        """Replace ``${KEY}`` placeholders using freshly loaded environment values.
-
-        Uses the values a restart already loaded, if any. Delegates to
-        :func:`pipeline.resolve_pipeline_env`.
+    async def _default_env(self, pipeline: Dict[str, Any]) -> Dict[str, str]:
         """
-        env, self._restart_env = self._restart_env, None
-        if env is None:
-            env = await self._load_env(pipeline)
-        return resolve_pipeline_env(pipeline, env)
+        The engine's DEFAULT environment: the ``ROCKETRIDE_*`` values ``pipeline`` references, for a private engine.
+
+        A ``(hash, owner)`` engine has one owner, so its bindings without a
+        caller (a scan source's own getPipe) read the owner's values (plan
+        6.2). A shared engine has no default: it starts with no user
+        environment, and every value rides its control's open in
+        ``_caller.env`` (plan 7.2). Loaded at each start, never retained on
+        the engine.
+
+        Args:
+            pipeline: The spec about to start.
+
+        Returns:
+            ``{name: value}`` for the referenced names only (least privilege).
+        """
+        if self.shared:
+            return {}
+        return substituted_env(pipeline, await self._load_env(pipeline))
+
+    async def _resolve_pipeline(self, pipeline: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The engine's VIEW of the spec for the pre-launch checks: placeholders filled from the default env.
+
+        This copy is checked and authorized (DB targets, public sources) and
+        then dropped. It is never what the engine runs: the task file keeps
+        the placeholders and carries the default env beside them (plan 6.2),
+        so the content key is env-independent and each caller's values are
+        applied at read.
+
+        Args:
+            pipeline: The spec about to start.
+
+        Returns:
+            The expanded copy (non-``ROCKETRIDE_*`` names redacted).
+        """
+        return resolve_pipeline_env(pipeline, await self._default_env(pipeline))
 
     # Reason handed to the node subprocess when this engine has no database
     # broker (a local engine, or a self-hosted one without the broker env).
@@ -900,228 +1559,41 @@ class Task(DAPBase):
         'this server has no RocketRide cloud database (no database broker is configured). '
         'The rocketride_sql, rocketride_vector and rocketride_graph nodes need a server with a '
         'RocketRide cloud database (RocketRide Cloud, or a self-hosted engine with a database '
-        'broker); on this server use a node with its own connection settings instead '
-        '(db_postgres for SQL, PostgreSQL (pgvector) with provider postgres for vectors, '
-        'graph_neo4j for graphs)'
+        'broker); on this server use a node that reaches a database of your own instead '
+        '(db_postgres for SQL or PostgreSQL (pgvector) with provider postgres for vectors, '
+        'each logging in with a postgres connection chosen in Settings > Agent Connections; '
+        'graph_neo4j, with its own connection settings, for graphs)'
     )
     _CLOUD_DB_CONFIG_ERROR_REASON = (
         'this RocketRide Cloud server is missing required database broker configuration. '
         'Contact the server operator to restore the database broker configuration and retry the pipeline'
     )
 
-    def _db_access(self, pipeline: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], bool]:
-        """Every distinct ``(scope, target)`` the pipeline's DB nodes ask for
-        (empty without DB nodes), and whether it exposes a public endpoint.
-
-        Pass the resolved pipeline, the one the task runs: ``${...}``
-        expansion rewrites every string, a node's provider included, so the
-        raw pipeline can name other nodes than the ones that start.
-
-        Targets are read through ``Config.getNodeConfig``, the resolver the
-        node itself uses, so the engine authorizes exactly the key the node
-        will look up. A malformed scope or target fails the task start.
-        """
-        from ai.common.config import Config
-
-        components = pipeline.get('components') or []
-        targets: List[Tuple[str, str]] = []
-        for component in components:
-            if not isinstance(component, dict) or component.get('provider') not in DB_PROVIDERS:
-                continue
-            try:
-                pair = db_target(
-                    Config.getNodeConfig(
-                        component['provider'], component.get('config') or {}, node_store.served(component['provider'])
-                    )
-                )
-            except ValueError as e:
-                raise ValueError(f'{component.get("id") or component["provider"]}: {e}') from e
-            if pair not in targets:
-                targets.append(pair)
-        return targets, exposes_public_endpoint(components)
-
-    def _db_owner(self, scope: str, target: str) -> str:
-        """The team or user id a ``(scope, target)`` names: the target, or
-        the run's own (team scope: the run's team; user scope: the run's
-        user, which a team deploy doesn't have). '' for the org scope.
-        """
-        if scope == 'org':
-            return ''
-        if target:
-            return target
-        return (self.team_id if scope == 'team' else self.client_id) or ''
-
     def _db_identity(self, public_endpoint: bool) -> Dict[str, Any]:
         """The run's identity for ``authorize_db_target`` (SDD 4.4)."""
-        return {
-            'org_id': self.org_id or '',
-            'user_id': self.client_id or '',
-            'team_id': self.team_id or '',
-            'run_kind': self._run_kind,
-            'owner_kind': self._owner_kind,
-            'public_endpoint': public_endpoint,
-            'path': 'pipeline',
-            'task_id': self.id,
-        }
+        return db_identity(
+            org_id=self.org_id,
+            user_id=self.client_id,
+            team_id=self.team_id,
+            run_kind=self._run_kind,
+            owner_kind=self._owner_kind,
+            public_endpoint=public_endpoint,
+            task_id=self.id,
+        )
 
     async def _authorize_db_targets(
         self, targets: List[Tuple[str, str]], public_endpoint: bool, *, credential: Optional[str] = None
     ) -> List[Tuple[str, str, str]]:
-        """Authorize every database the pipeline's DB nodes use (SDD 4.4).
+        """Authorize every database the pipeline's DB nodes use, as this engine's run (``authorize_db_targets``).
 
-        Runs before anything is provisioned. The account layer reads
-        membership live on every call; nothing is cached here.
-
-        Args:
-            targets, public_endpoint: from ``_db_access`` on the resolved
-                pipeline.
-            credential: The ``AccountInfo.auth`` of the connection that started
-                or restarted this run, handed to ``authorize_db_target`` so the
-                account layer can narrow the decision to what that credential
-                may reach. A call argument only: never stored on the task,
-                written to the task file, logged, or put in the identity.
-                ``''`` is the trusted deploy dispatch; ``None`` means there was
-                no connection identity to read.
-
-        Returns:
-            ``(scope, target, owner)`` per distinct node ``(scope, target)``,
-            where ``owner`` is the team or user id the decision approved
-            (``decision.owner_id``), never re-derived here.
-
-        Raises:
-            PermissionError: a database was denied; carries the reason.
+        What was approved is kept as ``db_approved`` (``dsn_key`` -> owner):
+        the databases this engine's process was handed, which a control that
+        attaches later must match (``TaskServer._require_engine_db``).
+        ``credential`` is the presenting connection's, passed on and not kept.
         """
-        from ai.account import account
-
-        requested = [(scope, target, self._db_owner(scope, target)) for scope, target in targets]
-        identity = self._db_identity(public_endpoint)
-        # An account implementation that predates the keyword (an older SaaS
-        # extension against this engine) gets the two-argument call it always
-        # had, instead of a TypeError that fails every DB-node start. Asked
-        # per call, not cached, so there is no module state; the warning names
-        # no credential and takes no keyword (rocketlib's log functions are
-        # positional only).
-        pass_credential = _accepts_credential(account.authorize_db_target)
-        if not pass_credential:
-            warning(
-                'the account implementation predates credential-aware authorize_db_target; '
-                'authorizing the run databases without the presenting credential'
-            )
-        approved: Dict[Tuple[str, str], str] = {}
-        for scope, owner in dict.fromkeys((scope, owner) for scope, _, owner in requested):
-            request: Dict[str, Any] = {'scope': scope}
-            if scope == 'team':
-                request['team_id'] = owner
-            elif scope == 'user':
-                request['user_id'] = owner
-            if pass_credential:
-                decision = await account.authorize_db_target(identity, request, credential=credential)
-            else:
-                decision = await account.authorize_db_target(identity, request)
-            if not decision.allowed:
-                named = f' {owner!r}' if owner else ''
-                raise PermissionError(
-                    f'this run may not use the RocketRide cloud {scope} database{named}: {decision.reason}'
-                )
-            approved[(scope, owner)] = decision.owner_id
-        return [(scope, target, approved[(scope, owner)]) for scope, target, owner in requested]
-
-    @property
-    def _db_seen(self) -> Optional[Tuple[List[Tuple[str, str]], bool]]:
-        """The databases the run was authorized for at its last (re)start, or None while unknown."""
-        return self.__dict__.get('_db_seen_value')
-
-    @_db_seen.setter
-    def _db_seen(self, value: Optional[Tuple[List[Tuple[str, str]], bool]]) -> None:
-        # Set and cleared together with the event, so no writer can leave a
-        # waiter looking at a value the event does not announce.
-        self.__dict__['_db_seen_value'] = value
-        event = self.__dict__.get('_db_seen_event')
-        if event is None:
-            event = self.__dict__['_db_seen_event'] = asyncio.Event()
-        if value is None:
-            event.clear()
-        else:
-            event.set()
-
-    async def _wait_for_db_seen(self) -> Tuple[List[Tuple[str, str]], bool]:
-        """Wait until the run has read the databases it holds.
-
-        Same contract as ``wait_for_running``: a sliding timeout that resets on
-        subprocess events, and a terminal state ends the wait. A restart in
-        progress is not terminal: its stop is followed by the new start.
-
-        Raises:
-            TaskError: the run completed or was stopped first.
-            TimeoutError: no subprocess event for ``CONST_MAX_READY_TIME`` seconds,
-                counted from the later of the last event and the start of this wait.
-        """
-        event = self.__dict__.get('_db_seen_event')
-        if event is None:
-            event = self.__dict__['_db_seen_event'] = asyncio.Event()
-        # The clock starts no earlier than this wait: during a restart
-        # ``_last_event_time`` still holds the old run's last event, which can
-        # be long past on an idle run.
-        wait_started = time.time()
-        while True:
-            seen = self._db_seen
-            if seen is not None:
-                return seen
-            if not getattr(self, '_is_restarting', False):
-                state = self._status.state
-                if state == TASK_STATE.COMPLETED.value:
-                    raise TaskError(TaskError.COMPLETED, 'Task has already completed')
-                if state == TASK_STATE.CANCELLED.value:
-                    raise TaskError(TaskError.STOPPED, self._status.exitMessage or 'Task was stopped')
-            if time.time() - max(self._last_event_time, wait_started) >= CONST_MAX_READY_TIME:
-                raise TimeoutError(
-                    f'No subprocess events received for {CONST_MAX_READY_TIME} seconds. '
-                    'The task never reported its databases'
-                )
-            try:
-                await asyncio.wait_for(event.wait(), CONST_READY_POLL_INTERVAL)
-            except asyncio.TimeoutError:
-                pass
-
-    async def authorize_reuse(self, *, credential: Optional[str] = None) -> None:
-        """Authorize a connection that asks to reuse this RUNNING task.
-
-        A reuse starts nothing, but it hands the caller the live run, whose
-        subprocess already holds the DSNs it was authorized for. So the
-        requester's own credential must reach every database the run holds,
-        under the run's identity: the same ``_authorize_db_targets`` a start
-        runs, over the targets recorded at the last (re)start. Nothing is kept:
-        the credential is an argument, the targets are ids.
-
-        A run without DB nodes needs nothing. A run that is starting or
-        restarting and could hold a DB node is waited for until it has read
-        its databases (see ``_wait_for_db_seen``). An account implementation
-        without the ``credential`` keyword cannot tell callers apart, so it is
-        not asked (a reuse then behaves as it always did).
-
-        Raises:
-            PermissionError: a database the run holds is denied to this credential.
-            TaskError, TimeoutError: the run ended, or stalled, before it
-                reported its databases.
-        """
-        from ai.account import account
-
-        if not _accepts_credential(account.authorize_db_target):
-            return
-        seen = self._db_seen
-        if seen is None:
-            # Starting or restarting: the resolved pipeline has not been read
-            # yet. Only a pipeline that could hold a DB node (or whose node
-            # providers are still placeholders) has anything to wait for.
-            if not any(
-                isinstance(c, dict) and (c.get('provider') in DB_PROVIDERS or '${' in str(c.get('provider')))
-                for c in (self._pipeline or {}).get('components') or []
-            ):
-                return
-            seen = await self._wait_for_db_seen()
-        targets, public_endpoint = seen
-        if targets:
-            await self._authorize_db_targets(targets, public_endpoint, credential=credential)
+        wanted = await authorize_db_targets(self._db_identity(public_endpoint), targets, credential=credential)
+        self.db_approved = {dsn_key(scope, target): owner for scope, target, owner in wanted}
+        return wanted
 
     async def _resolve_db_dsns(self, wanted: List[Tuple[str, str, str]]) -> Dict[str, str]:
         """Resolve each authorized database once and key it for the nodes.
@@ -1161,7 +1633,7 @@ class Task(DAPBase):
     ) -> Dict[str, str]:
         """Build the environment for the task subprocess.
 
-        ``db_access`` is ``_db_access`` of the resolved pipeline: the
+        ``db_access`` is ``db_access`` of the resolved pipeline: the
         databases to authorize and resolve, and the public-endpoint flag.
         ``credential`` is the presenting connection's ``AccountInfo.auth``,
         passed straight to ``_authorize_db_targets`` and nowhere else: it never
@@ -1172,10 +1644,9 @@ class Task(DAPBase):
         :func:`filter_subprocess_env` (runtime baseline + ROCKETRIDE_* + the
         services the child reaches itself + operator opt-ins). Anything the
         engine process was started with that the allowlist does not name —
-        identity provider, platform database, encryption keys — stays behind.
-        Note the allowlist deliberately includes RR_STORE_SECRET_KEY,
-        RR_SIGNING_KEY and AWS_*: the child opens the object store and mints
-        fetch URLs itself, so pipeline code can read those values.
+        identity provider, platform database, encryption keys, the object
+        store and its signing key, the state store — stays behind: a node's
+        files and state go through the server (plan 5.7).
 
         Credential hygiene for the RocketRide cloud DB path (these live in the
         ROCKETRIDE_* namespace, so the allowlist alone does not cover them):
@@ -1188,13 +1659,22 @@ class Task(DAPBase):
 
         Children only ever get the DSNs resolved here, for pipelines
         that actually contain one of the DB nodes. Identity is NOT delivered
-        through the environment (it rides the task file's 'identity' block —
-        the ROCKETRIDE_* env namespace is caller-influenced by design).
+        through the environment (the ROCKETRIDE_* env namespace is
+        caller-influenced by design): it rides each binding's server-set
+        caller context, and what persists is stamped by the server (plan 5.7).
+
+        A SHARED engine starts under the platform identity (plan 7.2): its
+        child gets this baseline and nothing of a user's. Its task file
+        carries no environment, and it never has DB nodes to authorize: a
+        shape with one is owner-qualified (``TaskServer._engine_shape``).
         """
         subprocess_env = filter_subprocess_env(os.environ)
 
-        subprocess_env.pop('ROCKETRIDE_DB_BROKER_URL', None)
-        subprocess_env.pop('ROCKETRIDE_DB_BROKER_TOKEN', None)
+        # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
+        # its environment is the allowlist and what is added below, whatever
+        # the parent's value or an operator's opt-in says
+        subprocess_env[CONST_DOTENV_DISABLED_ENV] = '1'
+
         subprocess_env.pop('ROCKETRIDE_DB_DSNS', None)
         subprocess_env.pop('ROCKETRIDE_DB_DSN', None)
         subprocess_env.pop('ROCKETRIDE_DB_RESOLVE_ERROR', None)
@@ -1204,7 +1684,7 @@ class Task(DAPBase):
         # the DSNs to the node subprocess as a map. Scoped to pipelines that
         # actually contain one of the DB nodes so unrelated tasks never
         # trigger provisioning. A denial fails the task start (a malformed
-        # scope already did, in _db_access). A resolution failure is
+        # scope already did, in db_access). A resolution failure is
         # non-fatal here: no DSN is delivered and every DB node reports the
         # reason passed down.
         targets, public_endpoint = db_access
@@ -1262,20 +1742,6 @@ class Task(DAPBase):
         if source_component is None:
             raise ValueError(f'Pipeline source component "{self.source}" not found in components list')
 
-        if _is_saas_engine():
-            from rocketlib import getServiceDefinition
-            from ai.common.config import Config
-
-            # A node EaaS serves is not in the engine's registry, and the gate must see it too
-            problem = saas_pipeline_violation(
-                pipeline,
-                lambda provider: getServiceDefinition(provider) or node_store.served(provider),
-                lambda provider, config: Config.getNodeConfig(provider, config, node_store.served(provider)),
-                shared_host=self._shares_host(),
-            )
-            if problem:
-                raise ValueError(problem)
-
         if 'config' not in source_component:
             source_component['config'] = {}
         config = source_component['config']
@@ -1292,20 +1758,79 @@ class Task(DAPBase):
             provider = source_component.get('provider', 'Unknown')
             config['type'] = provider
 
-    def _build_task(self, pipeline: Dict[str, Any]) -> Dict[str, Any]:
+    def _build_task(
+        self,
+        pipeline: Dict[str, Any],
+        env: Optional[Dict[str, str]] = None,
+        data_path: Optional[str] = None,
+        egress: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """
-        Construct complete task configuration for subprocess.
+        Construct complete task configuration for subprocess: the SHAPE of the spec.
+
+        The task file carries the components with their provider and wiring
+        and EMPTY configs (C.22): the engine builds its stack from it and
+        bakes nothing per control at launch. Each control's resolved config
+        rides its first open as ``_caller.config`` by stack index (the
+        component order written here), from which the engine builds that
+        control's IGlobal set (plan 5.3). A shared engine's file is its shape
+        and nothing else (plan 7.2): the spec it was built with is already
+        stripped (``engine_key.shape_spec``), so no project, name, parameters
+        map, environment or author text of whoever started it is written.
+
+        The one exception is a self-driven source's engine (a ``scan`` or a
+        ``listener``, ``self_driven``): no open ever reaches its own work, so
+        its file carries its ONE holding control's config, credential
+        included (``_self_driven_configs``, which refuses an engine it
+        cannot name exactly one such control for).
 
         Args:
-            pipeline: Resolved pipeline dict (secrets already substituted). Must
-                      not be stored — caller discards it after the temp file is written.
+            pipeline: The pipeline dict as the engine runs it: ``${ROCKETRIDE_*}``
+                      placeholders KEPT (plan 6.2). Must not be stored.
+            env: The engine's default environment, the referenced
+                 ``ROCKETRIDE_*`` values of a private engine's owner (empty on
+                 a shared engine), written beside the spec; a self-driven
+                 engine's configs are filled with these values.
+            data_path: The engine data directory as the task sees it; the
+                      runtime's (``Launcher.task_data_path``), this engine's by default.
+            egress: This launch's egress block (``TaskServer.egress_admit``):
+                    the proxy's addresses and the launch's token. None writes
+                    no ``egress`` key: no proxy runs, or the runtime is not
+                    wired to it yet.
 
         Returns:
             Complete subprocess task configuration
-        """
-        data_path = CONST_TASK_DATA_PATH
 
-        os.makedirs(data_path, exist_ok=True)
+        Raises:
+            RuntimeError: A self-driven source's engine that cannot name
+                exactly one holding control whose spec it runs.
+            CallerConfigError: A value of its control's config does not fit
+                its typed leaf.
+        """
+        data_path = data_path or CONST_TASK_DATA_PATH
+
+        # The engine's canonical stack of this spec (C.23): the order the
+        # components are written in, so position i in the task file is stack
+        # index i, the index the engine's traces and every control's open
+        # speak. Its shape hash is what the engine key is built on (C.25)
+        walked_from = pipeline.get('source') or self.source
+        stack = pipeline_stack(pipeline, walked_from)
+        self._index_cache = index_map_of(pipeline, walked_from, stack)
+        if stack is not None:
+            debug(f'Engine "{self.engine_key}" shape {stack.get("hash")}')
+
+        # The configs written: none where every binding's open carries its
+        # control's (C.22); a self-driven source's own work gets no open, so
+        # its one control's, by component id
+        configs = self._self_driven_configs(pipeline, env) if self.self_driven else None
+
+        def _written(component: Any) -> Any:
+            """One component as the file carries it: its shape, and its config only on a self-driven engine."""
+            if not isinstance(component, dict):
+                return component
+            if configs is None:
+                return {**component, 'config': {}}
+            return {**component, 'config': configs[str(component.get('id') or '')]}
 
         config = {
             'keystore': 'kvsfile://data/keystore.json',
@@ -1315,109 +1840,189 @@ class Task(DAPBase):
                 'project_id': pipeline.get('project_id'),
                 'name': pipeline.get('name'),
                 'description': pipeline.get('description'),
-                'components': pipeline.get('components', []),
+                # The shape: provider and wiring per component, in STACK
+                # ORDER (engine_key.stack_order, the one rule every control's
+                # config follows, so the engine's index i is the same component
+                # for every holder); the configs themselves enter the task
+                # file only for a self-driven source's engine (above)
+                'components': [_written(component) for component in stack_order(pipeline.get('components', []), stack)],
+                # The public-name map of the pipeline's per-call params
+                # (plan 5.2). Not part of the engine key: specs differing only
+                # here run on one engine.
+                'parameters': pipeline.get('parameters') or {},
             },
             'threadCount': self._threads,
+            # The engine's DEFAULT environment (plan 6.2): a private engine's
+            # owner values for the names the spec references; empty on a
+            # shared engine, whose every value rides its control's open. The
+            # engine fills no placeholder from it: the server fills every
+            # config it sends (an open's, a self-driven engine's here). Never
+            # part of the engine key.
+            'env': {} if self.shared else dict(env or {}),
+            # The engine DEFAULT level, for work outside any binding; the
+            # per-binding level rides getPipe() (plan 7.4)
             'pipelineTraceLevel': self._pipelineTraceLevel or None,
         }
 
-        return {
+        # No identity and no storage anchor ride the task file: whose state and
+        # files a node reaches is decided by the server per binding, from the
+        # control that owns it (self.state / self.files, plan 5.7)
+        task = {
             'config': config,
             'paths': {'base': data_path},
             'nodeId': '9a0b9f66-f693-4b3b-a85b-bb810261c26e',
-            'taskId': self.token,
+            # The ENGINE key (plan 7.2): the address is a control property and
+            # never enters the task file
+            'taskId': self.engine_key,
             'type': 'pipeline',
-            # Trusted identity for in-process tools (surfaced to nodes as
-            # IEndpoint.endpoint.jobConfig['identity']). Rides the 0600 task
-            # file — point-to-point, never the environment, so caller env can
-            # never pollute it and descendants never inherit it.
-            'identity': {
-                'userId': self.client_id,
-                'teamId': self.team_id,
-                'orgId': self.org_id,
-            },
-            # Storage anchor for in-process tools (chroot semantics): node
-            # paths are always plain and relative, and resolve under this
-            # root — dev runs get the owner's whole tree (today's behavior);
-            # deploy runs get a task-specific subtree of TEAM storage so a
-            # deployed task has no user dependency and concurrent
-            # deployments never share working storage. Node-level paths are
-            # therefore identical in both modes.
-            'storage': {
-                'root': self._storage_root(),
-            },
         }
 
-    def _storage_root(self) -> str:
-        """The task's storage anchor (see the 'storage' task-file block).
+        # Where the engine reaches its egress proxy and the token that proves
+        # this launch to it (egress proxy plan §2, §3): here and nowhere else,
+        # never the engine's environment
+        if egress is not None:
+            task['egress'] = egress
+        return task
 
-        Validated HERE so a malformed component — project_id is
-        client-supplied and only uuid-defaulted when absent — fails the
-        launch with a clear error instead of surfacing later inside the
-        subprocess as tool_filesystem disabling itself mid-run.
+    def _self_driven_configs(self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]]) -> Dict[str, Any]:
         """
-        from ai.account.file_store import validate_storage_root
+        The config of every component of a self-driven source's engine, by id: its ONE holding control's.
 
-        # A TEAM-owned run (a @team deploy) anchors in the team tree so
-        # teammates can watch/replay; a USER-owned run (an interactive .use or
-        # a personal @me deploy) anchors in the owner's user tree — private and
-        # never colliding with the team's @team run of the same project.
-        if self._owner_kind == 'team':
-            if not self.team_id:
-                raise ValueError('team-owned runs require a team_id for their storage anchor')
-            return validate_storage_root(f'teams/{self.team_id}/files/tasks/{self.project_id}')
-        # Anonymous dev runs (client_id='' — OSS/standalone launches) carry
-        # NO anchor instead of failing the launch: identity.userId rides
-        # empty too, so engine_file_store() yields None and the storage
-        # tools disable themselves — the same degradable posture as the
-        # run-log writer ('users//files' must never be composed).
-        if not self.client_id:
-            return ''
-        return validate_storage_root(f'users/{self.client_id}/files')
+        A ``scan`` or ``listener`` source drives itself: its endpoint is built
+        from the task file (``Pipeline.cpp``), and the IGlobals its own work
+        runs on from each component's config there (the default slot,
+        ``IPythonGlobalBase::acquireSlot``); no open ever brings them one. So
+        the file carries what an open would have: the control's
+        ``caller_config``, its credential value included, its placeholders
+        filled with the values this start loaded, the file's own ``env``
+        (``started_env``: the values a self-driven engine runs its own work on).
 
-    async def _write_task_file(self, pipeline: Dict[str, Any]) -> str:
-        """
-        Write task configuration to temporary file.
+        That the engine is ONE control's is checked here, never assumed: its
+        key names one control (``hash~control:owner``, ``EngineContent.key``);
+        exactly one control holds it, that control (the start gate takes the
+        starter's hold before it starts the engine, ``_acquire_engine``); the
+        control is registered; and its spec has every component the engine
+        runs, each of the same provider. Anything else refuses the start,
+        logged: written with no config a scan finds nothing and a listener
+        runs unconfigured, and written with the config of a control the
+        engine is not alone to would run one control's values and credential
+        for another.
 
-        Uses mkstemp for secure temporary file creation:
-        - Owner-only permissions (0o600) to protect API keys in pipeline config
-        - Unpredictable filename to prevent symlink attacks
-        - O_EXCL flag to prevent TOCTOU race conditions
+        A config that carries secure parameters is refused first, before any
+        control is read: with the deployment secret set the server decrypts
+        them into the config (``resolve_parameter_tokens``), so the file would
+        carry their plain values (R286 is the proper fix).
+
+        The digest of what is returned, the configs as written, is kept on
+        the engine (``started_config``): a restart or a join with another
+        configuration moves off it (``TaskServer._self_driven_config_differs``).
 
         Args:
-            pipeline: Resolved pipeline dict (secrets already substituted). The
-                      caller must not retain a reference after this returns.
+            pipeline: The spec the task file is written from.
+            env: The values this start loaded (the file's ``env``).
 
         Returns:
-            Path to temporary task configuration file
+            ``{component id: config}``, an entry for every component of ``pipeline``.
 
         Raises:
-            OSError: If file cannot be created or written
+            RuntimeError: Secure parameters in a component's config, or the
+                engine names no one holding control whose spec it runs.
+            CallerConfigError: A value does not fit its typed leaf.
         """
-        pipeline_task = self._build_task(pipeline)
-        pipeline_str = json.dumps(pipeline_task, indent=2) + '\n\n'
 
-        fd, taskpath = tempfile.mkstemp(suffix='.json', prefix=f'task-{self.id}-')
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            await asyncio.to_thread(f.write, pipeline_str)
+        def refuse(reason: str) -> RuntimeError:
+            """The refusal of this start, logged with the engine it names."""
+            self.debug_message(f'Self-driven engine "{self.engine_key}": {reason}; refusing to write its task file')
+            return RuntimeError(f"Refusing to run: the source's engine {reason}, so it has no configuration to run on")
 
-        return taskpath
+        # Step 0: no secure parameters, in the spec as stored (still
+        # encrypted) or as it is written from (decrypted, or kept encrypted
+        # without the deployment secret)
+        def refuse_secure(spec: Any) -> None:
+            """Refuse the start, logged, when ``spec`` carries secure parameters."""
+            if secure_parameter_nodes(spec):
+                self.debug_message(f'Self-driven engine "{self.engine_key}": secure parameters; refusing to run')
+                raise RuntimeError(CONST_SELF_DRIVEN_SECURE_PARAMETERS)
 
-    def _file_checksum(self, path: str) -> str:
+        refuse_secure(self._pipeline)
+        refuse_secure(pipeline)
+
+        # Step 1: the one control its key names (a self-driven key always names one)
+        named = key_control(self.engine_key)
+        if not named:
+            raise refuse('names no control in its key')
+
+        # Step 2: exactly one hold, and it is that control's
+        holds = list(self._holds)
+        if len(holds) != 1:
+            raise refuse(f'is held by {len(holds)} controls, not one')
+        if holds[0].rpartition('/')[2] != named:
+            raise refuse('is held by a control its key does not name')
+
+        # Step 3: that control, registered
+        try:
+            control = self._server.control_by_key(holds[0])
+        except TaskError:
+            raise refuse('is held by a control that is not registered') from None
+
+        # Step 3a: the spec the control holds NOW, as stored. Its config is
+        # what is written, and a restart may have put another spec on it
+        # while this start awaited (the request that builds an engine raises
+        # no restart barrier): with the deployment secret set that config
+        # is decrypted and keeps no secureParameters key, but the stored
+        # spec always does
+        refuse_secure(control.pipeline)
+
+        # Step 4: its config, for every component this engine runs, of the
+        # same provider in the control's spec
+        configs = control.caller_config_by_id(dict(env or {}))
+        refuse_secure({'components': [{'id': key, 'config': value} for key, value in configs.items()]})
+        providers = {
+            str(component.get('id') or ''): component.get('provider')
+            for component in (control.pipeline or {}).get('components', []) or []
+            if isinstance(component, dict)
+        }
+        missing = sorted(
+            str(component.get('id') or '')
+            for component in pipeline.get('components', [])
+            if isinstance(component, dict)
+            and (
+                str(component.get('id') or '') not in configs
+                or providers.get(str(component.get('id') or '')) != component.get('provider')
+            )
+        )
+        if missing:
+            raise refuse(f"runs components its control's spec does not have as they are ({', '.join(missing)})")
+
+        # Step 5: what its own work runs on, kept for a restart or a join to compare with (R284)
+        self.started_config = written_config_digest(configs)
+        return configs
+
+    def _task_file_bytes(
+        self,
+        pipeline: Dict[str, Any],
+        data_path: str,
+        env: Optional[Dict[str, str]] = None,
+        egress: Optional[Dict[str, Any]] = None,
+    ) -> bytes:
         """
-        Calculate SHA256 checksum for file integrity.
+        Serialize the task configuration for the runtime.
+
+        The runtime decides where it goes: a ``mkstemp`` 0600 file for a
+        subprocess, a tar stream into the container for docker.
 
         Args:
-            path: File path for checksum calculation
+            pipeline: The pipeline dict as the engine runs it (placeholders kept).
+                      The caller must not retain a reference after this returns.
+            data_path: The engine data directory as the task sees it.
+            env: The engine's default environment (see ``_default_env``).
+            egress: This launch's egress block, or None (see ``_build_task``).
 
         Returns:
-            Hexadecimal SHA256 checksum
+            The task file, UTF-8 encoded.
         """
-        hash_sha256 = hashlib.sha256()
-        with open(path, 'rb') as f:
-            while chunk := f.read(8192):
-                hash_sha256.update(chunk)
-        return hash_sha256.hexdigest()
+        pipeline_task = self._build_task(pipeline, env, data_path, egress)
+        return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
         """
@@ -1484,7 +2089,7 @@ class Task(DAPBase):
         Returns:
             str: The websocket URI.
         """
-        return f'ws://127.0.0.1:{self._data_port}/task/data'
+        return f'ws://{self._launch.address}/task/data'
 
     def _on_channel_signal(self, state: Optional[str], channel_id: Optional[str]) -> None:
         """React to a ``>CHN*`` line from the task.
@@ -1553,7 +2158,7 @@ class Task(DAPBase):
 
         self._redial = loop.call_later(delay, redial)
 
-    async def _open_data_channel(self, stale: Optional['Task.TaskData']) -> None:
+    async def _open_data_channel(self, stale: Optional['TaskEngine.TaskData']) -> None:
         """Replace ``stale`` (if any) with a fresh connection to the task.
 
         Args:
@@ -1593,7 +2198,7 @@ class Task(DAPBase):
         wrapped = error.__cause__ or error.__context__
         return getattr(getattr(wrapped, 'response', None), 'status_code', None) == 403 or 'HTTP 403' in str(error)
 
-    async def _dial(self) -> 'Task.TaskData':
+    async def _dial(self) -> 'TaskEngine.TaskData':
         """Open a connection to the task's ``/task/data``, retrying a refused connect.
 
         There is a race condition: the C++ engine emits the ">SVC*1" readiness
@@ -1603,7 +2208,7 @@ class Task(DAPBase):
         give uvicorn time to start accepting connections. A 403 is not retried.
 
         Returns:
-            Task.TaskData: The connected client.
+            TaskEngine.TaskData: The connected client.
 
         Raises:
             Exception: The last connect error.
@@ -1615,25 +2220,25 @@ class Task(DAPBase):
             stop=stop_after_attempt(10),
             wait=wait_fixed(0.15),
             reraise=True,
-            retry=retry_if_exception(lambda e: not Task._dial_refused(e)),
+            retry=retry_if_exception(lambda e: not TaskEngine._dial_refused(e)),
             before_sleep=lambda retry_state: self.debug_message(
                 f'Data connection attempt {retry_state.attempt_number} failed, retrying in 0.15s: {retry_state.outcome.exception()}'
             ),
         )
         async def _connect_data_client():
             # Don't retry if subprocess has died
-            if self._engine_process and self._engine_process.returncode is not None:
-                raise RuntimeError(f'Subprocess exited with code {self._engine_process.returncode}')
+            if self._launch and self._launch.returncode is not None:
+                raise RuntimeError(f'Subprocess exited with code {self._launch.returncode}')
             headers = {'Authorization': f'Bearer {self._data_token}', 'X-Channel-Id': channel_id}
             transport = TransportWebSocket(uri, headers=headers)
             name = f'DATA-{self.id}'
-            client = Task.TaskData(parent_task=self, channel_id=channel_id, module=name, transport=transport)
+            client = TaskEngine.TaskData(parent_task=self, channel_id=channel_id, module=name, transport=transport)
             await client.connect()
             return client
 
         return await _connect_data_client()
 
-    def _on_data_client_gone(self, client: 'Task.TaskData') -> None:
+    def _on_data_client_gone(self, client: 'TaskEngine.TaskData') -> None:
         """Forget ``client`` if it is still the current one; a newer one stays.
 
         Args:
@@ -1643,7 +2248,7 @@ class Task(DAPBase):
             self._data_client = None
             self._data_connected.clear()
 
-    async def _on_channel_request(self, client: 'Task.TaskData', message: Dict[str, Any]) -> None:
+    async def _on_channel_request(self, client: 'TaskEngine.TaskData', message: Dict[str, Any]) -> None:
         """Answer one request the task sent over ``client``.
 
         Args:
@@ -1685,10 +2290,8 @@ class Task(DAPBase):
         Raises:
             RuntimeError: If task is terminating or connection fails
         """
-        # Reset idle timer - task is actively processing data
-        self.reset_idle_timer()
-
-        # Prevent operations during termination
+        # Prevent operations during termination (activity is recorded on the
+        # control the request came through, by the caller)
         if self._is_terminating:
             raise RuntimeError('Task is terminating, cannot process data requests')
 
@@ -1700,8 +2303,9 @@ class Task(DAPBase):
         # No connection yet, or the signalled dial failed: dial here
         async with self._data_lock:
             if not self._data_client:
-                # No token: the run never started or was torn down while we waited for the lock
-                if not self._data_token:
+                # No token or no launch: the run never started, the runtime is still
+                # starting it, or it was torn down while we waited for the lock
+                if not self._data_token or self._launch is None:
                     raise RuntimeError('Task is not running, cannot open the data channel')
                 self._data_client = await self._dial()
                 self._data_connected.set()
@@ -1737,21 +2341,195 @@ class Task(DAPBase):
         # Propagate subprocess failures so callers don't silently
         # receive success for a failed operation.
         if client.did_fail(response):
-            if response.get('code') == OutOfCreditsError.code:
-                raise OutOfCreditsError(response.get('message'))
-            raise RuntimeError(response.get('message', 'Data request failed'))
+            code = response.get('code')
+            message = response.get('message', 'Data request failed')
+            if code == OutOfCreditsError.code:
+                raise OutOfCreditsError(message)
+            if code == SubscriptionRequiredError.code:
+                raise SubscriptionRequiredError(message)
+            # A coded refusal (a cancelled request, for one) keeps its code
+            # across the hop, so the client can classify on it
+            if isinstance(code, str) and code:
+                raise TaskError(code, message)
+            raise RuntimeError(message)
 
+        # An open answers with the binding's bare trace counter; the caller
+        # gets the wire traceId (plan 7.4) - the same string its events carry
+        body = response.get('body')
+        if isinstance(body, dict) and isinstance(body.get('traceId'), int):
+            body['traceId'] = self.trace_ref(body['traceId'])
         return response
 
+    async def release_globals(self, global_key: str) -> bool:
+        """
+        Tell this engine to end the IGlobals of one global key, on every node.
+
+        Sent by the server itself on the engine's data channel, never through
+        the client data path: the frame names the key and nothing else, so
+        no store gate, credit check or engine start applies, and a client
+        cannot send it (``cmd_data`` refuses the subcommand). The engine
+        ends an IGlobal no binding holds at once and a held one at its last
+        binding's release. Best effort: an engine that is not running gets
+        nothing (a stopping or stopped engine ends every IGlobal itself),
+        and a frame that fails is logged and costs only the engine's idle
+        sweep.
+
+        Args:
+            global_key: The key whose IGlobals end (``TaskControl.global_key``).
+
+        Returns:
+            True when the engine answered the release; False when it was not
+            sent or failed.
+        """
+        # Step 1: only a running engine holds IGlobals worth releasing; the
+        # default slot (no key) is never released
+        if not global_key or self.state is not EngineState.RUNNING:
+            return False
+
+        # Step 2: the server's own frame on the data channel; any failure is
+        # logged, never raised, so no stop waits on or fails with it
+        frame = {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'globalKey': global_key}}
+        try:
+            await self._send_data(frame)
+        except Exception as e:  # noqa: BLE001 - best effort: the engine's idle sweep is the backstop
+            self.debug_message(f'Could not release the IGlobals {global_key} on engine "{self.engine_key}": {e}')
+            return False
+        return True
+
+    def trace_ref(self, trace_id: int) -> str:
+        """
+        The wire form of one of this launch's trace ids: ``{nodeId}.{engineId}.{traceId}``.
+
+        The engine mints a bare counter per launch and knows nothing of servers
+        or launches; the prefix makes the id unique across every engine and
+        server a client may hold, exact in every language, and tells a stale
+        launch's id from a live one (plan 7.4, 2026-11-13). Clients treat the
+        string as opaque.
+
+        Args:
+            trace_id: The engine's bare trace counter.
+
+        Returns:
+            str: The wire traceId.
+        """
+        return f'{self._server.node_id}.{self.engine_id}.{trace_id}'
+
+    def admit_binding(self, correlation_id: str, control_key: str, caller: Optional['AccountInfo']) -> None:
+        """
+        Record a binding EaaS is about to send this engine, before its first frame goes out.
+
+        Args:
+            correlation_id: The binding's server-minted request id (it rides
+                the binding's ``_caller``).
+            control_key: The registry key of the control the binding runs under.
+            caller: The account of the request that opens the binding (the
+                one its ``_caller`` is minted from): whose scope a node's
+                unscoped doors reach (``door_scope``). None for a binding the
+                server opens with no caller.
+        """
+        self._bindings[correlation_id] = AdmittedBinding(control_key, caller)
+
+    def end_binding(self, correlation_id: str) -> None:
+        """
+        Forget a binding that closed (or never opened): its nodes reach no state or files after this.
+
+        Args:
+            correlation_id: The binding's request id.
+        """
+        self._bindings.pop(correlation_id, None)
+
+    def bindings_of(self, control_key: str) -> int:
+        """
+        How many bindings the control ``control_key`` has open on this engine right now.
+
+        Every request EaaS sends (a streamed pipe, a submit's round trip, a
+        standalone tool call) is admitted before its first frame and ended
+        after its last, so this is the count of the control's requests still
+        open here: what a restart that moves the control off this engine
+        waits for before it lets go of its hold (``TaskServer.settle_drains``).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The number of its open bindings.
+        """
+        return sum(1 for binding in self._bindings.values() if binding.control_key == control_key)
+
+    def binding_control(self, correlation_id: Any) -> Optional['TaskControl']:
+        """
+        The control a binding of THIS engine works for: whose state and files its nodes reach (plan 5.7).
+
+        The identity comes from the server's own records, never from the
+        subprocess: a binding EaaS sent is named by its server-minted
+        ``correlationId`` (unguessable, recorded before the first frame went
+        out, forgotten when the binding ends), and is its control's. Work
+        without one (a source's scan, a binding the engine opened itself) is
+        the owner's only where one control holds a private engine.
+
+        Args:
+            correlation_id: The binding's request id from its frozen caller;
+                empty or absent for engine-level work.
+
+        Returns:
+            The control, or None when the binding has no owner the server
+            can name.
+        """
+        # Step 1: a binding EaaS sent is its control's while it is open; an id
+        # the server never minted, or one whose binding ended, is nobody's
+        if correlation_id:
+            binding = self._bindings.get(correlation_id) if isinstance(correlation_id, str) else None
+            if binding is None:
+                return None
+            try:
+                return self._server.control_by_key(binding.control_key)
+            except TaskError:
+                return None
+
+        # Step 2: engine-level work is the owner's only where one control holds
+        # a private engine; with several, or on a shared engine, nobody's
+        if self.shared or len(self._holds) != 1:
+            return None
+        try:
+            return self._server.control_by_key(next(iter(self._holds)))
+        except TaskError:
+            return None
+
+    def binding_caller(self, correlation_id: Any) -> Optional['AccountInfo']:
+        """
+        The caller of a binding of THIS engine: the account of the request that opened it (plan 5.7).
+
+        Read beside ``binding_control`` (with no await between the two), from
+        the same record. A request has a caller; engine-level work (a source's
+        scan, a listener: no ``correlationId``) has none, and its doors resolve
+        through the rung its control was started from (``door_scope``).
+
+        Args:
+            correlation_id: The binding's request id from its frozen caller;
+                empty or absent for engine-level work.
+
+        Returns:
+            The caller's account, or None for engine-level work, an unknown
+            or ended binding, and a binding admitted with no caller.
+        """
+        # Step 1: engine-level work names no binding, so no caller
+        if not correlation_id or not isinstance(correlation_id, str):
+            return None
+
+        # Step 2: the account recorded when the binding was admitted
+        binding = self._bindings.get(correlation_id)
+        return binding.caller if binding is not None else None
+
     async def _process_exit_code(self) -> Optional[int]:
-        """The subprocess exit code, or None if it could not be reaped (see below).
+        """The task's exit code, or None if it could not be reaped (see below).
 
         _terminated() runs when the task's output closes, which can come a
         moment before the process is reaped. Waiting briefly means the code is
         known when it is recorded; _terminated() runs only once, so a code that
-        is unknown then is never recorded.
+        is unknown then is never recorded. The runtime supplies the code: the
+        process's own for a subprocess, ``docker wait``'s for a container.
         """
-        engine = self._engine_process
+        engine = self._launch
         if not engine:
             return 1
         if engine.returncode is None:
@@ -1768,8 +2546,11 @@ class Task(DAPBase):
                     pass
         return engine.returncode
 
-    def _apply_process_exit_code(self, exit_code: Optional[int]) -> None:
+    def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
+
+        ``stop_reason`` is the stop asked for before the run ended (read once
+        by the teardown, R219), never one recorded while it tears down.
 
         Tracked with a flag: exitCode starts at 0 on a first run, so testing it
         for None recorded a task that exited before the engine could report
@@ -1781,7 +2562,7 @@ class Task(DAPBase):
         kill or, on Windows, a crash exception code crashed before its handlers
         could say so, unless the server killed it.
         """
-        if not self._exit_event_seen and not self._stop_requested:
+        if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
             self._status.exitMessage = 'Stopped'
             if exit_code is None or self._process_killed:
@@ -1801,7 +2582,8 @@ class Task(DAPBase):
         Handle task termination with comprehensive resource cleanup.
 
         Manages subprocess termination, resource cleanup, connection management,
-        and final status updates. The run's channel token is dropped here.
+        and final status updates. The run's channel token is dropped here, and
+        the egress proxy revokes the launch's token.
 
         Idempotent: safe to call multiple times (only the first call performs
         cleanup; subsequent calls return immediately).
@@ -1813,8 +2595,50 @@ class Task(DAPBase):
             return
         self._terminated_called = True
 
+        # The launch's egress token dies first, before any teardown step can
+        # raise: every end of a run comes through here (an exit, a crash, a
+        # kill, a start that failed or was cancelled), and a token left
+        # registered would outlive the engine it proves (egress proxy plan §3)
+        self._server.egress_revoke(self)
+
+        # Run the teardown, then signal anyone waiting in wait_terminated(),
+        # even when a teardown step raised
+        try:
+            await self._teardown()
+        finally:
+            self._teardown_done.set()
+
+    async def _teardown(self) -> None:
+        """
+        The body of _terminated(): stop the run's resources, set the terminal
+        state, send the final status and terminal events, and close the
+        run-log chapter. Called once per run, from _terminated() only.
+        """
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
+
+        # What the run was before it ended decides what it becomes: a crash
+        # after RUNNING leaves holders dormant, an end before it is a start
+        # failure (plan 7.2)
+        was_running = self.state is EngineState.RUNNING
+        self.state = EngineState.STOPPING
+
+        # So does the stop asked for before it ended (R219): a stop recorded
+        # once the run's end was observed (a crash it reported, a process
+        # already gone) changes nothing of how it ended, its exit code, final
+        # state, end reason and run-log outcome alike. A process still alive
+        # here has not ended yet (a start that failed, an output closed before
+        # the exit): a stop that ends it during the exit wait below is why it
+        # ended, so the reason is read again after that wait
+        stop_reason = self._stop_reason
+        end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
+
+        # Refused output lines still waiting for their window's summary: a run
+        # that ended reports nothing more, and leaves no task behind. Only
+        # after what the run was and why it ended are read above: this can
+        # wait on a summary in flight, and a stop asked for meanwhile must not
+        # be taken for the reason a run that already ended ended
+        await self._cancel_refusal_reports()
 
         # Update status to stopping
         self._status.status = 'Stopping'
@@ -1822,23 +2646,25 @@ class Task(DAPBase):
         await self._send_status_update()
 
         exit_code = await self._process_exit_code()
+        if stop_reason is None and not end_observed:
+            stop_reason = self._stop_reason
 
         self.debug_message(f'Subprocess for task exited with code {exit_code}')
 
         reported = self._crash
-        self._apply_process_exit_code(exit_code)
+        self._apply_process_exit_code(exit_code, stop_reason)
 
-        # The engine reported nothing: the console still shows the crash
+        # The engine reported nothing: the console still shows the crash. It is
+        # engine-level output, so it reaches the holders of a private engine
+        # and the ops stream of a shared one (plan 7.5)
         if self._crash and not reported:
             output = f'Unexpected termination: {self._crash}\n'
             await self._forward_task_event(
                 EVENT_TYPE.OUTPUT, self.build_event('output', body={'category': 'console', 'output': output})
             )
 
-        # If we are not restarting
-        if not self._is_restarting:
-            self._status.completed = True
-            self._status.endTime = time.time()
+        self._status.completed = True
+        self._status.endTime = time.time()
 
         # NOTE: the final zeroed status and the run-log close happen at the
         # END of teardown (after metrics stop + terminal state assignment) —
@@ -1887,39 +2713,39 @@ class Task(DAPBase):
         except Exception as e:
             self.debug_message(f'Error cleaning up data client: {e}')
 
+        # The file handles its nodes opened through self.files close with it
+        # (plan 5.7): a node that died mid-write leaves no lock behind; its
+        # bindings end with it
+        self._bindings.clear()
+        try:
+            await node_doors.release_engine(self)
+        except Exception as e:
+            self.debug_message(f'Error closing the engine file handles: {e}')
+
         # Stop metrics tracking (final metrics and tokens already in status)
         try:
-            if self._task_metrics:
+            metrics = self._task_metrics
+            if metrics:
                 try:
-                    await self._task_metrics.stop_monitoring()
+                    await metrics.stop_monitoring()
                     self.debug_message('Metrics tracking stopped')
                 except Exception as e:
                     self.debug_message(f'Error stopping metrics tracking: {e}')
                 finally:
                     self._task_metrics = None
+                # Each control's share as the final report left it: a shared
+                # engine's holders keep seeing theirs once the metrics are gone
+                self._final_control_tokens = metrics.all_control_tokens()
         except Exception as e:
             self.debug_message(f'Error cleaning up metrics: {e}')
 
         try:
-            # Clean up temporary files
-            if self._tmpfile:
-                try:
-                    os.remove(self._tmpfile)
-                    self.debug_message('Temporary file removed')
-                except OSError as e:
-                    self.debug_message(f'Could not remove temporary file: {self._tmpfile} - {e}')
-                self._tmpfile = None
+            # Give back what the launch holds: the task file and port, or the container
+            if self._launch:
+                await self._launch.cleanup()
+                self.debug_message('Launch resources released')
         except Exception as e:
-            self.debug_message(f'Error cleaning up temporary file: {e}')
-
-        try:
-            # Release ports
-            if self._data_port:
-                self._server.release_port(self._data_port)
-                self.debug_message(f'Data port {self._data_port} released')
-                self._data_port = None
-        except Exception as e:
-            self.debug_message(f'Error cleaning up data port: {e}')
+            self.debug_message(f'Error releasing launch resources: {e}')
 
         # The token dies with the run; a restart mints a new one
         self._data_token = None
@@ -1943,41 +2769,50 @@ class Task(DAPBase):
         except Exception as e:
             self.debug_message(f'Error cleaning up update task: {e}')
 
-        try:
-            # Clean up attached debugger
-            if self._debugger:
-                await self._debugger.send_event('terminated', id=self.id)
-                await self._debugger._transport.disconnect()
-
-                self._debugger = None
-                self._status.debuggerAttached = False
-        except Exception as e:
-            self.debug_message(f'Error cleaning up debugger termination: {e}')
-
-        # Set final state
-        if self._stop_requested:
-            if self._is_restarting:
-                self._status.status = 'Restarting'
-                self._status.state = TASK_STATE.CANCELLED.value
-                self.debug_task_message('restarted by user request')
-            else:
-                self._status.status = 'Stopped'
-                self._status.state = TASK_STATE.CANCELLED.value
-                self.debug_task_message('stopped', reason=self._stop_reason or 'user')
-        elif self._crash:
-            # The crash's detail is in the console
-            self._status.status = 'Stopped unexpectedly'
-            self._status.exitMessage = self._status.status
-            self._status.state = TASK_STATE.CANCELLED.value
-            self.debug_task_message('crashed', reason=self._crash)
-        elif self._status.exitCode == 0:
-            self._status.status = 'Completed'
-            self._status.state = TASK_STATE.COMPLETED.value
-            self.debug_task_message('completed successfully')
-        else:
+        # Set final state. Whether the start failed is read once, here, as the
+        # stop reason was at entry: the end event's reason and the run-log
+        # outcome below follow this classification, so a start cancelled while
+        # the awaits below run cannot give the run's end another reading than
+        # its final status
+        start_failed = self._start_failed
+        if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
-            self.debug_task_message(f'terminated abnormally with exit code {exit_code}')
+            self.state = EngineState.STOPPED
+            self.debug_task_message('stopped', reason=stop_reason)
+        elif self._status.exitCode == 0 and not self._crash and not start_failed:
+            self._status.status = 'Completed'
+            self._status.state = TASK_STATE.COMPLETED.value
+            self.state = EngineState.STOPPED
+            self.debug_task_message('completed successfully')
+        else:
+            if self._crash:
+                # The crash's detail is in the console
+                self._status.status = 'Stopped unexpectedly'
+                self._status.exitMessage = self._status.status
+                self.debug_task_message('crashed', reason=self._crash)
+            elif start_failed:
+                # Its start failed after it began; the process ended with it, whatever its code
+                self._status.status = 'Failed to start'
+                self.debug_task_message(f'failed to start (exit code {exit_code})')
+            else:
+                self._status.status = 'Stopped'
+                self.debug_task_message(f'terminated abnormally with exit code {exit_code}')
+            self._status.state = TASK_STATE.CANCELLED.value
+
+            # A crash after the run confirmed running leaves the holders
+            # dormant: the next request through any of them starts the engine
+            # again under the same key (plan 7.2). Set in the same step as the
+            # terminal state, so no request sees a finished engine that is not
+            # yet dormant. A run that never confirmed running FAILED and is
+            # not retried.
+            self.state = EngineState.STOPPED if was_running else EngineState.FAILED
+            if was_running:
+                self.dormant_reason = 'crash'
+                try:
+                    self._server.engine_crashed(self)
+                except Exception as e:
+                    self.debug_message(f'Error reporting the engine crash: {e}')
 
         # Send final status update — the stream's LAST status. For a real
         # termination the utilization gauges are explicitly zeroed: the
@@ -1989,21 +2824,18 @@ class Task(DAPBase):
         # it — a later broadcast becomes the new "last known" reading and
         # silently undoes the zero (that bug shipped once). body['final']
         # marks it so the run-log sampler always records it.
-        if self._is_restarting:
-            await self._send_status_update()
-        else:
-            try:
-                self._status.metrics.cpu_percent = 0.0
-                self._status.metrics.cpu_memory_mb = 0.0
-                self._status.metrics.gpu_memory_mb = 0.0
-                final_body = self._status.model_dump()
-                final_body['final'] = True
-                await self._forward_task_event(
-                    EVENT_TYPE.SUMMARY,
-                    self.build_event('apaevt_status_update', id=self.id, body=final_body),
-                )
-            except Exception as e:
-                self.debug_message(f'Final zeroed status emit failed: {e}')
+        try:
+            self._status.metrics.cpu_percent = 0.0
+            self._status.metrics.cpu_memory_mb = 0.0
+            self._status.metrics.gpu_memory_mb = 0.0
+            final_body = self._status.model_dump()
+            final_body['final'] = True
+            await self._forward_task_event(
+                EVENT_TYPE.SUMMARY,
+                self.build_event('apaevt_status_update', id=self.id, body=final_body),
+            )
+        except Exception as e:
+            self.debug_message(f'Final zeroed status emit failed: {e}')
 
         # Send out the final events - last you will every here from us...
         if not self._final_events_sent:
@@ -2025,55 +2857,51 @@ class Task(DAPBase):
             )
 
             # If we are not restarting, send the final events
-            if not self._is_restarting:
-                # Broadcast termination event
-                terminated_event = self.build_event(
-                    'terminated',
-                    id=self.id,
-                )
+            # Broadcast termination event
+            terminated_event = self.build_event(
+                'terminated',
+                id=self.id,
+            )
 
-                await self._forward_task_event(
-                    EVENT_TYPE.DEBUGGER,
-                    terminated_event,
-                )
+            await self._forward_task_event(
+                EVENT_TYPE.DEBUGGER,
+                terminated_event,
+            )
 
-                # Send out an end task message
-                task_message = self.build_event(
-                    'apaevt_task',
-                    body={
-                        'action': 'end',
-                        'name': self._status.name,
-                        'projectId': self.project_id,
-                        'source': self.source,
-                        **({'reason': self._stop_reason} if self._stop_reason else {}),
-                    },
-                    id=self.id,
-                )
-                await self._forward_task_event(
-                    EVENT_TYPE.TASK,
-                    task_message,
-                )
+            # Send out an end task message
+            task_message = self.build_event(
+                'apaevt_task',
+                body={
+                    'action': 'end',
+                    'name': self._status.name,
+                    'projectId': self.project_id,
+                    'source': self.source,
+                    **({'reason': stop_reason} if stop_reason else {}),
+                },
+                id=self.id,
+            )
+            await self._forward_task_event(
+                EVENT_TYPE.TASK,
+                task_message,
+            )
 
-                # Notify dashboard of task errors (non-zero exit)
-                if self._status.exitCode and self._status.exitCode != 0:
-                    try:
-                        task_user_id = self._server.get_task_control(self.token).userId if self.token else None
-                    except Exception:
-                        task_user_id = None
-                    await self._server.broadcast_server_event(
-                        EVENT_TYPE.DASHBOARD,
-                        {
-                            'event': 'apaevt_dashboard',
-                            'body': {
-                                'action': 'task_error',
-                                'timestamp': time.time(),
-                                'taskId': self.id,
-                                'exitCode': self._status.exitCode,
-                                'exitMessage': self._status.exitMessage or None,
-                            },
+            # Notify dashboard of task errors (non-zero exit)
+            if self._status.exitCode and self._status.exitCode != 0:
+                task_user_id = self.client_id or None
+                await self._server.broadcast_server_event(
+                    EVENT_TYPE.DASHBOARD,
+                    {
+                        'event': 'apaevt_dashboard',
+                        'body': {
+                            'action': 'task_error',
+                            'timestamp': time.time(),
+                            'taskId': self.id,
+                            'exitCode': self._status.exitCode,
+                            'exitMessage': self._status.exitMessage or None,
                         },
-                        user_id=task_user_id,
-                    )
+                    },
+                    user_id=task_user_id,
+                )
 
         # Close out (or annotate) the run-log continuum LAST — after the
         # final zeroed status AND every terminal task event (exited /
@@ -2084,28 +2912,114 @@ class Task(DAPBase):
         # is NOT a new run: the chapter continues and only a restart marker
         # is recorded; a real termination completes the chapter with its
         # outcome. Best-effort — never blocks or breaks teardown.
-        if self._run_log is not None:
-            try:
-                if self._is_restarting:
-                    self._run_log.note_restart()
-                else:
-                    # A ttl-window expiry is SUCCESS: the run stayed up
-                    # exactly as configured, then shut down. Only a real
-                    # stop (or abnormal exit) reads as cancelled; a crash is an error.
-                    if self._crash and not self._stop_requested:
-                        outcome = 'error'
-                    elif self._status.state == TASK_STATE.CANCELLED.value:
-                        outcome = 'ok' if self._stop_reason == 'ttl' else 'cancelled'
-                    elif self._status.exitCode == 0:
-                        outcome = 'ok'
-                    else:
-                        outcome = 'error'
-                    await self._run_log.end_run(outcome, self._status.exitMessage or '', reason=self._stop_reason)
-                    self._run_log = None
-            except Exception as e:
-                self.debug_message(f'Run-log close failed: {e}')
+        if self._run_logs:
+            # A ttl-window expiry is SUCCESS: the run stayed up exactly as
+            # configured, then shut down. Only a real stop (or abnormal exit)
+            # reads as cancelled; a crash, or a start that failed, is an error.
+            if (self._crash or start_failed) and stop_reason is None:
+                outcome = 'error'
+            elif self._status.state == TASK_STATE.CANCELLED.value:
+                outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
+            elif self._status.exitCode == 0:
+                outcome = 'ok'
+            else:
+                outcome = 'error'
+            # Every holding control's continuum completes with the engine's
+            # outcome, once: controls of one continuum share one writer
+            ended: set = set()
+            for key, writer in list(self._run_logs.items()):
+                if id(writer) in ended:
+                    continue
+                ended.add(id(writer))
+                try:
+                    await writer.end_run(outcome, self._status.exitMessage or '', reason=stop_reason)
+                except Exception as e:
+                    self.debug_message(f'Run-log close failed for {key}: {e}')
+            self._run_logs.clear()
 
         self.debug_message('Resource cleanup completed successfully')
+
+    def _attribute_trace(self, trace_id: int) -> Optional[TraceUsage]:
+        """
+        Who pays for a request tree the engine metered (plan 8.2, 8.3).
+
+        The engine's bare counter becomes the wire ``traceId`` and the server's
+        trace owners name the control and the caller that opened it; a tree
+        nobody claimed (a scan source's own binding) is None and stays in
+        the engine totals.
+
+        Args:
+            trace_id: The engine's bare traceId.
+
+        Returns:
+            A fresh accumulator seeded with the owner's attribution, or None.
+        """
+        owners = getattr(self._server, 'trace_owners', None)
+        if owners is None:
+            return None
+        owner = owners.owner(self.trace_ref(trace_id))
+        if owner is None:
+            return None
+        return TraceUsage(
+            control_key=owner.control_key,
+            billing=owner.billing,
+            address=owner.address,
+            rung=owner.rung,
+            team=owner.team,
+            version=owner.version,
+            app_id=owner.app_id,
+        )
+
+    def _attribute_control(self, control_key: str) -> Optional[TraceUsage]:
+        """
+        Who pays for usage booked on a control that has no request on this engine yet (R90).
+
+        A listener's own loop calls its provider through the egress proxy
+        with no request open; that usage is the control's, paid by the same
+        attribution its requests' trees are claimed with (``cmd_data._claim``).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A fresh accumulator seeded with the control's attribution, or None
+            when no such control is registered.
+        """
+        try:
+            control = self._server.control_by_key(control_key)
+        except TaskError:
+            return None
+        team, version = control.publication()
+        return TraceUsage(
+            control_key=control.key,
+            billing=control.billing,
+            address=control.address,
+            rung=control.rung or '',
+            team=team,
+            version=version,
+            app_id=control.app_id,
+        )
+
+    def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
+        """
+        What one control was charged on this engine so far, in the status's token shape (R107).
+
+        Once the run ended, its metrics are gone: what the control was charged
+        on it, as the final report left it, until the next launch (R234).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A ``TASK_TOKENS`` body, or None when the run (running or last
+            ended) has no metrics or the control has nothing on it.
+        """
+        metrics = self._task_metrics
+        if metrics is not None:
+            return metrics.control_tokens(control_key)
+        final = self._final_control_tokens.get(control_key)
+        # A copy: the body is handed out and must not change what is kept
+        return {**final, 'custom': dict(final['custom'])} if final is not None else None
 
     def _on_metrics_updated(self) -> None:
         """
@@ -2269,71 +3183,595 @@ class Task(DAPBase):
         message: Dict[str, Any] = None,
     ):
         """
-        Forward events to appropriate monitoring clients.
+        Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
+
+        Pipe-tagged events (a flow trace, an ``>SSE``) carry the request tree's
+        ``traceId`` and go to the control that OWNS the tree, its opener
+        connection first. Engine-level events go to every holder of a private
+        engine (they are all the owner's) and to the ops stream of a shared one,
+        except the status and task-lifecycle events every holder is entitled
+        to, which each holder receives projected to its own view.
 
         Args:
-            event_type: Event category for routing
-            message: Event payload
+            type: Event category for routing.
+            message: Event payload.
         """
-        # Safety net: every broadcast event carries the continuum headers.
-        # Idempotent — events stamped at ingress or at their build site pass
-        # through unchanged; anything constructed on a path that missed a
-        # stamp (e.g. status updates built in _send_status_update) is stamped
-        # here, immediately before the one shared dict fans out to clients.
-        self.stamp_log_event(message)
-
-        # Safety net #2: every task-scoped event carries its identity in
-        # the body (project_id + source) so clients filter uniformly by
-        # body fields — raw engine events (output, SSE, granular status)
-        # arrive from the child without it. Idempotent: events that already
-        # carry project_id pass through untouched.
+        # Step 1: the identity every task-scoped body carries (project_id +
+        # source, the run classification) so clients filter uniformly by body
+        # fields; raw engine events arrive from the child without it. The
+        # engine's identity is the default; each receiving control stamps its
+        # own below
         body = message.get('body') if isinstance(message, dict) else None
         if isinstance(body, dict) and 'project_id' not in body:
             body['project_id'] = self.project_id
             body['source'] = self.source
-        # Concrete identity stamp: teamId/userId/runKind ride every event
-        # body so watchers can scope streams client-side (two teams or two
-        # devs running the SAME project no longer alias in a watch UI), and
-        # server-side subscription filters can match these fields verbatim
-        # when they land. Idempotent like the project_id stamp above.
         if isinstance(body, dict) and 'runKind' not in body:
             body['runKind'] = self._run_kind
             body['teamId'] = self.team_id
             body['userId'] = self.client_id
+        if isinstance(body, dict):
+            # The engine that emitted it (ALB seam 3) and the wire traceId: the
+            # engine's bare counter becomes {nodeId}.{engineId}.{n} here, the
+            # one place its events leave the task process (plan 7.4)
+            body['engineKey'] = self.engine_key
+            if isinstance(body.get('traceId'), int):
+                body['traceId'] = self.trace_ref(body['traceId'])
 
-        # Append to the run-log continuum: what clients see is what replay
-        # reproduces (the writer filters/samples/caps internally; never
-        # blocks on the store).
-        if self._run_log is not None:
-            try:
-                self._run_log.append(message)
-            except Exception as e:
-                self.debug_message(f'Run-log append failed: {e}')
+        # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
+        event_name = message.get('event', '') if isinstance(message, dict) else ''
+        action = body.get('action') if isinstance(body, dict) else None
+        targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        if not targets:
+            self.stamp_log_event(message)
+            await self._emit_ops(event_name, body)
+            return
 
-        # Route debug events to debugger
-        if type & EVENT_TYPE.DEBUGGER:
-            # If we have an attach debugger
-            if self._debugger is not None:
+        # Step 3: the receiving controls' continua, opened BEFORE the event is
+        # numbered: opening a restored continuum lifts the engine's logSeq
+        # floor to its lastSeq + 1, so a seq assigned first could repeat one
+        # that continuum already recorded
+        writers = {key: await self._run_log_for(key) for key, _opener, _late in targets}
+
+        # Step 4: the continuum stamps, numbered above everything the receiving
+        # continua recorded (another engine may append to a shared one while
+        # this control drains). Idempotent: events stamped at ingress or at
+        # their build site pass through unchanged
+        for writer in writers.values():
+            if writer is not None:
+                self.raise_log_seq_floor(writer.last_seq + 1)
+        self.stamp_log_event(message)
+
+        # Step 5: one copy per receiving control, carrying its controlId (the
+        # control's key string, ALB seam 3) and ITS identity, appended to THAT
+        # control's run log, then delivered opener first. Every append happens
+        # before the first await so no other engine's stamp interleaves
+        deliveries = []
+        # Controls of one continuum share one writer: the stream records each
+        # event (one logSeq) once, the first receiving control's copy
+        recorded: set = set()
+        for key, opener, late in targets:
+            # The engine's lifecycle is the control's only while its spec runs
+            # here: a restart that moved it during the awaits above recorded
+            # its own end, so this engine's begin or end is neither appended
+            # after it nor delivered. No await separates this check from the
+            # append, so the run log keeps the restart's order
+            if event_name == 'apaevt_task' and not self._takes_lifecycle(key, action):
+                continue
+            copy = {**body, 'controlId': key} if isinstance(body, dict) else body
+            writer = writers.get(key)
+            if isinstance(copy, dict):
+                self._stamp_control_identity(key, copy)
+                if late:
+                    copy['late'] = True
+                if event_name == 'apaevt_status_update':
+                    copy = self._project_status(key, copy)
+                # The engine names components by stack index; this control's
+                # copy, and its run log, name them as its user wrote them
+                if event_name == 'apaevt_flow':
+                    self._author_flow(key, copy)
+                # The run's chapter is per continuum: the receiving control's
+                # run-begin marker, not the first holder's. A control that
+                # keeps no run log has no chapter, so its copy names none (R63)
+                if event_name == 'apaevt_task' and 'beginSeq' in copy:
+                    if writer is not None:
+                        copy['beginSeq'] = writer.chapter_begin_seq
+                    else:
+                        del copy['beginSeq']
+            event = {**message, 'body': copy}
+            # A shared engine names nobody: the copy names its own control
+            if self.shared:
+                self._name_control(key, event)
+            if writer is not None and id(writer) not in recorded:
+                recorded.add(id(writer))
                 try:
-                    event = message.get('event', '')
-                    body = message.get('body', {})
-
-                    await self._debugger.send_event(
-                        event=event,
-                        id=self.id,
-                        body=body,
-                    )
-
+                    writer.append(event)
                 except Exception as e:
-                    self.debug_message(f'Failed to send event to debugger: {e}')
-
-        else:
-            # Route through server broadcast system
+                    self.debug_message(f'Run-log append failed for {key}: {e}')
+            deliveries.append((key, opener, event))
+        # Step 6: delivered. The engine's lifecycle is the control's only while
+        # its spec runs here, as routed above: a restart that moved it off this
+        # engine while the awaits above ran (and told its own end) drops it,
+        # asked under the control's lifecycle lock, so its listeners never
+        # hear this engine's begin after that end (R61)
+        for key, opener, event in deliveries:
+            delivers = (lambda held=key: self._takes_lifecycle(held, action)) if event_name == 'apaevt_task' else None
             await self._server.broadcast_task_event(
                 event_type=type,
-                token=self.token,
-                event=message,
+                key=key,
+                event=event,
+                opener=opener,
+                delivers=delivers,
+                engine=self if action == 'begin' else None,
             )
+
+    def _stamp_control_identity(self, key: str, body: Dict[str, Any]) -> None:
+        """
+        Stamp the receiving control's identity on its copy of an event.
+
+        Two controls can share one engine under different project ids (the
+        same graph, two names), so the engine's identity is only the default:
+        the copy a control receives names THAT control's project, source and
+        run classification, which is what its clients filter by.
+
+        Args:
+            key: The receiving control's registry key.
+            body: The control's copy of the body, updated in place.
+        """
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return
+        body['project_id'] = control.project_id or body.get('project_id')
+        body['source'] = control.source or body.get('source')
+        body['runKind'] = control.run_kind or body.get('runKind')
+        if control.teamId:
+            body['teamId'] = control.teamId
+        if control.userId:
+            body['userId'] = control.userId
+        # The publication's audience (plan 2.5): what a deployment row's
+        # teamId carries, so a client matches its row's events without
+        # parsing either
+        if control.audience:
+            body['audience'] = control.audience
+
+    def _name_control(self, key: str, event: Dict[str, Any]) -> None:
+        """
+        Name the receiving control on its copy of a SHARED engine's event.
+
+        A private engine's events carry its starting control's address as
+        their id and its task name in lifecycle bodies; a shared engine has
+        neither (its id is a label of its key), so each holder's copy carries
+        that holder's own address, project and pipeline name, and never a
+        value another holder supplied.
+
+        Args:
+            key: The receiving control's registry key.
+            event: The control's copy of the event, updated in place.
+        """
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return
+        # The DAP builder carries the correlation id in the body as __id
+        body = event.get('body')
+        if isinstance(body, dict):
+            if '__id' in body:
+                body['__id'] = control.id
+            if 'projectId' in body:
+                body['projectId'] = control.project_id
+            if 'name' in body:
+                body['name'] = control.display_name
+
+    def _author_flow(self, key: str, body: Dict[str, Any]) -> None:
+        """
+        Translate a flow event's stack indexes to the receiving control's author ids (C.23).
+
+        Args:
+            key: The receiving control's registry key.
+            body: The control's copy of the ``apaevt_flow`` body, updated in place.
+        """
+        # Step 1: the receiving control; one gone meanwhile gets nothing translated
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return
+        # Step 2: named as the pipeline this engine's request opened under, which a restart may since have replaced
+        control.author_flow(body, self)
+
+    @property
+    def index_map(self) -> IndexMap:
+        """
+        Author id <-> stack index of the pipeline this engine runs: its first starter's ids (C.23).
+
+        A control's ids may differ from the engine's for the same shape; the
+        stack index is what they share. Written with the task file
+        (``_build_task``) and rebuilt from the engine's pipeline otherwise.
+        """
+        if self._index_cache is None:
+            pipeline = self._pipeline or {}
+            self._index_cache = index_map_of(pipeline, pipeline.get('source') or self.source)
+        return self._index_cache
+
+    def _takes_lifecycle(self, key: str, action: Optional[str]) -> bool:
+        """
+        Whether the control ``key`` takes this engine's lifecycle event ``action`` (R222).
+
+        A ``begin`` reaches a control whose spec runs here (``_runs_here``). An
+        ``end`` reaches the control whose run here its listeners heard begin
+        (``TaskControl.run_engine``) and were not yet told ended, even once a
+        request moved its hold to a successor: that run ended here. A control
+        a restart moved off this engine was told its own end, so this one
+        does not reach it. A control that heard no begin yet is judged by
+        where its spec runs.
+
+        Args:
+            key: A control's registry key.
+            action: The event's ``action``.
+
+        Returns:
+            True when the control takes the event.
+        """
+        if action != 'end':
+            return self._runs_here(key)
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return False
+        if control.run_engine is None:
+            return self._runs_here(key)
+        return control.run_engine is self and not control.run_ended
+
+    def _runs_here(self, key: str) -> bool:
+        """
+        Whether the control ``key`` runs its spec on this engine: it holds it, and not only to finish requests.
+
+        Args:
+            key: A control's registry key.
+
+        Returns:
+            True for a holder whose spec runs here; False for a control that
+            let go of this engine or only drains it.
+        """
+        return key in self._holds and not self._finishing_only(key)
+
+    def _finishing_only(self, key: str) -> bool:
+        """
+        Whether the holder ``key`` holds this engine only to finish requests opened before its spec moved.
+
+        Args:
+            key: A holder's registry key.
+
+        Returns:
+            True for a control draining this engine; False for any other
+            holder, and for a key the server no longer knows.
+        """
+        try:
+            return self._server.control_by_key(key).finishing_on(self) is True
+        except Exception:
+            # A key the server no longer knows is a plain holder until it goes
+            return False
+
+    def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any]) -> List[tuple]:
+        """
+        The controls an event is delivered to, as ``(control_key, opener_conn_id, late)``.
+
+        Args:
+            type: The event category.
+            event_name: The DAP event name.
+            body: The event body (``traceId`` when pipe-tagged).
+
+        Returns:
+            Empty when the event belongs to the ops stream.
+        """
+        # A control whose spec moved to another engine holds this one only
+        # while its own requests finish here: their pipe events still reach
+        # it below, but the engine's own (its status, its lifecycle, its
+        # output) describe an engine that is no longer the control's
+        holders = [(key, None, False) for key in self._holds if self._runs_here(key)]
+        trace_id = body.get('traceId')
+        if isinstance(trace_id, str) and trace_id:
+            # Step 1: a pipe-tagged event goes to the tree's owner, the opener first
+            owner = self._server.trace_owners.owner(trace_id)
+            if owner is not None and owner.control_key in self._holds:
+                return [(owner.control_key, owner.conn_id, owner.late)]
+            # Step 2: an unknown or released tree: on a private engine every
+            # binding is the owner's (a scan source's own getPipe has no
+            # record); on a shared one it is nobody's and goes to ops
+            return holders if not self.shared else []
+        # Step 3: engine-level. A private engine's output is its owner's. On a
+        # shared engine only the status (projected per holder) and the task
+        # lifecycle reach the holders; counts, errors, bare output and the
+        # debugger channel are platform signal
+        if not self.shared or type & (EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK) or event_name == 'apaevt_status_update':
+            return holders
+        return []
+
+    async def _emit_ops(self, event_name: str, body: Any) -> None:
+        """
+        Put an engine-level event of a shared engine on the ops stream (``apaevt_ops``, plan 7.5).
+
+        Args:
+            event_name: The original DAP event name (``kind`` on the ops body).
+            body: The original body.
+        """
+        ops_body = {
+            **(body if isinstance(body, dict) else {'body': body}),
+            'engineKey': self.engine_key,
+            'kind': event_name,
+        }
+        try:
+            await self._server.broadcast_server_event(EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': ops_body})
+        except Exception as e:
+            self.debug_message(f'Ops event delivery failed: {e}')
+
+    async def _refuse_frame(self, frame: str, detail: str) -> None:
+        """
+        Report a line from the engine's output that was refused, at warning, on the server log and the ops stream.
+
+        Node code runs inside the engine process and can print any line. A
+        line claiming what only the engine itself may say is dropped; the
+        holders hear nothing of it and the platform hears of it, naming the
+        engine.
+
+        Node code can print refused lines as fast as it likes, so they are
+        reported at a bounded rate per kind: the first at once, then at most
+        one summary per CONST_FRAME_REFUSAL_REPORT_SECONDS carrying how many
+        were refused since the last report. A burst followed by silence still
+        gets its summary, once the window ends.
+
+        Args:
+            frame: What was refused (``exit``, ``traceId``), the ``frame`` field of the ops body.
+            detail: What the line was, for the message.
+        """
+        # Step 1: this kind's reporting state on this engine
+        now = time.monotonic()
+        reports = self._refusal_reports
+        state = reports.get(frame)
+
+        # Step 2: the first refusal of a quiet window is reported at once. A
+        # summary still writing keeps the state, however long its write takes:
+        # replacing it would leave that summary where no teardown finds it
+        writing = state is not None and state['timer'] is not None and not state['timer'].done()
+        if state is None or (
+            not writing and not state['pending'] and now - state['at'] >= CONST_FRAME_REFUSAL_REPORT_SECONDS
+        ):
+            reports[frame] = {'at': now, 'pending': 0, 'last': detail, 'timer': None}
+            await self._report_refusals(frame, detail, 1)
+            return
+
+        # Step 3: any other is counted, and one summary is due when the window
+        # ends. Not once the run is being torn down: its summaries are already
+        # cancelled, and the reader can still deliver lines while the teardown
+        # waits for the exit; a summary started then would outlive the run
+        state['pending'] += 1
+        state['last'] = detail
+        if self._is_terminating:
+            return
+        if state['timer'] is None or state['timer'].done():
+            delay = max(0.0, state['at'] + CONST_FRAME_REFUSAL_REPORT_SECONDS - now)
+            state['timer'] = asyncio.create_task(self._report_pending_refusals(frame, delay))
+
+    async def _report_pending_refusals(self, frame: str, delay: float) -> None:
+        """
+        Report, once the window ends, how many lines of one kind were refused since the last report.
+
+        The summary stays registered (the state's ``timer``) until its report
+        is written, so a teardown in the meantime still finds it, cancels it
+        and waits for it. Lines refused while it reports are counted and, once
+        it is done, due in the next window's summary.
+
+        Args:
+            frame: The kind of line.
+            delay: Seconds until the window ends.
+        """
+        await asyncio.sleep(delay)
+        state = self._refusal_reports.get(frame)
+        try:
+            if state and state['pending']:
+                count, detail = state['pending'], state['last']
+                state.update(pending=0, at=time.monotonic())
+                await self._report_refusals(frame, detail, count)
+        finally:
+            # This summary is done: unless a teardown cleared the state, it lets
+            # go of its place, and lines refused while it reported are due next
+            if (
+                state is not None
+                and self._refusal_reports.get(frame) is state
+                and state['timer'] is asyncio.current_task()
+            ):
+                state['timer'] = None
+                if state['pending']:
+                    delay = max(0.0, state['at'] + CONST_FRAME_REFUSAL_REPORT_SECONDS - time.monotonic())
+                    state['timer'] = asyncio.create_task(self._report_pending_refusals(frame, delay))
+
+    async def _cancel_refusal_reports(self) -> None:
+        """Cancel every summary still due for refused output lines, and wait for each task to end."""
+        timers = [state['timer'] for state in self._refusal_reports.values() if state.get('timer') is not None]
+        self._refusal_reports.clear()
+        for timer in timers:
+            timer.cancel()
+        for timer in timers:
+            # A summary that already failed (its ops write raising) is logged and let go:
+            # the teardown it runs in always completes
+            try:
+                await timer
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                self.debug_message(f'A refused-line summary failed before the teardown: {e}')
+
+    async def _report_refusals(self, frame: str, detail: str, count: int) -> None:
+        """
+        Write one refusal report: a warning on the server log and a ``frame_refused`` ops line naming the engine.
+
+        Args:
+            frame: The kind of line.
+            detail: What the last such line was, for the message.
+            count: How many lines this report covers.
+        """
+        text = f'Engine "{self.engine_key}" refused {detail}'
+        if count > 1:
+            text += f' ({count} lines of this kind refused since the last report)'
+        warning(text)
+        await self._emit_ops('frame_refused', {'level': 'warning', 'frame': frame, 'count': count, 'message': text})
+
+    def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The status body the control ``key`` may see (its own counts on a shared engine, the availability always).
+
+        Args:
+            key: The receiving control's registry key.
+            body: The engine's status body.
+
+        Returns:
+            The projected body (the engine's when the control cannot be resolved).
+        """
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return body
+        # A shared engine's holder sees its own share of the tokens (R107)
+        return control.project_status(body, self.shared, tokens=self.control_tokens(key) if self.shared else None)
+
+    async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
+        """
+        The run-log writer of the control ``key``, opened on first use.
+
+        Args:
+            key: The control's registry key.
+
+        Returns:
+            The writer, or None when it could not be opened (not retried).
+        """
+        # Under the lock, with the map re-read inside it: the first forward
+        # for a new control opens its writer, the ones that overlapped it reuse it
+        async with self._run_log_open_lock:
+            writer = self._run_logs.get(key)
+            if writer is None and key not in self._run_log_failed:
+                # The engine a dormant control held may still have its
+                # writer open on the continuum while this one starts: append
+                # through it rather than open a competitor (one writer per
+                # stream); this engine's own writer opens once that has closed
+                shared = await self._shared_run_log(key)
+                if shared is not None:
+                    # This engine's own writer is this control's too; another
+                    # engine's stays that engine's to end
+                    if shared in self._run_logs.values():
+                        self._run_logs[key] = shared
+                    return shared
+                writer = await self._open_run_log(key)
+        return writer
+
+    async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
+        """
+        Another engine's writer on the control ``key``'s continuum, if one is open or opening.
+
+        An open in flight is waited for (the writer announces itself before
+        its first storage await, so two engines never open one continuum
+        twice); this engine's own numbering is lifted above what that
+        continuum has recorded, so the lines it appends never fall below them.
+
+        Args:
+            key: The control's registry key.
+
+        Returns:
+            The live writer, or None.
+        """
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return None
+        try:
+            writer = run_log.live_writer(
+                control.owner,
+                control.project_id or self.project_id,
+                control.source or self.source,
+                control.run_kind,
+                control.pinned_version,
+            )
+        except (TypeError, ValueError):
+            # A control whose identity is not string-shaped names no stream
+            return None
+        if writer is None:
+            return None
+        # This engine's own writer of the continuum, opened for another control
+        # (two callers of one team publication name one stream): shared, as
+        # the stream has one writer
+        if writer in self._run_logs.values():
+            return writer
+        if not writer.is_live and not await writer.wait_opened():
+            return None
+        self.raise_log_seq_floor(writer.last_seq + 1)
+        return writer
+
+    def _chapter_begin_seq(self) -> Optional[int]:
+        """The run-begin marker's seq of the first holder's continuum, or None when unlogged."""
+        for writer in self._run_logs.values():
+            return writer.chapter_begin_seq
+        return None
+
+    async def _open_run_log(self, key: str) -> Optional[RunLogWriter]:
+        """
+        Open the run-log continuum of the control ``key`` (plan 7.5: one continuum per control).
+
+        The writer is bound to the CONTROL's identity (its owner, project,
+        source and run kind), not the engine's: two controls on one engine are
+        two continua. The account-scoped FileStore handles path scoping and
+        refuses an empty client id (such a control runs unlogged and says so).
+        The run-log writer is the ONLY legal writer of .logs content (the
+        store's policy denies every user identity; internal-only entry).
+
+        Args:
+            key: The control's registry key.
+
+        Returns:
+            The opened writer, or None (recorded as failed; not retried).
+        """
+        try:
+            from ai.account import RequestContext, Store
+
+            control = self._server.control_by_key(key)
+            # The continuum lives in the control's OWNER tree (plan 7.5,
+            # ``run_log.scope_paths``): the user's for a user-owned run (an
+            # interactive .use, a personal @me deploy, a caller's @public:
+            # private, so it never lands in the ledger team's tree), the
+            # team's for a team-owned one, the org's for an org-owned one. A
+            # pinned version's run is a stream of its own (C.36)
+            writer = RunLogWriter(
+                Store.file_store(RequestContext.internal('run-log'), client_id=control.owner_id),
+                control.owner,
+                control.project_id or self.project_id,
+                control.source or self.source,
+                control.run_kind,
+                self.stamp_log_event,
+                self.raise_log_seq_floor,
+                # team_id is the run's LEDGER team (provenance for the control
+                # record); the owner decides where the logs physically live
+                team_id=control.teamId,
+                org_id=control.orgId,
+                version=control.pinned_version,
+                debug=self.debug_message,
+            )
+            await writer.open(
+                trigger=control.trigger or self._run_trigger,
+                user=control.userId,
+                # A private engine records the spec it started with; a shared
+                # one holds a shape only, so the continuum records its own
+                # control's spec
+                pipeline_hash=hashlib.sha256(
+                    json.dumps(
+                        (control.pipeline or {}) if self.shared else self._pipeline, sort_keys=True, default=str
+                    ).encode('utf-8')
+                ).hexdigest()[:16],
+                # The control's own trace level is what its continuum records
+                trace_level=control.trace_level or self._pipelineTraceLevel,
+            )
+        except Exception as e:
+            self._run_log_failed.add(key)
+            self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
+            return None
+        self._run_logs[key] = writer
+        return writer
 
     def _update_status(self, message: Dict[str, Any]) -> None:
         """
@@ -2360,8 +3798,9 @@ class Task(DAPBase):
             self._status.failedCount = body.get('failedCount', 0)
             self._status.wordsSize = body.get('wordsSize', 0)
             self._status.wordsCount = body.get('wordsCount', 0)
-            self._status.rateSize = body.get('rateSize', 0)
-            self._status.rateCount = body.get('rateCount', 0)
+            # rateSize/rateCount are NOT copied: the status body is summable,
+            # counts and bytes only, and clients derive rates (ALB seam 3,
+            # plan 7.5). The fields stay on the frozen contract at 0.
 
         # Handle error messages with buffer management
         elif event_type == 'apaevt_status_error':
@@ -2399,42 +3838,15 @@ class Task(DAPBase):
         elif event_type == 'apaevt_status_user':
             notes = body.get('notes', [])
 
-            if not notes:
-                self._status.notes = []
-            else:
-                for note in notes:
-                    if isinstance(note, str):
-                        # Handle string notes - simple replacement
-                        note = note.replace('{token}', self.token)
-                        note = note.replace('{public_auth}', self.public_auth)
-                        # getattr: partially-initialized tasks (and test stubs)
-                        # may not carry the identity attributes at all.
-                        project_id = getattr(self, 'project_id', None)
-                        source = getattr(self, 'source', None)
-                        if project_id is not None:
-                            note = note.replace('{project_id}', str(project_id))
-                        if source is not None:
-                            note = note.replace('{source}', str(source))
-                        self._status.notes.append(note)
-                    elif isinstance(note, dict):
-                        # Handle dict notes - walk through and replace in all string values
-                        processed_note = {}
-                        for key, value in note.items():
-                            if isinstance(value, str):
-                                # Replace tokens in string values
-                                value = value.replace('{token}', self.token)
-                                value = value.replace('{public_auth}', self.public_auth)
-                                project_id = getattr(self, 'project_id', None)
-                                source = getattr(self, 'source', None)
-                                if project_id is not None:
-                                    value = value.replace('{project_id}', str(project_id))
-                                if source is not None:
-                                    value = value.replace('{source}', str(source))
-                            processed_note[key] = value
-                        self._status.notes.append(processed_note)
-                    else:
-                        # Unknown type, append as-is
-                        self._status.notes.append(note)
+            # The notes are stored AS EMITTED, placeholders intact: {token} /
+            # {address}, {project_id} and {source} name a CONTROL's identity,
+            # and one engine may serve several controls (a private engine of
+            # one owner with two addresses of identical content; a shared one
+            # scrubs notes altogether). TaskControl.project_status expands
+            # them with each holder's own address (plan 7.5). Every node
+            # writes this one slot, so a message merges by nodeId
+            # (merge_status_notes) instead of replacing the list.
+            self._status.notes = merge_status_notes(self._status.notes or [], list(notes) if notes else [])
 
         # Handle info data from >INF* output
         elif event_type == 'apaevt_status_info':
@@ -2462,14 +3874,36 @@ class Task(DAPBase):
         event_type = message.get('event', '')
         body = message.get('body', {})
 
+        # A trace id from the engine is its bare counter, an integer, which
+        # _forward_task_event prefixes with this engine's id, so it can name a
+        # request tree of this engine only. Any other value is refused: _route
+        # takes a string as a wire id, and a node could print one naming
+        # another engine's tree, to reach that tree's owner
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        if trace_id is not None and (not isinstance(trace_id, int) or isinstance(trace_id, bool)):
+            kind = type(trace_id).__name__
+            await self._refuse_frame('traceId', f'a {event_type} event whose traceId is a {kind}, not a bare counter')
+            return
+
         # Channel signals are for this Task alone: not forwarded, not activity
         if event_type == 'apaevt_channel':
             self._on_channel_signal(body.get('state'), body.get('id'))
             return
 
-        # Pipeline events count as dev-task activity; deploy uses ttl as a run window.
+        # An exit line the process outlived (TransportStdio._exit_frame): a
+        # node printed it. Nothing ends and the holders hear nothing; the
+        # platform does. Refused before the activity below, so forged lines
+        # never keep a dev run from expiring
+        if event_type == 'apaevt_exit_ignored':
+            await self._refuse_frame(
+                'exit', f'an exit line on {body.get("channel")}: the process was still running after it'
+            )
+            return
+
+        # Pipeline events count as activity of a dev run's controls (read by
+        # TaskControl.idle_seconds); deploy uses ttl as a run window.
         if self._run_kind == 'dev' and event_type.startswith('apaevt_'):
-            self.reset_idle_timer()
+            self._last_pipeline_event = time.monotonic()
 
         # Handle service state changes
         if event_type == 'apaevt_status_state':
@@ -2485,11 +3919,13 @@ class Task(DAPBase):
             if self._task_metrics:
                 self._task_metrics.set_service_up(service_up)
 
+            # Readiness never touches the notes: they are what the nodes
+            # published (merge_status_notes), and a database node announces
+            # its button once, possibly before the source reports ready. A run
+            # reset (_reset_status) and a source's shutdown (an empty usr
+            # message) are the two things that clear them.
             if service_up:
-                self._status.state = TASK_STATE.RUNNING.value
-                self._status.notes = self._service_up_notes
-            else:
-                self._status.notes = self._service_down_notes
+                self._confirm_running()
 
             # Send a status now
             await self._send_status_update()
@@ -2509,9 +3945,10 @@ class Task(DAPBase):
             exit_code = body.get('exitCode', 1)
             exit_message = body.get('message', 'Task exited unexpectedly')
 
-            # Save it
-            self._status.exitCode = exit_code
-            self._status.exitMessage = exit_message
+            # Save it; a requested stop (whatever its reason) keeps its existing exit code, as without >EXIT
+            if self._stop_reason is None:
+                self._status.exitCode = exit_code
+                self._status.exitMessage = exit_message
             self._exit_event_seen = True
 
             # The engine's handlers caught a crash: its >EXIT code is Crash
@@ -2524,33 +3961,38 @@ class Task(DAPBase):
         # Handle pipeline trace events to build summary and flow events
         elif event_type == 'apaevt_trace':
             operation = body.get('op', '')
-            total_pipes = body.get('total_pipes', 0)
-            pipe_index = body.get('id', '')
-            component_name = body.get('pipe_id', '')
+            pipe_id = body.get('pipeId', '')
+            # On enter/leave the engine names the component by its STACK
+            # INDEX (C.23): the engine's own status (pipeflow, componentStats)
+            # aggregates by index, and each receiving control's copy is
+            # translated to its author ids on delivery (_author_flow,
+            # TaskControl.project_status)
+            component_name = body.get('componentId', '')
             raw_trace = body.get('trace', {})
 
-            # total_pipes=0 marks a synthetic trace (tool-call events emit it
-            # as "unknown") — keep the data lane's real pipe count.
-            if total_pipes:
-                self._status.pipeflow.totalPipes = total_pipes
+            # pipeflow.totalPipes is never set: the engine does not report its
+            # pipe count (a holder of a shared engine must not learn it), so
+            # the contract field stays 0 and tool-call traces need no marker.
 
             # Update the per-pipe execution stack and get a stable snapshot chain.
             # See pipeflow.apply_pipeflow_event for why leave pops by identity and the
-            # snapshot is copied (reentrant sub-invocations share one pipe_index and
+            # snapshot is copied (reentrant sub-invocations share one pipe_id and
             # interleave across threads).
-            pipes = apply_pipeflow_event(self._status.pipeflow.byPipe, pipe_index, operation, component_name)
+            pipes = apply_pipeflow_event(self._status.pipeflow.byPipe, pipe_id, operation, component_name)
 
             # Build the flow event. `component` names the component this op refers to
             # (for 'leave', the leaving one) so consumers can pair enter/leave by identity
             # rather than assuming strict LIFO order — reentrant agent sub-invocations
-            # interleave under one pipe_index. `pipes` remains the current component stack.
+            # interleave under one pipe_id. `pipes` remains the current component stack.
             # Identity (project_id + source) is stamped centrally by
             # _forward_task_event — not duplicated here.
             body = {
-                'id': pipe_index,
+                'id': pipe_id,
                 'op': operation,
                 'pipes': pipes,
                 'component': component_name,
+                # The request tree (routes the flow to its owner, plan 7.5)
+                'traceId': body.get('traceId'),
                 # Filled below only when tracing is on — the clamp
                 # serializes the whole trace, wasted work for a body that
                 # never leaves this method (synthetic tool-call traces
@@ -2560,42 +4002,21 @@ class Task(DAPBase):
             # Send out a status update when needed
             self._status_updated = True
 
-            # If this task is started with tracing.
-            #
-            # `'none'` IS A LEVEL, NOT AN ABSENCE. It is a non-empty string and
-            # so was truthy here, which meant a caller asking for no tracing got
-            # the payload suppressed on the engine side and every enter/leave
-            # still derived, seq-stamped, broadcast and written to the run log —
-            # a flow event carrying `trace: {}`. Roughly 379 bytes of identity
-            # and envelope for no signal, one pair per component per request.
-            #
-            # A settings stream that answers UI clicks and is deliberately kept
-            # out of the Runs timeline had accumulated 325 MB that way, 94% of
-            # it empty-payload flow. The level names are documented as
-            # none/metadata/summary/full, and `none` is documented as "no flow
-            # traces"; this is the code catching up with that.
-            if self._pipelineTraceLevel and self._pipelineTraceLevel != 'none':
-                # Clamp oversized payloads HERE, before the rebuilt body
-                # fans out to the broadcast, the derived flow, and the
-                # run-log continuum.
-                body['trace'] = cap_trace_payload(raw_trace) or {}
-                # Build the derived flow event only when it will actually be
-                # delivered — build_event assigns its continuum seq, and a
-                # built-but-unsent event would leave a gap. It inherits the
-                # source trace message's emission time.
-                flow = self.build_event(
-                    'apaevt_flow', body=body, event_time=(message.get('body') or {}).get('eventTime')
-                )
-
-                # Accumulate run analytics from the derived flow (its body
-                # carries the stamped eventTime, and for 'begin' its logSeq
-                # is the trace's permanent identity). Gated on tracing like
-                # the flow derivation itself — no traces, honest empties.
-                self._accumulate_analytics(operation, pipe_index, component_name, pipes, flow['body'])
-
-                # Forward off the event
-                await self._forward_task_event(EVENT_TYPE.FLOW, flow)
-
+            # A trace arrived because ITS binding asked for one: the engine emits
+            # >DBG per binding at the binding's own level (plan 7.4), so there
+            # is no engine-level gate here any more. Clamp oversized payloads
+            # before the rebuilt body fans out to the broadcast, the derived
+            # flow and the run-log continuum.
+            body['trace'] = cap_trace_payload(raw_trace) or {}
+            # Build the derived flow event; build_event assigns its continuum
+            # seq. It inherits the source trace message's time.
+            flow = self.build_event('apaevt_flow', body=body, event_time=(message.get('body') or {}).get('eventTime'))
+            # Accumulate run analytics from the derived flow (its body carries
+            # the stamped eventTime, and for 'begin' its logSeq is the trace's
+            # permanent identity).
+            self._accumulate_analytics(operation, pipe_id, component_name, pipes, flow['body'])
+            # Forward off the event
+            await self._forward_task_event(EVENT_TYPE.FLOW, flow)
         # Handle real-time node-to-UI SSE messages (pass-through, no status tracking)
         elif event_type == 'apaevt_sse':
             await self._forward_task_event(EVENT_TYPE.SSE, message)
@@ -2622,59 +4043,82 @@ class Task(DAPBase):
                 message,
             )
 
+    def _confirm_running(self) -> None:
+        """
+        Mark this run as confirmed running.
+
+        Called when the pipeline reports its service up: the subprocess has
+        loaded its pipeline and is ready for data. From here an abnormal exit
+        is a crash that leaves the holders dormant (plan 7.2); before it, a
+        failed start is not retried.
+        """
+        self._status.state = TASK_STATE.RUNNING.value
+        if self.state in (EngineState.NEW, EngineState.STARTING):
+            self.state = EngineState.RUNNING
+
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""
         self._status_updated = True
 
+    async def wait_terminated(self) -> None:
+        """
+        Wait until the run's teardown has finished.
+
+        The terminal state is set part-way through teardown, so a caller that
+        must not act until the final status, the terminal events and the
+        run-log close have gone out (removing the control from the registry
+        stops event delivery) waits here after stop_task().
+        """
+        await self._teardown_done.wait()
+
     def is_task_complete(self) -> bool:
         """
-        Check if task has reached terminal state.
+        Whether the engine has reached a terminal state (``STOPPED`` or ``FAILED``).
 
         Returns:
-            True if completed or cancelled, False if still active
+            True once the process is gone, False while it is new, starting,
+            running or stopping.
         """
-        return self._status.state in [TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value]
+        return self.state in (EngineState.STOPPED, EngineState.FAILED)
 
-    def is_attached(self, conn: TaskConn) -> bool:
-        """
-        Check if connection is attached as primary debugger.
+    @property
+    def is_live(self) -> bool:
+        """True while the engine can serve: starting or running (not yet asked to stop)."""
+        return self.state in (EngineState.STARTING, EngineState.RUNNING)
 
-        Args:
-            conn: Connection to check
+    @property
+    def accepting_holds(self) -> bool:
+        """True while a control may take a hold: built, starting or running; never once a stop began."""
+        return self.state in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING)
 
-        Returns:
-            True if connection is attached debugger, False otherwise
-        """
-        return self._debugger is not None and self._debugger == conn
-
-    def has_attached_debugger(self) -> bool:
-        """
-        Check if debugging client is attached.
-
-        Returns:
-            True if debugger attached, False otherwise
-        """
-        return self._debugger is not None
-
-    def get_connection_count(self) -> int:
-        """
-        Get number of active debugging connections.
-
-        Returns:
-            Number of active debugging connections (0 or 1)
-        """
-        return 1 if self._debugger is not None else 0
-
-    async def wait_for_running(self) -> None:
+    async def wait_for_running(self, *, start: bool = False) -> None:
         """
         Wait until task reaches RUNNING state with sliding timeout.
 
         Uses polling with 250ms intervals and sliding timeout that resets on subprocess events.
         More reliable than event-based waiting as it handles missed events gracefully.
 
+        Two waits use it, and they differ in one case: a run that COMPLETED
+        cleanly before a poll ever saw it running. A wait on a START (a use, a
+        run-now, a scheduled fire, a name call's start: ``start=True``) takes
+        that as started when the entry source runs by itself (its declared
+        ``sourceKind`` is ``listener`` or ``scan``, ``self_driven``): a scan of
+        a small folder finishes before the first poll, and it succeeded. A
+        request source that completes before it could take data never served
+        anything, and a request waiting to be served (``start=False``) needs a
+        live engine either way: both raise ``TASK_COMPLETED`` as before. A run
+        that failed never reads COMPLETED (a non-zero exit or a crash reads
+        CANCELLED) and raises its own failure below.
+
+        Args:
+            start: True when the caller waits on a start rather than on an
+                engine ready to serve a request.
+
         Raises:
             TimeoutError: If no subprocess events for 30 seconds
-            RuntimeError: If task enters a terminal state before RUNNING
+            TaskError: ``TASK_COMPLETED`` for a completion that is no start
+                (see above); ``TASK_STOPPED`` with the exit message for a run
+                stopped or failed before it confirmed running
         """
         while True:
             # Check current state
@@ -2684,8 +4128,13 @@ class Task(DAPBase):
             if current_state == TASK_STATE.RUNNING.value:
                 return
 
-            # We completed it, so raise an error -- this is about being read to accept data
+            # Completed before a poll saw it running: a clean end of a source
+            # that runs by itself is a start that succeeded; for a request
+            # source, or a request waiting to be served, the engine can no
+            # longer accept data
             if current_state == TASK_STATE.COMPLETED.value:
+                if start and self.self_driven and self._status.exitCode == 0:
+                    return
                 raise TaskError(TaskError.COMPLETED, 'Task has already completed')
 
             # If we were cancelled, throw an error
@@ -2713,14 +4162,199 @@ class Task(DAPBase):
         """
         return self._status
 
-    def reset_idle_timer(self) -> None:
-        """
-        Reset the idle timer to 0, indicating recent activity.
+    # ==== Idle tracking ===========================================================
 
-        This should be called whenever the task receives data, processes requests,
-        or performs any activity that indicates it's in active use.
+    @property
+    def last_pipeline_event(self) -> float:
+        """Monotonic time of the last pipeline event of a dev run (0.0 = none)."""
+        return self._last_pipeline_event
+
+    def note_activity(self, now: float) -> None:
         """
-        self._idle_time = 0
+        Record activity through one of this engine's holds.
+
+        O(1). It does not age or reset any holder. It restarts the engine's
+        own inactivity timer; the server's engine-expiry heap re-reads it
+        when the engine's scheduled deadline comes up.
+
+        Args:
+            now: The activity's monotonic time.
+        """
+        if now > self._last_activity:
+            self._last_activity = now
+
+    @property
+    def idle_since(self) -> float:
+        """
+        Monotonic time of the last activity the engine saw through any hold.
+
+        Pipeline events of a dev run count too. The engine's inactivity timer
+        runs from here.
+        """
+        return max(self._last_activity, self._last_pipeline_event)
+
+    def idle_seconds(self, now: Optional[float] = None) -> float:
+        """
+        Seconds since the last activity the engine saw through any hold.
+
+        Args:
+            now: Monotonic time to measure at (default: now).
+        """
+        now = time.monotonic() if now is None else now
+        return max(0.0, now - self.idle_since)
+
+    @property
+    def requests_in_flight(self) -> int:
+        """
+        The requests sent to this engine's process that it has not answered yet: work running HERE now.
+
+        Read off the data channel's own record of the requests awaiting their
+        answer (``TaskData`` is a ``DAPClient``), so a request through a
+        holder that runs on another engine never counts here, and neither
+        does a pipe that is only recorded as open (``bindings_of``). The
+        server's inactivity timer never stops an engine while one runs
+        (``TaskServer._ttl_cycle``).
+        """
+        # Step 1: no data channel, nothing sent; else what it still waits on
+        client = self._data_client
+        return len(client._pending_requests) if client is not None else 0
+
+    # ==== Holds ===================================================================
+
+    @property
+    def holds(self) -> frozenset:
+        """The registry keys of the controls holding this engine."""
+        return frozenset(self._holds)
+
+    def holds_control(self, control_key: str) -> bool:
+        """
+        Whether one control holds this engine, safe to ask from another thread.
+
+        The egress proxy asks on its own thread (``TaskServer._egress_holds``):
+        one key lookup is a single read the server's loop cannot tear, where
+        copying the holds (``holds``) walks a dict the loop may be changing.
+
+        Args:
+            control_key: The control's registry key (its control id).
+
+        Returns:
+            True while the control holds this engine.
+        """
+        return control_key in self._holds
+
+    def add_control_usage(
+        self,
+        control_key: str,
+        timers: Optional[Dict[str, float]] = None,
+        counters: Optional[Dict[str, float]] = None,
+    ) -> bool:
+        """
+        Book usage measured outside the node engine on a control, in this launch's metrics.
+
+        The egress proxy's quantities come here (``TaskServer._egress_book``),
+        on the server's loop, where the metrics' report reads them.
+
+        Args:
+            control_key: The control's registry key (its control id).
+            timers: Milliseconds (or GB-s) per metric name.
+            counters: Counts per metric name.
+
+        Returns:
+            True when booked. False when this launch has no metrics (not started
+            yet, ended, or their start failed) or the metrics dropped it (the
+            control is not registered), so nothing was booked.
+        """
+        metrics = self._task_metrics
+        if metrics is None:
+            return False
+        # A control with no request on this launch yet is booked under its own
+        # attribution (_attribute_control): a listener's own-loop calls (R90)
+        return metrics.add_control_usage(control_key, timers=timers, counters=counters)
+
+    @property
+    def ages(self) -> bool:
+        """
+        Whether the engine's inactivity timer runs: only while every hold ages.
+
+        A holder with ttl 0 (a listener source: discord, telegram, msservices)
+        runs forever, and a run of the deploy rail (a schedule, a run-now)
+        receives no client requests to restart the timer while its listener
+        or its scan works inside the engine: an engine either holds does not
+        age. The run window of a deploy-rail run is its control's ttl, which
+        releases the hold (``TaskServer._ttl_cycle``). A hold that only
+        finishes requests opened before its control's spec moved ages
+        whatever that control is (``age_hold``).
+        """
+        return all(self._holds.values())
+
+    def acquire(self, control_key: str, ttl: int, ages: bool) -> None:
+        """
+        Record a control's hold on this engine, and whether the hold lets the engine age.
+
+        Args:
+            control_key: The holding control's registry key.
+            ttl: The control's idle ttl in seconds (0 = no idle limit).
+            ages: The control lets its engine age (``TaskControl.ages_engine``:
+                False on the deploy rail). A hold ages only when this is True
+                and its ttl is not 0.
+        """
+        # Step 1: the hold, with whether it lets the engine age
+        self._holds[control_key] = bool(ttl) and bool(ages)
+
+        # Step 2: a new hold is activity: it restarts the engine's inactivity timer
+        self.note_activity(time.monotonic())
+
+        # Step 3: the metrics keep what the control used here while it holds the engine
+        if self._task_metrics is not None:
+            self._task_metrics.hold_control(control_key)
+
+    def age_hold(self, control_key: str) -> None:
+        """
+        Let a control's hold age, whatever its ttl: the control holds this engine only to finish requests here.
+
+        A restart that moved the control's spec to another engine keeps its
+        hold here while requests opened through it are still open
+        (``TaskControl.draining``). Nothing of the control's own runs here
+        any more (a ttl-0 control's listener runs on the engine its spec
+        moved to), so the hold never keeps this engine from aging. That is
+        what ends a request the engine itself ended without the server
+        hearing of it (a pipe reaped idle): with nothing left open, the
+        engine stops on its inactivity timer.
+
+        Args:
+            control_key: The draining control's registry key; a control that
+                holds nothing here is left without a hold.
+        """
+        # Step 1: only a hold the control has here changes; none is taken
+        if control_key in self._holds:
+            self._holds[control_key] = True
+
+    def release(self, control_key: str) -> int:
+        """
+        Drop a control's hold on this engine.
+
+        Every path that lets go of a hold ends here, so here the egress proxy
+        drops what it cached for the control: its labels are checked against
+        the holds again on their next request, and one naming a control this
+        engine no longer holds is refused (egress proxy plan §3).
+
+        Args:
+            control_key: The releasing control's registry key.
+
+        Returns:
+            The number of holds that remain.
+        """
+        # Step 1: the hold, if the control had one here
+        held = control_key in self._holds
+        self._holds.pop(control_key, None)
+
+        # Step 2: a hold that went is what the proxy's cache must not outlive,
+        # and what the metrics forget once everything it used is posted
+        if held:
+            self._server.egress_forget_control(control_key)
+            if self._task_metrics is not None:
+                self._task_metrics.release_control(control_key)
+        return len(self._holds)
 
     def debug_task_message(self, title: str, reason: Optional[str] = None) -> None:
         """
@@ -2739,23 +4373,8 @@ class Task(DAPBase):
         details = f'reason: {reason}, ' if reason else ''
         self.debug_message(f'Task {title} ({details}run: {run}, lifetime: {lifetime}s)')
 
-    async def detach_task(self, conn: TaskConn) -> Dict[str, Any]:
-        """
-        Detach debugging client with cleanup.
-
-        Args:
-            conn: Connection to detach
-        """
-        if self._debugger != conn:
-            return
-
-        self._debugger = None
-        self._status.debuggerAttached = False
-
-        self.debug_message('Debugger detached from task')
-
     def _accumulate_analytics(
-        self, operation: str, pipe_index: Any, component_name: str, pipes: List[str], flow_body: Dict[str, Any]
+        self, operation: str, pipe_id: Any, component_name: str, pipes: List[str], flow_body: Dict[str, Any]
     ) -> None:
         """
         Fold one trace operation into the status body's run analytics.
@@ -2767,7 +4386,7 @@ class Task(DAPBase):
 
         Args:
             operation: Trace op (begin / enter / leave / end).
-            pipe_index: The REAL pipe id the op runs on (correlation key).
+            pipe_id: The REAL pipe id the op runs on (correlation key).
             component_name: The component this op refers to.
             pipes: Current component stack (pipes[0] = the object name that
                 a begin carries).
@@ -2788,7 +4407,7 @@ class Task(DAPBase):
                 self._an_idle_since = 0.0
                 self._refresh_idle_status(event_time)
             # A pipe hosts one completion at a time — its end looks up THIS.
-            self._an_open_by_pipe[pipe_index] = {
+            self._an_open_by_pipe[pipe_id] = {
                 'name': str(pipes[0] if pipes else component_name)[:200],
                 'beginTime': event_time,
                 'beginSeq': flow_body.get('logSeq'),
@@ -2796,10 +4415,10 @@ class Task(DAPBase):
 
         elif operation == 'enter':
             # Reentrancy within one pipe stacks; key = (pipe, component).
-            self._an_component_open.setdefault((pipe_index, component_name), []).append(event_time)
+            self._an_component_open.setdefault((pipe_id, component_name), []).append(event_time)
 
         elif operation == 'leave':
-            stack = self._an_component_open.get((pipe_index, component_name))
+            stack = self._an_component_open.get((pipe_id, component_name))
             if stack:
                 delta = max(0.0, event_time - stack.pop())
                 stat = self._status.componentStats.get(component_name)
@@ -2811,7 +4430,7 @@ class Task(DAPBase):
                 stat.maxSeconds = max(stat.maxSeconds, round(delta, 2))
 
         elif operation == 'end':
-            begun = self._an_open_by_pipe.pop(pipe_index, None)
+            begun = self._an_open_by_pipe.pop(pipe_id, None)
             if begun is not None:
                 elapsed = round(max(0.0, event_time - begun['beginTime']), 2)
                 self._status.completionSeconds = round(self._status.completionSeconds + elapsed, 2)
@@ -2880,7 +4499,7 @@ class Task(DAPBase):
         self._status.rateSize = 0
         self._status.rateCount = 0
         self._status.serviceUp = False
-        self._status.exitCode = None
+        self._status.exitCode = 0  # as a new task starts; a stop by the server keeps it
         self._status.exitMessage = ''
         self._status.endTime = 0.0
         self._status.pipeflow = TASK_STATUS_FLOW()
@@ -2900,112 +4519,38 @@ class Task(DAPBase):
         self._status_trace = []
         self.info = {}
 
-    async def restart_task(
-        self,
-        pipeline: Dict[str, Any],
-        project_id: str,
-        source: str,
-        provider: str,
-        *,
-        credential: Optional[str] = None,
-    ) -> None:
+    def _metrics_identity(self) -> Dict[str, Any]:
         """
-        Restart the task with new pipeline configuration.
+        Who the engine's own usage is reported for: the ``TaskMetrics`` identity arguments.
 
-        Uses stop_task() for full cleanup and start_task() for full initialization,
-        preserving statistics across the restart cycle.
+        A private engine's remainder (what it used beyond what its callers
+        were attributed) is its owner's: the starting control's user, team
+        and org, for the app that control's spec run was started for (the
+        engine key holds the app, so every control here runs for it). A
+        SHARED engine has no owner: it reports no identity and writes no
+        remainder debit. Its callers' cost rides their usage rows (plan 8.3):
+        each request's own tree, and at every report each control's share of
+        the engine's CPU (its own child processes' CPU, then the rest by its
+        requests' thread CPU). The CPU of the ``getPipe`` call itself (the
+        credit gate, and on a fresh slot the node module's first import and
+        the native ``beginFilterInstance``) runs before the request's
+        stopwatch: it is in that rest, split by share, when another pipe is
+        out, and unmeasured when none is (R101).
 
-        Args:
-            pipeline: New pipeline configuration
-            project_id: Project identifier (must match existing)
-            source: Source identifier (must match existing)
-            provider: Provider name (may be updated)
-            credential: The ``AccountInfo.auth`` of the connection that supplied
-                this new pipeline (the restarter, not the original starter),
-                used only to authorize its cloud databases. Passed on to
-                ``start_task`` as an argument; never stored.
-
-        Raises:
-            RuntimeError: If debugger attached or restart fails
-
-        Process:
-        1. Check debugger not attached
-        2. Update configuration
-        3. Stop task (full cleanup via _terminated)
-        4. Wait for termination to complete
-        5. Reset all status from the previous run
-        6. Start task (full initialization)
+        Returns:
+            The keyword arguments naming the engine to its metrics.
         """
-        # Checked and set before the first await, so a concurrent restart is refused
-        # instead of starting with the other restart's values
-        if self._restart_in_progress:
-            raise RuntimeError('Failed to restart task: a restart is already in progress')
-        self._restart_in_progress = True
-
-        try:
-            self._server.debug_message(f'Task "{self.id}" restart initiated...')
-
-            # Check if debugger is attached - fail if so
-            if self.has_attached_debugger():
-                raise RuntimeError('Cannot restart task while debugger is attached. Please detach the debugger first.')
-
-            # Load the new run's values while the old process still runs and
-            # nothing has changed yet: a failed load leaves the task as it was
-            stops_before = self._stop_count
-            self._restart_env = await self._load_env(pipeline)
-
-            # A stop that arrived while the values loaded wins: nothing has
-            # changed yet, so the task stays stopped instead of starting again
-            if self._stop_count != stops_before:
-                raise RuntimeError('the task was stopped while the restart loaded its values')
-
-            # Set the restart flag to inhibit termination/start events
-            self._is_restarting = True
-
-            # Update internal task configuration
-            self._pipeline = pipeline
-            # The new pipeline's databases are not known until it starts
-            self._db_seen = None
-            self._pipeline['source'] = source
-            self._pipeline['project_id'] = project_id
-            self.project_id = project_id
-            self.source = source
-            self._provider = provider
-            self._status.project_id = project_id
-            self._status.source = source
-
-            self._server.debug_message(f'Task "{self.id}" configuration updated, stopping...')
-
-            # Stop the task (triggers full cleanup via _terminated)
-            await self.stop_task()
-
-            # Wait for termination to complete
-            while not self.is_task_complete():
-                await asyncio.sleep(0.1)
-
-            self._server.debug_message(f'Task "{self.id}" stopped, resetting state for restart...')
-
-            # Reset all status from the previous run
-            self._reset_status()
-
-            self._server.debug_message(f'Task "{self.id}" starting with new configuration...')
-
-            # Start fresh (full initialization)
-            await self.start_task(credential=credential)
-
-            self._server.debug_message(
-                f'Task "{self.id}" restarted successfully (source: {source}, provider: {provider})'
-            )
-
-        except Exception as e:
-            self._server.debug_message(f'Task "{self.id}" restart failed: {str(e)}')
-            raise RuntimeError(f'Failed to restart task: {str(e)}')
-
-        finally:
-            # Always reset these
-            self._is_restarting = False
-            self._restart_env = None
-            self._restart_in_progress = False
+        return {
+            'task_id': self.id,
+            'client_id': self.client_id,
+            'user_id': self.client_id,
+            'team_id': self.team_id,
+            'org_id': self.org_id,
+            'app_id': self.app_id,
+            'pipeline_name': self._task_name or '',
+            'source_name': self._status.name or self.source or '',
+            'debit_remainder': not self.shared,
+        }
 
     async def start_task(self, *, credential: Optional[str] = None) -> None:
         """
@@ -3017,134 +4562,140 @@ class Task(DAPBase):
         only its SHA-256.
 
         Args:
-            credential: The ``AccountInfo.auth`` of the connection that started
-                (or, via ``restart_task``, restarted) this run. Used only to
-                authorize the run's cloud databases; never stored on the task,
-                written to the task file, or logged.
+            credential: The ``AccountInfo.auth`` of the connection whose
+                request starts this engine, used only to authorize the
+                engine's cloud databases (``authorize_db_targets``). Never
+                stored. None when the server starts it again by itself.
 
         Raises:
             RuntimeError: If already started or critical startup failure
             ValueError: If pipeline configuration invalid
             OSError: If subprocess creation or resource allocation fails
+            ConnectionError, TypeError: If the engine's stdio cannot be read; the run is ended first
         """
-        global copied_python_shim
-
         # Validate not already started
         if self._status.state != TASK_STATE.NONE.value:
             raise RuntimeError('Task has already been started')
 
-        # A restart reuses this Task: drop the previous run's process so a
+        # The last run's shares (R234) go before anything of the new launch is
+        # shown: before the first STARTING status and before any await, so a
+        # new launch, or one that fails to start, never shows the previous
+        # launch's charges
+        self._final_control_tokens = {}
+
+        # A restart reuses this Task: drop the previous run's launch so a
         # startup failure before the new one exists is not recorded with the
         # old exit code.
-        self._engine_process = None
+        self._launch = None
 
         try:
             # Make sure some of our start is initialized in case we are restarting
             self._status.completed = False
             self._final_events_sent = False
             self._terminated_called = False
+            self._teardown_done = asyncio.Event()
             self._exit_event_seen = False
+            # A crash, and a kill by the server, belong to the run they
+            # happened in: a relaunch that exits cleanly must read Completed,
+            # and one that crashes must be classified on its own exit
             self._crash = None
             self._process_killed = False
-            self._service_up_notes = []
-            self._service_down_notes = []
-            self._stop_requested = False
+            self._start_failed = False
             self._stop_reason = None
+            self.dormant_reason = None
+            self.db_approved = {}
+
+            # Every start is a new launch: a new engineId, so the trace ids
+            # of a dormant restart never alias the previous launch's (plan 7.4)
+            self.engine_id = self._server.next_engine_id()
             self._is_terminating = False
             self._reset_channel_state()
+            # A writer open that failed is suppressed for the rest of ITS run
+            # only: storage may have recovered by this launch
+            self._run_log_failed.clear()
 
             # Set our current state
             self._status.state = TASK_STATE.STARTING.value
+            self.state = EngineState.STARTING
 
-            # Resolve ${...} placeholders into a local variable — never stored on self
-            # so secrets are not retained in memory beyond the temp file write.
-            resolved = await self._resolve_pipeline(self._pipeline)
+            # The engine's default environment (a private engine's owner values;
+            # nothing on a shared one), loaded at this start only, and the
+            # engine's VIEW of the spec for the checks below. Neither is
+            # stored on self: secrets live in the task file and nowhere else.
+            default_env = await self._default_env(self._pipeline)
+            resolved = resolve_pipeline_env(self._pipeline, default_env)
+
+            # A source that drives itself runs its own work on exactly these
+            # values, loaded now, not on the snapshot of the control that built
+            # the engine (a stored value may have changed since that control
+            # resolved its own): they are what a control joining this engine
+            # later is compared with (``TaskServer._self_driven_env_differs``).
+            # Names only of what the spec references, as a control's values are
+            if self.self_driven:
+                self.started_env = dict(default_env)
 
             # Check it - throws on error
             self._check_pipeline(resolved)
 
+            # The hosted policy, on the environment this start actually loaded:
+            # the server checked the control's snapshot, and a private engine
+            # reads its owner's values again here (a variable changed in
+            # between must not slip a refused node or transport through). A
+            # shared engine's spec is its SHAPE (every config emptied), which
+            # cannot answer a per-config question such as the MCP transport;
+            # the server checks every control's own config before it holds it
+            if not self.shared:
+                refusal = hosted_refusal(resolved)
+                if refusal:
+                    raise ValueError(refusal)
+
             # Mark the start time
-            if not self._is_restarting:
-                self._status.startTime = time.time()
+            self._status.startTime = time.time()
 
             # The cloud databases to authorize and the public-endpoint flag
             # come from what runs, not self._pipeline: ${...} expansion can
             # rewrite any string, a node's provider included.
-            db_access = self._db_access(resolved)
-            self._db_seen = db_access
+            access = db_access(resolved)
 
-            # Decode parameter tokens the subprocess has no key for
-            resolved = resolve_parameter_tokens(resolved)
+            # What the engine RUNS keeps its placeholders (plan 6.2): the
+            # engine never fills one itself. The server fills each control's
+            # config with that control's values before it reaches the engine:
+            # on a binding's open (_caller.config, from caller_config), and,
+            # for a self-driven source, which gets no open for its own work,
+            # in the task file the writer fills with the values this start
+            # loaded (_self_driven_configs). The default env written beside
+            # the spec is not read to fill a config. Parameter tokens the
+            # subprocess has no key for are decoded.
+            spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
 
-            # Write it out, then let `resolved` go out of scope
-            self._tmpfile = await self._write_task_file(resolved)
+            # The egress proxy's addresses and this launch's token (egress proxy
+            # plan §3), registered before the task file is written; from here
+            # on any end of the run revokes it (_terminated). Held only in this
+            # local and the task file, never on self. None without a proxy or
+            # under a runtime not wired to it yet
+            egress = self._server.egress_admit(self, self._launcher.name)
 
-            # The nodes it names that the server does not carry go on disk first: the run's start-up scan loads them
+            # Serialize it for the runtime
+            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, env=default_env, egress=egress)
+
+            # The nodes it names that the server does not carry go on disk first: the run's start-up scan
+            # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
             try:
                 await asyncio.to_thread(node_store.place, resolved)
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
-            del resolved
+            # Let the copies go out of scope (the token's only other copy is
+            # task_file, dropped once the runtime has it)
+            del resolved, spec, default_env, egress
 
-            # Setup the first part of the command line args
-            # --autoterm: exit when parent dies (stdin closes)
-            child_args = [CONST_AI_NODE_SCRIPT, self._tmpfile, '--autoterm', '--monitor=app']
-
-            # Configure execution environment
-            if self._is_debugging() and self._get_attach_subprocesses():
-                # VS Code subprocess debugging
-                self._debug_subprocess = False
-
-                execdir = os.path.dirname(sys.executable)
-                _, ext = os.path.splitext(sys.executable)
-                execpython = os.path.join(execdir, f'python{ext}')
-                execengine = sys.executable
-
-                if not copied_python_shim:
-                    should_copy = not os.path.exists(execpython)
-                    if not should_copy:
-                        try:
-                            should_copy = self._file_checksum(execengine) != self._file_checksum(execpython)
-                        except Exception:
-                            should_copy = True
-
-                    if should_copy:
-                        try:
-                            shutil.copy2(execengine, execpython)
-                        except Exception as e:
-                            if not os.path.exists(execpython):
-                                raise RuntimeError(f"Failed to create debug shim '{execpython}': {e}")
-
-                    copied_python_shim = True
-
-                exec_path = execpython
-            else:
-                # Production environment
-                self._debug_subprocess = True
-                exec_path = sys.executable
+            # VS Code subprocess debugging goes through the python shim (subprocess runtime)
+            debug_attach = self._is_debugging() and self._get_attach_subprocesses()
+            self._debug_subprocess = not debug_attach
 
             # Configure data communication; a fresh channel token per start, and
             # only its hash goes on argv — the token itself stays here
-            self._data_port = self._server.assign_port()
             self._data_token = secrets.token_urlsafe(32)
             token_sha256 = hashlib.sha256(self._data_token.encode('utf-8')).hexdigest()
-            child_args.extend(
-                [
-                    f'--data_port={self._data_port}',
-                    '--data_host=127.0.0.1',
-                    f'--data_token_sha256={token_sha256}',
-                ]
-            )
-            # Tell the task it runs under a hosted engine, and on its host (see CONST_HOSTED_CHILD_FLAG)
-            if _is_saas_engine():
-                child_args.append(CONST_HOSTED_CHILD_FLAG)
-            if self._shares_host():
-                child_args.append(CONST_SHARED_HOST_CHILD_FLAG)
-
-            # Pass model server address if configured
-            modelserver = self._server._config.get('modelserver')
-            if modelserver:
-                child_args.append(f'--modelserver={modelserver}')
 
             def _user_args():
                 """A pipeline's own arguments, a quoted string split as a shell would split it."""
@@ -3155,6 +4706,8 @@ class Task(DAPBase):
                         self.debug_message(f'Failed to parse engine arg {arg!r}: {e}, using as-is')
                         yield arg
 
+            # The end of the command line; the runtime puts its own part in front
+            child_args: List[str] = []
             for arg in _user_args():
                 # Crash dumps are the operator's call, so a pipeline's own --dumps is skipped
                 if arg.split('=', 1)[0].lower() != '--dumps':
@@ -3170,124 +4723,91 @@ class Task(DAPBase):
 
             await self._send_status_update()
 
-            # Launch subprocess. Identity travels in the TASK FILE (see
-            # _build_task's 'identity' block), never the environment — the
-            # ROCKETRIDE_* env namespace is caller-influenced by design.
+            # Launch subprocess. Identity never travels in the environment —
+            # the ROCKETRIDE_* env namespace is caller-influenced by design;
+            # it rides each binding's server-set caller context.
             # _build_subprocess_env additionally scrubs the RocketRide DB
             # broker credentials and injects the resolved per-tenant DSN.
-            subprocess_env = await self._build_subprocess_env(db_access, credential=credential)
+            subprocess_env = await self._build_subprocess_env(access, credential=credential)
 
-            # avoidMocks: strip ROCKETRIDE_MOCK so node.py loads real libraries
+            # avoidMocks: strip RR_MOCK so node.py loads real libraries
             if self._pipeline.get('avoidMocks'):
-                subprocess_env.pop('ROCKETRIDE_MOCK', None)
+                subprocess_env.pop('RR_MOCK', None)
 
             # A stop that arrived during the awaits above (loading the
-            # placeholder values, writing the task file) found no process to
-            # end: honour it here instead of starting one
-            if self._stop_requested:
+            # placeholder values, building the environment) found no process
+            # to end: honour it here instead of starting one
+            if self._stop_reason is not None:
                 raise RuntimeError('the task was stopped before it started')
 
-            self._engine_process = await asyncio.create_subprocess_exec(
-                exec_path,
-                *child_args,
-                cwd=os.path.dirname(exec_path),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=CONST_SUBPROCESS_BUFFER_LIMIT,
-                env=subprocess_env,
-            )
-
-            # Initialize stdio interface
-            try:
-                self._debug_stdio = Task.TaskDbgStdio(
-                    parent_task=self,
-                    id=self.id,
-                    token=self.token,
-                    process=self._engine_process,
-                )
-                await self._debug_stdio.connect()
-
-            except Exception as e:
-                self._debug_stdio = None
-                self.debug_message(f'Failed to initialize stdio interface: {e}')
-
-            # Open the run-log continuum for this run. Logging is best-effort
-            # observability: any failure here is logged and the task runs
-            # unlogged rather than failing execution.
-            try:
-                # The account-scoped FileStore handles user path scoping (and
-                # REFUSES an empty client_id — such a task runs unlogged and
-                # says so, rather than writing into a collapsed users/ path).
-                # Internal identity: the run-log writer is the ONLY legal
-                # writer of .logs content (the store's policy denies every
-                # user identity — internal-only entry).
-                from ai.account import RequestContext, Store
-
-                # The store view anchors at the run's OWNER namespace: the
-                # TEAM for team-owned (@team) deploys — which carry no user
-                # identity, every path they write is '@/Team/=<id>/'-prefixed
-                # anyway — and the USER for user-owned runs (an interactive
-                # .use or a personal @me deploy: private, so its continuum
-                # must never land in the billing team's tree). An
-                # internal-context store REQUIRES a concrete anchor — an empty
-                # one raises, and the except below would silently disable the
-                # run log for the whole run.
-                owner_is_team = self._owner_kind == 'team'
-                self._run_log = RunLogWriter(
-                    Store.file_store(
-                        RequestContext.internal('run-log'),
-                        client_id=self.team_id if owner_is_team else self.client_id,
-                    ),
-                    self.client_id,
-                    self.project_id,
-                    self.source,
-                    self._run_kind,
-                    self.stamp_log_event,
-                    self.raise_log_seq_floor,
-                    # team_id is the run's real BILLING team (provenance for
-                    # the control record) for EVERY owner kind; owner_kind
-                    # decides where the logs physically live. Team-owned
-                    # deploys write the TEAM continuum (teams are the
-                    # environments — teammates watch/replay the same stream);
-                    # user-owned (@me) runs stay private in the owner's tree.
-                    # Passing team_id here for an @me run keeps its billing
-                    # provenance without leaking its logs into the team tree.
-                    team_id=self.team_id,
-                    owner_kind=self._owner_kind,
-                    org_id=self.org_id,
-                    debug=self.debug_message,
-                )
-                await self._run_log.open(
-                    trigger=self._run_trigger,
-                    user=self.client_id,
-                    pipeline_hash=hashlib.sha256(
-                        json.dumps(self._pipeline, sort_keys=True, default=str).encode('utf-8')
-                    ).hexdigest()[:16],
-                    trace_level=self._pipelineTraceLevel,
-                )
-            except Exception as e:
-                self._run_log = None
-                self.debug_message(f'Run-log setup failed (task continues unlogged): {e}')
-
-            # Initialize metrics tracking (uses default sample_interval from constants)
-            try:
-                # Resolve billing identity from task control
-                _control = self._server.get_task_control(self.token) if self.token else None
-                self._task_metrics = TaskMetrics(
-                    pid=self._engine_process.pid,
-                    task_status=self._status,
+            # The one place the runtimes differ: a child process or a container
+            self._launch = await self._launcher.start(
+                LaunchSpec(
                     task_id=self.id,
-                    client_id=self.client_id,
-                    user_id=getattr(_control, 'userId', '') if _control else '',
-                    team_id=getattr(_control, 'teamId', '') if _control else '',
-                    org_id=getattr(_control, 'orgId', '') if _control else '',
-                    pipeline_name=self._task_name or '',
-                    source_name=self._status.name or self.source or '',
+                    task_file=task_file,
+                    token_sha256=token_sha256,
+                    env=subprocess_env,
+                    args=child_args,
+                    modelserver=self._server._config.get('modelserver'),
+                    # Tell the task it runs under a hosted engine, and on its host (see CONST_HOSTED_CHILD_FLAG)
+                    hosted=_is_saas_engine(),
+                    shared_host=self._shares_host(),
+                    debug_attach=debug_attach,
+                )
+            )
+            del task_file
+
+            # A stop that arrived while the runtime started the task found
+            # nothing to end: end the task here
+            if self._stop_reason is not None:
+                self._launch.kill()
+                raise RuntimeError('the task was stopped before it started')
+
+            # The stdio reader carries the engine's events, and its end is what
+            # ends the run (on_disconnected calls _terminated()). A run without
+            # it would leave the process unread, and its exit would release
+            # nothing, so a reader that cannot be set up fails the start: the
+            # handler below ends what was launched
+            self._debug_stdio = TaskEngine.TaskDbgStdio(
+                parent_task=self,
+                id=self.id,
+                process=self._launch.process,
+            )
+            await self._debug_stdio.connect()
+
+            # Open the run-log continuum of every control holding the engine at
+            # start (plan 7.5: one continuum per control; a holder that joins
+            # later gets its writer on its first event). Logging is best-effort
+            # observability: a failure is logged and that control's run goes
+            # unlogged rather than failing execution.
+            for key in list(self._holds):
+                await self._run_log_for(key)
+
+            # The engine may end during the awaits above: its stdout reader
+            # then started _terminated(), which ends the run
+            if self._terminated_called:
+                return
+
+            # Initialize metrics tracking (uses default sample_interval from
+            # constants); the last run's shares were dropped at the top of
+            # start_task (R234)
+            try:
+                # Fresh metrics per engine start. The per-trace accumulators
+                # (TaskMetrics.traces) attribute each request tree to its own
+                # control (plan 8.2, C.13); the engine-level identity is the
+                # private engine's owner, and nobody on a shared engine
+                self._task_metrics = TaskMetrics(
+                    **self._launch.metrics(),
+                    task_status=self._status,
                     on_update_callback=self._on_metrics_updated,
+                    attribute=self._attribute_trace,
+                    attribute_control=self._attribute_control,
+                    own_pipes=bool(self.self_driven),
+                    ops=self._emit_ops,
+                    **self._metrics_identity(),
                 )
                 self._task_metrics.start_monitoring()
-                self.debug_message(f'Started metrics monitoring for PID {self._engine_process.pid}')
+                self.debug_message(f'Started metrics monitoring for PID {self._launch.pid}')
             except Exception as e:
                 self._task_metrics = None
                 self.debug_message(f'Failed to initialize metrics tracking: {e}')
@@ -3298,59 +4818,43 @@ class Task(DAPBase):
             # Create the periodic status update task
             self._status_update_task = asyncio.create_task(self._status_update_loop())
 
-            # If we are not restarting, notify of task action
-            if not self._is_restarting:
-                # Send out a begin message
-                task_message = self.build_event(
-                    'apaevt_task',
-                    body={
-                        'action': 'begin',
-                        'name': self._status.name,
-                        'projectId': self.project_id,
-                        'source': self.source,
-                        # The run's CHAPTER identity: the run-begin marker's
-                        # seq (the writer opened just above). Lets clients
-                        # synthesize the chapter locally with the exact key
-                        # the server's chapter list will carry.
-                        'beginSeq': self._run_log.chapter_begin_seq if self._run_log is not None else None,
-                    },
-                    id=self.id,
-                )
-                await self._forward_task_event(
-                    EVENT_TYPE.TASK,
-                    task_message,
-                )
-            else:
-                # Send out a restart message
-                task_message = self.build_event(
-                    'apaevt_task',
-                    body={
-                        'action': 'restart',
-                        'name': self._status.name,
-                        'projectId': self.project_id,
-                        'source': self.source,
-                    },
-                    id=self.id,
-                )
-                await self._forward_task_event(
-                    EVENT_TYPE.TASK,
-                    task_message,
-                )
-
+            # Notify of task action
+            # Send out a begin message
+            task_message = self.build_event(
+                'apaevt_task',
+                body={
+                    'action': 'begin',
+                    'name': self._status.name,
+                    'projectId': self.project_id,
+                    'source': self.source,
+                    # The run's CHAPTER identity: the run-begin marker's
+                    # seq (the writer opened just above). Lets clients
+                    # synthesize the chapter locally with the exact key
+                    # the server's chapter list will carry.
+                    'beginSeq': self._chapter_begin_seq(),
+                },
+                id=self.id,
+            )
+            await self._forward_task_event(
+                EVENT_TYPE.TASK,
+                task_message,
+            )
             # Broadcast a status change
             await self._send_status_update()
 
             # And done
-            self.debug_message(f'Task started successfully with PID {self._engine_process.pid}')
+            self.debug_message(f'Task started successfully with PID {self._launch.pid}')
 
-        except Exception as e:
-            # A start that fails ends the run, restart or not. Left set, the
-            # flag makes _terminated report "Restarting" for a dead task and
-            # skip the end event and the run log's end. restart_task's
-            # finally clears it too.
-            self._is_restarting = False
+        except (Exception, asyncio.CancelledError) as e:
+            # A start that fails ends the run, and so does one cancelled part
+            # way (the server stopping): nothing else would end it, so it would
+            # stay STARTING for good, and a stop that arrived meanwhile would
+            # wait for an end that never comes. A process it already launched
+            # is ended by the teardown, which records a failed start: a child
+            # that exited 0 by itself meanwhile did not complete a run
+            self._start_failed = True
             await self._terminated()
-            self.debug_message(f'Task startup failed: {e}')
+            self.debug_message(f'Task startup failed: {e!r}')
             raise
 
     async def stop_task(self, reason: str = 'user') -> None:
@@ -3365,11 +4869,12 @@ class Task(DAPBase):
         try:
             # Prevent race conditions
             async with self._termination_lock:
-                # Get subprocess reference
-                engine = self._engine_process
+                # The running task (a process, or a container behind the docker CLI)
+                engine = self._launch
 
-                # Mark as a requested stop and block new operations.
-                self._stop_requested = True
+                # Mark as a requested stop and block new operations
+                if self.is_live:
+                    self.state = EngineState.STOPPING
                 self._stop_count += 1
                 self._stop_reason = reason
                 self._is_terminating = True

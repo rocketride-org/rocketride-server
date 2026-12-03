@@ -79,6 +79,8 @@ export interface DashboardTask {
 	id: string;
 	/** Display name (pipeline filename, config name, or source ID). */
 	name: string;
+	/** The control's address (`developerId.pipelineId.source`) — what `tool()` and `interfaces()` take. */
+	address?: string;
 	/** Project identifier. */
 	projectId: string;
 	/** Source component identifier. */
@@ -191,6 +193,8 @@ interface DashboardConnectionAdded extends DashboardEventBase {
 	clientName?: string | null;
 	/** Client version from auth handshake. */
 	clientVersion?: string | null;
+	/** Wire protocol the login negotiated: 2, or 1 for a 1.x client that named none. */
+	protocol?: number | null;
 	/** Account identifier. */
 	clientId?: string | null;
 }

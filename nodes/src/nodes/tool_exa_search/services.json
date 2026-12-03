@@ -1,93 +1,25 @@
 {
-	//
-	// Required:
-	//		The displayable name of this node
-	//
 	"title": "Exa Search",
-	//
-	// Required:
-	//		The protocol is the endpoint protocol
-	//
 	"protocol": "tool_exa_search://",
-	//
-	// Required:
-	//		Class type of the node - what it does
-	//
 	"classType": ["tool"],
-	//
-	// Required:
-	//		Capabilities are flags that change the behavior of the underlying engine.
-	//		"experimental" marks this node as not yet production-ready.
-	//
 	"capabilities": ["invoke", "experimental"],
-	//
-	// Optional:
-	//		Register is either filter, endpoint or ignored if not specified.
-	//
 	"register": "filter",
-	//
-	// Optional:
-	//		The node is the actual physical node to instantiate.
-	//
 	"node": "python",
-	//
-	// Optional:
-	//		The path is the executable/script code.
-	//
 	"path": "nodes.tool_exa_search",
-	//
-	// Required:
-	//		The prefix map when converting URLs <=> paths.
-	//
 	"prefix": "exa",
-	//
-	// Optional:
-	//		The icon to display in the UI for this node.
-	//
 	"icon": "exa.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_exa_search",
-	//
-	// Optional:
-	//		Description of this node shown in the pipeline builder.
-	//
-	"description": ["Exposes Exa semantic web search as an agent tool.", "Performs real-time web searches via the Exa API and returns structured results with titles, URLs, text content, relevance scores, and dates."],
+	"documentation": "https://docs.rocketride.ai/nodes/tool_exa_search",
+	"description": ["Exposes Exa semantic web search as an agent tool.", "Performs real-time web searches via the Exa API and returns structured results with titles, URLs, text content, relevance scores, and dates.", "The API key is the node's Exa connection's (Agent Connections), which the egress proxy writes into each request."],
 	"tile": [],
 	"lanes": {},
 	//
 	// Optional:
-	//		Profile section - configuration options used by the driver itself.
-	//		The default profile is applied when the node is first added to a pipeline.
+	//		Local property definitions: the search defaults, each call's. The
+	//		key is the node's connection's (see "credentials"), never its config's.
 	//
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Exa Search",
-				"apikey": "",
-				"numResults": 10,
-				"useAutoprompt": true,
-				"searchType": "auto",
-				"includeText": true
-			}
-		}
-	},
-	//
-	// Optional:
-	//		Local field definitions. These define the config fields exposed in the UI.
-	//		"secure: true" fields are encrypted at rest and masked in the UI.
-	//
-	"fields": {
-		"tool_exa_search.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Exa API key (from https://exa.ai)",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
-		},
+	"propertyDefinitions": {
 		"tool_exa_search.numResults": {
+			"param": true,
 			"type": "integer",
 			"title": "Number of Results",
 			"description": "Maximum number of search results to return (1-50)",
@@ -96,6 +28,7 @@
 			"maximum": 50
 		},
 		"tool_exa_search.useAutoprompt": {
+			"param": true,
 			"type": "boolean",
 			"title": "Use Autoprompt",
 			"description": "Let Exa optimize the query for better results",
@@ -106,6 +39,7 @@
 			]
 		},
 		"tool_exa_search.searchType": {
+			"param": true,
 			"type": "string",
 			"title": "Search Type",
 			"description": "Type of search to perform",
@@ -117,6 +51,7 @@
 			]
 		},
 		"tool_exa_search.includeText": {
+			"param": true,
 			"type": "boolean",
 			"title": "Include Text Content",
 			"description": "Include full text content in results",
@@ -127,13 +62,27 @@
 			]
 		}
 	},
+	"properties": ["type", "tool_exa_search.numResults", "tool_exa_search.useAutoprompt", "tool_exa_search.searchType", "tool_exa_search.includeText"],
 	//
-	//	Test configuration for automated node testing.
-	//	"apikey" is intentionally set to a placeholder, config validation is
-	//	tested here, not live API calls.
+	// Optional:
+	//		The connection this node reaches Exa with: a keyring connection of
+	//		the shared "exa" type (core/services.credentials.json), which holds
+	//		the API key. The node's config names none and holds no key: each
+	//		level (a person, a team, the workspace) chooses a connection for the
+	//		node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "exa" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them (${NAME}
+	//		reads the environment).
 	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy key: the case only starts the node, it sends no search
+		"connection": { "secretFields": { "apikey": "mock-exa-search-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
@@ -142,15 +91,18 @@
 			}
 		]
 	},
-	//
-	// Required:
-	//		Defines the fields (shape) shown in the pipeline builder side panel.
-	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Exa Search",
-			"properties": ["type", "tool_exa_search.apikey", "tool_exa_search.numResults", "tool_exa_search.useAutoprompt", "tool_exa_search.searchType", "tool_exa_search.includeText"]
-		}
-	]
+	"legacy": {
+		"selector": "profile",
+		"default": "default",
+		"profiles": {
+			"default": {
+				"title": "Exa Search",
+				"numResults": 10,
+				"useAutoprompt": true,
+				"searchType": "auto",
+				"includeText": true
+			}
+		},
+		"dropped": ["apikey"]
+	}
 }

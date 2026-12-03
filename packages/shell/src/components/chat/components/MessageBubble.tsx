@@ -13,10 +13,14 @@
  *   - status  → a compact dotted "thinking" row (line breaks in its text show)
  *   - bot/sys → a bordered assistant bubble with sanitized markdown, left-aligned
  *               (chart-bearing answers break out of the bubble to full width)
+ *
+ * A message carrying a host `body` is drawn by the host's `renderBody` inside
+ * the same user or assistant bubble, in place of its text; a wide body takes
+ * the thread's width.
  */
 
 import React, { type CSSProperties } from 'react';
-import type { ChatMessage, ChatTurnView } from '../types';
+import type { ChatMessage, ChatMessageBodyRenderer, ChatTurnView } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { Banner } from '../../banner/Banner';
 import { Button } from '../../button/Button';
@@ -115,6 +119,22 @@ const styles = {
 		maxWidth: '100%',
 	} as CSSProperties,
 
+	// A wide host body (a table, a gallery) keeps the bubble's border and
+	// ground but takes the thread's width.
+	botBubbleWide: {
+		maxWidth: '100%',
+		width: '100%',
+		padding: '10px 14px',
+		borderRadius: '12px 12px 12px 4px',
+		backgroundColor: 'var(--rr-bg-widget)',
+		border: '1px solid var(--rr-border)',
+		color: 'var(--rr-text-primary)',
+		fontSize: 13,
+		lineHeight: 1.55,
+		boxSizing: 'border-box',
+		overflowX: 'auto',
+	} as CSSProperties,
+
 	botMeta: {
 		fontSize: 10.5,
 		color: 'var(--rr-text-secondary)',
@@ -185,15 +205,21 @@ export interface MessageBubbleProps {
 	message: ChatMessage;
 	/** Turn controls: Edit and Remove on a queued message. */
 	turn?: ChatTurnView;
+	/** Draws the message's host `body` inside the bubble (see ChatMessage.body). */
+	renderBody?: ChatMessageBodyRenderer;
 }
 
 /**
  * Renders one chat message according to its sender and error state.
  *
- * @param props - the {@link ChatMessage} to render.
+ * @param props - the {@link ChatMessage} to render, and the host's body renderer.
  * @returns The message element.
  */
-export const MessageBubble: React.FC<MessageBubbleProps> = ({ message, turn }) => {
+export const MessageBubble: React.FC<MessageBubbleProps> = ({ message, turn, renderBody }) => {
+	// A host body replaces the text inside the same bubble; null keeps the text.
+	const body = message.body && renderBody ? renderBody(message) : null;
+	const hasBody = body !== null && body !== undefined;
+
 	// Failed sends/responses surface in-thread as an error Banner (stock component).
 	if (message.isError) {
 		return (
@@ -220,7 +246,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message, turn }) =
 	if (message.sender === 'user') {
 		const bubble = (
 			<div style={message.queued ? { ...styles.userBubble, ...styles.queuedBubble } : styles.userBubble}>
-				<p style={styles.userText}>{message.text}</p>
+				{hasBody ? body : <p style={styles.userText}>{message.text}</p>}
 				{message.meta && <div style={styles.userMeta}>{message.meta}</div>}
 				<div style={styles.userTimestamp}>{message.timestamp}</div>
 			</div>
@@ -248,11 +274,12 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message, turn }) =
 
 	// Assistant (bot / system) messages render sanitized markdown. Chart-bearing
 	// answers break out to full width; everything else sits in a bordered bubble.
-	const hasChart = /^```chartjs/m.test(message.text);
+	const hasChart = !hasBody && /^```chartjs/m.test(message.text);
+	const bubbleStyle = hasChart ? styles.botWide : hasBody && message.body?.wide ? styles.botBubbleWide : styles.botBubble;
 	return (
 		<div style={styles.botRow}>
-			<div style={hasChart ? styles.botWide : styles.botBubble}>
-				<MarkdownRenderer content={message.text} />
+			<div style={bubbleStyle}>
+				{hasBody ? body : <MarkdownRenderer content={message.text} untrusted />}
 				{message.meta && <div style={styles.botMeta}>{message.meta}</div>}
 			</div>
 			<div style={styles.botTimestamp}>

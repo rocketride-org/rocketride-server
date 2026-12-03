@@ -37,9 +37,9 @@ def test_ffmpeg_timeout_is_bounded_and_reported(monkeypatch, operation):
         assert kwargs['timeout'] == 12.5
         raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
 
-    monkeypatch.setattr(module.subprocess, 'run', timeout)
+    process = SimpleNamespace(run=timeout)
     with pytest.raises(RuntimeError, match='timed out after 12.5'):
-        getattr(module, operation)([] if operation == 'run_ffmpeg' else 'input.mp4')
+        getattr(module, operation)([] if operation == 'run_ffmpeg' else 'input.mp4', process=process)
 
 
 @pytest.mark.parametrize('value', ['nan', 'inf', '-1', '0', 'bad', '86401'])
@@ -65,7 +65,8 @@ def test_still_quality_is_bounded(media, monkeypatch, quality, expected):
     monkeypatch.setattr(module, 'cut_still', cut)
     instance = node({'mode': 'stills', 'quality': quality, 'stills': [{'id': 'one', 't_ms': 500}]})
     feed(instance, media)
-    instance.closing()
+    instance.flush()
+    instance.close()
     assert observed == [expected]
 
 
@@ -79,7 +80,7 @@ def test_silence_floor_uses_configured_minimum(monkeypatch):
             stderr='silence_start: 0\nsilence_end: 0.15\nsilence_start: 1\nsilence_end: 1.2'
         ),
     )
-    assert module.detect_silences('audio.wav', min_silence_ms=200, keep_pause_ms=0) == [(1000, 1200)]
+    assert module.detect_silences('audio.wav', min_silence_ms=200, keep_pause_ms=0, process=None) == [(1000, 1200)]
 
 
 def test_null_request_values_use_absent_field_semantics(tmp_path):
@@ -92,7 +93,8 @@ def test_null_request_values_use_absent_field_semantics(tmp_path):
     captured = {}
     instance._process = lambda *args: captured.update(instance._ctx)
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
     assert 'range' not in captured and 'sample_rate' not in captured
 
 
@@ -164,20 +166,31 @@ def test_input_budget_resets_for_next_object(tmp_path):
     source = tmp_path / 'input.mp4'
     source.write_bytes(b'123456')
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
     instance.open(SimpleNamespace(name='source.mp4'))
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
 
 
-@pytest.mark.parametrize('value', ['nan', 'inf', '-inf', float('nan'), float('inf'), 'invalid', '-32.5'])
-def test_profile_float_values_stay_finite(monkeypatch, value):
-    """Keep safe defaults for non-finite inputs while preserving valid fractions."""
-    from ai.common.config import Config
-    from media_inspect._support.config import load_node_config
+@pytest.mark.parametrize('value', ['nan', 'inf', '-inf', 'invalid', '-32.5'])
+def test_a_string_where_a_number_belongs_is_refused(value):
+    """The schema types the thresholds: text never reaches the node, not even numeric text."""
+    import rocketlib
+    from rocketlib.config import ConfigError, resolveConfig
 
-    monkeypatch.setattr(Config, 'getNodeConfig', lambda *_: {'silence_db': value, 'scene_threshold': value})
-    state = SimpleNamespace(glb=SimpleNamespace(logicalType=NODE, connConfig={}))
-    defaults = {'silence_db': -35.0, 'scene_threshold': 0.35}
-    result = load_node_config(state, defaults, NODE)
-    assert result == ({'silence_db': -32.5, 'scene_threshold': -32.5} if value == '-32.5' else defaults)
+    schema = rocketlib.getServiceSchema(NODE)
+    assert schema is not None, f'{NODE} is not registered with the engine'
+    with pytest.raises(ConfigError, match='silence_db'):
+        resolveConfig(schema, {'silence_db': value})
+
+
+def test_a_fraction_resolves_as_written():
+    """A finite fractional threshold is kept exactly."""
+    import rocketlib
+    from rocketlib.config import resolveConfig
+
+    schema = rocketlib.getServiceSchema(NODE)
+    assert schema is not None, f'{NODE} is not registered with the engine'
+    assert resolveConfig(schema, {'silence_db': -32.5})['silence_db'] == -32.5

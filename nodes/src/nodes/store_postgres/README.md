@@ -46,19 +46,20 @@ The configured tool-server name defaults to `postgres`.
 
 ## Configuration
 
-Enter the PostgreSQL connection details and choose the table that will hold the chunks. The local profile supplies the initial values, including a retrieval score of `0.5` and `cosine` similarity. Start by confirming that these credentials reach a database where the `vector` type is available; the save-time probe opens a short-lived connection, runs `SELECT 1`, and tests that type before this node is used in a pipeline.
+Choose a connection for the node (see Authentication), then the database and the table that will hold the chunks. The database defaults to `postgres` and the table to `rocketride`, the retrieval score defaults to `0.7`, and the similarity metric to `cosine`. The database must be one where the `vector` type is available.
 
 ### Connection and database
 
-Host, port, user, password, and database are passed directly to the PostgreSQL
-client. Use a dedicated database or role when you want the retrieval corpus to
-have separate ownership from other application tables. Connection or permission
-errors during the save-time probe point to these fields; an error about the
-`vector` type means pgvector is not available in the selected database.
+Where the server is and who logs in belong to the node's connection; the node
+names only the database, which the connection must allow. The database is the
+node's scope, so it is configuration, never a per-call parameter. Use a
+dedicated database or role when you want the retrieval corpus to have separate
+ownership from other application tables. An error about the `vector` type
+means pgvector is not available in the selected database.
 
 ### Table
 
-The Table field names the table used for vectors; its default is `rocketride`. It must be a valid unquoted PostgreSQL identifier: at most 63 characters, starting with a letter or underscore, and thereafter containing only letters, digits, or underscores. The driver also accepts the legacy `collection` key, but the panel uses Table.
+The Table field names the table used for vectors; its default is `rocketride`. It must be a valid unquoted PostgreSQL identifier: at most 63 characters, starting with a letter or underscore, and thereafter containing only letters, digits, or underscores. It is stored under the `collection` key.
 
 Change the table when a corpus needs its own physical store. The runtime uses the
 name in its SQL statements and does not quote it, which is why punctuation,
@@ -70,7 +71,7 @@ old table.
 
 Choose `cosine`, `l2`, or `inner_product`; the runtime maps them to PostgreSQL's vector-distance operators and rejects any other value. Use the setting that matches how the vectors are meant to be compared, because it determines ranking for semantic searches. `cosine` maps to `<=>`, `l2` to `<->`, and `inner_product` to `<#>`.
 
-The retrieval score defaults to `0.5`, and the driver always removes results
+The retrieval score defaults to `0.7`, and the driver always removes results
 whose converted score is below its hard `0.20` floor. Raise the configured
 threshold to give downstream prompts fewer, more selective documents; lower it
 when relevant documents are missing. The conversion differs by metric—cosine
@@ -93,7 +94,13 @@ The tool-server name defaults to `postgres` and labels this node in the messages
 
 ## Authentication
 
-Provide the configured PostgreSQL host, port, user, password, and database. The save-time probe opens a PostgreSQL connection with those values and verifies that the database supports the `vector` type.
+The node has no host, port, user or password field. Its service declares a `postgres` credential, so the password lives in an **Agent Connections** connection of the PostgreSQL type, kept encrypted in the server's keyring: add one in Settings → Agent Connections with the server's host, port, user and password and the databases it may open, then choose it for the node (for yourself, your team or the workspace). The node logs in through the egress proxy: it connects to the proxy's PostgreSQL listener with a login naming the run and the node and no password of its own, and the proxy logs in to PostgreSQL with the connection's user and password, so the node never holds the database password. The connection must allow the node's database, which the proxy checks when the node logs in; the node asks for the connection's write tier, since it creates its table and writes chunks.
+
+A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one whose connection does not allow the node's database. A pipe saved before connections existed still opens: the `host`, `port`, `user` and `password` it stored are dropped when it is converted, and the node asks for a connection instead.
+
+A save checks the table's name and probes nothing: the connection is the keyring's, which a save does not open, and it is tested from the Agent Connections screens.
+
+The login lane serves spawn engines only for now: the node logs in with its engine's per-launch token, which only a spawn engine sends. A Docker or Kubernetes engine cannot log in, whatever connection is chosen, until its egress-proxy wiring lands.
 
 ## Notes
 
@@ -152,11 +159,7 @@ transaction rolls back and the previous rows remain in place.
 | `postgres.provider` | `string` |  | const: `"postgres"` |
 | `postgres.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names postgres.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"postgres"` |
 | `vector.collection` | `string` | **Table**<br/>Name of the table to store vectors. | `"rocketride"` |
-| `vector.local.database` | `string` | **Database**<br/>Name of the database | `"postgres"` |
-| `vector.local.host` |  | **Host**<br/>Host name or IP address of the PostgreSQL server | `"your-postgres-host.example.com"` |
-| `vector.local.password` | `string` | **Password**<br/>Password to connect to the PostgreSQL server |  |
-| `vector.local.port` |  | **Port**<br/>Port number of the PostgreSQL server | `5432` |
-| `vector.local.user` | `string` | **User**<br/>User to connect to the PostgreSQL server | `"postgres"` |
+| `vector.local.database` | `string` | **Database**<br/>Name of the database. The node's connection must allow it. | `"postgres"` |
 | `vector.similarity` | `string` | **Similarity Metric**<br/>The similarity metric to use for vector search | `"cosine"` |
 
 ## Dependencies

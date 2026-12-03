@@ -71,7 +71,8 @@ Rendered responses are cached per (path, UA class) under a byte budget and
 dropped on every aggregate swap; a crawler response bound to a data source is
 also dropped when that source is invalidated, and expires after
 ``data_sources.TTL_SECONDS``. Such a response is ``public`` with a
-``max-age`` of what is left of that time, so no cache keeps it longer than
+``max-age`` of what is left of that time when it is sent (whole seconds,
+rounded down), so no cache keeps it longer than
 this server would and the TTL bounds staleness end to end. A render overtaken
 by a swap or an invalidation is served ``private, no-cache``. Snapshot
 bytes, immutable per version, are cached by store path under their own byte
@@ -84,6 +85,7 @@ and the ``site.notFound`` response once per page map and UA class.
 
 import asyncio
 import math
+import re
 import sys
 from functools import partial
 from pathlib import Path
@@ -109,7 +111,7 @@ from .head import feed_links, inject_head, social_tags
 from .not_found_page import NOT_FOUND_HTML
 from .settings import app_url
 from .shell import CACHE_CONTROL, capture_candidate, shell_document_path, shell_static
-from .template import TemplateError, render
+from .template import RenderBudgetError, TemplateError, render
 
 _T = TypeVar('_T')
 
@@ -419,7 +421,8 @@ _snapshot_cache = _FifoCache(_SNAPSHOT_CACHE_MAX_BYTES)
 
 # Store paths of snapshots that can never render: over MAX_SNAPSHOT_BYTES, or a
 # template the engine refuses. A version's build output never changes, so each
-# is warned about once and never read again, across swaps too.
+# is warned about once and never read again, across swaps too. A render that
+# ran past its budget with bound data is not one of them: other data may fit.
 _UNUSABLE_SNAPSHOTS_MAX = 1024
 _unusable_snapshots = _FifoCache(_UNUSABLE_SNAPSHOTS_MAX, _UNUSABLE_SNAPSHOTS_MAX)
 
@@ -462,6 +465,8 @@ _snapshot_reads: Dict[str, 'asyncio.Task[bytes]'] = {}
 # while S3 retries a black-holed request), and that executor serves every
 # asyncio.to_thread in the engine; a read waiting for a slot holds none.
 # Requests keep their own deadline (_SNAPSHOT_READ_SECONDS) while it waits.
+# The semaphore binds to the first loop that waits on it: fine with the
+# engine's single loop, but a contended wait on another loop raises RuntimeError.
 _SNAPSHOT_READ_SLOTS = 4
 _snapshot_read_slots = asyncio.Semaphore(_SNAPSHOT_READ_SLOTS)
 
@@ -511,6 +516,31 @@ def assets_base(page: Page) -> str:
     return f'/apps/{page.app_id}/v{page.version}'
 
 
+def _home_hero_preload_links(path: str, page: Page, crawler: bool) -> List[str]:
+    """Advertise the homepage build's viewport-specific LCP image in the human shell."""
+    if crawler or path != '/' or page.app_id != 'rocketride.home' or page.version is None:
+        return []
+    hint = page.extra.get('heroImagePreload')
+    if not isinstance(hint, Mapping):
+        return []
+    width = hint.get('maxMobileWidth')
+    mobile = hint.get('mobile')
+    desktop = hint.get('desktop')
+    if type(width) is not int or not 1 <= width <= 4096:
+        return []
+    asset_pattern = r'static/image/[A-Za-z0-9][A-Za-z0-9_.-]*\.webp'
+    if not all(isinstance(asset, str) and re.fullmatch(asset_pattern, asset) for asset in (mobile, desktop)):
+        return []
+
+    mobile_media = f'(max-width: {width}px)'
+    # Complement matchMedia's query, including fractional viewport widths.
+    return [
+        '<link rel="preload" as="image" type="image/webp" fetchpriority="high" '
+        f'href="{assets_base(page)}/{asset}" media="{media}">'
+        for asset, media in ((mobile, mobile_media), (desktop, f'not all and {mobile_media}'))
+    ]
+
+
 def image_url(value: str, owner: Optional[Page]) -> str:
     """The absolute URL of a declared ``image``, or '' when it cannot be made absolute.
 
@@ -558,7 +588,7 @@ async def _snapshot_bytes(page: Page, path: str, where: str = '') -> bytes:
     Raises:
         _SnapshotTooLarge: the stored file is over ``MAX_SNAPSHOT_BYTES``.
         StorageError: a storage failure (``StorageNotFoundError`` included),
-            or no answer from the store within ``_SNAPSHOT_READ_SECONDS``.
+            or no snapshot within ``_SNAPSHOT_READ_SECONDS``.
     """
     raw = _snapshot_cache.get(path)
     if raw is not None:
@@ -572,7 +602,7 @@ async def _snapshot_bytes(page: Page, path: str, where: str = '') -> bytes:
     try:
         return await asyncio.wait_for(asyncio.shield(read), _SNAPSHOT_READ_SECONDS)
     except asyncio.TimeoutError as exc:
-        failure = StorageError(f'the store did not answer within {_SNAPSHOT_READ_SECONDS:g} s')
+        failure = StorageError(f'no snapshot within {_SNAPSHOT_READ_SECONDS:g} s')
         _storage_failures.put(path, monotonic(), 1)
         if _storage_warning_due(path, 'deadline'):
             _warn_fallback(page, failure, where)
@@ -622,7 +652,8 @@ async def _from_store(call: Callable[[str], Awaitable[_T]], path: str) -> _T:
     except StorageError:
         raise
     except Exception as exc:
-        # shortcut: develop drivers raise raw provider errors; remove when the storage PR lands
+        # shortcut: develop drivers raise raw provider errors; drop this wrapper when the storage PR,
+        # rocketride-org/rocketride-server#3269, lands
         raise StorageError(f'the store failed reading {path}: {type(exc).__name__}: {exc}') from exc
 
 
@@ -692,8 +723,13 @@ async def _crawler_snapshot(page: Page, context: Dict[str, Any], *, where: str =
     snapshot. A fallback is cacheable when it is final for the page's version: no
     snapshot, a malformed snapshot path or no production version, a snapshot
     over ``MAX_SNAPSHOT_BYTES``, or a template the engine refuses (the last
-    two are remembered by store path and warned about once). A storage
-    failure (a snapshot the store does not have yet, or no answer within
+    two are remembered by store path and warned about once). A render that
+    ran past its budget on a page that binds data is cacheable too, but not
+    remembered: the bound data spent the budget with the snapshot, so the
+    fallback lasts as long as any response bound to that data (its TTL, or
+    until a source is invalidated) and the snapshot is rendered again, and a
+    refusal warned about again, after that. A storage
+    failure (a snapshot the store does not have yet, or no snapshot within
     ``_SNAPSHOT_READ_SECONDS``, included) falls back uncached, and is warned
     about at most once per store path per ``_STORAGE_WARNING_INTERVAL``; for
     ``_STORAGE_BACKOFF_SECONDS`` after it, a snapshot the cache does not hold
@@ -731,7 +767,10 @@ async def _crawler_snapshot(page: Page, context: Dict[str, Any], *, where: str =
         # The read remembered it as unusable and warned (_read_finished).
         return None, True
     except TemplateError as exc:
-        _unusable_snapshots.put(path, True, 1)
+        # Final for the version, except a budget the page's bound data helped
+        # spend: that refusal must not outlast the data.
+        if not (isinstance(exc, RenderBudgetError) and page.data):
+            _unusable_snapshots.put(path, True, 1)
         _warn_fallback(page, exc, where)
         return None, True
     except StorageError:
@@ -1031,7 +1070,8 @@ async def _render_page(request: Request, path: str, page: Page, aggregate: publi
     render that falls back uncacheably is served, not cached; one that a swap
     or a data-source invalidation overtook is served ``private, no-cache``,
     not cached. A crawler response bound to data is ``public``, with a
-    ``max-age`` of what is left of its TTL.
+    ``max-age`` of what is left of its TTL when the response is built, in
+    whole seconds rounded down.
 
     Returns:
         The page's response.
@@ -1054,11 +1094,13 @@ async def _render_page(request: Request, path: str, page: Page, aggregate: publi
             _render_cache.put(key, cached, len(cached.body))
     headers = dict(cached.headers)
     if cached.sources and headers['Cache-Control'] == _SNAPSHOT_CACHE_CONTROL:
-        # No cache may keep bound data longer than this server would. min()
-        # caps it at the TTL: (now + TTL) - now can come out a hair over it in
-        # floating point, and ceil would round that up a whole second.
-        max_age = math.ceil(min(cached.expires - now, data_sources.TTL_SECONDS))
-        headers['Cache-Control'] = f'public, max-age={max_age}'
+        # No cache may keep bound data longer than this server would: what is
+        # left of the entry's lifetime by the clock now (the render took
+        # time), in whole seconds rounded down, and none once a render
+        # outlasted the TTL. min() caps it at the TTL: (now + TTL) - now can
+        # come out a hair over it in floating point.
+        left = min(cached.expires - monotonic(), data_sources.TTL_SECONDS)
+        headers['Cache-Control'] = f'public, max-age={max(0, math.floor(left))}'
     return HTMLResponse(cached.body, headers=headers)
 
 
@@ -1175,6 +1217,7 @@ async def _render(
             site_name=site.get('title', ''), image=image, published=page.published, modified=page.modified
         )
         + feed_links(_feeds_of(aggregate, path)),
+        responsive_preloads=_home_hero_preload_links(path, page, crawler),
     )
     headers = {'Vary': 'User-Agent', 'Cache-Control': cache_control}
     if not page.listed:

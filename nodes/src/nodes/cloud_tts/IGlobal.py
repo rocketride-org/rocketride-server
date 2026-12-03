@@ -8,8 +8,9 @@
 import os
 from typing import Any, Tuple
 
-from rocketlib import IGlobalBase, OPEN_MODE
-from ai.common.config import Config
+from rocketlib import IGlobalBase
+
+from ai.egress.client import http_client
 
 from . import elevenlabs_tts, openai_tts, rime_tts
 
@@ -17,29 +18,22 @@ _MP3_MIME = 'audio/mpeg'
 
 # One entry per cloud TTS vendor. The key is matched (substring) against the node
 # logicalType to pick the vendor. Add a vendor by adding an entry here plus its
-# <vendor>_tts.synthesize(text, model, voice, api_key) -> bytes module.
+# <vendor>_tts.synthesize(client, text, model, voice) -> bytes module and its
+# credential type in the services.*.json. The model and voice defaults are the
+# vendor's services.*.json schema.
 _ENGINES = {
     'openai': {
         'synthesize': openai_tts.synthesize,
-        'default_model': 'gpt-4o-mini-tts',
-        'default_voice': 'alloy',
-        'env_key': 'OPENAI_API_KEY',
         'label': 'OpenAI TTS',
     },
     'elevenlabs': {
         'synthesize': elevenlabs_tts.synthesize,
-        'default_model': 'eleven_multilingual_v2',
-        'default_voice': 'EXAVITQu4vr4xnSDxMaL',
-        'env_key': 'ELEVENLABS_API_KEY',
         'label': 'ElevenLabs',
     },
-    # Rime speakers are model-specific; the services.tts_rime.json profile
-    # conditional renders one speaker enum per model, all merged under `voice`.
+    # Rime speakers are model-specific; services.tts_rime.json carries one
+    # speaker enum per model branch, every one resolving to the `voice` key.
     'rime': {
         'synthesize': rime_tts.synthesize,
-        'default_model': 'coda',
-        'default_voice': 'astra',
-        'env_key': 'RIME_API_KEY',
         'label': 'Rime',
     },
 }
@@ -81,46 +75,56 @@ def _resolve_engine(logical_type: Any) -> str:
 class IGlobal(IGlobalBase):
     """Cloud TTS node global state.
 
-    Holds the resolved vendor, model, voice and API key. ``synthesize`` is safe
-    to call repeatedly; the HTTP client (``requests``) is imported lazily.
+    Holds the resolved vendor and the control's HTTP client, nothing else:
+    the model and the voice are per-call parameters the instance reads from
+    its settings and hands to ``synthesize``. ``synthesize`` is safe to call
+    repeatedly.
+
+    The node holds no key: each vendor's service declares its credential
+    (``openai``, ``elevenlabs``, ``rime``), so the server resolves the
+    connection the caller's levels chose, and the client reaches the vendor
+    through the egress proxy, which writes the connection's key into each
+    request.
     """
 
     _engine: str
-    _model: str
-    _voice: str
-    _api_key: str
+    _client: Any = None
 
     def beginGlobal(self):
-        """Resolve the vendor/model/voice/key from the node configuration.
+        """Resolve the vendor from the logicalType and build the client on the node's connection.
 
-        No-op in ``CONFIG`` mode (the UI only needs the schema). Otherwise
-        installs the lightweight HTTP dependency and validates the API key.
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-
-        self._engine = _resolve_engine(self.glb.logicalType)
-        spec = _ENGINES[self._engine]
-
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        self._model = str(cfg.get('model') or spec['default_model']).strip()
-        self._voice = str(cfg.get('voice') or spec['default_voice']).strip()
-        self._api_key = (cfg.get('apikey') or os.environ.get(spec['env_key']) or '').strip()
-        if not self._api_key:
-            raise Exception(f'{spec["label"]} requires an API key (node config or {spec["env_key"]})')
+        self._engine = _resolve_engine(self.config.node.provider)
 
         from depends import depends  # type: ignore
 
         depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
 
-    def synthesize(self, text: str) -> Tuple[bytes, str]:
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        # The client's base URL is the vendor's API base at the proxy, and its
+        # hook adds the label and the engine's token to each request
+        self._client = http_client(credential)
+
+    def synthesize(self, text: str, model: str, voice: str) -> Tuple[bytes, str]:
         """Synthesise ``text`` and return ``(mp3_bytes, mime_type)``.
 
         The cloud vendors return the whole clip in one response, so the bytes are
         handed straight to the caller — no temp file round-trip.
+
+        Args:
+            text: The text of one request.
+            model: This call's vendor model (``settings.model``).
+            voice: This call's voice or speaker (``settings.voice``).
+
+        Returns:
+            The MP3 bytes and their MIME type.
         """
         label = _ENGINES[self._engine]['label']
-        limit = _input_limit(self._engine, self._model)
+        limit = _input_limit(self._engine, model)
         if limit is not None and len(text) > limit:
             # Caught here rather than at the vendor: the 400 that comes back
             # says nothing about length, and on Rime the cap depends on the
@@ -134,12 +138,14 @@ class IGlobal(IGlobalBase):
             )
 
         synth = _ENGINES[self._engine]['synthesize']
-        audio = synth(text, self._model, self._voice, self._api_key)
+        audio = synth(self._client, text, model, voice)
         if not audio:
             # A 200 with an empty body would otherwise become a zero-byte clip.
             raise Exception(f'{label} returned no audio for the request')
         return audio, _MP3_MIME
 
     def endGlobal(self):
-        """Nothing to release — the HTTP client is created per request."""
-        self._api_key = ''
+        """Close the control's HTTP client and let it go."""
+        client, self._client = self._client, None
+        if client is not None:
+            client.close()

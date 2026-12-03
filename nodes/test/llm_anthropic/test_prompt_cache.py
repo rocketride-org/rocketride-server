@@ -12,7 +12,8 @@ paid for the full prompt again: 0 cached tokens on every run.
 
 These tests run the real node driver and the real langchain-anthropic client against
 a local HTTP server that records the request body, so they check what goes on the
-wire. No key or network is used.
+wire. The server stands at the node's connection URL at the egress proxy. No key or
+network is used.
 """
 
 from __future__ import annotations
@@ -27,8 +28,11 @@ import pytest
 
 pytest.importorskip('langchain_anthropic')
 
-from ai.common.config import Config  # noqa: E402
+import rocketlib  # noqa: E402
+from rocketlib.config import resolveConfig  # noqa: E402
 from ai.common.schema import Question  # noqa: E402
+
+from test._egress import egress_credential  # noqa: E402
 
 _MOD_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_anthropic', 'anthropic.py'
@@ -37,6 +41,8 @@ _MOD_PATH = os.path.join(
 
 class _Recorder(BaseHTTPRequestHandler):
     bodies: list = []
+    # The node's connection URL at the stand-in proxy, set by the fixture
+    url: str = ''
 
     def log_message(self, *args):
         pass
@@ -63,28 +69,35 @@ class _Recorder(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def server(monkeypatch):
+def server():
     _Recorder.bodies = []
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Recorder)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    monkeypatch.setenv('ANTHROPIC_BASE_URL', f'http://127.0.0.1:{httpd.server_address[1]}')
+    _Recorder.url = f'http://127.0.0.1:{httpd.server_address[1]}/h/anthropic'
     yield _Recorder.bodies
     httpd.shutdown()
+    httpd.server_close()
 
 
 def _chat(monkeypatch):
+    # The custom branch is the one place a test can set the reply limit itself.
     config = {
-        'model': 'claude-sonnet-4-6',
-        'apikey': 'sk-ant-test',
-        'modelTotalTokens': 200000,
-        'modelOutputTokens': 8192,
+        'model': 'custom',
+        'custom': {'customModel': 'claude-sonnet-4-6', 'modelTotalTokens': 200000, 'modelOutputTokens': 8192},
     }
-    monkeypatch.setattr(Config, 'getNodeConfig', staticmethod(lambda *a, **k: dict(config)))
+    schema = rocketlib.getServiceSchema('llm_anthropic')
+    assert schema is not None, 'llm_anthropic is not registered with the engine'
     spec = importlib.util.spec_from_file_location('_llm_anthropic_cache_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.Chat('anthropic', {}, {})
+    return module.Chat('llm_anthropic', resolveConfig(schema, config), {}, egress_credential(_Recorder.url))
+
+
+def _ask(chat, question, **callbacks):
+    """Ask one question as LLMBase does: inside the call the node's settings resolve to."""
+    with chat.calling(chat.resolve_call(chat._config)):
+        return chat.chat(question, **callbacks)
 
 
 def _agent_question(scratch: str, cache: bool = True) -> Question:
@@ -102,7 +115,7 @@ def test_the_unchanging_start_is_marked_and_the_rest_is_not(monkeypatch, server)
     chat = _chat(monkeypatch)
     question = _agent_question('round 1')
 
-    chat.chat(question)
+    _ask(chat, question)
 
     content = server[0]['messages'][0]['content']
     assert isinstance(content, list) and len(content) == 2
@@ -116,8 +129,8 @@ def test_the_marked_start_is_identical_across_rounds(monkeypatch, server):
     """Only an identical prefix can be read back from the cache."""
     chat = _chat(monkeypatch)
 
-    chat.chat(_agent_question('round 1'))
-    chat.chat(_agent_question('round 2: read App.css, it is revision 1'))
+    _ask(chat, _agent_question('round 1'))
+    _ask(chat, _agent_question('round 2: read App.css, it is revision 1'))
 
     first, second = (b['messages'][0]['content'] for b in server)
     assert first[0]['text'] == second[0]['text']
@@ -129,7 +142,7 @@ def test_without_the_flag_the_request_is_unchanged(monkeypatch, server):
     chat = _chat(monkeypatch)
     question = _agent_question('round 1', cache=False)
 
-    chat.chat(question)
+    _ask(chat, question)
 
     assert server[0]['messages'][0]['content'] == question.getPrompt()
     assert 'cache_control' not in json.dumps(server[0])

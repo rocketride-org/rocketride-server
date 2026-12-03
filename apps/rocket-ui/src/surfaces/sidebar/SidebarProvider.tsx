@@ -39,6 +39,7 @@ import { getDocs } from '../../docs';
 import { SidebarChrome } from 'shared/tools/core/chrome/SidebarChrome';
 import { ToolHostProvider, useArmedToolPeers } from 'shared/tools/core';
 import { useToolStrip } from 'shared/tools/core/chrome/useToolStrip';
+import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { toolDocUri } from 'shell';
 import { realmPrefsHub } from 'shell';
 import type { BuiltinToolServices } from 'shared/tools/core';
@@ -46,6 +47,13 @@ import { registerBuiltinTools } from 'shared/tools/builtins';
 import { appdevFrames } from '../preview/session/appdevFrames';
 import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
 import type { ProjectEntry } from 'shared/tools/pipelines/sidebar/types';
+import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
+import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
+import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
+import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
+import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
+import { defaultStoreBlock } from 'rocketride';
+import type { PipelineConfig } from 'rocketride';
 import type { SidebarMode, ToolTabsSidebar } from 'shared/tools/core/chrome/types';
 import type { AppListItem } from 'shared/tools/appdev/sidebarTypes';
 import { useDevToolPins } from '../devtools/devToolPins';
@@ -53,12 +61,16 @@ import { getSidebarPeer, getToolChannel } from '../devtools/peer';
 import DevToolMount from '../devtools/DevToolMount';
 import { isPipelineFile, pipelineExtension } from '../workspace/projectStore';
 import { createProjectVfs, pipelineViewPath } from '../workspace/projectVfs';
+import { ensurePipeReadme } from '../pipelines/scaffoldPipe';
 import { getWorkspaceVfs, storePathToVirtual } from '../workspace/vfs/workspace';
 import { renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
+import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { downloadJson } from '../../utils/downloadFile';
 import { scanApps } from '../preview/session/appStore';
 import { INTRO_PAGES } from 'shared/tools/introCatalog';
 import type { IntroMode } from 'shared/tools/introCatalog';
+import { holdConfirm } from './confirmSlot';
+import type { ConfirmResolver } from './confirmSlot';
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -118,23 +130,25 @@ const SidebarProvider: React.FC = () => {
 	const refreshCountRef = useRef(0);
 
 	// Confirmation dialog — resolve ref avoids state-update cascades
-	const confirmResolveRef = useRef<((v: boolean) => void) | null>(null);
+	const confirmResolveRef = useRef<ConfirmResolver | null>(null);
 	const [confirmState, setConfirmState] = useState<{
 		title: string;
-		message: string;
+		message: ReactNode;
 		confirmLabel: string;
 	} | null>(null);
 
-	/** Show a confirm dialog and return a promise that resolves to true/false. */
-	const showConfirm = useCallback((title: string, message: string, confirmLabel = 'Delete'): Promise<boolean> => {
+	/**
+	 * Show a confirm dialog (its message text or markup) and return a promise that resolves to true/false.
+	 * A confirmation still pending when another replaces the dialog resolves to false (cancelled).
+	 */
+	const showConfirm = useCallback((title: string, message: ReactNode, confirmLabel = 'Delete'): Promise<boolean> => {
+		// The dialog renders from state; its resolver waits in a ref until a choice settles it,
+		// and the one it displaces is answered as cancelled so its caller does not wait forever
 		return new Promise((resolve) => {
-			confirmResolveRef.current = resolve;
+			holdConfirm(confirmResolveRef, resolve);
 			setConfirmState({ title, message, confirmLabel });
 		});
 	}, []);
-
-	/** A refused or failed file action's message, shown as a dismissable notice. */
-	const [notice, setNotice] = useState<string | null>(null);
 
 	/** Dismiss the dialog and resolve the promise. */
 	const handleConfirmResult = useCallback((confirmed: boolean) => {
@@ -244,6 +258,9 @@ const SidebarProvider: React.FC = () => {
 
 	// --- Callbacks -----------------------------------------------------------
 
+	// Action error state — shown as a dialog when a file action or a run/stop fails
+	const [actionError, setActionError] = useState<string | null>(null);
+
 	/**
 	 * Handles navigation button clicks.
 	 */
@@ -252,7 +269,9 @@ const SidebarProvider: React.FC = () => {
 		const docs = getDocs();
 		if (!docs) return;
 		if (target === 'new') {
-			docs.createDocument(undefined, { project_id: crypto.randomUUID(), components: [] });
+			// No id yet: the untitled document opens as the New Pipeline form,
+			// which asks the name (the pipeline's id) and creates the bundle.
+			docs.createDocument(undefined, { components: [] });
 		}
 	}, []);
 
@@ -307,16 +326,40 @@ const SidebarProvider: React.FC = () => {
 					case 'createFolder':
 						await projectVfs.mkdir(path);
 						break;
-					case 'createFile':
-						await projectVfs.write(path, { project_id: crypto.randomUUID(), components: [] });
+					case 'createFile': {
+						// The Explorer's inline create: ONE `.pipe` at the typed path (plan
+						// §9: no folder rule), carrying a freshly minted id and the default
+						// store block, with the starter README the block names beside it
+						// when the folder has none. The name is not the id: the identity
+						// lives inside the file and is chosen on PACKAGE › Identity (the
+						// New Pipeline form is the path that asks the id up front).
+						const file = path.endsWith('.pipe') ? path : `${path}.pipe`;
+						// An existing entry at that path is never truncated: the
+						// view's stat answers null for a missing path (a missing
+						// parent folder included) and rejects on any other failure,
+						// so no error is mistaken for an empty folder.
+						if ((await scopedFileSystem(getWorkspaceVfs(), 'pipelines').stat(file)) !== null) {
+							throw new Error(`"${file}" already exists; choose another name.`);
+						}
+						await projectVfs.write(file, { project_id: crypto.randomUUID(), store: defaultStoreBlock(), components: [] });
+						// The pipe exists from here on: a README that cannot be written is
+						// told as that, and the Explorer still refreshes to show the pipe.
+						try {
+							await ensurePipeReadme(file, file.slice(file.lastIndexOf('/') + 1, -'.pipe'.length));
+						} catch (err) {
+							console.error('[SidebarProvider] starter README failed:', err);
+							setActionError(`"${file}" was created, but its starter README could not be written: ${err instanceof Error ? err.message : String(err)}`);
+						}
 						break;
+					}
 				}
 				refresh();
 			} catch (err) {
 				// Constant format string (SAST rule): the action rides as an arg.
 				console.error('[SidebarProvider] action failed:', action, err);
-				// step: the user sees a refusal (a rename over unsaved changes, say); the tree alone would just not change
-				setNotice(`Could not ${action === 'createFolder' ? 'create the folder' : action === 'createFile' ? 'create the file' : action} "${path}": ${err instanceof Error ? err.message : String(err)}`);
+				// The user asked for this action; a refusal (a bundle that already
+				// exists, a failed rename) is told in the dialog, not only logged.
+				setActionError(err instanceof Error ? err.message : String(err));
 			}
 		},
 		[client, refresh, projectVfs]
@@ -342,12 +385,38 @@ const SidebarProvider: React.FC = () => {
 		[client, projectVfs]
 	);
 
-	// Action error state — shown as a dialog when run/stop fails
-	const [actionError, setActionError] = useState<string | null>(null);
 
 	// The run call honors the pipeline settings (it hard-coded 'full' before
 	// the settings unification — the one reader that bypassed the setting).
 	const { settings: workspaceSettings } = useWorkspace();
+
+	/**
+	 * Shows the restart offer of a Play the server refused because the live
+	 * control runs with other environment values, and restarts the source
+	 * with the saved pipeline when the user chooses it.
+	 *
+	 * @param offer - The offer (restartOfferOf).
+	 * @param projectId - The pipeline's project id.
+	 * @param sourceId - The source the Play was for.
+	 * @param pipeline - The pipeline as saved.
+	 */
+	const offerRestart = useCallback(
+		async (offer: IRestartOffer, projectId: string, sourceId: string, pipeline: Record<string, unknown>): Promise<void> => {
+			// Step 1: the shell's confirm, the changed variables listed beneath the
+			// message (an older server's own words instead), as the editor's offer shows them
+			const confirmed = await showConfirm(offer.title, <RestartOfferMessage offer={offer} />, offer.confirmLabel);
+			if (!confirmed || !client) return;
+
+			// Step 2: restart; a control that stopped meanwhile has nothing to
+			// restart (Play is the way on), and a refusal is the error dialog
+			try {
+				if (!(await restartSource(client, projectId, sourceId, pipeline))) setActionError(NOTHING_TO_RESTART);
+			} catch (err) {
+				setActionError(err instanceof Error ? err.message : String(err));
+			}
+		},
+		[client, showConfirm]
+	);
 
 	/**
 	 * Handles run/stop actions on source components.
@@ -356,19 +425,36 @@ const SidebarProvider: React.FC = () => {
 		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string) => {
 			if (!client || !isConnected) return;
 			if (action === 'run' && filePath) {
+				// The pipeline and its name, kept for the restart offer a refused Play makes
+				const name =
+					filePath
+						.split('/')
+						.pop()
+						?.replace(/\.pipe$/, '') ?? filePath;
+				let pipeline: Record<string, unknown> | undefined;
 				try {
 					// D1: a run executes what is SAVED to the workspace (staged
 					// included) — the view, not necessarily the server copy.
-					const pipeline = JSON.parse(String(await projectVfs.read(filePath)));
-					const name =
-						filePath
-							.split('/')
-							.pop()
-							?.replace(/\.pipe$/, '') ?? filePath;
+					pipeline = JSON.parse(String(await projectVfs.read(filePath))) as Record<string, unknown>;
 					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
 					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
-					await client.use({ pipeline, source: sourceId, name, pipelineTraceLevel: traceLevel });
+					await client.use({ pipeline: pipeline as unknown as PipelineConfig, source: sourceId, name, pipelineTraceLevel: traceLevel });
 				} catch (err) {
+					// A Play refused because the live control runs with other
+					// environment values offers the restart that applies them
+					const offer = restartOfferOf(err, name);
+					if (offer && pipeline) {
+						await offerRestart(offer, typeof pipeline.project_id === 'string' ? pipeline.project_id : '', sourceId, pipeline);
+						return;
+					}
+					// Nodes with no connection to use offer Settings where the
+					// connections are chosen (the one action), the nodes listed
+					const auth = authOfferOf(err, name);
+					if (auth) {
+						if (await showConfirm(auth.title, <AuthRequiredMessage offer={auth} />, auth.confirmLabel)) openSettingsAt(ConnectionManager.getInstance(), auth.section);
+						return;
+					}
+					// Any other failure is the error dialog
 					setActionError(err instanceof Error ? err.message : String(err));
 				}
 			} else if (action === 'stop' && projectId) {
@@ -380,7 +466,7 @@ const SidebarProvider: React.FC = () => {
 				}
 			}
 		},
-		[client, isConnected, projectVfs, workspaceSettings]
+		[client, isConnected, projectVfs, workspaceSettings, offerRestart, showConfirm]
 	);
 
 	/**
@@ -609,9 +695,10 @@ const SidebarProvider: React.FC = () => {
 	// the choice survives reload via workspace state. Agent is the startup
 	// default when no stored choice exists (requirement: default tab unless
 	// workspace state says otherwise).
-	// DELIBERATE per-host default: 'agent' on web, 'apps' in VS Code. A
+	// DELIBERATE per-host default: 'agent' on web ('apps' while AGENT_ENABLED
+	// is off), 'apps' in VS Code. A
 	// persisted mode whose tool is disabled falls back in SidebarChrome.
-	const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => (prefs?.sidebarMode as SidebarMode | undefined) ?? 'agent');
+	const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => (prefs?.sidebarMode as SidebarMode | undefined) ?? (AGENT_ENABLED ? 'agent' : 'apps'));
 	// The TRUE previous mode, mirrored from state — only a strip selection
 	// below emits the deactivation for the tab it replaces.
 	const prevSidebarModeRef = useRef<SidebarMode>(sidebarMode);
@@ -704,7 +791,6 @@ const SidebarProvider: React.FC = () => {
 			</SidebarCollapsedGate>
 			{confirmState && <ConfirmDialog title={confirmState.title} message={confirmState.message} confirmLabel={confirmState.confirmLabel} cancelLabel="Cancel" onConfirm={() => handleConfirmResult(true)} onCancel={() => handleConfirmResult(false)} />}
 			{actionError && <ConfirmDialog title="Pipeline Error" message={actionError} confirmLabel="OK" onConfirm={() => setActionError(null)} onCancel={() => setActionError(null)} />}
-			{notice && <ConfirmDialog title="Pipelines" message={notice} confirmLabel="OK" cancelLabel="Close" onConfirm={() => setNotice(null)} onCancel={() => setNotice(null)} />}
 		</>
 	);
 };

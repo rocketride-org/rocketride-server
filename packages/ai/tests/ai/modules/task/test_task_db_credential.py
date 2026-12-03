@@ -1,805 +1,507 @@
-# =============================================================================
 # MIT License
+#
 # Copyright (c) 2026 Aparavi Software AG
-# =============================================================================
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
 
-"""
-The credential that started (or restarted) a run reaches ``authorize_db_target``.
+"""The presenting credential reaches ``authorize_db_target`` (SDD 4.4, develop #2987).
 
-A run's cloud databases are authorized in-process, in the request of the
-connection that supplied the pipeline. The account layer can only narrow the
-decision to what that connection's credential may reach if the engine hands the
-credential down, so ``TaskServer.start_task`` and ``TaskServer.restart_task``
-pass ``conn._account_info.auth`` to ``Task.start_task(credential=...)``, which
-passes it to ``account.authorize_db_target(..., credential=...)``.
+A run's RocketRide cloud databases are authorized as the control's run. The
+account layer is also handed the credential of the connection the request
+came in on, so it can limit what a restricted key may reach:
 
-Pinned here:
+- a control that is created, and the engine it starts
+- a control the caller is handed although it already exists (the same spec is
+  covered by the question just asked; another spec, with ``useExisting``, is
+  asked about on its own)
+- a dormant control whose engine a request starts again
 
-- the credential reaches ``authorize_db_target`` on a start and on a restart,
-  and a restart uses the RESTARTER's, not the original starter's;
-- it is a call argument only: not on the Task or the control, not in the task
-  file, not in the subprocess environment, not in the 8-key identity, not in
-  any log line;
-- no account info on the connection passes ``None``; the trusted deploy
-  dispatch passes ``''``;
-- an account implementation that predates the keyword is still called.
-
-Every log hook is replaced by a recorder that, like rocketlib's pybind
-``debug``/``warning``, takes positional arguments only: a keyword argument
-raises ``TypeError`` in production and must raise here too.
+The credential is a call argument only: it is never kept on a control or an
+engine, and never put in the run identity. An account implementation that
+predates the keyword is called as it always was.
 """
 
 from __future__ import annotations
 
-import asyncio
-import json
+import copy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock
 
 import pytest
 
-import ai.account
-import ai.modules.task.task_engine as engine
-import ai.modules.task.task_server as task_server_module
-from ai.account.base import DbDecision
-from ai.account.models import AccountInfo
-from ai.modules.task.task_engine import Task
-from ai.modules.task.task_server import TASK_CONTROL, TaskServer
-from ai.modules.task.types import TaskError
-from ai.modules.task.task_server_facade import start_server_task_as_team
+from ai.modules.task import task_engine
+from ai.modules.task.commands import engine_access
+from ai.modules.task.task_engine import TaskEngine, _accepts_credential, authorize_db_targets
+from ai.modules.task.task_server import TaskServer
+from ai.modules.task.types import EngineState
 
-SECRET = 'rr_CREDENTIAL_990_must_never_be_kept'
-OTHER_SECRET = 'rr_RESTARTER_990_must_never_be_kept'
+from . import test_task_engine_sharing as sharing
+from .test_task_engine_sharing import _db_pipeline, _idle_out, _pipeline, _server
 
-# The identity keys the account layer is promised (SDD 4.4). A credential is not one.
-IDENTITY_KEYS = {
-    'org_id',
-    'user_id',
-    'team_id',
-    'run_kind',
-    'owner_kind',
-    'public_endpoint',
-    'path',
-    'task_id',
+catalog = sharing.catalog
+clock = sharing.clock
+
+IDENTITY = {
+    'org_id': 'org-1',
+    'user_id': 'user-a',
+    'team_id': 'team-1',
+    'run_kind': 'dev',
+    'owner_kind': 'user',
+    'public_endpoint': False,
+    'path': 'pipeline',
+    'task_id': 'acme.docDb',
 }
 
-# Org-scope DB node: authorized once, no ${...} to expand.
-DB_PIPELINE = {
-    'project_id': 'proj-990',
-    'source': 'src',
-    'components': [
-        {'id': 'src', 'provider': 'webhook', 'config': {}},
-        {'id': 'db', 'provider': 'rocketride_sql', 'config': {'scope': 'team', 'target': 'team-2'}},
-    ],
-}
+# The session key of the owner and a key of the same owner that may not reach the org database
+SESSION = 'rr_session'
+SCOPED = 'rr_scoped'
 
 
-# What the recorder sees when the engine did not pass ``credential=`` at all, so
-# "not passed" is distinguishable from "passed None".
-NOT_PASSED = object()
-
-
-class _Launched(Exception):
-    """Raised in place of the subprocess launch: everything before it ran for real."""
-
-
-# =============================================================================
-# Harness
-# =============================================================================
-
-
-def _positional_only_log(sink):
-    """A log hook that, like rocketlib's pybind ``py::args``, refuses keywords."""
-
-    def log(*args):
-        sink.append(' '.join(str(a) for a in args))
-
-    return log
-
-
-@pytest.fixture
-def logs(monkeypatch):
-    """Every line any engine log hook receives during the test."""
-    lines: list[str] = []
-    hook = _positional_only_log(lines)
-    monkeypatch.setattr(engine, 'debug', hook)
-    monkeypatch.setattr(engine, 'warning', hook)
-    monkeypatch.setattr(task_server_module, 'debug', hook)
-    return lines
-
-
-@pytest.fixture
-def account(monkeypatch):
-    """Recorder in place of the account's authorize/resolve.
-
-    ``calls['authorize']`` holds ``(identity copy, target, credential)``.
-    """
-    calls = {'authorize': [], 'resolve': []}
-
-    async def authorize(identity, target=None, *, credential=NOT_PASSED):
-        calls['authorize'].append((dict(identity), dict(target or {}), credential))
-        target = target or {}
-        return DbDecision(True, 'ok', False, target.get('team_id') or target.get('user_id') or '')
-
-    async def resolve(client_id, scope='org', owner_id=''):
-        calls['resolve'].append((client_id, scope, owner_id))
-        return f'postgresql://{scope}-{owner_id or client_id}@pooler/db'
-
-    monkeypatch.setattr(ai.account.account, 'authorize_db_target', authorize)
-    monkeypatch.setattr(ai.account.account, 'resolve_db_dsn', resolve)
-    return calls
-
-
-def _server(logs):
-    """A TaskServer with ``__init__`` bypassed (no loop, no ports)."""
-    ts = TaskServer.__new__(TaskServer)
-    ts._task_control = {}
-    ts._connections = {}
-    ts._connection_id = 0
-    ts._unauthed_by_ip = {}
-    ts._allocated_ports = []
-    ts._reserved_ports = set()
-    ts._store_instance = None
-    ts._config = {}
-    ts._server = MagicMock()
-    ts._server.account.generate_token = MagicMock(side_effect=lambda content, prefix: f'{prefix}abcdefgh12345678')
-    ts.debug_message = lambda msg: logs.append(str(msg))
-    return ts
-
-
-def _conn(auth=SECRET, user_id='user-1', team_id='team-1'):
-    """A connection with a REAL AccountInfo that may control user-1's runs."""
-    conn = SimpleNamespace()
-    conn._account_info = AccountInfo(
-        auth=auth,
-        userId=user_id,
-        devTeam=team_id,
-        organization={
-            'id': 'org-1',
-            'name': '',
-            'permissions': [],
-            'teams': [
-                {'id': team_id, 'name': '', 'permissions': ['task.control', 'task.monitor', 'task.data', 'task.store']}
-            ],
-        },
-    )
+def _conn(auth: Any = SESSION) -> MagicMock:
+    """A connection whose account presents ``auth`` (a connection with no account for ``auth=...``)."""
+    conn = MagicMock()
+    conn._account_info = None if auth is ... else SimpleNamespace(auth=auth)
     return conn
 
 
-def _request(pipeline=None):
-    return {'command': 'execute', 'arguments': {'pipeline': json.loads(json.dumps(pipeline or DB_PIPELINE))}}
+@pytest.fixture
+def db_account(monkeypatch):
+    """An account that takes the credential, refuses ``SCOPED`` and records every question."""
+    import ai.account
 
+    asked: List[Dict[str, Any]] = []
 
-class _Launch:
-    """Stands in for ``asyncio.create_subprocess_exec`` and records what it was given.
+    async def authorize(identity, request, *, credential=None):
+        asked.append(
+            {
+                'task_id': identity['task_id'],
+                'identity': dict(identity),
+                'request': dict(request),
+                'credential': credential,
+            }
+        )
+        if credential == SCOPED:
+            return SimpleNamespace(allowed=False, reason='this key may not reach the org database', owner_id='')
+        owner = request.get('team_id') or request.get('user_id') or identity['org_id']
+        return SimpleNamespace(allowed=True, reason='', owner_id=owner)
 
-    The task file is read at launch, while it exists, so the test can search
-    what the run persisted.
-    """
-
-    def __init__(self):
-        self.calls = []
-
-    async def __call__(self, exec_path, *child_args, env=None, **_kwargs):
-        task_file = child_args[1]
-        with open(task_file, encoding='utf-8') as handle:
-            self.calls.append({'argv': [exec_path, *child_args], 'env': dict(env or {}), 'task_file': handle.read()})
-        raise _Launched
+    monkeypatch.setattr(ai.account.account, 'authorize_db_target', authorize, raising=False)
+    return asked
 
 
 @pytest.fixture
-def launch(monkeypatch):
-    launcher = _Launch()
-    monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', launcher)
-    return launcher
+def engines(monkeypatch):
+    """Engines that confirm running without a subprocess; returns the credential each start was given."""
+    started: List[Optional[str]] = []
+
+    async def start(self, *, credential=None):
+        started.append(credential)
+        self.state = EngineState.STARTING
+        self._confirm_running()
+
+    async def stop(self, reason='user'):
+        self._stop_reason = reason
+        self.state = EngineState.STOPPED
+        self._status.state = 6  # CANCELLED
+
+    async def terminated(self):
+        return None
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop)
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', terminated)
+    return started
 
 
-def _leaks(needle, value, *, skip=(), _seen=None, _depth=0):
-    """Paths under ``value`` whose content holds ``needle`` (containers and ai.* objects).
-
-    ``skip`` names attributes not followed: ``_server`` is the shared TaskServer, which
-    holds every live connection and so every connection's own ``auth`` by design.
-    """
-    seen = _seen if _seen is not None else set()
-    if id(value) in seen or _depth > 8:
-        return []
-    seen.add(id(value))
-    if isinstance(value, (str, bytes)):
-        text = value if isinstance(value, str) else value.decode('utf-8', 'replace')
-        return ['<value>'] if needle in text else []
-    found = []
-    if isinstance(value, dict):
-        items = [(f'[{k!r}]', k) for k in value] + [(f'[{k!r}]', v) for k, v in value.items()]
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        items = [(f'[{i}]', v) for i, v in enumerate(value)]
-    elif type(value).__module__.startswith(('ai.', 'tests.')) or isinstance(value, SimpleNamespace):
-        items = [(f'.{k}', v) for k, v in getattr(value, '__dict__', {}).items() if k not in skip]
-    else:
-        return []
-    for where, child in items:
-        found += [f'{where}{rest}' for rest in _leaks(needle, child, skip=skip, _seen=seen, _depth=_depth + 1)]
-    return found
-
-
-def _register_control(ts, owner_conn, pipeline=None):
-    """A registered run built exactly as ``TaskServer.start_task`` builds one, not started."""
-    control = TASK_CONTROL()
-    control.client_id = 'user-1'
-    control.userId = 'user-1'
-    control.teamId = 'team-1'
-    control.orgId = 'org-1'
-    control.run_kind = 'dev'
-    control.owner_kind = 'user'
-    # Built at runtime: a literal prefixed key reads as a leaked secret to gitleaks
-    control.token = 'tk' + '_abcdefgh12345678'
-    control.public_auth = 'pk' + '_abcdefgh12345678'
-    control.pipeline = json.loads(json.dumps(pipeline or DB_PIPELINE))
-    control.source = 'src'
-    control.provider = 'webhook'
-    control.project_id = 'proj-990'
-    control.id = 'abcdefgh.src'
-    control.launch_owner = owner_conn
-    control.task = Task(
-        server=ts,
-        id=control.id,
-        project_id=control.project_id,
-        source=control.source,
-        token=control.token,
-        public_auth=control.public_auth,
-        pipeline=control.pipeline,
-        launch_args={},
-        launch_type=control.launch_type,
-        provider=control.provider,
-        ttl=0,
-        client_id=control.client_id,
-        team_id=control.teamId,
-        org_id=control.orgId,
-        env={},
-        env_source=None,
-        run_kind='dev',
-        owner_kind='user',
-        trigger='',
+async def _start_as(
+    ts: TaskServer,
+    pipeline: Dict[str, Any],
+    auth: Any = SESSION,
+    caller_env: Optional[Dict[str, str]] = None,
+    org_id: str = 'org-1',
+    **arguments,
+):
+    """Start (or attach to) a control as user-a over a connection that presents ``auth``, with the call's own env."""
+    request = {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline), **arguments}}
+    result = await ts.start_task(
+        request,
+        _conn(auth),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id=org_id,
+        developer_id='acme',
+        caller_env=caller_env,
     )
-    # The old process is gone and its stop is not what is under test.
-    control.task.stop_task = AsyncMock()
-    control.task.is_task_complete = lambda: True
-    ts._task_control[control.token] = control
-    return control
+    return ts._task_control[result['token']]
+
+
+def _holds(obj: Any, value: str) -> List[str]:
+    """The attribute names of ``obj`` whose value is, or contains, ``value``."""
+    return [name for name, held in vars(obj).items() if held == value or value in repr(held)]
 
 
 # =============================================================================
-# The credential reaches the account layer
+# THE CREDENTIAL OF A CONNECTION
 # =============================================================================
 
 
-@pytest.mark.asyncio
-async def test_start_passes_the_starting_connections_credential(logs, account, launch):
-    ts = _server(logs)
-
-    with pytest.raises(_Launched):
-        await ts.start_task(
-            _request(), _conn(SECRET), client_id='user-1', user_id='user-1', team_id='team-1', org_id='org-1'
-        )
-
-    assert [(target, credential) for _, target, credential in account['authorize']] == [
-        ({'scope': 'team', 'team_id': 'team-2'}, SECRET)
-    ]
-    assert set(account['authorize'][0][0]) == IDENTITY_KEYS
+def test_the_presenting_credential_is_the_connections_auth():
+    assert TaskServer._presenting_credential(_conn('rr_key')) == 'rr_key'
+    # The trusted in-process deploy dispatch holds none
+    assert TaskServer._presenting_credential(_conn('')) == ''
 
 
-@pytest.mark.asyncio
-async def test_restart_authorizes_with_the_restarters_credential_not_the_starters(logs, account, launch):
-    ts = _server(logs)
-    control = _register_control(ts, owner_conn=_conn(SECRET))
-
-    with pytest.raises(RuntimeError, match='restart'):
-        await ts.restart_task(
-            {'arguments': {'token': control.token, 'pipeline': json.loads(json.dumps(DB_PIPELINE))}},
-            _conn(OTHER_SECRET),
-        )
-
-    assert [credential for _, _, credential in account['authorize']] == [OTHER_SECRET]
-
-
-@pytest.mark.asyncio
-async def test_restart_over_a_task_key_passes_the_task_key(logs, account, launch):
-    """A ``tk_`` stand-in identity restarts its own run; its key is what is passed."""
-    ts = _server(logs)
-    control = _register_control(ts, owner_conn=_conn(SECRET))
-    task_key_conn = _conn(control.token)
-
-    with pytest.raises(RuntimeError, match='restart'):
-        await ts.restart_task(
-            {'arguments': {'token': control.token, 'pipeline': json.loads(json.dumps(DB_PIPELINE))}}, task_key_conn
-        )
-
-    assert [credential for _, _, credential in account['authorize']] == [control.token]
-
-
-@pytest.mark.asyncio
-async def test_a_connection_without_account_info_passes_none(logs, account, launch):
-    ts = _server(logs)
-
-    with pytest.raises(_Launched):
-        await ts.start_task(_request(), SimpleNamespace(), client_id='user-1', user_id='user-1', team_id='team-1')
-
-    assert [credential for _, _, credential in account['authorize']] == [None]
-
-
-@pytest.mark.asyncio
-async def test_no_connection_at_all_passes_none(logs, account, launch):
-    ts = _server(logs)
-
-    with pytest.raises(_Launched):
-        await ts.start_task(_request(), None, client_id='user-1', user_id='user-1', team_id='team-1')
-
-    assert [credential for _, _, credential in account['authorize']] == [None]
-
-
-@pytest.mark.asyncio
-async def test_deploy_dispatch_passes_an_empty_credential(logs, account, launch, monkeypatch):
-    """The trusted in-process dispatch holds no credential: ``''``, not None, and no special case."""
-    ts = _server(logs)
-    ts._next_connection_id = lambda: 1
-    from ai.modules.task.commands.cmd_task import TaskCommands
-
-    monkeypatch.setattr(TaskCommands, 'verify_plans', lambda self, info, pipeline: None, raising=False)
-    monkeypatch.setattr(TaskCommands, 'resolve_org_for_team', AsyncMock(return_value='org-1'), raising=False)
-
-    with pytest.raises(RuntimeError, match='execute failed'):
-        await start_server_task_as_team(ts, json.loads(json.dumps(DB_PIPELINE)), org_id='org-1', team_id='team-1')
-
-    assert [credential for _, _, credential in account['authorize']] == ['']
-    identity = account['authorize'][0][0]
-    assert identity['run_kind'] == 'deploy'
-    assert set(identity) == IDENTITY_KEYS
+def test_no_connection_or_no_account_presents_none():
+    assert TaskServer._presenting_credential(None) is None
+    assert TaskServer._presenting_credential(_conn(...)) is None
+    # A stand-in whose attributes are not strings is not a credential
+    assert TaskServer._presenting_credential(MagicMock()) is None
 
 
 # =============================================================================
-# The credential is never kept
+# THE ACCOUNT LAYER IS HANDED THE CREDENTIAL, AND NOTHING ELSE CHANGES
 # =============================================================================
 
 
 @pytest.mark.asyncio
-async def test_the_credential_is_not_kept_anywhere(logs, account, launch, capsys, caplog):
-    ts = _server(logs)
+async def test_the_credential_is_passed_as_a_keyword_and_stays_out_of_the_identity(db_account):
+    approved = await authorize_db_targets(IDENTITY, [('org', ''), ('team', 'team-9')], credential=SESSION)
 
-    with pytest.raises(_Launched):
-        await ts.start_task(
-            _request(), _conn(SECRET), client_id='user-1', user_id='user-1', team_id='team-1', org_id='org-1'
-        )
-
-    (launched,) = launch.calls
-    identity, _, presented = account['authorize'][0]
-    # The credential was in play, so its absence below is not vacuous.
-    assert presented == SECRET
-
-    assert SECRET not in json.dumps(identity)
-    assert set(identity) == IDENTITY_KEYS
-    # What the run persisted: the task file, and the subprocess environment.
-    assert SECRET not in launched['task_file']
-    assert _leaks(SECRET, launched['env']) == []
-    assert _leaks(SECRET, launched['argv']) == []
-    # Every line logged on the way, by any hook, and anything printed.
-    assert logs, 'the run logged nothing, so the log assertion proves nothing'
-    assert not [line for line in logs if SECRET in line]
-    out, err = capsys.readouterr()
-    assert SECRET not in out + err + caplog.text
+    assert approved == [('org', '', 'org-1'), ('team', 'team-9', 'team-9')]
+    assert [q['credential'] for q in db_account] == [SESSION, SESSION]
+    assert all(SESSION not in repr(q['identity']) for q in db_account)
 
 
 @pytest.mark.asyncio
-async def test_the_credential_is_not_on_the_task_or_its_control(logs, account, launch):
-    """A run that starts and stays registered keeps no copy: checked on the live Task and control."""
-    ts = _server(logs)
-    control = _register_control(ts, owner_conn=_conn(SECRET))
-
-    with pytest.raises(RuntimeError):
-        await ts.restart_task(
-            {'arguments': {'token': control.token, 'pipeline': json.loads(json.dumps(DB_PIPELINE))}}, _conn(SECRET)
-        )
-
-    assert [credential for _, _, credential in account['authorize']] == [SECRET]
-    assert _leaks(SECRET, control.task, skip=('_server',)) == []
-    # launch_owner is the connection itself, which holds its own auth by design.
-    assert _leaks(SECRET, {k: v for k, v in vars(control).items() if k != 'launch_owner'}, skip=('_server',)) == []
-    assert not [line for line in logs if SECRET in line]
+async def test_a_denied_credential_refuses_the_database_with_the_accounts_reason(db_account):
+    with pytest.raises(PermissionError, match='this key may not reach the org database'):
+        await authorize_db_targets(IDENTITY, [('org', '')], credential=SCOPED)
 
 
 @pytest.mark.asyncio
-async def test_a_denied_start_does_not_log_the_credential(logs, account, launch, monkeypatch):
-    ts = _server(logs)
+async def test_an_account_without_the_keyword_is_called_as_before_with_one_warning(monkeypatch):
+    """An older account implementation keeps working: two arguments, and a warning that names no credential."""
+    import ai.account
 
-    presented = []
+    calls: List[tuple] = []
+    warnings: List[str] = []
 
-    async def deny(identity, target=None, *, credential=NOT_PASSED):
-        presented.append(credential)
-        return DbDecision(False, 'key_scope_not_team_admin', True)
+    async def authorize(identity, request):
+        calls.append((identity['task_id'], dict(request)))
+        return SimpleNamespace(allowed=True, reason='', owner_id=identity['org_id'])
 
-    monkeypatch.setattr(ai.account.account, 'authorize_db_target', deny)
+    monkeypatch.setattr(ai.account.account, 'authorize_db_target', authorize, raising=False)
+    monkeypatch.setattr(task_engine, 'warning', warnings.append)
 
-    with pytest.raises(PermissionError, match='key_scope_not_team_admin') as denied:
-        await ts.start_task(
-            _request(), _conn(SECRET), client_id='user-1', user_id='user-1', team_id='team-1', org_id='org-1'
-        )
+    approved = await authorize_db_targets(IDENTITY, [('org', ''), ('team', 'team-9')], credential=SESSION)
 
-    assert presented == [SECRET]
-    assert SECRET not in str(denied.value)
-    assert launch.calls == []
-    assert not [line for line in logs if SECRET in line]
-
-
-# =============================================================================
-# Account implementations
-# =============================================================================
+    assert [owner for _, _, owner in approved] == ['org-1', 'org-1']
+    assert len(calls) == 2
+    assert len(warnings) == 1 and 'predates' in warnings[0] and SESSION not in warnings[0]
 
 
 @pytest.mark.asyncio
-async def test_an_account_that_predates_the_keyword_is_still_called(logs, launch, monkeypatch):
-    """New engine, old account: the two-argument call it always had, and a warning that names no credential."""
-    seen = []
+async def test_a_run_without_database_nodes_asks_and_warns_nothing(monkeypatch):
+    import ai.account
 
-    async def old_authorize(identity, target=None):
-        seen.append((dict(identity), target))
-        return DbDecision(True, 'ok', False, (target or {}).get('team_id', ''))
+    warnings: List[str] = []
+    monkeypatch.setattr(ai.account.account, 'authorize_db_target', lambda identity, request: 1 / 0, raising=False)
+    monkeypatch.setattr(task_engine, 'warning', warnings.append)
 
-    async def resolve(client_id, scope='org', owner_id=''):
-        return 'postgresql://x@pooler/db'
-
-    monkeypatch.setattr(ai.account.account, 'authorize_db_target', old_authorize)
-    monkeypatch.setattr(ai.account.account, 'resolve_db_dsn', resolve)
-    ts = _server(logs)
-
-    with pytest.raises(_Launched):
-        await ts.start_task(
-            _request(), _conn(SECRET), client_id='user-1', user_id='user-1', team_id='team-1', org_id='org-1'
-        )
-
-    assert [target for _, target in seen] == [{'scope': 'team', 'team_id': 'team-2'}]
-    warned = [line for line in logs if 'predates credential-aware' in line]
-    assert len(warned) == 1
-    assert not [line for line in logs if SECRET in line]
+    assert await authorize_db_targets(IDENTITY, [], credential=SESSION) == []
+    assert warnings == []
 
 
-@pytest.mark.parametrize(
-    ('authorize', 'accepts'),
-    [
-        (lambda identity, target=None: None, False),
-        (lambda identity, target=None, *, credential=None: None, True),
-        (lambda identity, target=None, credential=None: None, True),
-        (lambda identity, target=None, **kwargs: None, True),
-        (lambda identity, target=None, *args: None, False),
-        (MagicMock(), True),
-    ],
-)
-def test_accepts_credential_reads_the_signature(authorize, accepts):
-    assert engine._accepts_credential(authorize) is accepts
+def test_the_keyword_is_read_from_the_signature():
+    async def keyword_only(identity, target=None, *, credential=None):
+        return None
+
+    async def positional(identity, target=None, credential=None):
+        return None
+
+    async def any_keyword(identity, target=None, **extra):
+        return None
+
+    async def without(identity, target=None):
+        return None
+
+    async def positional_only(identity, target, credential, /):
+        return None
+
+    assert _accepts_credential(keyword_only)
+    assert _accepts_credential(positional)
+    assert _accepts_credential(any_keyword)
+    assert not _accepts_credential(without)
+    assert not _accepts_credential(positional_only)
+    # A signature that cannot be read counts as accepting: a credential is never dropped on a guess
+    assert _accepts_credential(42)
 
 
 # =============================================================================
-# Deploy runs
+# A CONTROL THAT IS CREATED
 # =============================================================================
 
 
 @pytest.mark.asyncio
-async def test_deploy_run_is_unaffected_by_the_credential_plumbing(logs, account, launch):
-    """A deploy keeps its identity and its decisions: the same 8 keys, owner scope and run kind."""
-    ts = _server(logs)
-    conn = SimpleNamespace(_account_info=AccountInfo(userId='', devTeam='team-1', organization=None))
+async def test_a_new_control_and_its_engine_are_authorized_with_the_connections_credential(
+    catalog, engines, db_account
+):
+    ts = _server()
 
-    with pytest.raises(_Launched):
-        await ts.start_task(
-            _request(),
-            conn,
-            client_id='',
-            user_id='',
-            team_id='team-1',
-            org_id='org-1',
-            run_kind='deploy',
-            owner_kind='team',
-        )
+    control = await _start_as(ts, _db_pipeline(), SESSION)
 
-    identity, target, credential = account['authorize'][0]
-    assert credential == ''
-    assert set(identity) == IDENTITY_KEYS
-    assert (identity['run_kind'], identity['owner_kind'], identity['user_id']) == ('deploy', 'team', '')
-    assert identity['path'] == 'pipeline'
-    assert target == {'scope': 'team', 'team_id': 'team-2'}
+    assert [(q['task_id'], q['credential']) for q in db_account] == [(control.id, SESSION)]
+    assert engines == [SESSION], 'the engine this call starts authorizes its own databases with the same credential'
+    assert control.db_approved == {'org': 'org-1'}
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_key_cannot_create_a_control_on_a_database_it_may_not_reach(catalog, engines, db_account):
+    ts = _server()
+
+    with pytest.raises(PermissionError, match='this key may not reach the org database'):
+        await _start_as(ts, _db_pipeline(), SCOPED)
+
+    assert len(ts._task_control) == 0 and engines == [], 'nothing was registered and no engine started'
+
+
+@pytest.mark.asyncio
+async def test_the_credential_is_kept_nowhere(catalog, engines, db_account):
+    ts = _server()
+    secret = 'rr_never_stored_0123456789'
+
+    control = await _start_as(ts, _db_pipeline(), secret)
+
+    assert _holds(control, secret) == []
+    assert _holds(control.task, secret) == []
+    assert _holds(ts, secret) == []
+    assert all(secret not in repr(q['identity']) for q in db_account)
 
 
 # =============================================================================
-# useExisting: reusing a running task is authorized for the requester too
+# A CONTROL THE CALLER IS HANDED ALTHOUGH IT EXISTS
 # =============================================================================
 
-SCOPED = 'rr_scoped_ci_key_task_control_team1'
-SESSION = 'rr_session_of_org_admin'
 
-OWN_TEAM_PIPELINE = {
-    'project_id': 'proj-990',
-    'source': 'src',
-    'components': [
-        {'id': 'src', 'provider': 'webhook', 'config': {}},
-        {'id': 'db', 'provider': 'rocketride_sql', 'config': {'scope': 'team', 'target': 'team-1'}},
-    ],
-}
-NO_DB_PIPELINE = {
-    'project_id': 'proj-990',
-    'source': 'src',
-    'components': [{'id': 'src', 'provider': 'webhook', 'config': {}}],
-}
+@pytest.mark.asyncio
+async def test_the_same_spec_is_asked_once_for_the_caller_that_reuses_it(catalog, engines, db_account):
+    """The question asked for the submitted pipeline covers a control of the same spec: no second question."""
+    ts = _server()
+    first = await _start_as(ts, _db_pipeline(), SESSION)
+    del db_account[:]
+
+    again = await _start_as(ts, _db_pipeline(), SESSION)
+
+    assert again is first
+    assert [q['credential'] for q in db_account] == [SESSION]
+    assert engines == [SESSION], 'no second engine'
 
 
-@pytest.fixture
-def restricted_account(monkeypatch):
-    """An account that, like the SaaS one, narrows the scoped key to its own team.
+@pytest.mark.asyncio
+async def test_a_restricted_key_cannot_ride_a_wider_run_of_the_same_spec(catalog, engines, db_account):
+    ts = _server()
+    first = await _start_as(ts, _db_pipeline(), SESSION)
 
-    The session key reaches every team. ``calls`` holds ``(target, credential)``.
+    with pytest.raises(PermissionError, match='this key may not reach the org database'):
+        await _start_as(ts, _db_pipeline(), SCOPED)
+
+    assert list(ts._task_control.values()) == [first], 'the running control is untouched'
+
+
+@pytest.mark.asyncio
+async def test_use_existing_asks_about_the_running_controls_own_databases(catalog, engines, db_account):
+    """The caller submits a pipeline without a database; the control it would get holds one."""
+    ts = _server()
+    running = await _start_as(ts, _db_pipeline(), SESSION)
+    del db_account[:]
+
+    reused = await _start_as(ts, _pipeline(project_id='docDb'), SESSION, useExisting=True)
+
+    assert reused is running
+    assert [(q['task_id'], q['credential']) for q in db_account] == [(running.id, SESSION)]
+    assert running.db_approved == {'org': 'org-1'}, 'what the engine was handed does not change'
+
+
+@pytest.mark.asyncio
+async def test_use_existing_refuses_a_key_the_running_controls_databases_are_denied_to(catalog, engines, db_account):
+    ts = _server()
+    running = await _start_as(ts, _db_pipeline(), SESSION)
+
+    with pytest.raises(PermissionError) as refused:
+        await _start_as(ts, _pipeline(project_id='docDb'), SCOPED, useExisting=True)
+
+    message = str(refused.value)
+    assert message.startswith(f'Cannot reuse the running task "{running.id}"')
+    assert 'this key may not reach the org database' in message
+    assert SCOPED not in message
+    assert list(ts._task_control.values()) == [running]
+
+
+@pytest.mark.asyncio
+async def test_use_existing_on_a_run_without_databases_asks_nothing(catalog, engines, db_account):
+    ts = _server()
+    running = await _start_as(ts, _pipeline(), SESSION)
+
+    reused = await _start_as(ts, _pipeline(instructions=['other']), SCOPED, useExisting=True)
+
+    assert reused is running and db_account == []
+
+
+# One spec whose database is named by the call's environment
+_ENV_SPEC = {'scope': 'team', 'target': '${ROCKETRIDE_DB_TEAM}'}
+
+
+@pytest.mark.asyncio
+async def test_the_same_spec_on_another_environments_database_is_asked_about_on_its_own(catalog, engines, db_account):
+    """A spec is compared with its placeholders in place: the same spec can hold another database.
+
+    Another environment's values are refused without ``useExisting``; with it
+    the caller attaches to the control as it runs, and the answer given for
+    what this call resolved does not cover that control, whose engine holds
+    the database its own environment named.
     """
-    calls = []
+    ts = _server()
+    running = await _start_as(ts, _db_pipeline(**_ENV_SPEC), SESSION, caller_env={'ROCKETRIDE_DB_TEAM': 'team-1'})
+    assert running.db_approved == {'team:team-1': 'team-1'}
+    del db_account[:]
 
-    async def authorize(identity, target=None, *, credential=NOT_PASSED):
-        target = target or {}
-        calls.append((target, credential))
-        if credential == SCOPED and target.get('scope') == 'team' and target.get('team_id') != 'team-1':
-            return DbDecision(False, 'key_scope_not_team_admin', True)
-        return DbDecision(True, 'ok', False, target.get('team_id') or target.get('user_id') or '')
-
-    monkeypatch.setattr(ai.account.account, 'authorize_db_target', authorize)
-    return calls
-
-
-def _live_run(ts, pipeline=None):
-    """The admin's running dev run, started with the session key: its DB targets are read as a start reads them."""
-    control = _register_control(ts, owner_conn=_conn(SESSION), pipeline=pipeline)
-    control.task.is_task_complete = lambda: False
-    control.task._db_seen = control.task._db_access(control.task._pipeline)
-    return control
-
-
-def _reuse(ts, control, conn, **kwargs):
-    request = _request()
-    request['arguments'].update({'useExisting': True, 'token': control.token})
-    return ts.start_task(
-        request, conn, client_id='user-1', user_id='user-1', team_id='team-1', org_id='org-1', **kwargs
+    again = await _start_as(
+        ts, _db_pipeline(**_ENV_SPEC), SESSION, caller_env={'ROCKETRIDE_DB_TEAM': 'team-9'}, useExisting=True
     )
 
-
-@pytest.mark.asyncio
-async def test_use_existing_attaches_only_after_authorizing_the_requesters_credential(logs, account):
-    """The reviewer's counterexample, inverted.
-
-    Before, a scoped key attached to the admin's run and no DB decision was made
-    for it. Now its credential is asked about the run's databases.
-    """
-    ts = _server(logs)
-    control = _live_run(ts)
-
-    result = await _reuse(ts, control, _conn(SCOPED))
-
-    assert result['reused'] is True and result['token'] == control.token
-    assert account['authorize'] != []  # a DB decision was made for the scoped key
-    assert [(target, credential) for _, target, credential in account['authorize']] == [
-        ({'scope': 'team', 'team_id': 'team-2'}, SCOPED)
-    ]
-    # asked under the RUN's identity, still exactly the 8 keys
-    assert set(account['authorize'][0][0]) == IDENTITY_KEYS
-    assert account['authorize'][0][0]['task_id'] == control.id
+    assert again is running, 'the same spec: the caller gets the control it already has'
+    # What this call resolved, then what the running control holds
+    assert [q['request'].get('team_id') for q in db_account] == ['team-9', 'team-1']
+    assert [q['credential'] for q in db_account] == [SESSION, SESSION]
+    assert running.db_approved == {'team:team-1': 'team-1'}, 'what the engine was handed does not change'
 
 
 @pytest.mark.asyncio
-async def test_a_restricted_key_cannot_reuse_a_run_holding_another_teams_database(logs, restricted_account):
-    ts = _server(logs)
-    control = _live_run(ts)  # holds team-2's database
+async def test_a_key_denied_the_running_controls_database_cannot_reach_it_through_another_environment(
+    catalog, engines, monkeypatch
+):
+    """A key that may reach team-9 and not team-1 does not attach to the control that holds team-1's database."""
+    import ai.account
 
-    with pytest.raises(PermissionError, match='key_scope_not_team_admin') as refused:
-        await _reuse(ts, control, _conn(SCOPED))
+    async def authorize(identity, request, *, credential=None):
+        if credential == SCOPED and request.get('team_id') == 'team-1':
+            return SimpleNamespace(allowed=False, reason='this key may not reach that team database', owner_id='')
+        return SimpleNamespace(allowed=True, reason='', owner_id=request.get('team_id') or identity['org_id'])
 
-    assert 'Cannot reuse the running task' in str(refused.value)
-    assert SCOPED not in str(refused.value)
-    assert not [line for line in logs if SCOPED in line]
-    # the owner's run is untouched
-    assert ts._task_control[control.token] is control
+    monkeypatch.setattr(ai.account.account, 'authorize_db_target', authorize, raising=False)
+    ts = _server()
+    running = await _start_as(ts, _db_pipeline(**_ENV_SPEC), SESSION, caller_env={'ROCKETRIDE_DB_TEAM': 'team-1'})
 
-
-@pytest.mark.asyncio
-async def test_a_restricted_key_reuses_a_run_whose_databases_it_may_reach(logs, restricted_account):
-    ts = _server(logs)
-    control = _live_run(ts, OWN_TEAM_PIPELINE)
-
-    result = await _reuse(ts, control, _conn(SCOPED))
-
-    assert result['reused'] is True
-    assert restricted_account == [({'scope': 'team', 'team_id': 'team-1'}, SCOPED)]
-
-
-@pytest.mark.asyncio
-async def test_a_session_key_reuses_as_before(logs, restricted_account):
-    ts = _server(logs)
-    control = _live_run(ts)
-
-    result = await _reuse(ts, control, _conn(SESSION))
-
-    assert result['reused'] is True
-    assert restricted_account == [({'scope': 'team', 'team_id': 'team-2'}, SESSION)]
-
-
-@pytest.mark.asyncio
-async def test_a_run_without_db_targets_is_reused_unchanged(logs, account):
-    ts = _server(logs)
-    control = _live_run(ts, NO_DB_PIPELINE)
-
-    result = await _reuse(ts, control, _conn(SCOPED))
-
-    assert result['reused'] is True
-    assert account['authorize'] == []
-
-
-@pytest.mark.asyncio
-async def test_an_account_that_predates_the_keyword_reuses_as_before(logs, monkeypatch):
-    """Old account: it cannot tell callers apart, so it is not asked, and the reuse is today's."""
-    seen = []
-
-    async def old_authorize(identity, target=None):
-        seen.append(target)
-        return DbDecision(False, 'would_deny', True)
-
-    monkeypatch.setattr(ai.account.account, 'authorize_db_target', old_authorize)
-    ts = _server(logs)
-    control = _live_run(ts)
-
-    result = await _reuse(ts, control, _conn(SCOPED))
-
-    assert result['reused'] is True
-    assert seen == []
-
-
-@pytest.mark.asyncio
-async def test_a_connection_without_account_info_reuses_with_none(logs, account):
-    """None reaches the account, which decides what a missing credential means (SaaS: today's behaviour first)."""
-    ts = _server(logs)
-    control = _live_run(ts)
-
-    result = await _reuse(ts, control, SimpleNamespace())
-
-    assert result['reused'] is True
-    assert [credential for _, _, credential in account['authorize']] == [None]
-
-
-def _starting_run(ts):
-    """A registered run whose start has not yet read its databases (``_db_seen`` is None)."""
-    control = _register_control(ts, owner_conn=_conn(SESSION))
-    control.task.is_task_complete = lambda: False
-    assert control.task._db_seen is None
-    return control
-
-
-@pytest.mark.asyncio
-async def test_concurrent_reuse_during_start_waits_for_the_databases_then_reuses(logs, account):
-    """A second connection resolving the same run while it starts waits for the start, as it always did."""
-    ts = _server(logs)
-    control = _starting_run(ts)
-
-    reuse = asyncio.ensure_future(_reuse(ts, control, _conn(SESSION)))
-    await asyncio.sleep(0.05)
-    assert not reuse.done()  # waiting, not refused
-    control.task._db_seen = control.task._db_access(control.task._pipeline)  # the start reads its databases
-    result = await asyncio.wait_for(reuse, 2)
-
-    assert result['reused'] is True
-    assert [(target, credential) for _, target, credential in account['authorize']] == [
-        ({'scope': 'team', 'team_id': 'team-2'}, SESSION)
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_restricted_key_reusing_during_start_is_refused_once_the_databases_are_known(logs, restricted_account):
-    ts = _server(logs)
-    control = _starting_run(ts)
-
-    reuse = asyncio.ensure_future(_reuse(ts, control, _conn(SCOPED)))
-    await asyncio.sleep(0.05)
-    assert not reuse.done()
-    control.task._db_seen = ([('team', 'team-2')], False)
-
-    with pytest.raises(PermissionError, match='key_scope_not_team_admin'):
-        await asyncio.wait_for(reuse, 2)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('state', ['COMPLETED', 'CANCELLED'])
-async def test_the_wait_ends_when_the_run_ends_first(logs, account, state):
-    ts = _server(logs)
-    control = _starting_run(ts)
-
-    reuse = asyncio.ensure_future(_reuse(ts, control, _conn(SESSION)))
-    await asyncio.sleep(0.05)
-    control.task._status.state = getattr(engine.TASK_STATE, state).value
-
-    with pytest.raises(TaskError):
-        await asyncio.wait_for(reuse, 2)
-    assert account['authorize'] == []
-
-
-@pytest.mark.asyncio
-async def test_a_restart_in_progress_does_not_end_the_wait(logs, account):
-    """A restart stops the old process (terminal state) before the new start: that is not the end of the run."""
-    ts = _server(logs)
-    control = _starting_run(ts)
-    control.task._is_restarting = True
-    control.task._status.state = engine.TASK_STATE.COMPLETED.value
-
-    reuse = asyncio.ensure_future(_reuse(ts, control, _conn(SESSION)))
-    await asyncio.sleep(0.4)  # longer than a poll
-    assert not reuse.done()
-    control.task._db_seen = ([('team', 'team-2')], False)
-
-    assert (await asyncio.wait_for(reuse, 2))['reused'] is True
-
-
-@pytest.mark.asyncio
-async def test_the_wait_is_bounded(logs, account, monkeypatch):
-    monkeypatch.setattr(engine, 'CONST_MAX_READY_TIME', 0)
-    ts = _server(logs)
-    control = _starting_run(ts)
-
-    with pytest.raises(TimeoutError, match='never reported its databases'):
-        await asyncio.wait_for(_reuse(ts, control, _conn(SESSION)), 2)
-
-
-@pytest.mark.asyncio
-async def test_a_stale_last_event_does_not_time_out_a_fresh_wait(logs, account, monkeypatch):
-    """Mid-restart, ``_last_event_time`` is the old run's: the timeout counts from the start of the wait."""
-    monkeypatch.setattr(engine, 'CONST_MAX_READY_TIME', 5)
-    ts = _server(logs)
-    control = _starting_run(ts)
-    control.task._is_restarting = True
-    control.task._last_event_time = engine.time.time() - 600  # an idle run's last event
-
-    reuse = asyncio.ensure_future(_reuse(ts, control, _conn(SESSION)))
-    await asyncio.sleep(0.4)  # longer than a poll
-    assert not reuse.done()
-    control.task._db_seen = ([('team', 'team-2')], False)
-
-    assert (await asyncio.wait_for(reuse, 2))['reused'] is True
-
-
-@pytest.mark.asyncio
-async def test_a_run_that_cannot_hold_a_database_is_not_waited_for(logs, account):
-    ts = _server(logs)
-    plain = _register_control(ts, owner_conn=_conn(SESSION), pipeline=NO_DB_PIPELINE)
-    plain.task.is_task_complete = lambda: False
-    assert plain.task._db_seen is None
-
-    assert (await asyncio.wait_for(_reuse(ts, plain, _conn(SCOPED)), 2))['reused'] is True
-    assert account['authorize'] == []
-
-
-@pytest.mark.asyncio
-async def test_the_check_follows_the_wait_for_running(logs, restricted_account):
-    """A restart that lands while the reuser waits for the run swaps in new databases: the check sees those."""
-    ts = _server(logs)
-    control = _live_run(ts, pipeline=NO_DB_PIPELINE)  # holds nothing when the reuse begins
-
-    async def wait_and_restart():
-        control.task._db_seen = ([('team', 'team-2')], False)
-
-    control.task.wait_for_running = wait_and_restart
-
-    with pytest.raises(PermissionError, match='key_scope_not_team_admin'):
-        await _reuse(ts, control, _conn(SCOPED), wait_for_running=True)
-
-    assert restricted_account == [({'scope': 'team', 'team_id': 'team-2'}, SCOPED)]
-
-
-@pytest.mark.asyncio
-async def test_a_start_records_its_databases_and_a_restart_clears_then_records_them(logs, account, launch):
-    ts = _server(logs)
-    control = _register_control(ts, owner_conn=_conn(SESSION))
-
-    with pytest.raises(RuntimeError, match='restart'):
-        await ts.restart_task(
-            {'arguments': {'token': control.token, 'pipeline': json.loads(json.dumps(DB_PIPELINE))}}, _conn(SESSION)
+    with pytest.raises(PermissionError) as refused:
+        await _start_as(
+            ts, _db_pipeline(**_ENV_SPEC), SCOPED, caller_env={'ROCKETRIDE_DB_TEAM': 'team-9'}, useExisting=True
         )
 
-    # targets only: ids, no credential
-    assert control.task._db_seen == ([('team', 'team-2')], True)  # the webhook source is public
-    assert _leaks(SESSION, control.task._db_seen) == []
+    message = str(refused.value)
+    assert message.startswith(f'Cannot reuse the running task "{running.id}"')
+    assert 'this key may not reach that team database' in message
+    assert list(ts._task_control.values()) == [running]
+
+
+@pytest.mark.asyncio
+async def test_the_same_spec_started_under_another_org_is_asked_about_on_its_own(catalog, engines, db_account):
+    """A user scope resolves per org: the same key and owner under another org is another database.
+
+    The user's control started under org-1 holds org-1's copy. The answer
+    given for the same spec submitted under org-2 does not cover it.
+    """
+    ts = _server()
+    running = await _start_as(ts, _db_pipeline(scope='user'), SESSION)
+    assert running.db_approved == {'user': 'user-a'}
+    del db_account[:]
+
+    again = await _start_as(ts, _db_pipeline(scope='user'), SESSION, org_id='org-2')
+
+    assert again is running, 'the same owner and spec: the caller gets the control it already has'
+    # What this call resolved under org-2 (the same key and owner), then what the running control holds, as org-1's run
+    assert [(q['task_id'], q['identity']['org_id'], q['credential']) for q in db_account] == [
+        (running.id, 'org-2', SESSION),
+        (running.id, 'org-1', SESSION),
+    ]
+
+
+# =============================================================================
+# A DORMANT CONTROL WHOSE ENGINE IS STARTED AGAIN
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_wakes_a_dormant_control_authorizes_as_that_request(catalog, engines, db_account, clock):
+    ts = _server()
+    control = await _start_as(ts, _db_pipeline(), SESSION, ttl=3600)
+    await _idle_out(ts, clock)
+    assert control.dormant
+    del db_account[:], engines[:]
+
+    engine = await ts.ensure_engine(control, credential='rr_waker')
+
+    assert engine is control.task and not control.dormant
+    assert [q['credential'] for q in db_account] == ['rr_waker']
+    assert engines == ['rr_waker']
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_key_cannot_wake_a_dormant_control(catalog, engines, db_account, clock):
+    ts = _server()
+    control = await _start_as(ts, _db_pipeline(), SESSION, ttl=3600)
+    stopped = control.task
+    await _idle_out(ts, clock)
+
+    with pytest.raises(PermissionError, match='this key may not reach the org database'):
+        await ts.ensure_engine(control, credential=SCOPED)
+
+    assert control.task is stopped and control.dormant
+
+
+@pytest.mark.asyncio
+async def test_a_restart_the_server_makes_by_itself_presents_no_credential(catalog, engines, db_account, clock):
+    ts = _server()
+    control = await _start_as(ts, _db_pipeline(), SESSION, ttl=3600)
+    await _idle_out(ts, clock)
+    del db_account[:], engines[:]
+
+    await ts.ensure_engine(control)
+
+    assert [q['credential'] for q in db_account] == [None]
+    assert engines == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_data_or_control_request_carries_its_connections_credential_to_the_restart():
+    """``engine_for`` is the door every request through a control takes."""
+    seen: List[tuple] = []
+    control = SimpleNamespace(dormant=False, teamId='team-1')
+
+    async def ensure_engine(got, *, credential=None):
+        seen.append((got, credential))
+        return 'engine'
+
+    conn = SimpleNamespace(
+        _server=SimpleNamespace(ensure_engine=ensure_engine), _account_info=SimpleNamespace(auth='rr_request')
+    )
+
+    assert await engine_access.engine_for(conn, control, 'task.data') == 'engine'
+    assert seen == [(control, 'rr_request')]

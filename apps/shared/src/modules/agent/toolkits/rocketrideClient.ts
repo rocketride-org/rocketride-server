@@ -54,10 +54,11 @@ const NOT_JSON: Record<string, string> = {
 	'log.openEventStream': 'it returns a live stream; read the log with log.read or log.segment',
 	'database.drizzle': 'it needs a constructor; run SQL with database.query',
 	'database.sequelize': 'it needs a constructor; run SQL with database.query',
+	'database.transaction': 'it returns a live transaction; run SQL with database.query',
 };
 
 /** The client's sub-clients: the only names that hold methods of their own. */
-const SUB_CLIENTS = new Set(['account', 'billing', 'database', 'deploy', 'log']);
+const SUB_CLIENTS = new Set(['account', 'billing', 'credentials', 'database', 'deploy', 'log']);
 
 /** The methods whose first argument may name a workspace pipeline by `filepath`. */
 export const PIPELINE_METHODS = new Set(['use', 'restart', 'validate', 'deploy.add']);
@@ -124,7 +125,7 @@ function methodName(raw: unknown): string {
 	const segments = name.split('.');
 	if (segments.some((segment) => segment.startsWith('_'))) throw new Error(`'${name}' is private to the client. Use a method from ${GUIDE}.`);
 	if (segments.length > 2 || segments.includes('') || (segments.length === 2 && !SUB_CLIENTS.has(segments[0]))) {
-		throw new Error(`'${name}' is not a RocketRide client method: only account, billing, database, deploy and log hold methods of their own, as in "deploy.add".`);
+		throw new Error(`'${name}' is not a RocketRide client method: only account, billing, credentials, database, deploy and log hold methods of their own, as in "deploy.add".`);
 	}
 
 	if (Object.hasOwn(NOT_JSON, name)) throw new Error(`${name} can't work over JSON: ${NOT_JSON[name]}.`);

@@ -1,6 +1,6 @@
 # =============================================================================
 # MIT License
-# Copyright (c) 2024 RocketRide Inc.
+# Copyright (c) 2026 Aparavi Software AG
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -22,83 +22,53 @@
 # =============================================================================
 
 """
-Bland AI tool node — global (shared) state.
+Bland AI tool node - global (shared) state.
 
-Reads the node configuration (API key, default voice, etc.) and creates a
-``BlandDriver`` that exposes make_call, get_call, and analyze_call tools
-for agent invocation.
+Holds the control's HTTP client on its Bland AI connection and its tool
+namespace. The call defaults (voice, maximum duration, recording, language)
+are each call's: the instance builds its ``BlandDriver`` from its settings
+over this client.
+
+The node holds no key: its service declares a ``bland`` credential, so the
+server resolves the connection the caller's levels chose, and the client
+reaches Bland AI through the egress proxy, which writes the connection's key
+into each request.
 """
 
 from __future__ import annotations
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+from typing import Any
 
-from ai.common.utils import parse_bool
+from rocketlib import IGlobalBase
 
-from .bland_driver import BlandDriver
+from ai.egress.client import http_client
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_bland_ai."""
+    """Global state for tool_bland_ai: the connection's HTTP client and the tool namespace."""
 
-    driver: BlandDriver | None = None
+    client: Any = None
+    server_name: str = ''
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """
+        Build the control's HTTP client on the node's connection at the egress proxy.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        self.server_name = self.config.serverName
 
-        api_key = str(cfg.get('apikey') or '').strip()
-        if not api_key:
-            warning('Bland AI API key is required. Get one at https://www.bland.ai')
-            raise ValueError('Bland AI API key not configured')
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        server_name = str(cfg.get('serverName') or 'bland').strip()
-        default_voice = str(cfg.get('voice') or 'June').strip()
-        raw_max_duration = cfg.get('maxDuration', 5)
-        if isinstance(raw_max_duration, bool):
-            raise ValueError('maxDuration must be a positive integer')
-        try:
-            max_duration = int(raw_max_duration)
-        except (TypeError, ValueError):
-            raise ValueError('maxDuration must be a positive integer') from None
-        if max_duration <= 0:
-            raise ValueError('maxDuration must be a positive integer')
-        record = parse_bool(cfg.get('record', True))
-        language = str(cfg.get('language') or 'en').strip()
-
-        try:
-            self.driver = BlandDriver(
-                server_name=server_name,
-                api_key=api_key,
-                default_voice=default_voice,
-                max_duration=max_duration,
-                record=record,
-                language=language,
-            )
-        except Exception as e:
-            warning(str(e))
-            raise
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            api_key = str(cfg.get('apikey') or '').strip()
-            if not api_key:
-                warning('API key is required')
-            raw_max = cfg.get('maxDuration', 5)
-            if isinstance(raw_max, bool):
-                warning('maxDuration must be a positive integer')
-            else:
-                try:
-                    if int(raw_max) <= 0:
-                        warning('maxDuration must be a positive integer')
-                except (TypeError, ValueError):
-                    warning('maxDuration must be a positive integer')
-        except Exception as e:
-            warning(str(e))
+        # The client's base URL is the Bland AI API base at the proxy, and its
+        # hook adds the label and the engine's token to each request
+        self.client = http_client(credential)
 
     def endGlobal(self) -> None:
-        self.driver = None
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        self.server_name = ''
+        if client is not None:
+            client.close()

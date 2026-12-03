@@ -62,6 +62,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       container: ${{ steps.filter.outputs.container }}
+      cpp: ${{ steps.filter.outputs.cpp }}
       tests: ${{ steps.scope.outputs.tests }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -90,6 +91,27 @@ jobs:
               - 'packages/server/engine-lib/rocketlib-python/lib/depends.py'
               - 'packages/server/scripts/tasks.js'
               - '.github/workflows/_build.yaml'
+            # What the sanitizer job builds, how it builds and runs it, and
+            # how it reports. The node patterns go by file type, so a new C++
+            # node needs no edit here. task_engine.py holds the environment
+            # allowlist that keeps the sanitizer options in task processes.
+            cpp:
+              - 'packages/server/**'
+              - 'nodes/**/*.{cpp,cc,cxx,c,hpp,hh,hxx,h,inl,ipp}'
+              - 'nodes/**/CMakeLists.txt'
+              - 'nodes/**/*.cmake'
+              - 'packages/vcpkg/**'
+              - 'scripts/build.js'
+              - 'scripts/compiler.js'
+              - 'scripts/compiler-unix.js'
+              - 'scripts/compiler-unix.sh'
+              - 'scripts/lib/cmake.js'
+              - 'scripts/lib/toolchain.js'
+              - 'nodes/scripts/node-build.js'
+              - 'nodes/scripts/tasks.js'
+              - 'packages/ai/src/ai/modules/task/task_engine.py'
+              - '.github/workflows/_sanitize.yaml'
+              - 'scripts/ci/**'
       # A file counts as `outside` unless it sits in a TypeScript-only area:
       # with predicate-quantifier 'every' it must match all patterns, so it
       # must match '**' and none of the exclusions. No Python or C++ suite
@@ -214,6 +236,31 @@ jobs:
     steps:
       - run: echo "Build skipped — no code changes detected"
 
+  # ---------------------------------------------------------------------------
+  #  Sanitizers — the engine, its C++ test programs and the C++ nodes built
+  #  with ASan and UBSan, then server:test and nodes:test against them.
+  #  Opt-in while the engine still has known sanitizer reports: a pull request
+  #  that changes C++ code (`cpp` above) runs it only with the ci:sanitize
+  #  label. Like ci:test, the label is read when the pull request is opened or
+  #  pushed to, so add the label, then push. Manual runs always run it; push,
+  #  schedule and the merge queue never do (a red CI on develop would hold
+  #  back the prerelease). Not in CI OK's needs: it reports sanitizer errors
+  #  without blocking merges.
+  # ---------------------------------------------------------------------------
+  sanitize:
+    name: Sanitizers (ASan + UBSan)
+    needs: [init, changes]
+    if: >-
+      !cancelled() &&
+      needs.init.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.cpp == 'true' &&
+      contains(github.event.pull_request.labels.*.name, 'ci:sanitize')))
+    uses: ./.github/workflows/_sanitize.yaml
+    permissions:
+      contents: read
+      packages: read
+
   # CodeQL: replaced by GitHub's "Default setup" — managed in repo Settings →
   # Code security. Scans Python, JavaScript/TypeScript (and C/C++ via
   # GitHub-managed autobuild). Findings surface in the Security tab.
@@ -310,6 +357,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint:scripts
+      - name: Test node packaging
+        run: node --test nodes/scripts/tasks.test.js
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream
@@ -364,6 +413,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # HEAD^1 is the trusted base of the released-floor check below on a
+          # merge commit; a push fetches its pre-push tip there instead
+          fetch-depth: 2
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -406,8 +458,9 @@ jobs:
         # Same guarantee for the rocketride TypeScript SDK: regenerate its
         # contract barrels + conformance file from the immutable frozen floors
         # (the regen also re-runs the contract tsc, so a removed or narrowed
-        # SDK export fails here), then fail on any diff — a hand-edited floor
-        # line cannot launder a breaking change past the tsc floors.
+        # SDK export fails here), then fail on any diff — a hand-edited check
+        # or barrel line cannot launder a breaking change past the tsc floors
+        # (an edit to a floor itself is the released-floor step below).
         # DELIBERATE asymmetry with shell:check above: additive SDK drift is
         # allowed between releases (client floors are release history keyed to
         # npm versions, not growth-minted), so no client-typescript:check runs
@@ -419,11 +472,30 @@ jobs:
             packages/client-typescript/src/contract-check.generated.ts \
             packages/client-typescript/contract/index.ts \
             packages/client-typescript/contract/latest.ts
-      - name: credentials catalog is current — no unmapped or stale entries
-        # Equivalent to `./builder nodes:credentials-check`. Fails if a node's
-        # services*.json has a credential-shaped field with no catalog entry,
-        # or an existing catalog entry has gone stale. Never writes.
-        run: node nodes/scripts/gen-credentials.mjs --check
+      - name: client SDK released floors are unchanged against the base
+        # The regen diff above checks the DERIVED files only: a floor edited
+        # together with the live surface regenerates the same derived files.
+        # Compare every released floor (all but the package's in-progress
+        # MAJOR.MINOR) with a trusted base. On a pull request's (or the merge
+        # queue's) merge commit that is HEAD^1, the base branch. A push can
+        # carry several commits, so its HEAD^1 may already hold an earlier
+        # commit's floor edit: its base is the pre-push tip (`before`),
+        # fetched here. A push that creates a branch has no pre-push tip, so
+        # its first parent stands in.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base=HEAD^1
+          if [ "$EVENT_NAME" = push ]; then
+            if [[ -n "$PUSH_BEFORE" && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
+              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE"
+              base=$PUSH_BEFORE
+            else
+              echo "Branch-creating push: no pre-push tip, comparing with HEAD^1."
+            fi
+          fi
+          node packages/client-typescript/scripts/freeze-client-api.js --released "$base"
 
   # ---------------------------------------------------------------------------
   #  Gatekeeper — the ONLY job to mark as "Required" in branch protection.

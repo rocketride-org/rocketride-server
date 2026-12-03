@@ -38,10 +38,24 @@
 // ever appends). This file also pins each exported TYPE against the earliest
 // version that froze it (contract-check.generated.ts).
 //
-// Usage:  node freeze-shell-api.js [--check | --regen | --regen-derived]
+// Usage:  node freeze-shell-api.js [--check | --remint | --regen | --regen-derived]
 //   (no flag)  full freeze — appends the next version + re-accumulates the contract.
+//              This APPEND is the release-time act: once a version reaches a
+//              published branch it is permanent.
 //   --check    CI mode — nonzero exit if the live surface differs from the newest
 //              frozen version (no freeze committed).
+//   --remint   RE-MINT the in-progress, UNRELEASED newest version vN in place:
+//              re-bundles the live surface into versions/vN.d.ts and regenerates
+//              the derived files exactly as a freeze does (N does not change, so
+//              apiver stays put). For a program that grows the surface over
+//              several steps before release, so it lands as ONE version instead
+//              of one per step. Guards: only the single newest file is ever
+//              written (v0..v(N-1) are never touched); the run refuses with a
+//              nonzero exit when vN is already PUBLISHED, i.e. present on
+//              origin/develop or origin/main (or when that cannot be proven
+//              because a ref is missing); an unchanged surface leaves vN
+//              byte-identical. Removing a member vN already froze still fails
+//              the pre-check (vN's floors stay in force while re-minting).
 //   --regen    RESET to a fresh v0 — drops every frozen version and re-mints v0
 //              from the CURRENT live surface (pre-1.0 policy: breaking surface
 //              changes collapse the history; no external consumers hold floors
@@ -460,10 +474,11 @@ function generateCandidate() {
 	// Strip non-public class members so inlined classes compare structurally,
 	// expand map-generic signatures into per-key overloads so frozen floors
 	// tolerate additive map growth (see expandMapGenerics), then normalize
-	// trailing whitespace so the no-op comparison is stable.
+	// line endings to LF and trailing whitespace so the no-op comparison is
+	// stable.
 	const stripped = stripNonPublicMembers(fs.readFileSync(candidatePath, 'utf8'), ts);
 	const expanded = expandMapGenerics(stripped, ts);
-	return `${expanded.replace(/\s+$/, '')}\n`;
+	return `${expanded.replace(/\r\n?/g, '\n').replace(/\s+$/, '')}\n`;
 }
 
 /**
@@ -483,12 +498,21 @@ function determineVersions() {
 	return { next: max + 1, prev: max };
 }
 
-/** Extract the declaration body between the BEGIN/END markers of a version file. */
+/**
+ * Extract the declaration body between the BEGIN/END markers of a version
+ * file, with LF line endings. A Windows checkout with core.autocrlf=true
+ * writes CRLF into the working tree while the generator emits LF, so the raw
+ * text would read as drift on an unchanged surface. Null when a marker is
+ * missing or END precedes BEGIN (the first END after BEGIN closes the body).
+ */
 function extractBundleBody(fileContent) {
-	const start = fileContent.indexOf(BEGIN);
-	const end = fileContent.indexOf(END);
-	if (start === -1 || end === -1) return null;
-	return fileContent.slice(start + BEGIN.length, end).trim();
+	const text = fileContent.replace(/\r\n?/g, '\n');
+	const start = text.indexOf(BEGIN);
+	if (start === -1) return null;
+	const bodyStart = start + BEGIN.length;
+	const end = text.indexOf(END, bodyStart);
+	if (end === -1) return null;
+	return text.slice(bodyStart, end).trim();
 }
 
 // NOTE: there is deliberately no compatibility gate here anymore. Backward
@@ -546,26 +570,137 @@ function surfaceNames(bundleText) {
 }
 
 /**
- * Is there an ACTIONABLE change vs the newest frozen version — i.e. a genuinely
- * NEW exported name (value member or type)? Removals can't reach here (the floors
- * fail the shell's build first), and the floors guarantee the candidate is a
- * superset of the newest, so the only possibility is additions. A cosmetic edit
- * (reordering, whitespace) or a floor-compatible type tweak leaves the name set
- * unchanged and is therefore NOT actionable — no redundant version is minted.
+ * An import declaration with the names of its named imports sorted by their
+ * local name, so the same imports listed in another order print the same.
+ *
+ * @param {import('typescript').ImportDeclaration} declaration - A statement of a bundle.
+ * @returns {import('typescript').ImportDeclaration} The declaration, its named imports sorted.
+ */
+function sortNamedImports(declaration) {
+	const byLocalName = (a, b) => (a.name.text < b.name.text ? -1 : a.name.text > b.name.text ? 1 : 0);
+	const result = ts.transform(declaration, [
+		(context) => (root) => {
+			const visit = (node) =>
+				ts.isNamedImports(node)
+					? ts.factory.updateNamedImports(node, [...node.elements].sort(byLocalName))
+					: ts.visitEachChild(node, visit, context);
+			return ts.visitNode(root, visit);
+		},
+	]);
+	const [sorted] = result.transformed;
+	result.dispose();
+	return sorted;
+}
+
+/**
+ * Map every top-level statement of a bundle to its normalized declaration text,
+ * keyed by declaration (kind + name), so two bundles can be compared one
+ * declaration at a time. Keying by name makes the comparison order-independent:
+ * moving a declaration around in api.ts (or dts-bundle-generator emitting it in
+ * a different order) changes no entry. Each statement is re-printed by the
+ * TypeScript printer with comments removed. The printer emits from the syntax
+ * tree with its own layout, so JSDoc edits and formatting are not changes
+ * either, while the text inside string and template literals (such as a
+ * quoted property name) is kept exactly. Declarations that share a key
+ * (function overloads, an interface declared twice) are joined in source
+ * order, not sorted: overload order decides which signature TypeScript picks,
+ * so swapping two overloads is a real change. The one order that IS sorted is
+ * that of the names inside a named import (sortNamedImports): it changes
+ * nothing the bundle declares.
+ *
+ * @param {string} bundleText - A generated/frozen bundle body.
+ * @returns {Map<string, string>} declaration key -> normalized text.
+ */
+function declarationTexts(bundleText) {
+	const sf = ts.createSourceFile('bundle.d.ts', bundleText, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+	const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
+	const groups = new Map();
+	const add = (key, text) => {
+		if (!groups.has(key)) groups.set(key, []);
+		groups.get(key).push(text);
+	};
+	for (const st of sf.statements) {
+		const text = printer.printNode(ts.EmitHint.Unspecified, st, sf).trim();
+		if (st.name && ts.isIdentifier(st.name)) {
+			add(`${ts.SyntaxKind[st.kind]}:${st.name.text}`, text);
+		} else if (ts.isVariableStatement(st)) {
+			const names = st.declarationList.declarations.map((d) => d.name.getText(sf)).join(',');
+			add(`VariableStatement:${names}`, text);
+		} else if (ts.isExportDeclaration(st) && st.exportClause && ts.isNamedExports(st.exportClause)) {
+			// `export { A as B, ... }` blocks: one entry per exported name.
+			for (const el of st.exportClause.elements) {
+				add(`Export:${el.name.text}`, printer.printNode(ts.EmitHint.Unspecified, el, sf).trim());
+			}
+		} else if (ts.isImportDeclaration(st)) {
+			// The order of the names in `import { A, B }` is cosmetic (the
+			// printer keeps it), so it is keyed by its text with the names sorted.
+			const sorted = printer.printNode(ts.EmitHint.Unspecified, sortNamedImports(st), sf).trim();
+			add(`Import:${sorted}`, sorted);
+		} else {
+			// Anything else (`export {}`, side-effect statements) is keyed by
+			// its own text: a new or changed one shows up as a new key.
+			add(`Other:${text}`, text);
+		}
+	}
+	const out = new Map();
+	for (const [key, texts] of groups) out.set(key, texts.join('\n'));
+	return out;
+}
+
+/**
+ * Declarations left out of the body comparison. The RocketRideClient class is
+ * inlined from the TypeScript SDK, and its methods gain optional parameters on
+ * the SDK's own release cadence (append-only, held by its covariant floor; see
+ * the NOTE near the top). Without this exemption every such SDK change would
+ * fail shell:check until someone mints a shell version. The client is still
+ * re-captured in full by the next freeze, and a new export is still caught by
+ * the name comparison. Other declarations inlined from the SDK (its exported
+ * interfaces and types) are body-compared like the shell's own, so a change to
+ * one of them needs a shell:freeze.
+ */
+const BODY_COMPARE_EXEMPT = new Set(['ClassDeclaration:RocketRideClient']);
+
+/**
+ * List the ACTIONABLE changes vs the newest frozen version: a declaration that
+ * is new, or whose normalized body differs from the frozen one. Comparing
+ * bodies (not just exported names) is what catches a new member on an EXISTING
+ * type, such as an optional field added to AppDescriptor; a name-only check
+ * reads that as "up to date" and the field never reaches the frozen shell.d.ts
+ * that apps type against. Removals are not listed: the floors fail the shell's
+ * build before this runs. Cosmetic edits (reordering, comments, whitespace)
+ * normalize away and mint no redundant version.
  *
  * @param {number} prev - Newest existing version, or -1.
  * @param {string} candidateBody - The freshly generated bundle body.
- * @returns {boolean} True when a new name appeared since the newest version.
+ * @returns {string[]} Descriptions of the changed declarations (empty = up to date).
  */
-function hasActionableChange(prev, candidateBody) {
-	if (prev < 0) return true; // no prior version — the first freeze is always actionable
+function actionableChanges(prev, candidateBody) {
+	if (prev < 0) return ['no frozen version yet']; // the first freeze is always actionable
 	const prevBody = extractBundleBody(fs.readFileSync(path.join(VERSIONS_DIR, `v${prev}.d.ts`), 'utf8'));
-	if (prevBody === null) return true;
+	if (prevBody === null) return [`v${prev}.d.ts has no frozen bundle markers`];
+	const changes = [];
 	const prevNames = surfaceNames(prevBody);
 	for (const n of surfaceNames(candidateBody)) {
-		if (!prevNames.has(n)) return true;
+		if (!prevNames.has(n)) changes.push(`new export ${n}`);
 	}
-	return false;
+	const prevDecls = declarationTexts(prevBody);
+	for (const [key, text] of declarationTexts(candidateBody)) {
+		if (BODY_COMPARE_EXEMPT.has(key)) continue;
+		if (!prevDecls.has(key)) changes.push(`new declaration ${key}`);
+		else if (prevDecls.get(key) !== text) changes.push(`changed declaration ${key}`);
+	}
+	return changes;
+}
+
+/**
+ * Is there an ACTIONABLE change vs the newest frozen version? See actionableChanges.
+ *
+ * @param {number} prev - Newest existing version, or -1.
+ * @param {string} candidateBody - The freshly generated bundle body.
+ * @returns {boolean} True when the surface changed since the newest version.
+ */
+function hasActionableChange(prev, candidateBody) {
+	return actionableChanges(prev, candidateBody).length > 0;
 }
 
 /**
@@ -587,8 +722,13 @@ function writeApiVersion(n) {
 	fs.writeFileSync(APIVER_TS, src.replace(re, `export const SHELL_API_VERSION = ${n} as const;`));
 }
 
-/** Build the provenance header stamped onto each frozen version file. */
-function versionHeader(next) {
+/**
+ * Build the provenance header stamped onto each frozen version file.
+ *
+ * @param {number} next - Version number.
+ * @param {string} [producer] - The builder target that produced the file.
+ */
+function versionHeader(next, producer = 'shell:freeze') {
 	return [
 		MIT_HEADER,
 		'',
@@ -598,7 +738,7 @@ function versionHeader(next) {
 		`// Generated:     ${new Date().toISOString()}`,
 		`// Source commit: ${gitCommit()}`,
 		`// Generator:     dts-bundle-generator@${DBG.version}`,
-		'// Produced by:   ./builder shell:freeze',
+		`// Produced by:   ./builder ${producer}`,
 		'// =============================================================================',
 	].join('\n');
 }
@@ -608,11 +748,12 @@ function versionHeader(next) {
  *
  * @param {number} next - Version number.
  * @param {string} candidateBody - The generated bundle body.
+ * @param {string} [producer] - The builder target stamped into the header.
  */
-function writeVersion(next, candidateBody) {
+function writeVersion(next, candidateBody, producer) {
 	fs.mkdirSync(VERSIONS_DIR, { recursive: true });
 	const content = [
-		versionHeader(next),
+		versionHeader(next, producer),
 		'',
 		BEGIN,
 		candidateBody.trim(),
@@ -813,6 +954,64 @@ function generateConformance(maxN) {
 }
 
 // =============================================================================
+// RE-MINT GUARD
+// =============================================================================
+
+// The refs whose presence of a version file means that version has been
+// PUBLISHED (released). A published version is permanent: it can only be
+// followed by a new appended version, never re-minted.
+const PUBLISHED_REFS = ['origin/develop', 'origin/main'];
+
+/**
+ * Find the published refs that already carry versions/v<n>.d.ts. The refs are
+ * fetched first, so the answer reflects the remote, not the last fetch. Fails
+ * closed: a ref that cannot be fetched or resolved is reported as `missing`,
+ * and the caller refuses rather than assume the version is unreleased.
+ *
+ * @param {number} n - The version number about to be re-minted.
+ * @returns {{ publishedOn: string[], missing: string[] }}
+ */
+function publishedRefsFor(n) {
+	const rel = path
+		.relative(REPO_ROOT, path.join(VERSIONS_DIR, `v${n}.d.ts`))
+		.split(path.sep)
+		.join('/');
+	const publishedOn = [];
+	const missing = [];
+	// Step 0 — refresh the published refs first: a stale remote-tracking ref
+	// would let a version released since the last fetch pass as unreleased.
+	// A fetch that fails is a missing ref: the caller refuses rather than guess.
+	try {
+		execFileSync('git', ['fetch', '--quiet', 'origin', ...PUBLISHED_REFS.map((ref) => ref.replace(/^origin\//, ''))], {
+			cwd: REPO_ROOT,
+			stdio: 'ignore',
+		});
+	} catch {
+		return { publishedOn, missing: [...PUBLISHED_REFS] };
+	}
+	for (const ref of PUBLISHED_REFS) {
+		// Step 1 — the ref itself must resolve, or nothing can be proven.
+		try {
+			execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+				cwd: REPO_ROOT,
+				stdio: 'ignore',
+			});
+		} catch {
+			missing.push(ref);
+			continue;
+		}
+		// Step 2 — does the ref's tree hold the version file?
+		try {
+			execFileSync('git', ['cat-file', '-e', `${ref}:${rel}`], { cwd: REPO_ROOT, stdio: 'ignore' });
+			publishedOn.push(ref);
+		} catch {
+			// Not on this ref — unreleased as far as this ref is concerned.
+		}
+	}
+	return { publishedOn, missing };
+}
+
+// =============================================================================
 // MAIN
 // =============================================================================
 
@@ -821,6 +1020,7 @@ function main() {
 	const checkMode = process.argv.includes('--check');
 	const regenMode = process.argv.includes('--regen');
 	const regenDerivedMode = process.argv.includes('--regen-derived');
+	const remintMode = process.argv.includes('--remint');
 
 	// --regen-derived: rebuild the derived files (barrels, conformance floors,
 	// apiver) from the immutable frozen versions — nothing is dropped, re-minted,
@@ -910,15 +1110,83 @@ function main() {
 		return;
 	}
 
+	// --remint: re-bundle the live surface into the NEWEST existing version in
+	// place. Reserved for the in-progress, unreleased version — the append in
+	// the full freeze below remains the release-time act. Only versions/vN.d.ts
+	// is ever written; every older version file is read-only to this path.
+	if (remintMode) {
+		// Step M1 — there must be a version to re-mint.
+		const { prev } = determineVersions();
+		if (prev < 0) {
+			console.error(
+				'[shell:freeze --remint] No frozen version exists to re-mint. ' +
+					'Restore packages/shell/contract/versions/ or run `./builder shell:freeze`.'
+			);
+			process.exit(1);
+		}
+
+		// Step M2 — refuse a published version (fail closed on a missing ref).
+		const { publishedOn, missing } = publishedRefsFor(prev);
+		if (publishedOn.length > 0) {
+			console.error(
+				`[shell:freeze --remint] REFUSED: v${prev} is already published ` +
+					`(present on ${publishedOn.join(', ')}). ` +
+					'A published version is permanent; run `./builder shell:freeze` to append the next version instead.'
+			);
+			process.exit(1);
+		}
+		if (missing.length > 0) {
+			console.error(
+				`[shell:freeze --remint] REFUSED: cannot prove v${prev} is unpublished — ` +
+					`${missing.join(', ')} not available locally. Run \`git fetch origin\` and retry.`
+			);
+			process.exit(1);
+		}
+
+		// Step M3 — the normal pre-check + bundle. vN's existing floors stay in
+		// force, so a member vN already froze cannot be dropped by re-minting.
+		preCheck();
+		const candidateBody = generateCandidate();
+
+		// Step M4 — rewrite vN only when its bundle body actually changed, so an
+		// unchanged surface leaves the file byte-identical (no fresh timestamp
+		// or commit stamp churn).
+		const versionPath = path.join(VERSIONS_DIR, `v${prev}.d.ts`);
+		const original = fs.readFileSync(versionPath, 'utf8');
+		const changed = extractBundleBody(original) !== candidateBody.trim();
+		if (changed) writeVersion(prev, candidateBody, 'shell:remint');
+
+		// Step M5 — regenerate the derived files exactly as a freeze does. N is
+		// unchanged, so apiver keeps the same number.
+		try {
+			regenerateBarrels(prev);
+			generateConformance(prev);
+			writeApiVersion(prev);
+		} catch (err) {
+			// Put the previous vN back so the tree stays consistent with the
+			// derived files that were committed alongside it.
+			if (changed) fs.writeFileSync(versionPath, original);
+			throw err;
+		}
+		cleanup();
+		log(
+			changed
+				? `Re-minted ShellApiV${prev} in place -> packages/shell/contract/versions/v${prev}.d.ts ` +
+						`(v0..v${prev - 1} untouched).`
+				: `v${prev} already matches the live surface — left byte-identical; derived files regenerated.`
+		);
+		return;
+	}
+
 	// Steps 1-4 are shared by check + freeze.
 	preCheck();
 	const candidateBody = generateCandidate();
 	const { next, prev } = determineVersions();
 
 	if (checkMode) {
-		// CI mode: never write; fail only on an ACTIONABLE drift (a new export the
-		// live surface has that the newest frozen version does not). A cosmetic or
-		// floor-compatible change is not flagged — it needs no freeze.
+		// CI mode: never write; fail only on an ACTIONABLE drift (a new export, or
+		// a declaration whose body changed, vs the newest frozen version). A
+		// cosmetic change (order, comments, whitespace) is not flagged.
 		if (prev < 0) {
 			// A missing baseline in CI is a FAILURE, not a pass: an emptied
 			// versions/ directory would otherwise sail through --check (and the
@@ -929,12 +1197,15 @@ function main() {
 			);
 			cleanup();
 			process.exit(1);
-		} else if (!hasActionableChange(prev, candidateBody)) {
+		}
+		const changes = actionableChanges(prev, candidateBody);
+		if (changes.length === 0) {
 			log(`Up to date with v${prev} (no actionable change).`);
 		} else {
 			console.error(
-				`[shell:freeze --check] Shell API has new exports not in v${prev}. Run \`./builder shell:freeze\`.`
+				`[shell:freeze --check] Shell API surface changed since v${prev}. Run \`./builder shell:freeze\`.`
 			);
+			for (const c of changes) console.error(`  - ${c}`);
 			cleanup();
 			process.exit(1);
 		}
@@ -942,9 +1213,9 @@ function main() {
 		return;
 	}
 
-	// Full freeze — append the next version only when the surface ACTUALLY grew.
-	// A cosmetic edit (reordering exports, whitespace) or a floor-compatible type
-	// tweak leaves the exported name set unchanged and mints no redundant version.
+	// Full freeze: append the next version only when the surface ACTUALLY changed
+	// (a new export or a changed declaration body). A cosmetic edit (reordering,
+	// comments, whitespace) normalizes away and mints no redundant version.
 	// (No compatibility gate: removals fail the shell's own tsc via the floors.)
 	if (!hasActionableChange(prev, candidateBody)) {
 		log('No actionable change to the shell API surface — nothing to freeze.');
@@ -975,4 +1246,8 @@ function main() {
 	log('Changes left uncommitted.');
 }
 
-main();
+// The builder runs this file with node; its test (freeze-shell-api.test.js)
+// requires it for the declaration comparison alone, without running a freeze.
+if (require.main === module) main();
+
+module.exports = { declarationTexts };

@@ -43,9 +43,10 @@ Basic Usage:
 
 import os
 from functools import cached_property
-from .core import DAPClient, RocketRideException, CONST_DEFAULT_WEB_CLOUD
+from .core import DAPClient, CommandException, RocketRideException, CONST_DEFAULT_WEB_CLOUD
 from .account import AccountApi
 from .billing import BillingApi
+from .credentials import CredentialsApi
 from .database import DatabaseApi
 from .deploy import DeployApi
 from .log import LogApi
@@ -300,7 +301,7 @@ class RocketRideClient(
             The ``body`` field of a successful DAP response.
 
         Raises:
-            RuntimeError: If the server signals failure.
+            CommandException: If the server signals failure; ``code`` says why, when the server sends one.
         """
         # Build the raw DAP request
         message = self.build_request(command=command, token=token, arguments=kwargs)
@@ -314,7 +315,7 @@ class RocketRideClient(
         if self.did_fail(response):
             if self._on_trace:
                 self._on_trace(self.TRACE_ERROR, response)
-            raise RuntimeError(response.get('message', f'{command} failed'))
+            raise CommandException({**response, 'message': response.get('message') or f'{command} failed'})
 
         # Trace: success response
         if self._on_trace:
@@ -322,7 +323,16 @@ class RocketRideClient(
 
         return response.get('body') or {}
 
-    async def tool(self, *, token: str, tool: str, node_id: str = '', input: dict = None, timeout: float = None) -> Any:
+    async def tool(
+        self,
+        *,
+        tool: str,
+        address: str = None,
+        token: str = None,
+        node_id: str = '',
+        input: dict = None,
+        timeout: float = None,
+    ) -> Any:
         """
         Invoke a @tool_function on a pipeline node.
 
@@ -331,10 +341,23 @@ class RocketRideClient(
         call through the control plane, and returns the result directly -- no
         Question, Answer, or SSE overhead.
 
+        A standalone tool call is a binding of its own: it resolves the
+        address the way :meth:`submit` does and STARTS the publication's
+        engine when it is dormant, so a front end may call a node of a pipe
+        nobody has used recently. A node the entry source did not load fails
+        at the engine.
+
         Args:
-            token: Pipeline token for authentication and resource access.
             tool: Name of the @tool_function to invoke (e.g. ``'search'``,
                 ``'list'``, ``'execute'``).
+            address: The pipe's address (``[<root>/]developerId.pipelineId[.source]``),
+                or the ``address`` a :meth:`use`/:meth:`submit` result
+                returned beside its control id. Pass the same address an
+                :meth:`interfaces` call was made with (a rooted
+                ``@<team>/...`` one included), so discovery and execution
+                land on the same publication.
+            token: Deprecated spelling of ``address``; one of the two is
+                required.
             node_id: Target node ID.  When empty the call broadcasts to all
                 tool-lane nodes; the first node that owns the tool handles it.
             input: Arguments forwarded to the tool function.
@@ -344,19 +367,58 @@ class RocketRideClient(
             The tool's return value (typically a dict).
 
         Raises:
+            ValueError: Neither ``address`` nor ``token`` was given.
             RuntimeError: If the server signals failure or no node handles the
                 requested tool.
         """
-        result = await self.call(
-            'rrext_process',
-            token=token,
-            timeout=timeout,
-            subcommand='tool',
-            tool=tool,
-            nodeId=node_id,
-            input=input or {},
-        )
+        target = address or token
+        if not target:
+            raise ValueError('tool() needs the pipe address (address=)')
+        args = {'subcommand': 'tool', 'tool': tool, 'nodeId': node_id, 'input': input or {}}
+        result = await self.call('rrext_process', token=target, timeout=timeout, **args)
         return result.get('result')
+
+    async def interfaces(self, address: str) -> dict:
+        """
+        What the publication that answers ``address`` offers a front end.
+
+        One pure read -- no engine is started, no hold is taken, nothing is
+        billed. The address resolves the way :meth:`submit` resolves a name
+        (your ``@me`` publication, your teams in team order, the publisher's
+        ``@public`` one; a rooted address such as
+        ``@Production/acme.docBrain`` reads only that rung) and the pinned
+        version's spec is projected server-side, so the spec never leaves the
+        server. Sources sit under
+        their own address (``acme.docBrain.chat``), every other node under the
+        pipe address (``acme.docBrain``, the default source). A front end
+        filters with plain equality on the catalog classType word: ``chat``,
+        ``dropper``, ``database``.
+
+        Args:
+            address: ``[<root>/]developerId.pipelineId[.source]``; a source
+                segment resolves as it does for :meth:`submit`, and the map
+                covers the whole pipe whichever source is named.
+
+        Returns:
+            ``{'address', 'rung', 'version', 'teamId'?, 'interfaces',
+            'sources', 'parameters'}`` where ``interfaces`` is
+            ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
+            what each source is, by the source's address,
+            ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
+            (``kind`` is its service's ``sourceKind``: ``request``,
+            ``listener`` or ``scan``, a service that declares none being a
+            scan; ``entry`` is ``tool`` for a source that hosts tools or is
+            one, else ``data``; ``lanes`` are those it declares on
+            ``_source``); and ``parameters`` is the pipeline's per-call
+            parameters as a caller sees them, ``[{'name', 'default', 'type'?,
+            'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?}]`` (no
+            node or field is told).
+
+        Raises:
+            RuntimeError: No published rung serves you (``TASK_NOT_REGISTERED``),
+                or the address is outside a scoped key's endpoints.
+        """
+        return await self.call('rrext_deploy_pipe', subcommand='interfaces', address=address)
 
     # =========================================================================
     # NAMESPACED API ACCESSORS
@@ -371,6 +433,11 @@ class RocketRideClient(
     def billing(self) -> BillingApi:
         """Billing and subscription operations (plans, checkout, credits)."""
         return BillingApi(self)
+
+    @cached_property
+    def credentials(self) -> CredentialsApi:
+        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, update, delete)."""
+        return CredentialsApi(self)
 
     @cached_property
     def database(self) -> DatabaseApi:
@@ -426,6 +493,9 @@ class RocketRideClient(
 
         Args:
             token: Task token returned by :meth:`get_task_token`.
+
+        A run of another organization's published pipeline is refused: only
+        the publisher's organization reads a published pipeline's source.
 
         Returns:
             The unresolved pipeline dict, or None if the task is not found.

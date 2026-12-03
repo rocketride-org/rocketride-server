@@ -27,6 +27,8 @@
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import dataclasses
 import importlib
 import importlib.util
@@ -53,7 +55,7 @@ _NODES_SRC = _ROOT / 'nodes' / 'src'
 _UTILS = _ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
-_KEY = 'tk_mock-tenki-placeholder-for-tests'  # the real SDK refuses a key without tk_ before any request
+_KEY = 'lx_mock-tenki-placeholder-for-tests'  # the real SDK refuses a key without lx_ or tk_ before any request
 
 
 class _SandboxError(Exception):
@@ -75,13 +77,29 @@ def _tool_function(*, input_schema=None, description=None, output_schema=None):
 
 
 class _InstanceBase:
+    @property
+    def process(self):
+        # As the real base's: the node global's self.process, which starts the output readers
+        return self.IGlobal.process
+
     def _collect_tool_methods(self):
         cls = type(self)
         return {name: getattr(self, name) for name in dir(cls) if hasattr(getattr(cls, name), '__tool_meta__')}
 
 
 def _stubs() -> dict:
-    rocketlib = MagicMock(IInstanceBase=_InstanceBase, IGlobalBase=object, tool_function=_tool_function)
+    # The real base: its ``config`` property resolves self.glb.connConfig against the engine's schema for
+    # tool_tenki (rocketlib.filters is never stubbed); the stub module only stands in for the rest.
+    from rocketlib.filters import IGlobalBase, IValidatorBase
+
+    rocketlib = MagicMock(
+        IInstanceBase=_InstanceBase,
+        IGlobalBase=IGlobalBase,
+        IValidatorBase=IValidatorBase,
+        tool_function=_tool_function,
+    )
+    rocketlib.engine = importlib.import_module('rocketlib.engine')
+    rocketlib.config = importlib.import_module('rocketlib.config')
     rocketlib.debug = rocketlib.warning = rocketlib.error = lambda *a, **kw: None
     tenki = MagicMock(SandboxError=_SandboxError, WaitReadyFailedError=_CarriesSandbox)
     tenki.TemplateRuntimeFailedError = type('TemplateRuntimeFailedError', (_CarriesSandbox,), {})
@@ -90,8 +108,10 @@ def _stubs() -> dict:
         setattr(tenki, name, type(name, (_SandboxError,), {}))
     for name in ('PermissionDeniedError', 'QuotaExceededError'):
         setattr(tenki, name, type(name, (_SandboxError,), {}))
+    tenki.ResumeWaitTimeoutError = type('ResumeWaitTimeoutError', (_SandboxError, TimeoutError), {})
+    tenki.PauseFailedError = type('PauseFailedError', (_SandboxError,), {})
     names = ('depends', 'ai', 'ai.common', 'ai.common.config')
-    return {'rocketlib': rocketlib, 'tenki': tenki, **{name: MagicMock() for name in names}}
+    return {'rocketlib': rocketlib, 'luxor_ai': tenki, **{name: MagicMock() for name in names}}
 
 
 def _load(name, path):
@@ -113,6 +133,7 @@ if 'ai.common.utils' not in sys.modules:
     _added.append('ai.common.utils')
 mod = importlib.import_module('nodes.tool_tenki.IGlobal')
 inst_mod = importlib.import_module('nodes.tool_tenki.IInstance')
+validator_mod = importlib.import_module('nodes.tool_tenki.IValidator')
 shims = importlib.import_module('nodes.tool_tenki.sdk_shims')
 for _name in _added:
     sys.modules.pop(_name, None)
@@ -203,13 +224,15 @@ class _Process:
         self.pid = next(_PIDS) if pid else None
         self.stdout, self.stderr = _Stream(), _Stream()
         self.killed, self._done = threading.Event(), threading.Event()
-        self._start, self._run_error, self._result = start, run_error, result or _Result(argv=list(argv))
+        self._start, self._run_error, self._final = start, run_error, result or _Result(argv=list(argv))
+        self._result = self._error = None  # recorded when the run ends, before the streams end, as in the SDK
         self._stalls, self._flood, self.escapes = run.get('stalls'), run.get('flood'), run.get('escapes')
         if not self._stalls:
             threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
         if self._run_error is not None:
+            self._error = self._run_error
             self.stdout.fail(self._run_error)
             self.stderr.fail(self._run_error)
         elif self._flood:
@@ -219,13 +242,14 @@ class _Process:
                     break
                 self.stdout.push(chunk)
                 time.sleep(0.002)
-            self._result = dataclasses.replace(self._result, stdout=self.stdout.read())
+            self._result = dataclasses.replace(self._final, stdout=self.stdout.read())
         else:
-            self.stdout.push(self._result.stdout)
-            self.stderr.push(self._result.stderr)
-        self._done.set()
+            self.stdout.push(self._final.stdout)
+            self.stderr.push(self._final.stderr)
+            self._result = self._final
         self.stdout.close()
         self.stderr.close()
+        self._done.set()  # last, as luxor-ai 1.5.2 does
 
     def close_stdin(self):
         self.session.calls.append('close_stdin')
@@ -348,7 +372,7 @@ class _Git:
 
 
 class _Session:
-    """tenki.Sandbox. While PAUSED or ended, file and git calls fail and a command never starts, as measured.
+    """tenki.Sandbox. While PAUSING, PAUSED or ended, file and git calls fail and a command never starts, as measured.
 
     ``script(argv)`` may return keyword arguments for a tool command's _Process (and change the state).
     """
@@ -361,11 +385,12 @@ class _Session:
         self.paused_error = mod.InvalidStateError('session is paused')
         self.paused_start_error = None  # raised by start itself, as Sandbox.start raises a plain RuntimeError
         self.resume_refusals, self.ready_error, self.ready_gate, self.barrier = 0, None, None, None
+        self.pause_lands = 'PAUSED'  # what a pause in flight ends as: PAUSED, RUNNING (reverted), or still PAUSING
         self.kill_tree_error = self.kill_tree_report = self.client = None
         self.fs, self.git = _FS(self), _Git(self)
 
     def _down(self):
-        if self.state == 'PAUSED':
+        if self.state in ('PAUSING', 'PAUSED'):
             return self.paused_error
         if self.state == 'GONE':
             return mod.SessionNotFoundError('session not found')
@@ -423,6 +448,21 @@ class _Session:
             raise mod.SandboxError('paused source is still being torn down, retry shortly')
         self.state = 'RUNNING'
 
+    def _reset_data_plane(self):
+        self.calls.append('reset_data_plane')
+
+    def wait_paused(self, timeout=None):
+        """The SDK's wait for a pause in flight: it lands as ``pause_lands``, reverts, ends, or runs out of time."""
+        self.calls.append(('wait_paused', timeout))
+        if self.state == 'PAUSING':
+            self.state = self.pause_lands
+        if self.state == 'RUNNING':
+            raise mod.PauseFailedError(f'pause failed: sandbox {self.id} reverted to RUNNING')
+        if self.state in ('PAUSING', 'GONE'):
+            raise TimeoutError(f'timeout waiting for sandbox {self.id} to pause')
+        if self.state in ('TERMINATING', 'TERMINATED'):
+            raise RuntimeError(f'sandbox entered terminal state: {self.state}')
+
     def wait_ready(self, timeout=None):
         self.calls.append(('wait_ready', timeout))
         if self.ready_gate is not None:
@@ -440,20 +480,21 @@ class _Session:
         if self.state not in ('TERMINATING', 'TERMINATED'):
             self.close()
 
+    def release(self):
+        """Free the local data plane; the session runs on."""
+        self.calls.append('release')
+
     def commands(self):
         """The argv of every tool command started, the node's no-op commands and kills left out."""
         return [process.argv for process in self.runs]
 
 
 class _Client:
-    def __init__(self, *sessions, create_error=None, leftover=(), list_error=None, create_gate=None):
-        self.sessions, self.created, self.list_calls, self.fetched = list(sessions), [], [], {}
-        self.create_error, self.leftover, self.list_error, self.create_gate = (
-            create_error,
-            leftover,
-            list_error,
-            create_gate,
-        )
+    """tenki.Client: creates the queued sessions in order; get answers a session it created, by id."""
+
+    def __init__(self, *sessions, create_error=None, create_gate=None, close_error=None):
+        self.sessions, self.created, self.fetched, self.known, self.got = list(sessions), [], {}, {}, []
+        self.create_error, self.create_gate, self.close_error = create_error, create_gate, close_error
         self.closed = False
 
     def create(self, **kwargs):
@@ -466,20 +507,53 @@ class _Client:
             raise self.create_error
         session = self.sessions.pop(0)
         session.client = self
+        self.known[session.id] = session
         return session
 
     def get(self, sid):
-        self.fetched[sid] = _Session(sid)
-        return self.fetched[sid]
-
-    def list(self, tags=None):
-        self.list_calls.append(tags)
-        if self.list_error is not None:
-            raise self.list_error
-        return list(self.leftover)
+        """The session by id: one this client knows, gone once Luxor discarded it; else a record of its own."""
+        self.got.append(sid)
+        session = self.known.get(sid)
+        if session is None:
+            session = self.fetched[sid] = _Session(sid)
+        if session.state == 'GONE':
+            raise mod.SessionNotFoundError('session not found')
+        return session
 
     def close(self):
         self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
+
+
+class _FakeState:
+    """One caller's node state (``self.state``): JSON values with their ttl, and a lock per key."""
+
+    def __init__(self):
+        """Start empty."""
+        self.values, self.ttls, self._locks, self._guard = {}, {}, {}, threading.Lock()
+
+    def get(self, key, default=None):
+        """The stored value, a fresh copy, or ``default``."""
+        raw = self.values.get(key)
+        return default if raw is None else json.loads(raw)
+
+    def put(self, key, value, ttl=None):
+        """Store a value and the ttl it was written with."""
+        self.values[key] = json.dumps(value)
+        self.ttls[key] = ttl
+
+    def delete(self, key):
+        """Remove a value."""
+        return self.values.pop(key, None) is not None
+
+    @contextlib.contextmanager
+    def lock(self, key, timeout=10.0):
+        """Serialize a read-modify-write of one key."""
+        with self._guard:
+            held = self._locks.setdefault(key, threading.RLock())
+        with held:
+            yield
 
 
 @pytest.fixture
@@ -496,10 +570,9 @@ def _global(monkeypatch, cfg, client=None):
     """An IGlobal over ``cfg`` (beginGlobal not yet run), and the kwargs of every Client it builds."""
     built = []
     monkeypatch.setattr(mod, 'Client', lambda **kwargs: built.append(kwargs) or client or _Client())
-    monkeypatch.setattr(mod, 'Config', SimpleNamespace(getNodeConfig=lambda *a: dict(cfg)))
     glb = mod.IGlobal()
-    glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=object()))
-    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={})
+    # The stored config; self.config resolves it through the engine's schema for tool_tenki.
+    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig=dict(cfg))
     return glb, built
 
 
@@ -509,13 +582,20 @@ def _started(monkeypatch, cfg=None):
     return glb, built
 
 
-def _instance(monkeypatch, *sessions, cfg=None, **client_kwargs):
+def _request(glb, state=None):
+    """One request's instance on ``glb`` with the caller's ``state``, begun as the engine begins it."""
+    inst = type('_InstanceUnderTest', (inst_mod.IInstance,), {'state': None})()
+    inst.IGlobal = glb
+    inst.state = _FakeState() if state is None else state
+    inst.beginInstance()
+    return inst
+
+
+def _instance(monkeypatch, *sessions, cfg=None, state=None, **client_kwargs):
     client = _Client(*sessions, **client_kwargs)
     glb, _ = _global(monkeypatch, {'apikey': _KEY, **(cfg or {})}, client)
     glb.beginGlobal()
-    inst = inst_mod.IInstance()
-    inst.IGlobal = glb
-    return inst, client
+    return _request(glb, state), client
 
 
 def _used(monkeypatch, session, *more, cfg=None, **client_kwargs):
@@ -523,6 +603,16 @@ def _used(monkeypatch, session, *more, cfg=None, **client_kwargs):
     inst, client = _instance(monkeypatch, session, *more, cfg=cfg, **client_kwargs)
     inst.list_files({})
     return inst, client
+
+
+def _held(inst):
+    """The session the request holds, or None."""
+    return inst._caller_session.session if inst._caller_session is not None else None
+
+
+def _key(glb):
+    """The caller's state key for ``glb``'s session."""
+    return f'tool_tenki.session.{glb.area}'
 
 
 def _parallel(*calls):
@@ -540,6 +630,52 @@ def _wait_for(condition):
     while not condition():
         assert time.monotonic() < deadline, 'timed out'
         time.sleep(0.01)
+
+
+class _MeetAtTheFileLock:
+    """Two changes of one file meeting at its lock, whatever order their threads run in.
+
+    The first read a change makes is made under the file's lock and answers
+    only once a second change has asked for that same lock, so the second
+    change is seen waiting for the first rather than merely running after it.
+    Without one lock across the two the ask never comes: the read answers
+    after five seconds and ``met`` stays False.
+    """
+
+    def __init__(self, state, read_bytes):
+        """Note who asks for each file lock of the caller's ``state``; read through the session's ``read_bytes``."""
+        # Step 1: the state's own lock, behind a record of the threads that asked for each file's lock
+        self._lock, self._read_bytes = state.lock, read_bytes
+        self._asks, self._guard = {}, threading.Lock()
+        state.lock = self._counted_lock
+
+        # Step 2: set once the first change has read, and once a second thread has asked for one file's lock
+        self.reading, self._asked_again = threading.Event(), threading.Event()
+        self._reads = itertools.count()
+        self.met = False
+
+    def _counted_lock(self, key, *args, **kwargs):
+        """The state's lock, after noting which thread asked for a file's lock: a second thread is a change waiting."""
+        # Step 1: only file locks are counted, by thread, so a change that asks again (a retry after a recovery) is
+        # not taken for a second change; the session id's own lock is taken as it is
+        if key.startswith('tool_tenki.file.'):
+            with self._guard:
+                askers = self._asks.setdefault(key, set())
+                askers.add(threading.get_ident())
+                if len(askers) == 2:
+                    self._asked_again.set()
+        return self._lock(key, *args, **kwargs)
+
+    def read(self, path):
+        """Read; the first read then answers only once another change has asked for the same file's lock."""
+        # Step 1: the read itself, as the session makes it
+        text = self._read_bytes(path)
+
+        # Step 2: the first read, made under the lock, waits for the other change's ask, and records whether it came
+        if next(self._reads) == 0:
+            self.reading.set()
+            self.met = self._asked_again.wait(timeout=5)
+        return text
 
 
 def _pause_on_first_run(session, **process):
@@ -572,37 +708,95 @@ def test_a_missing_key_stops_startup_before_a_client_exists(monkeypatch, logs):
 
 def test_the_client_gets_the_stripped_key_the_public_endpoint_and_a_deadline(monkeypatch, logs):
     _, built = _started(monkeypatch, {'apikey': f'  {_KEY} ', 'exec_timeout_secs': 300})
-    assert built == [{'auth_token': _KEY, 'base_url': 'https://api.tenki.cloud', 'timeout': 300}]
+    assert built == [{'auth_token': _KEY, 'base_url': 'https://api.luxor.ai', 'timeout': 300}]
     _, built = _started(monkeypatch, {'base_url': 'https://tenki.example', 'exec_timeout_secs': 5})
     assert built == [{'auth_token': _KEY, 'base_url': 'https://tenki.example', 'timeout': 60}]
+    assert not any('2027-01-01' in line for line in logs)
+    # Unparseable: the real SDK's client refuses it, so no retired-name check stands in the way.
+    _, built = _started(monkeypatch, {'base_url': 'https://[api.tenki.cloud'})
+    assert built[0]['base_url'] == 'https://[api.tenki.cloud'
+    assert not any('2027-01-01' in line for line in logs)
 
 
-def test_the_editor_opens_the_node_without_a_key(monkeypatch, logs):
+@pytest.mark.parametrize(
+    ('cfg', 'retired'),
+    [
+        ({'apikey': 'tk_mock-tenki-placeholder-for-tests'}, 'Tenki key (tk_)'),
+        ({'base_url': 'https://eu.tenki.cloud'}, 'points at eu.tenki.cloud'),
+        ({'base_url': 'https://tenki.cloud'}, 'points at tenki.cloud,'),
+    ],
+)
+def test_a_tenki_key_or_host_still_works_and_is_warned_about_before_luxor_retires_it(monkeypatch, logs, cfg, retired):
+    _, built = _started(monkeypatch, cfg)
+    assert built and built[0]['auth_token'] == cfg.get('apikey', _KEY)
+    assert built[0]['base_url'] == cfg.get('base_url', 'https://api.luxor.ai')
+    assert any(retired in line and 'stops working on 2027-01-01' in line for line in logs), logs
+
+
+@pytest.mark.parametrize('base_url', ['https://api.tenki.cloud', 'API.Tenki.Cloud:443', 'https://api.tenki.cloud/'])
+def test_tenkis_api_host_is_swapped_for_luxors_so_a_deployed_pipeline_survives_the_retirement(
+    monkeypatch, logs, base_url
+):
+    _, built = _started(monkeypatch, {'base_url': base_url})
+    assert built[0]['base_url'] == 'https://api.luxor.ai'
+    assert any('api.tenki.cloud' in line and 'connects to https://api.luxor.ai' in line for line in logs), logs
+
+
+def test_a_blank_endpoint_stops_startup_before_a_client_exists(monkeypatch, logs):
+    """The schema minLength counts whitespace; an empty endpoint would let the SDK read TENKI_API_ENDPOINT."""
+    glb, built = _global(monkeypatch, {'apikey': _KEY, 'base_url': '   '})
+    with pytest.raises(Exception, match='base_url is required'):
+        glb.beginGlobal()
+    assert built == []
+
+
+def test_a_blank_key_is_a_schema_error_before_a_client_exists(monkeypatch, logs):
+    """The schema requires the key (a ${ROCKETRIDE_TENKI_KEY} reference per call); the resolver names the leaf."""
+    from rocketlib.config import ConfigError
+
     glb, built = _global(monkeypatch, {})
-    glb.IEndpoint.endpoint.openMode = mod.OPEN_MODE.CONFIG
-    glb.beginGlobal()
+    with pytest.raises(ConfigError, match='"apikey" is required'):
+        glb.beginGlobal()
     assert built == []
 
 
 @pytest.mark.parametrize(
-    ('field', 'configured', 'expected'),
+    ('field', 'configured'),
     [
-        ('max_duration_minutes', 100000, 1440),
-        ('pause_retention_hours', 100000, 8760),
-        ('exec_timeout_secs', 99999, 1200),
-        ('exec_timeout_secs', 0, 120),  # config_int: 0 means "not set", not "1 second"
-        ('exec_timeout_secs', 'soon', 120),
-        ('max_output_chars', 10, 1000),
-        ('max_output_chars', 10**9, 1000000),
-        ('cpu_cores', 64, 16),
-        ('memory_mb', 128, 512),
-        ('memory_mb', 4097, 4096),  # Tenki rejects odd sizes
-        ('disk_size_gb', 1, 5),  # the SDK refuses less than 5 before sending
-        ('disk_size_gb', -3, 0),
+        ('max_duration_minutes', 100000),
+        ('pause_retention_hours', 100000),
+        ('exec_timeout_secs', 99999),
+        ('exec_timeout_secs', 0),
+        ('exec_timeout_secs', 'soon'),
+        ('max_output_chars', 10),
+        ('max_output_chars', 10**9),
+        ('cpu_cores', 64),
+        ('disk_size_gb', -3),
     ],
 )
-def test_integer_settings_are_clamped_or_fall_back_to_their_default(monkeypatch, logs, field, configured, expected):
-    assert getattr(_started(monkeypatch, {field: configured})[0], field) == expected
+def test_integer_settings_outside_the_schema_stop_startup(monkeypatch, logs, field, configured):
+    """The schema's type and range checks replace the old clamps: the resolver names the leaf."""
+    from rocketlib.config import ConfigError
+
+    glb, built = _global(monkeypatch, {'apikey': _KEY, field: configured})
+    with pytest.raises(ConfigError, match=f'"{field}"'):
+        glb.beginGlobal()
+    assert built == []
+
+
+@pytest.mark.parametrize(('field', 'configured'), [('memory_mb', 128), ('disk_size_gb', 1), ('cpu_cores', 0)])
+def test_sizes_below_the_sdk_floor_stop_startup_unless_left_to_tenki(monkeypatch, logs, field, configured):
+    """The schema admits 0 (leave it to Tenki) up to the cap; a non-zero value under the SDK's floor is refused here."""
+    if configured == 0:
+        assert getattr(_started(monkeypatch, {field: configured})[0], field) == 0
+        return
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, field: configured})
+    with pytest.raises(ValueError, match=f'tenki.{field} must be 0'):
+        glb.beginGlobal()
+
+
+def test_an_odd_memory_size_is_rounded_down(monkeypatch, logs):
+    assert _started(monkeypatch, {'memory_mb': 4097})[0].memory_mb == 4096  # Tenki rejects odd sizes
 
 
 @pytest.mark.parametrize(('exec_timeout', 'minutes', 'warns'), [(120, 60, False), (60, 1, True), (59, 1, False)])
@@ -610,33 +804,52 @@ def test_a_command_allowed_to_outlive_the_session_is_warned_about(monkeypatch, l
     cfg = {'exec_timeout_secs': exec_timeout, 'max_duration_minutes': minutes}
     _started(monkeypatch, cfg)
     assert any('can never finish' in line for line in logs) is warns
-    logs.clear()
-    _global(monkeypatch, {'apikey': _KEY, **cfg})[0].validateConfig()
-    assert any('can never finish' in line for line in logs) is warns
+
+
+def test_a_key_without_the_lx_or_tk_prefix_is_used_with_a_warning(monkeypatch, logs):
+    _, built = _started(monkeypatch, {'apikey': 'mock-key'})
+    assert built[0]['auth_token'] == 'mock-key'
+    assert any('starts with lx_' in line for line in logs)
+
+
+def _editor_warnings(monkeypatch, cfg):
+    """What the editor is told when the node is saved with ``cfg``: CONFIG mode builds the validator alone."""
+    told = []
+    monkeypatch.setattr(validator_mod, 'warning', lambda message, *a, **kw: told.append(str(message)))
+    validator = validator_mod.IValidator()
+    validator.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={'apikey': _KEY, **cfg})
+    validator.validateConfig()
+    return told
 
 
 @pytest.mark.parametrize(
-    ('cfg', 'warning'),
+    ('cfg', 'retired'),
     [
-        ({}, 'apikey is required'),
-        ({'apikey': 'mock-key'}, 'starts with tk_'),
-        ({'toolGroups': ['nope']}, 'will fail to start: tenki.toolGroups matched no known'),
-        ({'toolGroups': ['git', 'nope']}, 'unknown tool group(s): nope'),
-        ({'label': 'My_Agent'}, 'will fail to start: tenki.label must be'),
-        ({'allow_domains': ['https://pypi.org']}, 'will fail to start: tenki.allow_domains'),
-        ({'git_auth_secret': 'GH'}, 'will fail to start: tenki.git_auth_secret is set but'),
+        ({'apikey': 'tk_mock-tenki-placeholder-for-tests'}, 'Tenki key (tk_)'),
+        ({'base_url': 'https://eu.tenki.cloud'}, 'points at eu.tenki.cloud'),
+        ({'base_url': 'https://api.tenki.cloud'}, 'connects to https://api.luxor.ai'),
     ],
 )
-def test_the_editor_warns_about_a_setting_that_will_stop_the_pipeline(monkeypatch, logs, cfg, warning):
-    _global(monkeypatch, {'apikey': _KEY, **cfg} if cfg else {})[0].validateConfig()
-    assert any(warning in line for line in logs), logs
+def test_the_editor_warns_about_a_tenki_key_or_host_when_the_node_is_saved(monkeypatch, cfg, retired):
+    told = _editor_warnings(monkeypatch, cfg)
+    assert len(told) == 1 and retired in told[0] and 'stops working on 2027-01-01' in told[0]
 
 
-def test_the_editor_reports_a_config_it_cannot_read(monkeypatch, logs):
-    glb, _ = _global(monkeypatch, {})
-    monkeypatch.setattr(mod, 'Config', SimpleNamespace(getNodeConfig=lambda *a: _raise(KeyError('connConfig'))))
-    glb.validateConfig()
-    assert any('connConfig' in line for line in logs)
+def test_the_editor_says_nothing_about_luxor_names(monkeypatch):
+    assert _editor_warnings(monkeypatch, {}) == []
+    assert _editor_warnings(monkeypatch, {'base_url': 'https://luxor.example'}) == []
+
+
+def test_the_validator_imports_no_sdk():
+    # CONFIG mode loads this module alone: opening the node's settings must not install or import the SDK
+    tree = ast.parse((_NODES_SRC / 'nodes' / 'tool_tenki' / 'IValidator.py').read_text(encoding='utf-8'))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add(node.module)
+    assert imported == {'__future__', 'urllib.parse', 'rocketlib'}
 
 
 @pytest.mark.parametrize(
@@ -645,20 +858,20 @@ def test_the_editor_reports_a_config_it_cannot_read(monkeypatch, logs):
         (None, {'execution', 'filesystem', 'git'}),
         ([], {'execution', 'filesystem', 'git'}),
         (['all'], {'execution', 'filesystem', 'git'}),
-        (['Git', 'filesystem'], {'git', 'filesystem'}),
-        ('execution, git', {'execution', 'git'}),
-        (['git', 'typo'], {'git'}),
+        (['git', 'filesystem'], {'git', 'filesystem'}),
     ],
 )
 def test_tool_groups_choose_what_is_published(monkeypatch, logs, configured, published):
     assert _started(monkeypatch, {'toolGroups': configured})[0].tool_groups == published
-    assert any('ignoring unknown tool group(s): typo' in line for line in logs) is ('typo' in str(configured))
 
 
-@pytest.mark.parametrize('configured', [['typo'], {'git': True}])
-def test_tool_groups_that_match_nothing_stop_startup_instead_of_publishing_everything(monkeypatch, logs, configured):
+@pytest.mark.parametrize('configured', [['typo'], ['git', 'typo'], ['Git'], 'execution, git', {'git': True}])
+def test_tool_groups_outside_the_schema_stop_startup_instead_of_publishing_everything(monkeypatch, logs, configured):
+    """The schema pins every entry to the groups this node implements; a typo or the wrong shape is a hard error."""
+    from rocketlib.config import ConfigError
+
     glb, built = _global(monkeypatch, {'apikey': _KEY, 'toolGroups': configured})
-    with pytest.raises(ValueError, match='toolGroups'):
+    with pytest.raises(ConfigError, match='toolGroups'):
         glb.beginGlobal()
     assert built == []
 
@@ -679,7 +892,7 @@ def test_each_group_publishes_exactly_its_own_tools(monkeypatch, logs, group):
 def test_every_tool_is_in_a_group_the_editor_offers(monkeypatch, logs):
     inst, _ = _instance(monkeypatch)
     assert set(inst._collect_tool_methods()) == set().union(*_GROUP_TOOLS.values())
-    offered = {value for value, _ in _SERVICES['fields']['tenki.toolGroups']['items']['enum']}
+    offered = {value for value, _ in _SERVICES['propertyDefinitions']['tenki.toolGroups']['items']['enum']}
     assert offered == mod.TOOL_GROUPS | {'all'}
 
 
@@ -701,7 +914,7 @@ def test_a_label_outside_lowercase_letters_digits_and_hyphens_stops_startup(monk
 
 
 def test_allowed_domains_are_sent_as_tenki_normalizes_them(monkeypatch, logs):
-    _, client = _used(monkeypatch, _Session(), cfg={'allow_domains': 'PyPI.org., *.github.com, pypi.org'})
+    _, client = _used(monkeypatch, _Session(), cfg={'allow_domains': ['PyPI.org.', '*.github.com', 'pypi.org']})
     assert client.created[0]['allow_domains'] == ['pypi.org', '*.github.com']
 
 
@@ -712,7 +925,64 @@ def test_an_allowlist_entry_tenki_refuses_stops_startup_naming_the_rule_first(mo
     glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
-    assert str(refused.value).startswith('tenki.allow_domains has an entry Tenki refuses (entry 2). Use bare hostnames')
+    assert str(refused.value).startswith('tenki.allow_domains has an entry Luxor refuses (entry 2). Use bare hostnames')
+
+
+@pytest.mark.parametrize(
+    'entry',
+    ['1.1.1.1', '127.1', '0x7f000001', '127.0.0.0x1', '*.10.0.0.1', '*.127.0.0.0x1', '*.0x7f000001', '1.2.3.4.5'],
+)
+def test_an_ip_address_in_the_allowlist_stops_startup_saying_the_filter_matches_hostnames(monkeypatch, logs, entry):
+    # Dylan's review of #2950: hex and short forms are addresses too, and the API takes them, so the node says why.
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+    assert str(refused.value) == (
+        "tenki.allow_domains lists an IP address (entry 2), which the sandbox's egress filter never matches: it "
+        f'matches hostnames only, so list the hostname instead. Refused: {entry.lower()}'
+    )
+
+
+def test_an_allowlist_with_an_address_and_a_refused_entry_names_both_in_one_error(monkeypatch, logs):
+    # Joshua's review of #2950: an operator with both kinds fixes the config in one pass.
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', '*.10.0.0.1', '*.*.org', '127.1']})
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+    assert str(refused.value) == (
+        'tenki.allow_domains has an entry Luxor refuses (entry 3). Use bare hostnames such as pypi.org, '
+        'optionally starting with one wildcard label (an asterisk and a dot), with no scheme, path or port. '
+        "It also lists IP addresses (entries 2, 4), which the sandbox's egress filter never matches: it matches "
+        'hostnames only, so list the hostname instead. Refused: *.*.org; IP addresses: *.10.0.0.1, 127.1'
+    )
+    # The engine shows a startup error only up to its first asterisk, so the positions must come before it.
+    assert '(entries 2, 4)' in str(refused.value).split('*', 1)[0]
+
+
+def test_one_address_beside_a_refused_entry_is_named_in_the_singular(monkeypatch, logs):
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['*.*.org', '127.1']})
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+    assert str(refused.value).endswith(
+        "It also lists an IP address (entry 2), which the sandbox's egress filter never matches: it matches "
+        'hostnames only, so list the hostname instead. Refused: *.*.org; IP address: 127.1'
+    )
+
+
+def test_a_refused_entry_is_named_by_its_place_in_the_list_as_configured(monkeypatch, logs):
+    """A blank or repeated entry before it still counts: the engine cuts the error before the entry's own text."""
+    allow = ['ok.org', '', 'ok.org', '*.10.0.0.1', ' ', '*.*.org']
+    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': allow})
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+    shown = str(refused.value).split('*', 1)[0]
+    assert 'has an entry Luxor refuses (entry 6)' in shown
+    assert 'It also lists an IP address (entry 4)' in shown
+
+
+def test_a_hostname_that_only_looks_numeric_is_allowed(monkeypatch, logs):
+    domains = ['1password.com', '0x.org', 'a1.b2.io', '*.0x.org']
+    _, client = _used(monkeypatch, _Session(), cfg={'allow_domains': domains})
+    assert client.created[0]['allow_domains'] == domains
 
 
 def test_an_allowlist_entry_that_may_carry_a_credential_is_not_repeated(monkeypatch, logs):
@@ -735,7 +1005,7 @@ def test_secret_policies_need_an_allowlist_and_only_their_names_are_sent(monkeyp
     glb, _ = _global(monkeypatch, {'apikey': _KEY, 'secret_policies': ['github']})
     with pytest.raises(ValueError, match='allow_domains is empty'):
         glb.beginGlobal()
-    cfg = {'secret_policies': ['github'], 'allow_domains': ['github.com'], 'secret_files': ['x'], 'tailnet': 'x'}
+    cfg = {'secret_policies': ['github'], 'allow_domains': ['github.com']}
     _, client = _used(monkeypatch, _Session(), cfg=cfg)
     assert client.created[0]['secret_policies'] == ['github'] and 'secret_files' not in client.created[0]
 
@@ -750,7 +1020,7 @@ def test_the_create_request_carries_exactly_the_options_the_node_means_to_send(m
     assert set(create) == expected | ({'image'} if image else set())
     assert (create['max_duration'], create['pause_retention']) == (5400, 24 * 3600)
     assert create['allow_inbound'] is False and create['allow_outbound'] is True
-    assert create['tags'] == ['rocketride', inst.IGlobal._run_tag] and create.get('image', '') == image
+    assert create['tags'] == ['rocketride'] and create.get('image', '') == image
 
 
 def test_sizing_is_sent_when_set(monkeypatch, logs):
@@ -760,8 +1030,11 @@ def test_sizing_is_sent_when_set(monkeypatch, logs):
     assert sizing == {'cpu_cores': 4, 'memory_mb': 8192, 'disk_size_gb': 20}
 
 
-def test_two_runs_tag_their_sessions_differently(monkeypatch, logs):
-    assert _started(monkeypatch)[0]._run_tag != _started(monkeypatch)[0]._run_tag
+def test_different_session_settings_keep_different_sessions(monkeypatch, logs):
+    # A caller's pipelines share a session only when every creation argument and the account are the same
+    assert _started(monkeypatch)[0].area == _started(monkeypatch)[0].area
+    assert _started(monkeypatch)[0].area != _started(monkeypatch, {'max_duration_minutes': 90})[0].area
+    assert _started(monkeypatch)[0].area != _started(monkeypatch, {'image': 'acme/node-env'})[0].area
 
 
 # ---------------------------------------------------------------------------
@@ -790,11 +1063,13 @@ def test_the_private_prefix_is_kept_in_the_form_git_matches(monkeypatch, logs, u
         ({'git_auth_url': 'https://u:p@github.com/'}, 'not shown'),
         ({'git_auth_url': 'https://github.com:8443/'}, 'must be an https URL'),
         ({'git_auth_url': 'http://github.com/'}, 'must be an https URL'),
+        ({'git_auth_url': 'https://10.0.0.5/acme/'}, 'is on 10.0.0.5, an IP address'),
         ({'git_auth_url': 'https://github.com/a/../b'}, 'must be an https URL'),
-        ({'git_auth_url': 7}, 'must be a URL'),
-        ({'git_auth_secret': '9lives'}, 'must be the name of a Tenki secret'),
+        ({'git_auth_url': 7}, 'expects string'),
+        ({'git_auth_secret': '9lives'}, 'must be the name of a Luxor secret'),
         ({'git_auth_secret': 'ghp_' + 'a' * 36}, 'looks like a credential value'),
         ({'git_auth_secret': 'sk-ant-api03-abcdefgh12345678'}, 'looks like a credential value'),
+        ({'git_auth_secret': 'lx_' + 'a1' * 12}, 'looks like a credential value'),
         ({'secret_policies': []}, 'secret_policies is empty'),
         ({'allow_domains': ['gitlab.com']}, 'which tenki.allow_domains does not list'),
         ({'allow_domains': ['*.github.com']}, 'which tenki.allow_domains does not list'),  # one label only
@@ -807,7 +1082,7 @@ def test_a_private_clone_setting_that_cannot_work_stops_startup(monkeypatch, log
     assert 'ghp_' not in str(refused.value) and 'abcdefgh' not in str(refused.value)
 
 
-@pytest.mark.parametrize('name', ['tk_github_basic', 'sk-shared-github', 'AKIA_LEGACY_POLICY'])
+@pytest.mark.parametrize('name', ['lx_github_basic', 'tk_github_basic', 'sk-shared-github', 'AKIA_LEGACY_POLICY'])
 def test_a_secret_name_that_merely_begins_like_a_token_is_accepted(monkeypatch, logs, name):
     assert _started(monkeypatch, {**_PRIVATE, 'git_auth_secret': name})[0].git_auth_secret == name
 
@@ -868,6 +1143,70 @@ def test_a_paused_session_is_resumed_never_replaced_warmed_up_again_and_the_call
     }
     assert session.calls.count('resume') == 1 and len(client.created) == 1
     assert [call for call in session.calls if call[0] == 'start'][-1] == ('start', ('true',), 10)
+
+
+def test_a_call_caught_by_a_pause_in_flight_waits_for_it_then_resumes_and_is_retried(monkeypatch, logs):
+    """Luxor is pausing the session (its max duration ran out): the pause is waited for, the session resumed, the call
+    sent again, never failed for the one call that landed during the pause.
+    """
+    session = _Session(files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    session.state = 'PAUSING'
+
+    assert inst.read_file({'path': 'notes.txt'}) == {
+        'path': '/home/tenki/notes.txt',
+        'content': 'kept',
+        'truncated': False,
+        'session': 'resumed',
+    }
+    assert ('wait_paused', 180) in session.calls and session.calls.count('resume') == 1
+    assert len(client.created) == 1 and session.state == 'RUNNING'
+
+
+def test_a_pause_that_reverts_leaves_the_session_running_and_the_call_is_retried(monkeypatch, logs):
+    """The pause in flight failed and the session runs on: nothing is resumed, the call is sent again on it."""
+    session = _Session(files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    session.state, session.pause_lands = 'PAUSING', 'RUNNING'
+
+    assert inst.read_file({'path': 'notes.txt'})['content'] == 'kept'
+    assert 'resume' not in session.calls and len(client.created) == 1
+
+
+def test_a_session_still_pausing_when_the_wait_runs_out_fails_the_call_saying_so(monkeypatch, logs):
+    """A pause that never lands within the SDK's wait fails the call as unavailable, the session neither resumed nor
+    replaced.
+    """
+    session = _Session(files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    session.state, session.pause_lands = 'PAUSING', 'PAUSING'
+
+    result = inst.read_file({'path': 'notes.txt'})
+    assert 'still pausing' in result['error']
+    assert 'resume' not in session.calls and len(client.created) == 1
+
+
+def test_a_request_that_reconnects_to_a_pausing_session_resumes_it_before_its_first_call(monkeypatch, logs):
+    """The caller's next request finds the session pausing: it waits for the pause and resumes it before it uses it."""
+    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    inst.endInstance()
+    session.state = 'PAUSING'
+
+    following = _request(inst.IGlobal, inst.state)
+    assert following.read_file({'path': 'notes.txt'})['content'] == 'kept'
+    assert ('wait_paused', 180) in session.calls and session.calls.count('resume') == 1
+    assert len(client.created) == 1
+
+
+def test_a_parallel_wave_over_a_pause_that_reverts_retries_every_call(monkeypatch, logs):
+    """Calls that failed together while a pause was in flight are all sent again once it reverts, nothing resumed."""
+    session = _Session(files={'/home/tenki/a': '1'})
+    inst, _ = _used(monkeypatch, session)
+    session.state, session.pause_lands, session.barrier = 'PAUSING', 'RUNNING', threading.Barrier(3)
+    results = _parallel(*[lambda: inst.read_file({'path': 'a'})] * 3)
+    assert [r['content'] for r in results] == ['1'] * 3
+    assert 'resume' not in session.calls and sum(1 for c in session.calls if c[0] == 'wait_paused') == 1
 
 
 def test_a_parallel_wave_on_a_paused_session_resumes_it_once_and_every_call_says_so(monkeypatch, logs):
@@ -971,7 +1310,7 @@ def test_a_resume_refused_for_the_whole_budget_is_reported_and_the_session_kept(
     inst, client = _used(monkeypatch, session)
     session.state, session.resume_refusals = 'PAUSED', 10**6
     assert 'still being torn down' in inst.list_files({})['error']
-    assert inst.IGlobal.session is session and len(client.created) == 1
+    assert _held(inst) is session and len(client.created) == 1
     assert any('still being torn down' in line and 'not asked again' in line for line in logs)
 
 
@@ -1042,7 +1381,7 @@ def test_a_resumed_session_that_does_not_come_up_is_reported_and_kept(monkeypatc
     session = _Session()
     inst, client = _used(monkeypatch, session)
     session.state, session.ready_error = 'PAUSED', TimeoutError('timeout waiting for sandbox')
-    assert 'did not finish resuming' in inst.list_files({})['error'] and inst.IGlobal.session is session
+    assert 'did not finish resuming' in inst.list_files({})['error'] and _held(inst) is session
     session.ready_error = None
     assert inst.list_files({})['entries'] == [] and len(client.created) == 1
 
@@ -1069,15 +1408,15 @@ def test_a_resumed_session_dropped_before_the_retry_is_not_swapped_for_a_fresh_o
     session = _Session(files={'/home/tenki/a': '1'})
     inst, client = _used(monkeypatch, session, _Session('sb-2'))
     session.state = 'PAUSED'
-    glb = inst.IGlobal
-    recover = glb._recover
+    holder = inst._session()
+    recover = holder._recover
 
     def another_call_drops_it_right_after(*args):
         event = recover(*args)
-        session.state, glb.session = 'TERMINATED', None  # between this call's recovery and its retry
+        session.state, holder.session = 'TERMINATED', None  # between this call's recovery and its retry
         return event
 
-    glb._recover = another_call_drops_it_right_after
+    holder._recover = another_call_drops_it_right_after
     result = getattr(inst, tool)(args)
     assert 'error' in result and result['session'] == 'resumed' and len(client.created) == 1
 
@@ -1091,86 +1430,509 @@ def test_a_look_at_the_session_that_runs_past_its_deadline_is_not_the_calls_time
     assert result['timed_out'] is False and 'recovering the sandbox ran past the deadline' in result['error']
 
 
-def test_shutdown_closes_the_session_and_the_client_and_nothing_is_used_after(monkeypatch, logs):
+def test_a_resume_that_runs_past_its_deadline_is_not_the_calls_timeout(monkeypatch, logs):
+    # luxor-ai 1.5.2 raises ResumeWaitTimeoutError, not CommandTimeoutError, for a resume past the client deadline.
+    session = _Session()
+    inst, _ = _used(monkeypatch, session)
+    session.state = 'PAUSED'
+    monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0)
+    session.resume = lambda: _raise(mod.ResumeWaitTimeoutError('timeout waiting for sandbox sb-1 to resume'))
+    result = inst.run_command({'command': 'ls'})
+    assert result['timed_out'] is False and 'recovering the sandbox ran past the deadline' in result['error']
+    assert 'reset_data_plane' in session.calls
+
+
+def test_a_resume_past_its_deadline_that_lands_is_warmed_up_on_a_fresh_data_plane(monkeypatch, logs):
+    # luxor-ai 1.5.2 raises ResumeWaitTimeoutError before it drops the pre-pause data-plane connection, though the
+    # resume may still land (on another host), so the node drops it.
+    session = _Session()
+    inst, _ = _used(monkeypatch, session)
+    session.state = 'PAUSED'
+
+    def lands_late():
+        session.calls.append('resume')
+        session.state = 'RUNNING'
+        raise mod.ResumeWaitTimeoutError('timeout waiting for sandbox sb-1 to resume')
+
+    session.resume = lands_late
+    assert inst.read_file({'path': 'notes.txt'})['session'] == 'resumed'
+    after = session.calls[session.calls.index('resume') :]
+    assert after.index('reset_data_plane') < after.index(('start', ('true',), 10))
+
+
+def test_end_global_closes_the_client_and_no_callers_session(monkeypatch, logs):
+    # A caller's session outlives the configuration's global: Luxor's max_duration and pause retention end it
     session = _Session()
     inst, client = _used(monkeypatch, session)
     inst.IGlobal.endGlobal()
-    assert session.state == 'TERMINATED' and client.closed and inst.IGlobal.session is None
-    assert 'shutting down' in inst.list_files({})['error']
-
-
-def test_shutdown_does_not_wait_out_a_resume(monkeypatch, logs):
-    # Dylan's review of 67a0b2f6: teardown used to wait up to 180 s behind a resume while the VM billed.
-    monkeypatch.setattr(mod, '_END_LOCK_WAIT_SECS', 0.2)
-    session = _Session()
-    inst, _ = _used(monkeypatch, session)
-    session.state, session.ready_gate = 'PAUSED', threading.Event()
-    results = []
-    call = threading.Thread(target=lambda: results.append(inst.list_files({})))
-    call.start()
-    _wait_for(lambda: 'resume' in session.calls)
-    started = time.monotonic()
-    inst.IGlobal.endGlobal()
-    assert time.monotonic() - started < 2 and 'close' in session.calls
-    session.ready_gate.set()
-    call.join(timeout=5)
-    assert 'shutting down' in results[0]['error']
-
-
-def test_a_create_that_finishes_after_shutdown_gave_up_on_it_closes_its_own_session(monkeypatch, logs):
-    monkeypatch.setattr(mod, '_END_LOCK_WAIT_SECS', 0.2)
-    session = _Session()
-    inst, client = _instance(monkeypatch, session, create_gate=threading.Event())
-    results = []
-    call = threading.Thread(target=lambda: results.append(inst.list_files({})))
-    call.start()
-    _wait_for(lambda: client.created)
-    inst.IGlobal.endGlobal()
-    client.create_gate.set()
-    call.join(timeout=5)
-    assert session.state == 'TERMINATED' and 'shutting down' in results[0]['error']
-
-
-def test_a_failed_create_that_finishes_after_shutdown_gave_up_on_it_still_closes_what_it_left(monkeypatch, logs):
-    # Found in the second review: endGlobal dropped the client it had left open, so the failed create's VM billed on.
-    monkeypatch.setattr(mod, '_END_LOCK_WAIT_SECS', 0.2)
-    record = SimpleNamespace(id='sb-t', state='RUNNING')
-    error = mod.TemplateRuntimeFailedError('runtime failed', record)
-    inst, client = _instance(monkeypatch, create_error=error, create_gate=threading.Event())
-    call = threading.Thread(target=lambda: inst.list_files({}))
-    call.start()
-    _wait_for(lambda: client.created)
-    inst.IGlobal.endGlobal()
-    client.create_gate.set()
-    call.join(timeout=5)
-    assert client.fetched['sb-t'].state == 'TERMINATED'
-
-
-def test_shutdown_sweeps_this_runs_sessions_left_running_and_skips_ended_ones(monkeypatch, logs):
-    # Dylan's review of 67a0b2f6: USER_SHUTDOWN sessions were closed again, with a false "left running" warning.
-    left, gone = _Session('sb-left'), _Session('sb-gone', state='USER_SHUTDOWN')
-    inst, client = _used(monkeypatch, _Session(), leftover=[left, gone])
-    inst.IGlobal.endGlobal()
-    assert client.list_calls == [[inst.IGlobal._run_tag]] and left.calls == ['close'] and gone.calls == []
-    assert [line for line in logs if 'left running' in line] == [
-        'tool_tenki: closed session sb-left, which shutdown had left running'
-    ]
-
-
-def test_shutdown_of_a_run_that_never_created_a_session_stays_off_the_network(monkeypatch, logs):
-    inst, client = _instance(monkeypatch)
-    inst.IGlobal.endGlobal()
-    assert client.list_calls == [] and client.closed
+    assert client.closed and inst.IGlobal.client is None
+    assert session.state == 'RUNNING' and 'close' not in session.calls
     mod.IGlobal().endGlobal()  # endGlobal of a node that never started (config mode) is harmless
 
 
-def test_shutdown_logs_what_failed_and_still_closes_the_client(monkeypatch, logs):
-    session = _Session()
-    inst, client = _used(monkeypatch, session, list_error=ConnectionError('offline'))
-    session.close = lambda: _raise(mod.SandboxError('close refused'))
+def test_end_global_logs_a_failed_client_close(monkeypatch, logs):
+    inst, client = _instance(monkeypatch, close_error=mod.SandboxError('channel busy'))
     inst.IGlobal.endGlobal()
-    assert client.closed and any('could not close the session: close refused' in line for line in logs)
-    assert any("could not list this run's sessions to clean up: offline" in line for line in logs)
+    assert client.closed and inst.IGlobal.client is None
+    assert any('client close failed: channel busy' in line for line in logs)
+
+
+# ---------------------------------------------------------------------------
+# The caller's session on a shared IGlobal
+# ---------------------------------------------------------------------------
+
+
+def test_two_callers_on_one_global_get_two_sessions_and_never_each_others(monkeypatch, logs):
+    # Step 1: one IGlobal, two callers, each with the state the server keeps for them
+    client = _Client(_Session('sb-a'), _Session('sb-b'))
+    glb, _ = _global(monkeypatch, {'apikey': _KEY}, client)
+    glb.beginGlobal()
+    alice_state, bob_state = _FakeState(), _FakeState()
+    alice, bob = _request(glb, alice_state), _request(glb, bob_state)
+
+    # Step 2: each writes a file; each file lands in that caller's session only
+    assert alice.write_file({'path': 'who.txt', 'content': 'alice'})['session'] == 'created'
+    assert bob.write_file({'path': 'who.txt', 'content': 'bob'})['session'] == 'created'
+    assert client.known['sb-a'].files == {'/home/tenki/who.txt': 'alice'}
+    assert client.known['sb-b'].files == {'/home/tenki/who.txt': 'bob'}
+
+    # Step 3: each caller's state names its own session, and each reads back its own file
+    assert alice_state.get(_key(glb)) == 'sb-a' and bob_state.get(_key(glb)) == 'sb-b'
+    assert alice.read_file({'path': 'who.txt'})['content'] == 'alice'
+    assert bob.read_file({'path': 'who.txt'})['content'] == 'bob'
+
+
+def test_a_callers_next_request_reconnects_to_the_same_session_and_creates_nothing(monkeypatch, logs):
+    # Step 1: the first request creates the session and leaves a file; its end releases only the handle
+    session = _Session('sb-1')
+    inst, client = _instance(monkeypatch, session, _Session('sb-unused'))
+    state = inst.state
+    inst.write_file({'path': 'notes.txt', 'content': 'kept'})
+    inst.endInstance()
+    assert session.calls.count('release') == 1 and 'close' not in session.calls and session.state == 'RUNNING'
+
+    # Step 2: the next request reconnects by the saved id: the same VM, no new session, no session change reported
+    second = _request(inst.IGlobal, state)
+    assert second.read_file({'path': 'notes.txt'}) == {
+        'path': '/home/tenki/notes.txt',
+        'content': 'kept',
+        'truncated': False,
+    }
+    assert len(client.created) == 1 and client.got == ['sb-1'] and _held(second) is session
+
+
+def test_a_reconnected_session_luxor_paused_is_resumed_through_the_recovery(monkeypatch, logs):
+    # Luxor paused the caller's session at max_duration between two requests: the next request resumes it
+    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    inst.endInstance()
+    session.state = 'PAUSED'
+    second = _request(inst.IGlobal, inst.state)
+    result = second.read_file({'path': 'notes.txt'})
+    assert (result['content'], result['session']) == ('kept', 'resumed')
+    assert session.calls.count('resume') == 1 and len(client.created) == 1
+
+
+def _ready_once_resumed(session):
+    """Make ``session``'s wait for readiness end when a resume another request of the caller asked for lands."""
+
+    def wait_ready(timeout=None):
+        """Record the wait, which ends with the session running."""
+        session.calls.append(('wait_ready', timeout))
+        session.state = 'RUNNING'
+
+    session.wait_ready = wait_ready
+
+
+def test_a_reconnected_session_another_request_is_resuming_is_waited_for_before_its_first_command(monkeypatch, logs):
+    """A request that reconnects while another request of the caller resumes the session waits for it to run."""
+    # Step 1: the caller's session, which another request of the caller is resuming as this one reconnects
+    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    inst.endInstance()
+    session.state = 'RESUMING'
+    _ready_once_resumed(session)
+
+    # Step 2: while the session still resumes there is no data plane to start a command on
+    start = session.start
+
+    def start_once_running(*argv, **kwargs):
+        """Start a command, refused as the SDK refuses it while the session still resumes."""
+        if session.state == 'RESUMING':
+            raise RuntimeError('sandbox data-plane endpoint unavailable')
+        return start(*argv, **kwargs)
+
+    session.start = start_once_running
+
+    # Step 3: the call waits for the resume, then warms the session up and reads; it asks for no resume of its own
+    second = _request(inst.IGlobal, inst.state)
+    result = second.read_file({'path': 'notes.txt'})
+    assert (result['content'], result['session']) == ('kept', 'resumed')
+    waited = session.calls.index(('wait_ready', mod._READY_WAIT_SECS))
+    assert ('start', ('true',), 10) in session.calls[waited:]
+    assert 'resume' not in session.calls and len(client.created) == 1
+
+
+def test_a_call_that_failed_while_another_request_resumes_the_session_waits_for_that_resume(monkeypatch, logs):
+    """A call that failed in a pause another request of the caller is resuming waits for that resume and runs again."""
+    # Step 1: this request's warm session, paused; by the time the failed call looks, another request of the caller
+    # has asked for the resume
+    session = _Session(files={'/home/tenki/a': '1'})
+    inst, _ = _used(monkeypatch, session)
+    session.state = 'PAUSED'
+    refresh = session.refresh
+
+    def resumed_by_another_request():
+        """The session's state, which the other request's resume has moved on from paused."""
+        if session.state == 'PAUSED':
+            session.state = 'RESUMING'
+        return refresh()
+
+    session.refresh = resumed_by_another_request
+    _ready_once_resumed(session)
+
+    # Step 2: the call runs again once the resume landed, on a fresh data plane and after a new warm-up; this request
+    # asks for no resume of its own
+    result = inst.read_file({'path': 'a'})
+    assert (result['content'], result['session']) == ('1', 'resumed')
+    waited = session.calls.index(('wait_ready', mod._READY_WAIT_SECS))
+    assert 'reset_data_plane' in session.calls[:waited] and ('start', ('true',), 10) in session.calls[waited:]
+    assert 'resume' not in session.calls
+
+
+def test_a_parallel_call_waits_while_its_request_recovers_the_session_it_reconnected_to(monkeypatch, logs):
+    """A call that comes in while its request recovers the reconnected session waits until the session runs."""
+    # Step 1: the caller's session, which another request of the caller is resuming as this request reconnects
+    session = _Session('sb-1', files={'/home/tenki/a': '1'})
+    inst, client = _used(monkeypatch, session)
+    inst.endInstance()
+    session.state = 'RESUMING'
+    _ready_once_resumed(session)
+
+    # Step 2: every command start and every file read is noted with the state it met; a start is refused while the
+    # session still resumes, as the SDK refuses it, while a read is not, so only its note shows when it ran
+    start, met, started = session.start, [], threading.Event()
+    read_bytes, read_met = session.fs.read_bytes, []
+
+    def start_noting_the_state(*argv, **kwargs):
+        """Note the state the start met, then start, refused while the session still resumes."""
+        met.append(session.state)
+        started.set()
+        if session.state == 'RESUMING':
+            raise RuntimeError('sandbox data-plane endpoint unavailable')
+        return start(*argv, **kwargs)
+
+    def read_noting_the_state(path):
+        """Note the state the read met, then read."""
+        read_met.append(session.state)
+        return read_bytes(path)
+
+    session.start, session.fs.read_bytes = start_noting_the_state, read_noting_the_state
+
+    # Step 3: as the first call turns to the recovery, a second call of the request comes in. The recovery goes on only
+    # once that call has asked for the session, so the two overlap however the threads are scheduled, and after
+    # giving it a second in which a call that did not wait would start a command on the resuming session
+    second = _request(inst.IGlobal, inst.state)
+    holder = second._session()
+    recover, get_session = holder._recover, holder._get_session
+    parallel, results, overlapped, asked = [], {}, [], threading.Event()
+
+    def asking_for_the_session(events):
+        """Note that the second call asks for the session, then ask for it."""
+        if parallel and threading.current_thread() is parallel[0]:
+            asked.set()
+        return get_session(events)
+
+    def with_a_second_call_coming_in(*args):
+        """Start the second call, wait until it asks for the session, give it a second to start a command, recover."""
+        if not parallel:
+            parallel.append(threading.Thread(target=lambda: results.update(b=second.read_file({'path': 'a'}))))
+            parallel[0].start()
+            overlapped.append(asked.wait(timeout=5))
+            started.wait(timeout=1)
+        return recover(*args)
+
+    holder._get_session, holder._recover = asking_for_the_session, with_a_second_call_coming_in
+    first = second.read_file({'path': 'a'})
+    parallel[0].join(timeout=10)
+
+    # Step 4: the second call asked for the session before the recovery went on; both calls read the file once it
+    # ran, the one warm-up ran once the resume landed, and nothing asked for a resume
+    assert overlapped == [True]
+    assert (first['content'], first['session']) == ('1', 'resumed')
+    assert results['b']['content'] == '1'
+    assert read_met == ['RUNNING', 'RUNNING']
+    assert met == ['RUNNING']
+    assert 'resume' not in session.calls and len(client.created) == 1
+
+
+@pytest.mark.parametrize('state', ['TERMINATED', 'USER_SHUTDOWN', 'GONE'])
+def test_a_session_luxor_ended_or_discarded_is_recreated_and_the_new_id_saved(monkeypatch, logs, state):
+    # Step 1: the caller's saved session was terminated, or discarded after the pause retention
+    old, new = _Session('sb-old'), _Session('sb-new')
+    inst, client = _used(monkeypatch, old, new)
+    inst.endInstance()
+    old.state = state
+
+    # Step 2: the next request creates a new session and saves its id in place of the old one
+    second = _request(inst.IGlobal, inst.state)
+    assert second.list_files({})['session'] == 'created'
+    assert len(client.created) == 2 and inst.state.get(_key(inst.IGlobal)) == 'sb-new'
+
+
+def test_the_saved_id_is_kept_for_one_running_stretch_plus_the_pause_retention(monkeypatch, logs):
+    inst, _ = _used(monkeypatch, _Session(), cfg={'max_duration_minutes': 30, 'pause_retention_hours': 2})
+    assert inst.state.ttls[_key(inst.IGlobal)] == 30 * 60 + 2 * 3600
+    # A retention longer than node state keeps a value is cut to its seven days
+    inst, _ = _used(monkeypatch, _Session(), cfg={'pause_retention_hours': 24 * 30})
+    assert inst.state.ttls[_key(inst.IGlobal)] == 7 * 24 * 3600
+
+
+@pytest.mark.parametrize('held', [True, False])
+def test_a_resume_saves_the_id_again_for_the_new_running_stretch(monkeypatch, logs, held):
+    """A resume starts a new running stretch, so the saved id is saved again after it, not only when the request began.
+
+    ``held``: Luxor paused the session during a request that already holds it, or between two requests, so the
+    next one reconnects (saving the id) and then resumes it.
+    """
+    # Step 1: the caller's session, created and used, then paused at max_duration during this request or after it
+    session = _Session('sb-1', files={'/home/tenki/a': '1'})
+    inst, _ = _used(monkeypatch, session, cfg={'max_duration_minutes': 1, 'pause_retention_hours': 1})
+    if not held:
+        inst.endInstance()
+        inst = _request(inst.IGlobal, inst.state)
+    session.state = 'PAUSED'
+
+    # Step 2: every save of the id is noted in the session's own record, so it is ordered against the resume
+    put = inst.state.put
+
+    def put_noting_the_save(key, value, ttl=None):
+        """Note the save among the session's calls, then save."""
+        session.calls.append(('saved', value, ttl))
+        put(key, value, ttl)
+
+    inst.state.put = put_noting_the_save
+
+    # Step 3: the call resumes the session, and the id is saved after the resume for a whole lifetime from it
+    result = inst.read_file({'path': 'a'})
+    assert (result['content'], result['session']) == ('1', 'resumed')
+    resumed = session.calls.index('resume')
+    assert ('saved', 'sb-1', 60 + 3600) in session.calls[resumed:]
+    assert inst.state.get(_key(inst.IGlobal)) == 'sb-1'
+    assert not any('could not keep' in line for line in logs)
+
+
+def test_a_resume_given_up_on_that_lands_after_all_saves_the_id_again(monkeypatch, logs):
+    """R97: the next call finds the session running and only warms it up; the landed resume still renews the id."""
+    # A pause the node's resume gives up on (the SDK's wait times out and the session still reads RESUMING)
+    session = _Session('sb-1', files={'/home/tenki/a': '1'})
+    inst, _ = _used(monkeypatch, session, cfg={'max_duration_minutes': 1, 'pause_retention_hours': 1})
+    session.state = 'PAUSED'
+    monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0)
+
+    def slow_resume():
+        session.calls.append('resume')
+        session.state = 'RESUMING'
+        raise mod.ResumeWaitTimeoutError('timeout waiting for sandbox sb-1 to resume')
+
+    session.resume = slow_resume
+    put = inst.state.put
+
+    def noting(key, value, ttl=None):
+        session.calls.append(('saved', value, ttl))
+        put(key, value, ttl)
+
+    inst.state.put = noting
+    assert 'error' in inst.read_file({'path': 'a'})
+
+    # Luxor finishes the resume; the next call warms the session up and reads the file
+    session.state = 'RUNNING'
+    session.calls.append('landed')
+    assert inst.read_file({'path': 'a'})['content'] == '1'
+
+    # The id is saved for a lifetime from the landed resume (max duration plus pause retention)
+    landed = session.calls.index('landed')
+    assert ('saved', 'sb-1', 60 + 3600) in session.calls[landed:]
+
+
+def test_two_first_requests_of_one_caller_keep_one_session(monkeypatch, logs):
+    # Step 1: while this request creates its session, a concurrent request of the same caller saves one first
+    state = _FakeState()
+    other = _Session('sb-other')
+    holder = {}
+
+    def created_while_another_request_saved_first():
+        holder['client'].known['sb-other'] = other
+        state.put(_key(holder['glb']), 'sb-other')
+
+    mine = _Session('sb-mine')
+    original_create = _Client.create
+
+    def create(self, **kwargs):
+        created_while_another_request_saved_first()
+        return original_create(self, **kwargs)
+
+    monkeypatch.setattr(_Client, 'create', create)
+    inst, client = _instance(monkeypatch, mine, state=state)
+    holder['client'], holder['glb'] = client, inst.IGlobal
+
+    # Step 2: this request uses the winner and closes its own
+    assert inst.write_file({'path': 'a.txt', 'content': 'x'})['success'] is True
+    assert other.files == {'/home/tenki/a.txt': 'x'} and mine.state == 'TERMINATED'
+    assert state.get(_key(inst.IGlobal)) == 'sb-other'
+
+
+class _RefusingState(_FakeState):
+    """A caller's state whose save of a session id fails, after storing it or before."""
+
+    def __init__(self, *, stores):
+        """Fail every put; ``stores`` says whether the value lands first (an answer lost after the write)."""
+        super().__init__()
+        self.stores = stores
+
+    def put(self, key, value, ttl=None):
+        """Store the value only when the failure comes after the write, then fail."""
+        if self.stores:
+            super().put(key, value, ttl)
+        raise RuntimeError('state.put: the server did not answer')
+
+
+@pytest.mark.parametrize('stores', [False, True])
+def test_a_session_whose_claim_failed_is_closed_unless_its_id_was_saved(monkeypatch, logs, stores):
+    """A created session no saved id names is closed when its claim fails; one the failed save stored keeps running."""
+    # Step 1: a first request whose save of the new session's id raises
+    session = _Session('sb-new')
+    inst, _ = _instance(monkeypatch, session, state=_RefusingState(stores=stores))
+
+    # Step 2: the call fails with the save's error, and the request holds no session
+    assert 'did not answer' in inst.list_files({}).get('error', '')
+    assert _held(inst) is None
+
+    # Step 3: unsaved, the session is closed at once; saved, it is the caller's and keeps running, without this
+    # request's handle on it
+    assert session.state == ('RUNNING' if stores else 'TERMINATED')
+    assert session.calls.count('release') == (1 if stores else 0)
+
+    # Step 4: the cleanup leaves the caller's state as the save left it: naming the session that keeps running, or
+    # naming none
+    assert inst.state.get(_key(inst.IGlobal)) == ('sb-new' if stores else None)
+
+
+class _UnreadableState(_RefusingState):
+    """A caller's state that stops answering once a save fails, so the saved id cannot be read either."""
+
+    def __init__(self):
+        """Answer until the first save, which fails without storing."""
+        super().__init__(stores=False)
+        self.down = False
+
+    def put(self, key, value, ttl=None):
+        """Fail, and stop answering reads from now on."""
+        self.down = True
+        super().put(key, value, ttl)
+
+    def get(self, key, default=None):
+        """The stored value, until a save has failed."""
+        if self.down:
+            raise RuntimeError('state.get: the server did not answer')
+        return super().get(key, default)
+
+
+def test_a_session_whose_claim_cannot_be_read_back_keeps_running_without_the_requests_handle(monkeypatch, logs):
+    """A created session whose save failed, and whose saved id cannot be read, is left to its lifetime, its handle freed."""
+    # Step 1: a first request whose save fails, after which the caller's state cannot be read
+    session = _Session('sb-new')
+    inst, _ = _instance(monkeypatch, session, state=_UnreadableState())
+
+    # Step 2: the call fails with the save's own error, not the failed read-back's; the session runs on, and this
+    # request let go of its handle
+    assert inst.list_files({}).get('error') == 'state.put: the server did not answer'
+    assert session.state == 'RUNNING' and session.calls.count('release') == 1 and _held(inst) is None
+
+
+def test_a_late_renewal_never_writes_back_an_id_another_request_replaced(monkeypatch, logs):
+    """A reconnect's renewal of the saved id writes only while the id still names the session it reconnected to."""
+    # Step 1: the caller's session S, saved; a reconnect finds it running
+    session = _Session('sb-1')
+    inst, _ = _used(monkeypatch, session)
+    state, glb = inst.state, inst.IGlobal
+    holder = mod.CallerSession(glb, state, _key(glb))
+
+    # Step 2: before the renewal, another request of the caller saved its new session T in S's place
+    get = glb.client.get
+
+    def replaced_meanwhile(sid):
+        """Answer S, as it was running when looked up, once T has been saved in its place."""
+        found = get(sid)
+        state.put(_key(glb), 'sb-2')
+        return found
+
+    glb.client.get = replaced_meanwhile
+    assert holder._reconnect('sb-1') is session
+
+    # Step 3: the late renewal left T in place
+    assert state.get(_key(glb)) == 'sb-2'
+
+
+def test_edits_of_one_file_from_two_requests_of_the_caller_keep_both_changes(monkeypatch, logs):
+    """Two requests of one caller on one session take the same lock for one file, so neither edit drops the other."""
+    # Step 1: the caller's session with one file; a second request reconnects to it
+    session = _Session('sb-1', files={'/home/tenki/a': 'x = 1\ny = 1\n'})
+    first, _ = _used(monkeypatch, session)
+    second = _request(first.IGlobal, first.state)
+    second.list_files({})
+    assert _held(second) is session
+
+    # Step 2: the first edit to read holds its read until the other edit asks for the same file's lock, so the two
+    # meet at the lock however the threads are scheduled
+    meeting = _MeetAtTheFileLock(first.state, session.fs.read_bytes)
+    session.fs.read_bytes = meeting.read
+    results = _parallel(
+        lambda: first.edit_file({'path': 'a', 'old_text': 'x = 1', 'new_text': 'x = 10'}),
+        lambda: second.edit_file({'path': 'a', 'old_text': 'y = 1', 'new_text': 'y = 10'}),
+    )
+
+    # Step 3: the second edit waited for the first's lock, both succeeded, and the file holds both changes
+    assert meeting.met
+    assert all(result['success'] for result in results), results
+    assert session.files['/home/tenki/a'] == 'x = 10\ny = 10\n'
+
+
+def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch, logs):
+    # After two callers' calls, the IGlobal holds only its configuration's client and settings
+    client = _Client(_Session('sb-a'), _Session('sb-b'))
+    glb, _ = _global(monkeypatch, {'apikey': _KEY}, client)
+    glb.beginGlobal()
+    before = dict(vars(glb))
+    for _ in range(2):
+        inst = _request(glb)
+        inst.write_file({'path': 'a.txt', 'content': 'x'})
+        inst.endInstance()
+    assert vars(glb) == before
+    assert not any(isinstance(value, _Session) for value in vars(glb).values())
+    assert not hasattr(glb, 'session') and not hasattr(glb, 'path_locks') and not hasattr(glb, '_resumes')
+
+
+def test_end_of_a_failed_request_releases_its_handle(monkeypatch, logs):
+    session = _Session(fail={'list': mod.InvalidStateError('directory not empty')})
+    inst, _ = _instance(monkeypatch, session)
+    assert inst.list_files({})['error'] == 'directory not empty'
+    inst.endInstance()
+    assert session.calls.count('release') == 1 and session.state == 'RUNNING' and inst._caller_session is None
+
+
+def test_a_request_that_never_used_the_session_looks_nothing_up(monkeypatch, logs):
+    inst, client = _instance(monkeypatch)
+    inst.endInstance()
+    assert client.got == [] and client.created == [] and inst.state.values == {}
+
+
+def test_the_node_passes_its_lints():
+    lint_script = _ROOT / 'scripts' / 'lint-node-code.py'
+    spec = importlib.util.spec_from_file_location('_lint_node_code_for_tenki', lint_script)
+    lint = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lint)
+    assert [str(finding) for finding in lint.lint_node(_NODES_SRC / 'nodes' / 'tool_tenki')] == []
 
 
 def test_a_create_that_left_a_sandbox_running_closes_it(monkeypatch, logs):
@@ -1187,7 +1949,7 @@ def test_a_create_that_left_a_sandbox_running_closes_it(monkeypatch, logs):
     ('error', 'cfg', 'says', 'logged'),
     [
         (mod.PermissionDeniedError('API key requires Secrets access'), _PRIVATE, 'needs Secrets access', 'Secrets'),
-        (mod.QuotaExceededError('max concurrent jobs reached (limit: 5)'), {}, 'limit of the Tenki', "workspace's"),
+        (mod.QuotaExceededError('max concurrent jobs reached (limit: 5)'), {}, 'limit of the Luxor', "workspace's"),
         (mod.PermissionDeniedError('API key requires Secrets access'), {}, 'API key requires Secrets access', None),
     ],
 )
@@ -1207,7 +1969,10 @@ def test_every_file_call_is_sent_with_the_deadline(monkeypatch, logs):
     inst.make_directory({'path': 'd'})
     inst.delete_path({'path': 'd'})
     assert {name for name, _ in session.deadlines} == shims.UNARY_FILE_CALLS
-    assert {timeout for _, timeout in session.deadlines} == {90}
+    # A change made under its file's lock ends before the lock's lease does, which is shorter than the deadline
+    locked = [timeout for name, timeout in session.deadlines if name in ('write_file', 'remove')]
+    assert {timeout for name, timeout in session.deadlines if name not in ('write_file', 'remove')} == {90}
+    assert locked and all(0 < timeout <= mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS for timeout in locked)
 
 
 def test_a_session_whose_file_calls_cannot_be_bounded_is_closed_instead_of_used(monkeypatch, logs):
@@ -1599,37 +2364,64 @@ def test_edit_file_refuses_bad_input_without_touching_the_sandbox(monkeypatch, l
 
 
 def test_a_write_sent_with_an_edit_of_the_same_file_is_not_lost(monkeypatch, logs):
-    # Dylan's review of 67a0b2f6: a write landing between an edit's read and its write was overwritten by the old
-    # content plus the edit, and both calls reported success.
+    """A write sent while an edit of the same file has read it waits for the edit's lock, so the edit never overwrites it."""
+    # Step 1: the edit holds its read until the write asks for the file's lock, so the two meet at the lock however
+    # the threads are scheduled
     session = _Session(files={'/home/tenki/app.py': 'a = 1\n'})
     inst, _ = _instance(monkeypatch, session)
-    reading, written = threading.Event(), threading.Event()
-    read_bytes = session.fs.read_bytes
-
-    def slow_read(path):
-        text = read_bytes(path)
-        reading.set()
-        written.wait(timeout=0.5)  # a write that is not held back lands here
-        return text
+    meeting = _MeetAtTheFileLock(inst.state, session.fs.read_bytes)
+    session.fs.read_bytes = meeting.read
 
     def write():
-        reading.wait(timeout=5)
-        result = inst.write_file({'path': 'app.py', 'content': 'rewritten\n'})
-        written.set()
-        return result
+        """Write the file once the edit has read it."""
+        meeting.reading.wait(timeout=5)
+        return inst.write_file({'path': 'app.py', 'content': 'rewritten\n'})
 
-    session.fs.read_bytes = slow_read
+    # Step 2: the write waited for the edit's lock, both succeeded, and the write, sent last, is what the file holds
     edit, write = _parallel(lambda: inst.edit_file({'path': 'app.py', 'old_text': 'a = 1', 'new_text': 'a = 2'}), write)
+    assert meeting.met
     assert edit['success'] and write['success'] and session.files['/home/tenki/app.py'] == 'rewritten\n'
 
 
+def test_an_edit_that_held_its_lock_for_most_of_the_lease_does_not_send_its_write(monkeypatch, logs):
+    """A read that ran nearly to the end of the lock's lease stops the edit before its write, so no later change is lost."""
+    # Step 1: a clock the test moves, for the node and its file calls alike
+    clock = [1000.0]
+    moved = SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep)
+    monkeypatch.setattr(mod, 'time', moved)
+    monkeypatch.setattr(shims, 'time', moved)
+
+    # Step 2: a read that answers only when the lease has nearly run out, as a stalled read does
+    session = _Session(files={'/home/tenki/app.py': 'a = 1\n'})
+    inst, _ = _used(monkeypatch, session)
+    read_bytes = session.fs.read_bytes
+
+    def slow_read(path):
+        """Read the file, then let most of the lock's lease pass before answering."""
+        # The read itself is sent in time; the answer comes back with a second of the lease left
+        text = read_bytes(path)
+        clock[0] += mod.STATE_LOCK_LEASE - 1
+        return text
+
+    session.fs.read_bytes = slow_read
+
+    # Step 3: the write is never sent, the file is as it was, and the agent is told why
+    result = inst.edit_file({'path': 'app.py', 'old_text': 'a = 1', 'new_text': 'a = 2'})
+    assert not result['success'] and 'stopped before its write_file call was sent' in result['error']
+    assert session.files['/home/tenki/app.py'] == 'a = 1\n'
+    assert 'write_file' not in [name for name, _ in session.deadlines]
+
+
 def test_edits_of_different_files_run_together_and_edits_of_one_file_keep_both_changes(monkeypatch, logs):
+    """Edits of two files read at once; two edits of one file take turns at its lock and keep both changes."""
+    # Step 1: edits of different files both read before either goes on, so neither waits for the other's lock
     session = _Session(files={'/home/tenki/a': 'x = 1\ny = 1\n', '/home/tenki/b': 'z = 1\n'})
     inst, _ = _instance(monkeypatch, session)
     read_bytes = session.fs.read_bytes
     together = threading.Barrier(2, timeout=5)  # broken, failing both edits, if one waits for the other's lock
 
     def read_together(path):
+        """Read once the other edit has reached its read as well."""
         together.wait()
         return read_bytes(path)
 
@@ -1639,19 +2431,13 @@ def test_edits_of_different_files_run_together_and_edits_of_one_file_keep_both_c
         lambda: inst.edit_file({'path': 'b', 'old_text': 'z = 1', 'new_text': 'z = 2'}),
     )
     assert all(result['success'] for result in results), results
-    both_read = threading.Barrier(2, timeout=0.5)  # without a lock, both edits of one file read before either writes
 
-    def read_slowly(path):
-        text = read_bytes(path)
-        try:
-            both_read.wait()
-        except threading.BrokenBarrierError:
-            pass
-        return text
-
-    session.fs.read_bytes = read_slowly
+    # Step 2: two edits of one file meet at its lock however the threads are scheduled, and both changes are kept
+    meeting = _MeetAtTheFileLock(inst.state, read_bytes)
+    session.fs.read_bytes = meeting.read
     edits = [{'path': 'a', 'old_text': old, 'new_text': old + '0'} for old in ('x = 2', 'y = 1')]
     _parallel(*[lambda args=args: inst.edit_file(args) for args in edits])
+    assert meeting.met
     assert session.files == {'/home/tenki/a': 'x = 20\ny = 10\n', '/home/tenki/b': 'z = 2\n'}
 
 
@@ -1894,7 +2680,7 @@ def test_tool_descriptions_state_the_configured_limits_and_that_a_lifetime_pause
     tools = inst._collect_tool_methods()
     descriptions = {name: method.__tool_meta__['description'](inst) for name, method in tools.items()}
     assert 'Execution timeout: 77s.' in descriptions['run_command'] and '1234 characters' in descriptions['read_file']
-    assert all('Tenki pauses a session that reaches its maximum lifetime' in text for text in descriptions.values())
+    assert all('Luxor pauses a session that reaches its maximum lifetime' in text for text in descriptions.values())
 
 
 def test_the_session_field_lists_every_value_the_node_reports():
@@ -1903,9 +2689,15 @@ def test_the_session_field_lists_every_value_the_node_reports():
 
 def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_secret():
     source = (_NODES_SRC / 'nodes' / 'tool_tenki' / 'IGlobal.py').read_text()
-    fields = _SERVICES['fields']
-    assert [name for name in fields if f"'{name.removeprefix('tenki.')}'" not in source] == []
-    assert [name for name, field in fields.items() if field.get('secure')] == ['tenki.apikey']
+    fields = _SERVICES['propertyDefinitions']
+    unread = [
+        name
+        for name in fields
+        if f'cfg.{name.removeprefix("tenki.")}' not in source and f"'{name.removeprefix('tenki.')}'" not in source
+    ]
+    assert unread == []
+    assert [name for name, field in fields.items() if field.get('secret')] == ['tenki.apikey']
+    assert fields['tenki.apikey']['required'] is True and fields['tenki.apikey']['env'] == 'ROCKETRIDE_TENKI_KEY'
     arrays = {name for name, field in fields.items() if field['type'] == 'array'}
     assert arrays == {'tenki.secret_policies', 'tenki.allow_domains', 'tenki.toolGroups'}
-    assert set(_SERVICES['shape'][0]['properties']) == {'type', *fields}
+    assert set(_SERVICES['properties']) == {'type', *fields}

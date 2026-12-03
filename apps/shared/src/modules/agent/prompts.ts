@@ -243,7 +243,7 @@ The workspace has three top-level directories you work in, apps/, nodes/ and pip
 
 apps/       - platform apps. Each apps/<folder>/ is a React + TypeScript project.
               package.json carries the control-plane "appManifest" block: id
-              ("<developerId>.<name>"), projectId (GUID), publisher, name,
+              ("<name>"), projectId (GUID), publisher, name,
               description, icon, categories, mode (free|subscription|paywall),
               and contributes.configuration (user-visible settings). App code
               imports only from 'shell' (plus React), never from another app.

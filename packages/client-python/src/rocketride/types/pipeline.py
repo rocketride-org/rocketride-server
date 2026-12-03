@@ -32,6 +32,7 @@ Types Defined:
     PipelineComponent: Individual processing unit within a pipeline
     PipelineInputConnection: Data flow connection between components
     PipelineConfig: Complete pipeline configuration with components and execution parameters
+    SUBMIT_RESULT: What submit() returns: the pipe close body plus the resolution stamps
 
 Pipeline Architecture:
     Pipelines consist of components connected in a directed graph where data flows
@@ -84,7 +85,7 @@ Usage:
     token = await client.use(pipeline=config)
 """
 
-from typing import Any, TypedDict, Optional
+from typing import Any, List, Literal, TypedDict, Optional
 
 # Create TypedDict dynamically to avoid keyword conflict
 PipelineInputConnection = TypedDict(
@@ -94,6 +95,50 @@ PipelineInputConnection = TypedDict(
         'from': str,  # REQUIRED
     },
 )
+
+
+class BillingPlan(TypedDict, total=False):
+    """
+    One billing plan of a store listing's ``billing.plans`` — the
+    Stripe-shaped pricing proposal that rides every deploy and goes live on
+    store approval. Apps carry it in ``appManifest.billing``, pipelines in
+    the ``store.billing`` block.
+    """
+
+    nickname: str  # Plan display name ("Starter", "Pro")
+    amountCents: int | float  # Price in cents, as declared (the TypeScript `number`); whole cents in practice
+    currency: str  # ISO currency code
+    interval: str  # Billing interval ("month", "year", "one_time")
+    metadata: dict[str, Any]  # Opaque plan metadata, preserved verbatim
+
+
+class PipeStoreBilling(TypedDict):
+    """The ``billing`` entry of a store block."""
+
+    plans: list[BillingPlan]
+
+
+class PipeStoreBlock(TypedDict, total=False):
+    """
+    The ``store`` block of a ``.pipe``: the pipeline's store listing. A
+    pipeline carries one when it is deployed: the packer and the deploy door
+    add the default block to a pipe that has none (a version stored by an
+    earlier release can lack it). Mirrors an app's ``appManifest``
+    listing fields; ``project_id``, ``name``, ``description`` and ``source``
+    stay at the pipe's root and are never duplicated here. The engine never
+    sees the block.
+    """
+
+    version: str  # The pipeline's own version (major.minor.patch), as an app's package version
+    tagline: str  # One-line tagline for the store card
+    categories: list[str]  # Store categories
+    tags: list[str]  # Free tags
+    icon: str  # Icon path, relative to the pipe file's directory
+    readme: str  # README path (the store page), relative to the pipe file's directory
+    links: dict[str, str]  # Links the listing shows, label -> URL
+    mode: Literal['free', 'subscription', 'paywall']  # Monetization mode
+    billing: PipeStoreBilling  # Pricing plans
+
 
 PipelineControlConnection = TypedDict(
     'PipelineControlConnection',
@@ -135,9 +180,61 @@ class PipelineConfig(TypedDict, total=False):
     components: list[PipelineComponent]  # Array of pipeline components - REQUIRED
     source: Optional[str]  # ID of the component that serves as the pipeline entry point
     project_id: str  # Project identifier for organization and permissions
+    store: PipeStoreBlock  # The store listing; a pipe deployed without one gets the default block
+    parameters: dict[str, str]  # Per-call params: public name -> 'nodeId.configKey'
+    # The storage roots beyond its run's anchor this pipeline's nodes reach
+    # through self.files ('@Development/kb', '=team/<tid>/kb', '@org/shared');
+    # resolved through the run's owner when it starts (a root the owner
+    # cannot reach refuses the start); refused on a @public publish
+    roots: list[str]
     viewport: dict[str, Any]  # UI viewport settings for visual editors
     docRevision: int  # Editor document revision counter for change tracking
     isLocked: bool  # Whether the canvas is locked from editing
     snapToGrid: bool  # Whether node snapping to grid is enabled
     snapGridSize: list[int]  # Grid size for snapping [x, y]
     editorMode: str  # Active editor mode (e.g. 'design', 'status', 'flow')
+
+
+#: How much of a request's flow the engine records and sends as FLOW events,
+#: from nothing to every node's input and output: ``use()`` and ``submit()``
+#: take it, and so does a DataPipe for its own transaction.
+PipelineTraceLevel = Literal['none', 'metadata', 'summary', 'full']
+
+
+class AppPipeRef(TypedDict):
+    """
+    An app's OWN pipe, named by reference: ``use(app=...)``, ``submit(app=...)`` and ``validate(app=...)`` take it in place of a pipeline.
+
+    The server loads the pipe itself, from a version of the app it serves
+    the caller, and runs it only when it is one of the ``.pipe`` files that
+    version shipped, unchanged since deploy. The run is then verifiably the
+    app's: its connections are the ones your organization chose for the app
+    (agent key ``app:<appId>/<project_id>``), and a body-sent run never shares
+    its control. A version deployed before apps recorded their pipes is
+    refused until it is redeployed. All three members are required (a
+    TypeScript app on the shell has its client fill ``appId`` and
+    ``version``; a Python client has no app to take them from).
+    """
+
+    appId: str  # The app's registry name, developerId.slug
+    pipe: str  # The pipe's path inside the app's deployed source ('pipelines/summarize.pipe')
+    version: int  # The registry version of the app the caller is served
+
+
+class SUBMIT_RESULT(TypedDict, total=False):
+    """
+    What ``submit()`` returns: the pipe ``close`` body plus the stamps.
+
+    The close body's own fields (``result_types``, ``objects`` ...) ride
+    beside these. Stamps:
+    """
+
+    token: str  # The control id that answered: opaque, transient, valid for the life of the control; never persist it
+    address: str  # The address that answered: developerId.pipelineId.source (the stable identity, beside the id)
+    resolved: Literal['@spec', '@me', '@team', '@org', '@public']  # The rung that answered
+    team: str  # On '@team': the answering team
+    version: int  # The artifact version (absent on '@spec')
+    engineKey: str  # The engine the request ran on (shape key, owner-qualified)
+    converged: Literal['none', 'started']  # 'none': an existing control answered; 'started': this call created one
+    ignored: List[str]  # Server-controlled arguments a name call passed (threads/args/env/ttl/appId)
+    appId: str  # The app the spec run was started for (absent for a name call and a spec run for no app)

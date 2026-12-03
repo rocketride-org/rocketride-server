@@ -23,11 +23,18 @@
 
 """
 OpenAI binding for the ChatLLM.
+
+The node reaches OpenAI through the egress proxy, on the connection its
+caller's levels chose (its service declares an ``openai`` credential): every
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
 """
 
 from typing import Any, Dict
-from ai.common.chat import ChatBase
-from ai.common.config import Config
+
+from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 from langchain_openai import ChatOpenAI
 from openai import OpenAI, APIError, AuthenticationError, RateLimitError, APIConnectionError
 
@@ -44,70 +51,98 @@ class _ResponsesChatOpenAI(ChatOpenAI):
         return super()._stream(*args, **kwargs)
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Create an OpenAI chat bot.
+
+    One ``ChatOpenAI`` and one raw ``OpenAI`` client, both aimed at the egress
+    proxy for the node's connection; the model, its output window and the
+    temperature are the call's (``call_kwargs``), so one control serves every
+    model. The chat holds no key: the proxy writes the connection's own in.
     """
 
     # Reasoning-capable models route through the OpenAI Responses API so we can
     # stream the reasoning summary as well as the answer.
     SUPPORTS_REASONING_STREAMING = True
     SUPPORTS_NATIVE_TOOLS = True
-    _responses_llm = None
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the OpenAI chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal); its ``url``
+                already ends in the type's ``/v1``.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        # Every client sends to the proxy's URL for the connection, through
+        # the same two httpx clients (EgressChat); the SDK requires a key, so
+        # each gets a placeholder, which the proxy replaces with the
+        # connection's own
+        self._egress_begin(credential)
 
-        # Get the api key, don't save it
-        apikey = config.get('apikey')
-        self._apikey = apikey
+        # Raw client for the Responses API path (reasoning models), and the
+        # LangChain object every other request binds its values onto
+        self._raw_client = OpenAI(base_url=credential.url, api_key=PLACEHOLDER_KEY, http_client=self._http_client)
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, **self._chat_openai_kwargs())
 
-        # Reasoning models stream via the Responses API + max_completion_tokens.
-        if self._is_reasoning:
-            # Raw client for the Responses API path (reasoning models).
-            self._raw_client = OpenAI(api_key=apikey)
-            self._llm = ChatOpenAI(
-                model=self._model,
-                api_key=apikey,
-                model_kwargs={'max_completion_tokens': self._modelOutputTokens},
-            )
-        else:
-            self._raw_client = None
-            self._llm = ChatOpenAI(
-                model=self._model,
-                api_key=apikey,
-                temperature=config['temperature'] if 'temperature' in config else 0,
-                max_tokens=self._modelOutputTokens,
-            )
+    def raw_openai_client(self) -> Any:
+        """
+        Return None: a reasoning model streams through the Responses API (``_raw_client``).
 
-        # Save our chat class into the bag
-        bag['chat'] = self
+        The base would build a client of its own from the LangChain object's
+        base URL, now the proxy's, without the proxy's hooks. OpenAI never
+        took that path (its LangChain object had no base URL) and still does not.
+        """
+        return None
+
+    def call_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's request values.
+
+        A reasoning model (the branch's ``reasoning`` constant) takes
+        ``max_completion_tokens`` and no temperature; any other model takes
+        ``max_tokens`` and the call's temperature.
+        """
+        call = self.call
+        if call.reasoning:
+            return {'model': call.model, 'max_completion_tokens': call.output_tokens}
+        return {'model': call.model, 'max_tokens': call.output_tokens, 'temperature': call.settings['temperature']}
 
     def _turn_llm(self) -> ChatOpenAI:
-        # Reasoning models take turns on the Responses API, stateless (store=False), so their
-        # encrypted reasoning rides back in the conversation between tool calls.
-        if not self._is_reasoning:
+        """
+        Return the client a turn runs on: the Responses API for a reasoning model.
+
+        Reasoning models take turns on the Responses API, stateless
+        (store=False), so their encrypted reasoning rides back in the
+        conversation between tool calls. One client serves every reasoning
+        model: it is aimed at the proxy like the others and kept in the keyed
+        cache, and the turn binds the call's model and output window
+        (``call_kwargs``; the Responses payload takes ``max_completion_tokens``
+        as its ``max_output_tokens``).
+        """
+        if not self.call.reasoning:
             return self._llm
-        if self._responses_llm is None:
-            self._responses_llm = _ResponsesChatOpenAI(
-                model=self._model,
-                api_key=self._apikey,
+
+        def build() -> ChatOpenAI:
+            return _ResponsesChatOpenAI(
+                model=UNBOUND_MODEL,
+                **self._chat_openai_kwargs(),
                 use_responses_api=True,
-                max_tokens=self._modelOutputTokens,
                 reasoning={'summary': 'auto'},
                 include=['reasoning.encrypted_content'],
                 store=False,
             )
-        return self._responses_llm
+
+        return self._keyed_handle('responses_turn', build)
 
     def is_retryable_error(self, error):
         """

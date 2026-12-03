@@ -11,6 +11,8 @@
  * - DESIGN: the pipeline canvas (the only page with Save).
  * - DEVELOPMENT: one self-contained {@link SourcePanel} per source over the
  *   dev run-log continuum — live monitoring, replay player, log, analysis.
+ * - PARAMS: the {@link ParamsPanel} (every param-capable field, the expose
+ *   toggle and public names, the live call examples; plan §5.5)
  * - DEPLOY: the {@link DeployPanel} (version strip, where-live,
  *   history), composed here like the sibling pages — capability-fed from the
  *   host's `fetchDeployLifecycle`/publish/deploy closures; its presence
@@ -24,9 +26,15 @@
  */
 
 import React, { useState, useCallback, useRef, useMemo, useEffect, CSSProperties, ReactNode } from 'react';
+import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
+import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
+import { DeveloperIdBanner } from './components/DeveloperIdBanner';
+import { ConversionBanner } from './components/ConversionBanner';
+import type { IConversionBanner } from './convertOnOpen';
+import type { ICatalogGate } from './catalogGate';
 
 import { TabPanel } from 'shell';
-import { ContentHeader } from 'shell';
+import { Button, ContentHeader, EmptyState } from 'shell';
 import { TabControl } from 'shell';
 import type { ViewMenu } from 'shell';
 import CanvasPanel from 'shared/tools/pipelines/panels/design/canvas';
@@ -42,11 +50,21 @@ import { SourcePanel } from './panels/development/SourcePanel';
 // DeploymentView, which imports SourcePanel back from this module — file
 // paths keep the cross-module reference cycle-free.
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
+import { isSourceRunning } from './runningControls';
+import type { RunningBySource } from './runningControls';
 import { createLiveEventStore, type LiveEventStore } from './panels/development/hooks/liveEventSession';
 import type { ProjectViewMode, ViewState, TaskStatus } from './types';
 import { DeployTab } from './panels/deploy';
+import { PackagePanel } from './panels/package';
+import type { IAssetsHost } from '../../components/assets';
 import type { IPipelineDeploy } from './panels/deploy';
+import type { IReviewHost } from '../appdev/views/builder/panels/review/ReviewView';
 import { TASK_STATE } from './types';
+import { sourceKindOf } from './panels/deploy/sourceKind';
+import type { SourceKind } from './panels/deploy/sourceKind';
+import { sourceInputLanes } from './panels/params/callBody';
+import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
+import type { ServiceParamDescriptor } from 'rocketride';
 
 
 // =============================================================================
@@ -73,6 +91,9 @@ export interface IProjectViewProps {
 	documentTitle?: string;
 	/** Available node service definitions (keyed by provider). */
 	servicesJson: Record<string, any>;
+	/** What DESIGN shows instead of the canvas while no catalog is held
+	 *  (catalogGate); null or absent draws the canvas. */
+	canvasGate?: ICatalogGate | null;
 	/** Whether the host is connected to the RocketRide server. */
 	isConnected: boolean;
 	/** Whether a connection is configured to use RocketRide Cloud. */
@@ -81,6 +102,24 @@ export interface IProjectViewProps {
 	statusMap: Record<string, TaskStatus>;
 	/** Server host URL for {host} placeholder replacement in endpoint URLs. */
 	serverHost?: string;
+	/** Mints the owner's scoped key for one endpoint address (the endpoint modal's Create API key; plan 2.4). */
+	onCreateEndpointKey?: EndpointKeyMinter;
+	/** Opens a node's front end for its `open-tool` note: the host op `openTool(appId, address, nodeId)` (plan 3.6). */
+	onOpenTool?: OpenToolHandler;
+	/** The org's developer id as KNOWN: '' = none claimed yet (the onboarding banner shows), undefined = unknown (no banner). */
+	knownDeveloperId?: string;
+	/** Claims the org's developer id (org admins); absent = this host cannot claim. */
+	onRegisterDeveloper?: (developerId: string) => Promise<string>;
+	/** Whether the viewer may claim (org admin): false shows the member guidance, undefined = unknown (the form shows, the server decides). */
+	canRegisterDeveloper?: boolean;
+	/** The canvas found nodes with keys their schema does not declare (plan §5.6.8); the frame converts through the server. */
+	onUnknownConfigKeys?: (nodeIds: string[]) => void;
+	/** The red gear's hover text per node id: the converter's refusal, or "connect to convert". */
+	configMessages?: Record<string, string>;
+	/** The last conversion's report (the banner below the strip); null = none. */
+	conversion?: IConversionBanner | null;
+	/** The files beside the pipeline file (PACKAGE › Assets); absent = the host cannot reach them. */
+	assetsHost?: IAssetsHost;
 	/** Whether the document has unsaved changes. */
 	isDirty?: boolean;
 	/** Whether the document is a new (never-saved) file. */
@@ -103,8 +142,14 @@ export interface IProjectViewProps {
 	 * failure so the canvas can retry; resolve undefined for a genuine miss.
 	 */
 	getNodeSchema?: (provider: string) => Promise<Record<string, any> | undefined>;
-	/** Called for pipeline run/stop/restart actions. Trace level and idle-timeout (TTL) are resolved host-side from the pipeline-builder settings. */
-	onPipelineAction?: (action: 'run' | 'stop' | 'restart', source?: string) => void;
+	/**
+	 * The caller's developer id (the first segment of every address, plan
+	 * §2.2), for the API Params page's call examples. absent until the host knows
+	 * it, when the examples show a placeholder.
+	 */
+	developerId?: string;
+	/** Called for pipeline run/stop/restart actions. Trace level and idle-timeout (TTL) are resolved host-side from the pipeline-builder settings. A run may resolve whether it started (see `IPipelineEditorHost.runAction`). */
+	onPipelineAction?: (action: 'run' | 'stop' | 'restart', source?: string) => void | Promise<boolean>;
 	/** Called when view state changes (mode, flowViewMode, viewport). */
 	onViewStateChange?: (viewState: ViewState) => void;
 	/** Called when the user clicks an external link in the canvas. */
@@ -129,6 +174,8 @@ export interface IProjectViewProps {
 	clearPendingOAuthTokens?: () => void;
 	/** Called when the user requests a save (Ctrl+S or menu). */
 	onSave?: () => void;
+	/** Puts the document back to its saved state (the PACKAGE page's Cancel); absent = the host cannot. */
+	onRevert?: () => void | Promise<void>;
 	/** SaaS-only: export/download the current pipeline. Forwarded to the canvas. */
 	onExport?: () => void;
 	/** When true, the canvas is fully read-only: editing, saving, and run/stop are disabled. */
@@ -150,6 +197,13 @@ export interface IProjectViewProps {
 	 */
 	liveLogEvents?: TaskEventMessage[];
 	/**
+	 * The lifecycle channel beside that feed (R222): the project's running
+	 * dev controls by source, from every lifecycle event the server sent,
+	 * its own unstamped ones included. Each source panel reads its run switch
+	 * from it once its source was told anything.
+	 */
+	runningBySource?: RunningBySource;
+	/**
 	 * Stream-bound DVR session factory (wraps `client.log.openEventStream`
 	 * for this project). Null/omitted disables replay (live-only host).
 	 */
@@ -163,6 +217,10 @@ export interface IProjectViewProps {
 	 *  (appdev's IAppBuilderHost shape). Its PRESENCE enables the Deploy
 	 *  tab; omitted, the tab renders the not-available state. */
 	deploy?: IPipelineDeploy;
+	/** The store-review adapter (PACKAGE › Review, the Requirements ladder):
+	 *  the same shape the app page mounts its ReviewView over. Omitted on a
+	 *  readonly host or an unsaved document; the panes say so. */
+	review?: IReviewHost;
 }
 
 // =============================================================================
@@ -188,6 +246,14 @@ const styles = {
 		flexDirection: 'column',
 		position: 'relative',
 	} as CSSProperties,
+	// The canvas gate's EmptyState, centred in the canvas's place.
+	canvasGate: {
+		flex: 1,
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		padding: 24,
+	} as CSSProperties,
 	// Fills the space below the top TabControl strip; TabPanel's
 	// 100%-height wrapper resolves against this definite flex box.
 	pageBody: {
@@ -197,15 +263,29 @@ const styles = {
 		minWidth: 0,
 		minHeight: 0,
 	} as CSSProperties,
+	// The tab-content gutters around a page that fills the panel's height
+	// and scrolls inside itself.
+	docPanelFill: {
+		...commonStyles.tabContent,
+		display: 'flex',
+		flexDirection: 'column',
+		height: '100%',
+		minHeight: 0,
+	} as CSSProperties,
 };
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
+/** One source of the pipeline, as the Development and Deploy pages show it. */
 interface SourceInfo {
 	id: string;
 	name: string;
+	/** How work reaches it, from its service's declared `sourceKind` (a scan when none): decides its schedule controls. */
+	kind: SourceKind;
+	/** The lanes it accepts (declared, narrowed by the wiring): decide the endpoint dialog's HTTP example body. */
+	lanes: string[];
 }
 
 // =============================================================================
@@ -213,23 +293,25 @@ interface SourceInfo {
 // =============================================================================
 
 /** Non-canvas pages that render the document {@link ContentHeader}. */
-type DocSubView = 'development' | 'deploy';
+type DocSubView = 'development' | 'package' | 'deploy';
 
 /**
  * Per-page header subtitles — "{Page} — {short descriptor}".
  */
 const DOC_SUBVIEW_SUBTITLES: Record<DocSubView, string> = {
 	development: 'Development: live monitoring and replay of your dev runs.',
+	package: 'Package: how the pipeline is described and called — its identity and the parameters callers may set per request.',
 	deploy: 'Deploy: the deployed pipeline (scheduled runs, monitoring, and replay).',
 };
 
 /**
- * Map a persisted view mode from BEFORE the environment-page restructure
- * onto the new strip: the old monitoring modes all lived where the
- * DEVELOPMENT page now is.
+ * Map a persisted view mode from BEFORE a strip restructure onto the current
+ * strip: the old monitoring modes all lived where the DEVELOPMENT page now
+ * is, and the former top-level PARAMS page is PACKAGE (its API Params tab).
  */
 function migrateViewMode(mode: string | undefined): ProjectViewMode {
-	if (mode === 'design' || mode === 'development' || mode === 'deploy') return mode;
+	if (mode === 'design' || mode === 'development' || mode === 'package' || mode === 'deploy') return mode;
+	if (mode === 'params') return 'package';
 	if (mode === 'status' || mode === 'tokens' || mode === 'flow' || mode === 'trace' || mode === 'errors') {
 		return 'development';
 	}
@@ -243,7 +325,7 @@ function migrateViewMode(mode: string | undefined): ProjectViewMode {
 /** The prefs key behind the Cloud prompt's "Don't show again". */
 const CLOUD_CANVAS_PROMPT_DISMISSED_KEY = 'cloudCanvasPromptDismissed';
 
-const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onExport, isReadonly = false, envKeys, onMissingEnvVars, liveLogEvents = [], openEventStream, fetchTimeline, deploy }) => {
+const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, servicesJson, canvasGate = null, isConnected, cloudConnectionConfigured, isSubscribed = true, statusMap, serverHost = '', onCreateEndpointKey, onOpenTool, knownDeveloperId, onRegisterDeveloper, canRegisterDeveloper, onUnknownConfigKeys, configMessages, conversion = null, assetsHost, isDirty = false, isNew = false, initialViewState, prefs, onContentChanged, onValidate, getNodeSchema, developerId, onPipelineAction, onViewStateChange, onOpenLink, onOpenCloudSetup, oauth2RootUrl = OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onSave, onRevert, onExport, isReadonly = false, envKeys, onMissingEnvVars, liveLogEvents = [], runningBySource, openEventStream, fetchTimeline, deploy, review }) => {
 	// --- Local view state (initialized from props, managed locally) -----------
 
 	const [viewState, setViewState] = useState<ViewState>(() => ({
@@ -263,16 +345,22 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	// --- Extract source components from project ------------------------------
 
 	const components = useMemo(() => {
-		return (project?.components ?? []) as Array<{ provider: string; name?: string; id?: string; config?: Record<string, any> }>;
+		return (project?.components ?? []) as Array<{ provider: string; name?: string; id?: string; config?: Record<string, any>; input?: Array<{ lane: string; from: string }> }>;
 	}, [project]);
 
 	const sources: SourceInfo[] = useMemo(() => {
 		if (!components.length) return [];
 		return components
 			.filter((c) => c.config?.mode === 'Source')
-			.map((c) => ({ id: c.id || c.name || c.provider, name: c.name || c.id || c.provider }))
+			.map((c) => {
+				// The source's service, from the catalog held, says how work
+				// reaches it and which lanes it accepts
+				const id = c.id || c.name || c.provider;
+				const service = servicesJson?.[c.provider];
+				return { id, name: c.name || c.id || c.provider, kind: sourceKindOf(service), lanes: sourceInputLanes(service, id, components) };
+			})
 			.sort((a, b) => a.name.localeCompare(b.name));
-	}, [components]);
+	}, [components, servicesJson]);
 
 	// --- Where-live rows for the DEPLOY page ---------------------------------
 	// The host feeds raw deployment facts; THIS view resolves source names
@@ -377,6 +465,43 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		return await getNodeSchemaRef.current(provider);
 	}, []);
 
+	// --- The Development page's endpoint dialog: the pipeline's parameters ----
+	// The summary catalog carries no parameter descriptors, so the providers
+	// the `parameters` map targets are read in full through getNodeSchema, once
+	// each (a failure is asked again when the catalog or the map changes). The
+	// values are the API Params page's own rule (pipelineExampleParams).
+
+	const [fetchedParams, setFetchedParams] = useState<Record<string, ServiceParamDescriptor[]>>({});
+	const askedParamsRef = useRef(new Set<string>());
+	// A definition that lands after the view is gone is dropped
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+	const targetedProviders = useMemo(() => paramTargetProviders(project?.parameters, components), [project?.parameters, components]);
+	useEffect(() => {
+		// Step 1: the targeted providers the summary does not describe and nobody asked for yet
+		if (!getNodeSchema) return;
+		const missing = targetedProviders.filter((provider) => !servicesJson?.[provider]?.params && !askedParamsRef.current.has(provider));
+
+		// Step 2: each one's full definition; its descriptors are kept, a failure is forgotten so it is asked again
+		for (const provider of missing) {
+			askedParamsRef.current.add(provider);
+			handleGetNodeSchema(provider).then(
+				(definition) => {
+					if (mountedRef.current) setFetchedParams((prev) => ({ ...prev, [provider]: (definition?.params as ServiceParamDescriptor[] | undefined) ?? [] }));
+				},
+				() => {
+					askedParamsRef.current.delete(provider);
+				}
+			);
+		}
+	}, [targetedProviders, servicesJson, getNodeSchema, handleGetNodeSchema]);
+	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? fetchedParams[provider]), [project?.parameters, components, servicesJson, fetchedParams]);
+
 	// --- Mode switch ---------------------------------------------------------
 
 	const handleModeChange = useCallback(
@@ -396,17 +521,18 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	);
 
 	const handleRunPipeline = useCallback(
-		(source: string, pipelineProject: any) => {
+		(source: string, pipelineProject: any): void | Promise<boolean> => {
 			// Check for missing ROCKETRIDE_* env vars before running
 			if (onMissingEnvVars && envKeys) {
 				const referenced = extractPipelineEnvVars(pipelineProject);
 				const missing = referenced.filter((v) => !envKeys.includes(v));
 				if (missing.length > 0) {
 					onMissingEnvVars(missing);
-					return;
+					// No run: the prompt asks for the variables first
+					return Promise.resolve(false);
 				}
 			}
-			onPipelineAction?.('run', source);
+			return onPipelineAction?.('run', source);
 		},
 		[onPipelineAction, onMissingEnvVars, envKeys]
 	);
@@ -423,6 +549,10 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	const handleSave = useCallback(() => {
 		onSave?.();
 	}, [onSave]);
+
+	// Whether the PACKAGE page holds pending FILES (its Save has not written
+	// them): the DEPLOY page refuses to deploy a pipeline behind them.
+	const [packagePending, setPackagePending] = useState(false);
 
 	// --- Open link -----------------------------------------------------------
 
@@ -447,16 +577,17 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	const totalWarnings = Object.values(statusMap).reduce((sum, ts) => sum + (isLiveRun(ts) ? (ts.warnings?.length ?? 0) : 0), 0);
 
 	// --- ViewMenu declaration (rendered by this view's own TabControl) ---
-	// Strip = DESIGN | DEVELOPMENT | DEPLOY (UI direction v5). The Development
-	// entry carries the live error-severity count so problems stay glanceable
-	// from any page (the old Errors-entry convention, moved up a level).
-	// READONLY hosts (the unknown-task status tabs) get NO Deploy page at
-	// all: publishing snapshots a saved FILE, and a status tab has none — a
-	// permanently-empty page earns no tab.
+	// Strip = DESIGN | DEVELOPMENT | PACKAGE | DEPLOY (named-pipes mockups,
+	// 2026-11-16: the former PARAMS page is PACKAGE › API Params). The
+	// Development entry carries the live error-severity count so problems
+	// stay glanceable from any page (the old Errors-entry convention, moved
+	// up a level). READONLY hosts (the unknown-task status tabs) get NO
+	// Deploy page at all: publishing snapshots a saved FILE, and a status tab
+	// has none — a permanently-empty page earns no tab.
 	const totalIssues = totalErrors + totalWarnings;
 	const viewMenu = useMemo<ViewMenu>(
 		() => ({
-			entries: [{ id: 'design', label: isReadonly ? 'Design (Readonly)' : 'Design' }, { id: 'development', label: 'Development', ...(totalIssues > 0 ? { count: totalIssues, severity: 'error' as const } : {}) }, ...(isReadonly ? [] : [{ id: 'deploy', label: 'Deploy' }])],
+			entries: [{ id: 'design', label: isReadonly ? 'Design (Readonly)' : 'Design' }, { id: 'development', label: 'Development', ...(totalIssues > 0 ? { count: totalIssues, severity: 'error' as const } : {}) }, { id: 'package', label: 'Package' }, ...(isReadonly ? [] : [{ id: 'deploy', label: 'Deploy' }])],
 		}),
 		[isReadonly, totalIssues]
 	);
@@ -488,16 +619,20 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 
 	/**
 	 * Wraps a non-canvas page's body in the standard page grammar: the
-	 * 24px-gutter tab-content body. Save lives ONLY on the Design page
-	 * (inside the canvas) — the monitoring pages carry no document actions.
+	 * 24px-gutter tab-content body. Save lives on the Design page (inside
+	 * the canvas) and in the PACKAGE page's own save bar — the monitoring
+	 * pages carry no document actions.
 	 *
 	 * @param inner - The page's body content.
+	 * @param fill - The page fills the panel's height and scrolls inside itself.
 	 * @returns The composed panel node.
 	 */
-	const renderDocPanel = (inner: ReactNode): ReactNode => (
+	const renderDocPanel = (inner: ReactNode, fill = false): ReactNode => (
 		// The page title is PINNED above the scroll region (rendered once at
 		// the view level, not here) — panels carry only their scrolling body.
-		<div style={commonStyles.tabContent}>{inner}</div>
+		// A page that lays out its own height (PACKAGE: its panes scroll, its
+		// save bar stays at the bottom) fills the panel instead of scrolling it.
+		<div style={fill ? styles.docPanelFill : commonStyles.tabContent}>{inner}</div>
 	);
 
 	// --- Per-source live event routing + stream bindings ----------------------
@@ -541,7 +676,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	}, []);
 
 	/** Render the stacked SourcePanels for one continuum. */
-	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} />) : <div style={commonStyles.empty}>No source components found</div>);
+	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} liveRunActive={runKind === 'dev' && runningBySource ? isSourceRunning(runningBySource, src.id) : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} params={exampleParams} lanes={src.lanes} />) : <div style={commonStyles.empty}>No source components found</div>);
 
 	const panels = {
 		design: {
@@ -549,7 +684,14 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 				<div style={styles.canvasPadding}>
 					<PrefsProvider value={prefsApi}>
 						<AppStateProvider value={appStateApi}>
-						{project && (
+						{/* The canvas gate: no catalog held yet, so the reason and the way
+						    out stand in for a canvas that could draw no lanes or forms. */}
+						{project && canvasGate && (
+							<div style={styles.canvasGate}>
+								<EmptyState title={canvasGate.title} description={canvasGate.description} {...(canvasGate.offerSettings && onOpenCloudSetup ? { action: <Button onClick={onOpenCloudSetup}>Open Settings</Button> } : {})} />
+							</div>
+						)}
+						{project && !canvasGate && (
 							<CanvasPanel
 								oauth2RootUrl={oauth2RootUrl}
 								oauthReturnUrl={oauthReturnUrl}
@@ -571,6 +713,8 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 								onDismissCloudPrompt={handleDismissCloudPrompt}
 								onDismissCloudPromptForever={handleDismissCloudPromptForever}
 								serverHost={serverHost}
+								onCreateEndpointKey={onCreateEndpointKey}
+								onOpenTool={onOpenTool}
 								isConnected={isConnected}
 								cloudConnectionConfigured={cloudConnectionConfigured}
 								isSubscribed={isSubscribed}
@@ -581,6 +725,8 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 								onExport={isReadonly ? undefined : onExport}
 								isReadonly={isReadonly}
 								envKeys={envKeys}
+								onUnknownConfigKeys={isReadonly ? undefined : onUnknownConfigKeys}
+								configMessages={configMessages}
 							/>
 						)}
 						</AppStateProvider>
@@ -592,6 +738,36 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			// The dev environment: one self-contained section per source (its
 			// own pills, panes, and player over the dev continuum).
 			content: renderDocPanel(renderSections('dev')),
+		},
+		package: {
+			// The pipeline described (named-pipes mockups 2.3–2.10, 1.8b): Identity,
+			// the per-call API Params (plan §5.5), Assets and Store hold their
+			// changes as the page's draft until its Save, which writes the
+			// document (the canvas takes a new map through its project reload
+			// path) and runs the host's save; Requirements reads the draft and
+			// the rail; Review mounts the store thread over the review adapter.
+			content: renderDocPanel(
+				project ? (
+					<PackagePanel
+						project={project}
+						sources={sources}
+						servicesJson={servicesJson}
+						getNodeSchema={getNodeSchema ? handleGetNodeSchema : undefined}
+						onContentChanged={isReadonly ? undefined : handleContentChanged}
+						isDirty={isReadonly ? false : isDirty}
+						onSave={isReadonly ? undefined : handleSave}
+						onRevert={isReadonly ? undefined : onRevert}
+						onPendingChange={setPackagePending}
+						developerId={developerId ?? ''}
+						serverHost={serverHost}
+						assetsHost={assetsHost}
+						review={review}
+					/>
+				) : (
+					<div style={commonStyles.empty}>No pipeline loaded</div>
+				),
+				true
+			),
 		},
 		deploy: {
 			// The deploy LIFECYCLE surface: version strip, where-live, merged
@@ -606,6 +782,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 					isReadonly={isReadonly}
 					isDirty={isDirty}
 					isNew={isNew}
+					packagePending={packagePending}
 					artifactContext={{ servicesJson, handleValidatePipeline: handleValidate, isConnected, isSubscribed, serverHost, ...(onOpenLink ? { onOpenLink } : {}) }}
 				/>
 			),
@@ -619,6 +796,12 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			{/* Page strip — the view renders its own tabs at the very top, above
 			    any ContentHeader (the title lives inside each page, below it). */}
 			<TabControl menu={viewMenu} activeId={activeMode} onSelect={handleModeChange} />
+			{/* Developer-id onboarding (plan §2.1): while the org has no id the
+			    server refuses every run, deploy and publish; claim it here. */}
+			{!isReadonly && <DeveloperIdBanner developerId={knownDeveloperId} onRegister={onRegisterDeveloper} canRegister={canRegisterDeveloper} />}
+			{/* Convert-on-open (plan §5.6.8): what the server's converter changed
+			    or refused in a pre-format-switch pipeline; the next save keeps it. */}
+			{!isReadonly && <ConversionBanner conversion={conversion} />}
 			{/* Page title, PINNED with the strip — canvas (Design) has none;
 			    only the panel bodies below scroll. */}
 			{documentTitle && activeMode !== 'design' && <ContentHeader title={documentTitle} subtitle={DOC_SUBVIEW_SUBTITLES[activeMode as DocSubView]} />}

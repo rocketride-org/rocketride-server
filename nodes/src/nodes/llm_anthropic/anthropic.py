@@ -25,13 +25,19 @@
 Anthropic binding for the ChatLLM.
 
 Extended-thinking streaming is handled globally via
-``ai.common.llm_native_stream`` (``_native_stream_provider = 'anthropic'``).
+``ai.common.llm_native_stream`` (``native_stream_key()`` names 'anthropic' for a thinking call).
+
+The node reaches Anthropic through the egress proxy, on the connection its
+caller's levels chose (its service declares an ``anthropic`` credential): the
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
 """
 
 from typing import Any, Dict
 
-from ai.common.chat import ChatBase
-from ai.common.config import Config, check_credential_resolved
+from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 from ai.common.llm_native_stream import (
     PROMPT_CACHE_PREFIX_VAR,
     apply_prompt_cache_breakpoint,
@@ -59,7 +65,7 @@ class _ChatAnthropic(ChatAnthropic):
         return apply_prompt_cache_breakpoint(payload, PROMPT_CACHE_PREFIX_VAR.get())
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Create an Anthropic chat bot.
     """
@@ -71,55 +77,66 @@ class Chat(ChatBase):
     SUPPORTS_PROMPT_CACHE_PREFIX = True
     SUPPORTS_NATIVE_TOOLS = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the Anthropic chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
         """
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
-
-        # Get the model
-        model = config.get('model')
-        model_gate = gate_model_name(str(model) if model is not None else '')
-
-        # Get the API key, don't save it
-        apikey = (config.get('apikey') or '').strip()
-
-        # A key left as ${ROCKETRIDE_...} names the missing variable, not a bad key format.
-        check_credential_resolved(provider, 'apikey', apikey, connConfig)
-
-        # API key validation: must be non-empty and look like an Anthropic key
-        # Formats: sk-ant-... (standard), sk-ant-api03-... (newer keys)
-        if not apikey or not apikey.startswith('sk-ant'):
-            raise ValueError('Invalid Anthropic API key format, please check your API key.')
-
-        # Init the chat base
+        # Init the chat base. The model, its output window and extended
+        # thinking are the call's.
         super().__init__(provider, connConfig, bag)
 
-        # Extended thinking is opt-in per node (config extendedThinking, default off) and only
-        # for reasoning models. It is NOT baked into the client: the native streaming adapter adds
-        # it per call, so thinking activates on the interactive streaming path only — never on the
-        # agent / expectJson path (which has no streaming and stays on the plain LangChain client).
-        self._thinking_mode_kwargs: Dict[str, Any] = {}
-        if self._is_reasoning and parse_bool(config.get('extendedThinking')):
-            self._thinking_mode_kwargs = build_anthropic_thinking_kwargs(model_gate, self._modelOutputTokens)
-        self._extended_thinking = bool(self._thinking_mode_kwargs)
-        if self._extended_thinking:
-            self._native_stream_provider = 'anthropic'
+        # The client sends to the proxy's URL for the connection; the SDK
+        # requires a key, so it gets a placeholder, which the proxy replaces
+        # with the connection's own. The native thinking stream uses the
+        # same SDK client (ChatAnthropic's _client), so it goes there too.
+        # The anthropic SDK is built on httpx2 and refuses an httpx client.
+        # No timeout is set on the clients: ChatAnthropic gives the SDK its
+        # own (default_request_timeout), sent with each request
+        self._egress_begin(credential, http2=True)
 
+        # One client for every call: each request binds its model and max_tokens
         self._llm = _ChatAnthropic(
-            model=model,
-            api_key=apikey,
-            max_tokens=self._modelOutputTokens,
+            model=UNBOUND_MODEL,
+            base_url=credential.url,
+            api_key=PLACEHOLDER_KEY,
+            http_client=self._http_client,
+            http_async_client=self._http_async_client,
             custom_get_token_ids=_estimate_token_ids,
         )
 
-        # Save our chat class into the bag
-        bag['chat'] = self
+    def thinking_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's extended-thinking request values, or ``{}``.
 
-    def _turn_llm(self) -> ChatAnthropic:
-        # A turn keeps the signed thinking blocks in its messages, so thinking can stay on
-        # through a tool loop on any path, not only the native text stream.
-        if not self._thinking_mode_kwargs:
-            return self._llm
-        return self._llm.model_copy(update=self._thinking_mode_kwargs)
+        Extended thinking is opt-in per call (``extendedThinking``, default off)
+        and only for reasoning models. It is NOT baked into the client: the
+        native streaming adapter adds it per call, so thinking activates on the
+        interactive streaming path only, never on the agent / expectJson path
+        (which has no streaming and stays on the plain LangChain request).
+        """
+        call = self.call
+        if not (call.reasoning and parse_bool(call.settings.get('extendedThinking'))):
+            return {}
+        return build_anthropic_thinking_kwargs(gate_model_name(str(call.model or '')), call.output_tokens)
+
+    def native_stream_key(self) -> str:
+        """Stream through the native Messages API when this call thinks; otherwise the LangChain stream."""
+        return 'anthropic' if self.thinking_kwargs() else ''
+
+    def turn_kwargs(self) -> Dict[str, Any]:
+        """
+        Return the request values of a turn: the call's, with its extended thinking.
+
+        A turn keeps the signed thinking blocks in its messages, so thinking
+        can stay on through a tool loop on any path, not only the native text
+        stream. The thinking values are this call's (``thinking_kwargs``) and
+        are bound onto the request, never onto the client.
+        """
+        return {**self.call_kwargs(), **self.thinking_kwargs()}

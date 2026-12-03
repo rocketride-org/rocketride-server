@@ -21,10 +21,20 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Gemini binding for the ChatLLM.
+
+The node reaches the Gemini API through the egress proxy, on the connection
+its caller's levels chose (its service declares a ``gemini`` credential): the
+google-genai client is aimed at the connection's proxy URL with a placeholder
+key, and the proxy writes the connection's own key into each request.
+"""
+
 from typing import Any, Dict
 from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.egress_chat import EgressChat
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 from google import genai
 
 
@@ -64,79 +74,52 @@ class GeminiNoTextError(Exception):
     """
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
-    Google GenAI chat class supporting both Gemini Developer API and Vertex AI.
+    Google GenAI chat on the Gemini Developer API.
 
     This class provides a standardized interface for interacting with Google's Gemini
     models through the genai library. It inherits from ChatBase and implements
-    the necessary methods for chat functionality.
+    the necessary methods for chat functionality. The chat holds no key: the
+    proxy writes the connection's own in.
 
     Attributes:
         _client (genai.Client): The Google GenAI client instance for API communication
-
-    Example:
-        >>> chat = Chat(provider='gemini', connConfig={'apikey': 'your-api-key'}, bag={})
-        >>> response = chat._chat('Hello, how are you?')
     """
 
     _client: genai.Client
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
         """
         Initialize the Gemini chat bot.
 
         Args:
-            provider (str): The provider identifier (e.g., "gemini")
-            connConfig (Dict[str, Any]): Connection configuration containing API credentials
-                Expected keys:
-                - apikey: Google GenAI API key
-            bag (Dict[str, Any]): Shared state bag for storing chat instance
-
-        Raises:
-            KeyError: If required configuration keys are missing
-            ValueError: If API key is invalid or empty
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag (read-only; the chat lives on the IGlobal).
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
         """
         super().__init__(provider, connConfig, bag)
 
-        # Retrieve and validate configuration
-        config = Config.getNodeConfig(provider, connConfig)
-        api_key = config.get('apikey')
-
-        # The C++ engine derives the profile sub-key as the segment after the first underscore
-        # of the profile name (e.g. "gemini-2_5-pro" → stored as "5-pro"). Try that fallback.
-        # IJson.get() requires a default argument — always pass one.
-        if not api_key and hasattr(connConfig, 'get'):
-            _profile = connConfig.get('profile', None) or ''
-            if _profile and '_' in _profile:
-                _sub = connConfig.get(_profile.split('_', 1)[1], None)
-                if _sub and hasattr(_sub, 'get'):
-                    api_key = _sub.get('apikey', None) or ''
-
-        if not api_key:
-            raise ValueError('Please enter your Gemini API key.')
-
-        self._modelTotalTokens = config.get('modelTotalTokens', 8192)
-
-        # Initialize the Google GenAI client — key format validation is delegated to the library
-        self._client = genai.Client(api_key=api_key)
-
-        # Store chat instance in shared bag for access by other components
-        bag['chat'] = self
-
-        """
-        Note: For future refactor, we can consolidate Vertex AI support.
-        The google-genai library supports Vertex AI through the same client:
-        
-        client = genai.Client(
-            vertexai=True, 
-            project='your-project-id', 
-            location='us-central1'
+        # The client sends to the proxy's URL for the connection, through the
+        # two httpx clients (EgressChat), which google-genai uses as given and
+        # never closes. The SDK requires a key and sends it as x-goog-api-key,
+        # where the type places the connection's: it gets a placeholder, which
+        # the proxy replaces. No timeout is set on the clients: google-genai
+        # sends its own with each request (HttpOptions.timeout, none by default),
+        # as it did before the proxy. vertexai=False: the connection is the
+        # Gemini Developer API, whatever GOOGLE_GENAI_USE_VERTEXAI says
+        self._egress_begin(credential)
+        self._client = genai.Client(
+            vertexai=False,
+            api_key=PLACEHOLDER_KEY,
+            http_options={
+                'base_url': credential.url,
+                'httpx_client': self._http_client,
+                'httpx_async_client': self._http_async_client,
+            },
         )
-        
-        This would allow us to remove the separate Vertex Node implementation
-        and use a unified interface for both Developer API and Vertex AI.
-        """
 
     def getTokens(self, value: str | None) -> int:
         """
@@ -187,16 +170,20 @@ class Chat(ChatBase):
             AttributeError: If the model is not properly configured
 
         Note:
-            This method assumes self._model is set by the parent class.
+            The model and the output limit are the call's (self.call), sent per request.
             The model should be a valid Gemini model identifier (e.g., 'gemini-pro').
         """
-        # Generate content using the configured model
-        response = self._client.models.generate_content(model=self._model, contents=prompt)
+        # Generate content on the call's model, capped at the call's output limit
+        call = self.call
+        model = call.model
+        response = self._client.models.generate_content(
+            model=model, contents=prompt, config={'max_output_tokens': call.output_tokens}
+        )
 
         # Before the text check, deliberately: a response that carried no text
         # still burned tokens, and a safety block is exactly the run somebody
         # will be asking about when they look at the bill.
-        _report_gemini_usage(response, self._model)
+        _report_gemini_usage(response, model)
 
         # `.text` is None (not '') when the candidate carried no text parts:
         # safety-blocked, the token budget spent before any visible text (a

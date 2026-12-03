@@ -36,7 +36,7 @@ and collection errors out, by design.
 package is importable it is used as-is; only when it is absent does this file
 install a local, test-scoped stand-in so the engine can be unit-tested in
 isolation. The stub deliberately does NOT live in ``nodes/test/mocks/``: that
-directory is injected engine-wide via ``ROCKETRIDE_MOCK``
+directory is injected engine-wide via ``RR_MOCK``
 (``packages/ai/src/ai/node.py`` prepends it to ``sys.path`` in the node
 subprocess), so a ``rank_bm25`` package there would shadow the real library and
 make the dynamic services.json test exercise fake BM25 scoring. ``mocks/`` is
@@ -83,7 +83,7 @@ sys.path.insert(0, str(_NODES_SRC))
 # is absent do we install the minimal stand-in below -- scoped to this test
 # module via sys.modules, NOT placed in nodes/test/mocks/, because that
 # directory is prepended to sys.path in the engine's node subprocess
-# (ROCKETRIDE_MOCK, see packages/ai/src/ai/node.py) and would shadow the real
+# (RR_MOCK, see packages/ai/src/ai/node.py) and would shadow the real
 # library during the dynamic services.json test. This is the only stub the
 # test installs -- rocketlib / ai.* / depends are provided by the build
 # interpreter and are NOT stubbed here.
@@ -843,66 +843,49 @@ class TestIGlobalAlphaClamp:
     the module.
     """
 
-    def test_alpha_clamp_logs_warning(self):
-        import importlib
-        import types
-
-        # Import the IGlobal *module* (not the re-exported class) so we can patch
-        # its module-level ``warning`` symbol. ``search_hybrid.__init__`` binds
-        # ``IGlobal`` to the class, so ``importlib.import_module`` is used to get
-        # the submodule object reliably.
-        iglobal_mod = importlib.import_module('search_hybrid.IGlobal')
-
-        warnings_seen: list = []
-        original = iglobal_mod.warning
-        iglobal_mod.warning = lambda msg, *a, **kw: warnings_seen.append(msg)
-        try:
-            IGlobal = iglobal_mod.IGlobal
-            ig = IGlobal.__new__(IGlobal)
-
-            from rocketlib import OPEN_MODE
-
-            class _Endpoint:
-                class endpoint:
-                    openMode = OPEN_MODE.RUN if hasattr(OPEN_MODE, 'RUN') else 'run'
-
-            ig.IEndpoint = _Endpoint
-            ig.glb = types.SimpleNamespace(logicalType='search_hybrid', connConfig={'alpha': 2.5})
-
-            ig.beginGlobal()
-
-            assert any('alpha' in m for m in warnings_seen), warnings_seen
-            assert ig.engine is not None
-            assert ig.engine.alpha == 1.0
-        finally:
-            iglobal_mod.warning = original
-
     @pytest.mark.parametrize(
         'bad_cfg, fragment',
         [
+            ({'balanced': {'alpha': 2.5}}, 'alpha'),
+            ({'balanced': {'alpha': -0.1}}, 'alpha'),
             ({'top_k': 0}, 'top_k'),
             ({'top_k': -1}, 'top_k'),
             ({'rrf_k': -1}, 'rrf_k'),
         ],
     )
-    def test_invalid_bounds_raise_value_error(self, bad_cfg, fragment):
-        """Out-of-range top_k / rrf_k should fail fast in beginGlobal."""
+    def test_out_of_range_values_are_config_errors(self, bad_cfg, fragment):
+        """The schema bounds alpha to [0, 1], top_k to >= 1 and rrf_k to >= 0: resolving names the key."""
         import types
 
-        from rocketlib import OPEN_MODE
+        from rocketlib.config import ConfigError
 
         ig = IGlobal.__new__(IGlobal)
-
-        class _Endpoint:
-            class endpoint:
-                openMode = OPEN_MODE.RUN if hasattr(OPEN_MODE, 'RUN') else 'run'
-
-        ig.IEndpoint = _Endpoint
         ig.glb = types.SimpleNamespace(logicalType='search_hybrid', connConfig=bad_cfg)
 
-        with pytest.raises(ValueError) as exc:
-            ig.beginGlobal()
+        # The control's stored values resolve with its config, whichever door reads it first
+        with pytest.raises(ConfigError) as exc:
+            ig.config
         assert fragment in str(exc.value)
+
+    def test_the_mode_sets_alpha_and_an_override_wins(self):
+        """Each search mode carries its own alpha; a value stored under the mode replaces it."""
+        import types
+
+        ig = IGlobal.__new__(IGlobal)
+        ig.glb = types.SimpleNamespace(logicalType='search_hybrid', connConfig={'profile': 'semantic'})
+        settings = ig.config.overlay(None)
+        assert (settings.alpha, settings.top_k, settings.rrf_k) == (0.8, 10, 60)
+
+        ig = IGlobal.__new__(IGlobal)
+        ig.glb = types.SimpleNamespace(
+            logicalType='search_hybrid', connConfig={'profile': 'semantic', 'semantic': {'alpha': 0.6}, 'top_k': 3}
+        )
+        settings = ig.config.overlay(None)
+        assert (settings.alpha, settings.top_k) == (0.6, 3)
+
+        # A call switching the mode gets that mode's alpha, on the same control
+        assert ig.config.overlay({'profile': 'keyword'}).alpha == 0.2
+        assert ig.config.overlay({'profile': 'balanced', 'balanced.alpha': 0.9}).alpha == 0.9
 
 
 # ===========================================================================
@@ -943,19 +926,26 @@ def search_hybrid_pkg():
     """
     import types
 
-    def make_instance(engine, top_k=10, rrf_k=60):
-        """Build an IInstance with a mock IGlobal/engine and a mock pipeline."""
+    def make_instance(engine, top_k=10, rrf_k=60, alpha=0.5):
+        """Build an IInstance with a mock IGlobal/engine and a mock pipeline.
+
+        The instance reaches the engine through the global's accessor and its
+        knobs through ``settings`` (plan 4.1), so the mock answers
+        ``search_engine()`` and the settings view is seeded on the instance.
+        """
         inst = IInstance.__new__(IInstance)
         iglobal = MagicMock(spec=IGlobal)
         iglobal.engine = engine
-        iglobal.top_k = top_k
-        iglobal.rrf_k = rrf_k
+        iglobal.search_engine.return_value = engine
         inst.IGlobal = iglobal
+        # The settings view is per instance (the base caches it on _settings),
+        # so two instances keep their own knobs
+        inst._settings = types.SimpleNamespace(top_k=top_k, rrf_k=rrf_k, alpha=alpha)
         mock_instance = MagicMock()
         inst.instance = mock_instance
         return inst, mock_instance
 
-    return types.SimpleNamespace(
+    pkg = types.SimpleNamespace(
         IInstance=IInstance,
         Doc=Doc,
         Question=Question,
@@ -964,6 +954,7 @@ def search_hybrid_pkg():
         SubQuestion=QuestionText,
         make_instance=make_instance,
     )
+    yield pkg
 
 
 class TestIInstanceIntegration:
@@ -1316,7 +1307,7 @@ class TestIInstanceMissingScores:
         captured: dict = {}
 
         class _SpyEngine:
-            def search(self, query, documents, vector_scores, top_k, rrf_k):
+            def search(self, query, documents, vector_scores, top_k, rrf_k, alpha):
                 captured['vector_scores'] = vector_scores
                 return []
 

@@ -12,8 +12,10 @@
  * Card shell — never a Card header stacked on a grid bar.
  *   1. Balance breakdown -- purchased vs consumed per resource with bars
  *   2. Spending velocity -- burn rate + days remaining as MiniCard tiles
- *   3. Usage leaderboard -- top consumers (CardDataGrid, LOCAL mode; the
- *      By User / By Team ToggleGroup rides the header as `actions`)
+ *   3. Usage leaderboard -- top consumers, and the org's own usage by the
+ *      publication served (CardDataGrid, LOCAL mode; the
+ *      By User / By Team / By Publication ToggleGroup rides the header as
+ *      `actions`)
  *   4. Transaction log   -- paginated ledger detail (CardDataGrid in REMOTE
  *      mode over a prop-fed page bridge; see TransactionLog). Row click opens
  *      the transaction record panel (a contained DetailPanel) with the FULL
@@ -23,6 +25,11 @@
  *
  * All data is received as props; the host (AccountProvider) is responsible for
  * fetching via the BillingApi.
+ *
+ * When the host also hands down the on-demand billing reads (`reads`), the
+ * dashboard draws from them instead of the ledger: the burn rate comes from
+ * daily usage, section 3 is the Usage card (by day and by month) and section
+ * 4 is History (with monthly rollup lines for old months).
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -38,8 +45,17 @@ import { Section, LabelValue } from '../../../components/section/Section';
 import type { IDataGridHandle, IDataGridPage, IDataGridPageRequest } from '../../../components/data-grid/DataGrid';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
 import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
+import { Banner } from '../../../components/banner/Banner';
 import { formatDateValue } from '../../../components/data-grid/defaults';
-import type { CreditBalance, LedgerTransaction, TransactionsResult, UsageRollup } from '../types';
+import type { CreditBalance, LedgerTransaction, PublicationUsage, TransactionsResult, UsageRollup } from '../types';
+import { publicationRows } from './publicationUsage';
+import type { PublicationRow } from './publicationUsage';
+import { BURN_DAYS, TOKEN_RESOURCE, addDays, burnStats } from '../../account/components/billingReads';
+import type { IBillingReads, UsageDaysReply } from '../../account/components/billingReads';
+import { useBillingRead } from '../../account/components/useBillingRead';
+import { useUtcToday } from '../../account/components/useUtcToday';
+import { UsageCard } from '../../account/components/UsageCard';
+import { HistoryCard } from '../../account/components/HistoryCard';
 
 // =============================================================================
 // STYLES
@@ -201,11 +217,24 @@ const styles = {
 		fontSize: 12,
 		color: 'var(--rr-text-disabled)',
 	} as CSSProperties,
+
+	/** Inset for the failed-read Banner inside the edge-to-edge leaderboard card. */
+	publicationError: {
+		padding: '12px 16px 0',
+	} as CSSProperties,
+
+	/** Space between a failed velocity read's Banner and the last good tiles under it. */
+	velocityError: {
+		marginBottom: 12,
+	} as CSSProperties,
 };
 
 // =============================================================================
 // HELPERS
 // =============================================================================
+
+/** One stable empty breakdown, so an absent prop keeps the leaderboard's memo inputs equal. */
+const NO_PUBLICATION_USAGE: PublicationUsage[] = [];
 
 /** Formats a number to a compact display string (e.g. 1234 -> "1,234.0"). */
 function fmt(n: number): string {
@@ -286,6 +315,12 @@ export interface BillingDashboardProps {
 	usageByUser: UsageRollup[];
 	/** Per-team usage rollup. */
 	usageByTeam: UsageRollup[];
+	/** The org's own usage by the publication that served it (plan 8.3); absent = none. */
+	usageByPublication?: PublicationUsage[];
+	/** Label of the period the publication breakdown covers (e.g. "November 2026"). */
+	publicationPeriod?: string;
+	/** Why the served-by-publication read failed, or null when it answered (rows or none). */
+	publicationError?: string | null;
 	/** Currently running tasks with live token data. */
 	activeTasks: ActiveTask[];
 	/** Available top-up packs for purchase. */
@@ -307,6 +342,14 @@ export interface BillingDashboardProps {
 	onBuyTopup?: (plan: TopupPlan) => void;
 	/** Called when the user clicks "Add more capacity" in the velocity card. */
 	onAddCapacity?: () => void;
+	/**
+	 * The on-demand billing reads (lots, daily and monthly usage, history).
+	 * When present the dashboard draws from them: the burn rate from daily
+	 * usage, the Usage card (by day and by month) in place of the leaderboard,
+	 * and History in place of the transaction log. Absent (an older host):
+	 * the ledger-fed leaderboard and transaction log render as before.
+	 */
+	reads?: IBillingReads;
 }
 
 // =============================================================================
@@ -331,8 +374,10 @@ const BalanceBreakdown: React.FC<{ balance: CreditBalance | null; transactions: 
 		// If we don't have transaction data, use balance as fallback
 		const resources = new Set([...Object.keys(balance?.balances ?? {}), ...Object.keys(purchased), ...Object.keys(consumed)]);
 		return Array.from(resources).map((resource) => {
-			const p = purchased[resource] ?? 0;
-			const c = consumed[resource] ?? 0;
+			// The balance row carries the lifetime totals; the loaded ledger page
+			// (twenty rows) stands in only where a host sends none.
+			const p = balance?.granted?.[resource] ?? purchased[resource] ?? 0;
+			const c = balance?.consumed?.[resource] ?? consumed[resource] ?? 0;
 			const net = balance?.balances?.[resource] ?? p - c;
 			return { resource, purchased: p, consumed: c, net, pct: p > 0 ? (c / p) * 100 : 0 };
 		});
@@ -431,6 +476,60 @@ const SpendingVelocity: React.FC<{
 };
 
 // =============================================================================
+// SPENDING VELOCITY (from daily usage)
+// =============================================================================
+
+/**
+ * Spending velocity read from the daily usage totals: the burn rate over the
+ * last complete days and how long the token balance lasts at it. The same
+ * tiles and low-capacity warning as {@link SpendingVelocity}, which reads the
+ * loaded ledger page instead.
+ */
+const DailyVelocity: React.FC<{ reads: IBillingReads; balance: CreditBalance | null; onAddCapacity?: () => void }> = ({ reads, balance, onAddCapacity }) => {
+	// The UTC day, read again on each balance update and at midnight UTC, so
+	// the window always ends at today. The answer carries the day it was read
+	// for, and the rate is measured over that same window.
+	const today = useUtcToday(balance);
+	const { data, error } = useBillingRead<{ today: string; reply: UsageDaysReply }>(() => reads.usageDays(addDays(today, -BURN_DAYS), today).then((reply) => ({ today, reply })), [reads, balance, today]);
+	const stats = useMemo(() => (data ? burnStats(data.reply.days, balance?.balances?.[TOKEN_RESOURCE] ?? 0, new Date(`${data.today}T00:00:00Z`)) : null), [data, balance]);
+
+	// Nothing used lately and nothing failed: no rate to show, and nothing is running out.
+	if (!stats && !error) return null;
+
+	return (
+		<Card header="Spending Velocity">
+			{/* A failed read says so; the last good rate stays under it. */}
+			{error && (
+				<div style={stats ? styles.velocityError : undefined}>
+					<Banner variant="error">{error}</Banner>
+				</div>
+			)}
+			{stats && (
+				<MiniContainer>
+					<MiniCard value={fmt(stats.dailyRate)} label="tokens / day" />
+					<MiniCard value={fmt(stats.burned)} label={`burned (last ${BURN_DAYS} days)`} />
+					<MiniCard value={stats.daysRemaining !== null ? <span style={stats.low ? styles.urgentValue : undefined}>{fmtInt(stats.daysRemaining)}</span> : '--'} label="days remaining" />
+				</MiniContainer>
+			)}
+			{/* Low-capacity warning + top-up CTA: only when the balance runs out within a week. */}
+			{stats?.low && (
+				<div style={styles.urgentRow}>
+					<div style={styles.urgentText}>
+						Based on your current usage velocity, you will be running out of capacity soon. We suggest you upgrade your current plan or purchase more capacity to ensure
+						uninterrupted service.
+					</div>
+					{onAddCapacity && (
+						<Button variant="primary" small onClick={onAddCapacity}>
+							Add more capacity...
+						</Button>
+					)}
+				</div>
+			)}
+		</Card>
+	);
+};
+
+// =============================================================================
 // USAGE LEADERBOARD
 // =============================================================================
 
@@ -446,13 +545,22 @@ interface LeaderRow extends Record<string, unknown> {
 	resources: number;
 }
 
-/** Usage leaderboard -- top consumers by user or team. */
-const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: UsageRollup[] }> = ({
+/** The leaderboard's group-by: the payer views (user, team) and the publication served. */
+type LeaderMode = 'user' | 'team' | 'publication';
+
+/**
+ * Usage leaderboard -- top consumers by user or team, and the org's own
+ * usage by the publication that served it (plan 8.3, mockup 4.3).
+ */
+const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: UsageRollup[]; usageByPublication: PublicationUsage[]; publicationPeriod?: string; publicationError: string | null }> = ({
 	usageByUser,
 	usageByTeam,
+	usageByPublication,
+	publicationPeriod,
+	publicationError,
 }) => {
-	const [mode, setMode] = useState<'user' | 'team'>('user');
-	const data = mode === 'user' ? usageByUser : usageByTeam;
+	const [mode, setMode] = useState<LeaderMode>('user');
+	const data = mode === 'team' ? usageByTeam : usageByUser;
 
 	// Flatten rollups into table rows with computed totals; the display name
 	// arrives resolved on the rollup row itself.
@@ -460,11 +568,11 @@ const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: Usag
 		() =>
 			data.map((row) => ({
 				id: row.id,
-				name: row.id === '__none__' ? '(unassigned)' : row.name ?? '--',
+				name: row.id === '__none__' ? (mode === 'user' ? 'Scheduled and unattended runs' : 'No team (organization)') : row.name ?? '--',
 				total: Object.values(row.credits).reduce((s, v) => s + v, 0),
 				resources: Object.keys(row.credits).length,
 			})),
-		[data]
+		[data, mode]
 	);
 
 	// Column definitions — first column label follows the active mode.
@@ -474,7 +582,7 @@ const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: Usag
 	// top-consumers-first rollup order.
 	const columns = useMemo<GridColumnDefinition[]>(
 		() => [
-			{ title: mode === 'user' ? 'User' : 'Team', field: 'name', rrType: 'string', rrDefault: true, rrDescription: 'Consumer display name resolved server-side: user display name with email fallback, or team name; "(unassigned)" pools usage rows carrying no user/team id.', headerSort: true },
+			{ title: mode === 'user' ? 'User' : 'Served by', field: 'name', rrType: 'string', rrDefault: true, rrDescription: 'Consumer display name resolved server-side: user display name with email fallback, or the name of the team whose publication served the usage (your home team for your own runs, a personal publication\'s billing team, the serving team on a team publication); a run with no caller (a schedule, a run-now, a listener) has no user and pools under "Scheduled and unattended runs"; usage with no team (the org rung and the store) pools under "No team (organization)".', headerSort: true },
 			{
 				title: 'Total Tokens',
 				field: 'total',
@@ -493,32 +601,88 @@ const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: Usag
 		[mode]
 	);
 
-	if (!usageByUser.length && !usageByTeam.length) return null;
+	// The publication view: one row per publication served, from the
+	// server's org-scoped breakdown (grouping and labels in publicationUsage).
+	const publicationData = useMemo<PublicationRow[]>(() => publicationRows(usageByPublication), [usageByPublication]);
+
+	// Columns of the publication view, as mockup 4.3 draws them.
+	const publicationColumns = useMemo<GridColumnDefinition[]>(
+		() => [
+			{ title: 'Publication', field: 'publication', rrType: 'string', rrDefault: true, rrDescription: 'Published pipe that served the requests, as developerId.pipeId.', headerSort: true },
+			{ title: 'Version', field: 'version', rrType: 'enum', rrDefault: true, rrDescription: 'Artifact version that answered; "--" for a development run, which serves through no publication.', headerSort: true },
+			{ title: 'Publishing team', field: 'team', rrType: 'enum', rrDefault: true, rrDescription: 'Team whose publication answered (its audience slot): the org\'s team name, "Only me" on @me, "Development run" for a dev run, "Public" for another org\'s public pipe.', headerSort: true },
+			{ title: 'Requests', field: 'requests', rrType: 'number', rrDefault: true, rrDescription: "This org's requests served by the publication in the period; other orgs' calls are never counted.", hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => fmtInt(cell.getValue() as number) },
+			{
+				title: 'Tokens',
+				field: 'tokens',
+				rrType: 'number',
+				rrDefault: true,
+				rrDefaultSort: 'desc',
+				rrDescription: 'Credits this org consumed through the publication in the period: the sum of absolute usage-ledger debits across every metered resource.',
+				hozAlign: 'right',
+				headerHozAlign: 'right',
+				headerSort: true,
+				sorter: 'number',
+				formatter: (cell: CellComponent) => fmt(cell.getValue() as number),
+			},
+		],
+		[]
+	);
+
+	// A failed publication read still draws the card, so its error is seen.
+	if (!usageByUser.length && !usageByTeam.length && !usageByPublication.length && !publicationError) return null;
+
+	// The group-by toggle rides the grid header as `actions` in every mode.
+	const toggle = (
+		<ToggleGroup<LeaderMode>
+			options={[
+				{ id: 'user', label: 'By User' },
+				{ id: 'team', label: 'By Team' },
+				{ id: 'publication', label: 'By Publication' },
+			]}
+			value={mode}
+			onChange={setMode}
+			small
+		/>
+	);
 
 	// The grid IS the card: its two-row header carries the title and the
-	// By User / By Team toggle (`actions`); the headerless Card is only the
-	// bordered shell. noSearch: a short leaderboard needs no search box (the
-	// tool row collapses to a plain card header); Export still covers the set.
+	// group-by toggle (`actions`); the headerless Card is only the bordered
+	// shell. noSearch: a short leaderboard needs no search box (the tool row
+	// collapses to a plain card header); Export still covers the set. The
+	// publication view is its own grid (its own row shape), keyed apart; a
+	// failed read shows the stock error Banner above it and an empty grid that
+	// says it could not load, never "no usage".
 	return (
 		<Card noBodyPadding>
-			<CardDataGrid<LeaderRow>
-				title="Usage Leaderboard"
-				actions={
-					<ToggleGroup<'user' | 'team'>
-						options={[
-							{ id: 'user', label: 'By User' },
-							{ id: 'team', label: 'By Team' },
-						]}
-						value={mode}
-						onChange={setMode}
-						small
+			{mode === 'publication' ? (
+				<>
+					{publicationError && (
+						<div style={styles.publicationError}>
+							<Banner variant="error">{publicationError}</Banner>
+						</div>
+					)}
+					<CardDataGrid<PublicationRow>
+						key="publication"
+						title={publicationPeriod ? `Served by Publication, ${publicationPeriod}` : 'Served by Publication'}
+						actions={toggle}
+						columns={publicationColumns}
+						data={publicationData}
+						noSearch
+						emptyTitle={publicationError ? 'Publication usage could not be loaded' : 'No publication usage in this period'}
 					/>
-				}
-				columns={columns}
-				data={rows}
-				noSearch
-				emptyTitle="No usage data"
-			/>
+				</>
+			) : (
+				<CardDataGrid<LeaderRow>
+					key="payer"
+					title="Usage Leaderboard"
+					actions={toggle}
+					columns={columns}
+					data={rows}
+					noSearch
+					emptyTitle="No usage data"
+				/>
+			)}
 		</Card>
 	);
 };
@@ -978,22 +1142,40 @@ export const BillingDashboard: React.FC<BillingDashboardProps> = ({
 	transactions,
 	usageByUser,
 	usageByTeam,
+	usageByPublication,
+	publicationPeriod,
+	publicationError,
 	activeTasks,
 	loading,
 	onTransactionPage,
 	fetchTransactions,
 	fetchTransactionDistinct,
 	onAddCapacity,
+	reads,
 }) => {
 	if (loading) {
 		return <div style={styles.loading}>Loading billing data...</div>;
+	}
+
+	// The on-demand reads feed the dashboard when the host supplies them: the
+	// ledger is no longer written, so its leaderboard and log would go stale.
+	if (reads) {
+		return (
+			<div style={styles.stack}>
+				<BalanceBreakdown balance={balance} transactions={null} />
+				<DailyVelocity reads={reads} balance={balance} onAddCapacity={onAddCapacity} />
+				<UsageCard reads={reads} refreshKey={balance} />
+				<ActiveTasksView activeTasks={activeTasks} />
+				<HistoryCard reads={reads} refreshKey={balance} />
+			</div>
+		);
 	}
 
 	return (
 		<div style={styles.stack}>
 			<BalanceBreakdown balance={balance} transactions={transactions} />
 			<SpendingVelocity balance={balance} transactions={transactions} onAddCapacity={onAddCapacity} />
-			<UsageLeaderboard usageByUser={usageByUser} usageByTeam={usageByTeam} />
+			<UsageLeaderboard usageByUser={usageByUser} usageByTeam={usageByTeam} usageByPublication={usageByPublication ?? NO_PUBLICATION_USAGE} publicationPeriod={publicationPeriod} publicationError={publicationError ?? null} />
 			<ActiveTasksView activeTasks={activeTasks} />
 			<TransactionLog transactions={transactions} onPageChange={onTransactionPage} fetchTransactions={fetchTransactions} fetchTransactionDistinct={fetchTransactionDistinct} />
 		</div>

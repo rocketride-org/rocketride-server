@@ -34,6 +34,23 @@ Download a release build, no build toolchain required.
 3. Extract it. The folder is your **runtime directory**: it contains the `engine`
    binary and its `ai/` runtime.
 
+The archive carries the engine and the nodes it needs itself. The other nodes
+are in `rocketride-nodes-<version>.zip` on the same release. Download it too and
+put it in a `nodes/` folder beside the runtime directory
+(`rocketride-engine/../nodes/`): a run gets the nodes its pipeline names from
+there, so no node code is downloaded at run time. A node's Python packages and
+models still install on first use; provision them in advance for an offline host.
+To upgrade, extract the new release into a new, empty runtime directory, and put
+its node archive in the `nodes/` folder beside it. Do not copy the old runtime
+directory's `nodes/`: a `nodes/<name>/` folder an older release left there is
+loaded instead of the node in the archive, and nothing replaces it. Copy only the
+nodes you wrote yourself into the new runtime directory's `nodes/`, from the old
+runtime directory's `nodes/` and from the `local_nodes/` folder inside the folder
+you passed with `--node_path`, which the engine no longer reads. A node from
+`local_nodes/` was imported as `local_nodes.<name>`: set the `path` in its `services.json` to
+`nodes.<name>`, change its absolute `local_nodes.` imports to `nodes.`, and change
+`from local_nodes import <x>` to `from nodes import <x>`.
+
 ```bash
 mkdir rocketride-engine && tar -xzf rocketride-server-<version>-linux-x64.tar.gz -C rocketride-engine
 cd rocketride-engine
@@ -88,12 +105,18 @@ curl http://localhost:5565/version
 
 Point any [SDK](/clients/typescript) or the [CLI](/connect/cli) at the engine. The
 client must send a key. Use the key the engine was started with; an engine started
-without `ROCKETRIDE_APIKEY` accepts any non-empty value:
+without `RR_APIKEY` accepts any non-empty value:
 
 ```bash
-ROCKETRIDE_URI=ws://localhost:5565
-ROCKETRIDE_APIKEY=rr_local
+export ROCKETRIDE_URI=ws://localhost:5565
+export ROCKETRIDE_APIKEY=rr_local
 ```
+
+These two are the client's. If you later start the engine from the same shell
+it inherits `ROCKETRIDE_APIKEY`, and an engine that has it without its own
+`RR_APIKEY` refuses to start. Give the engine the same key
+(`export RR_APIKEY=rr_local`), or start it from a shell that does not have the
+client's variable.
 
 ```typescript
 import { RocketRideClient } from 'rocketride';
@@ -103,8 +126,10 @@ await client.connect();
 ```
 
 Expose the engine beyond localhost and you should put it behind TLS and
-authentication (set `ROCKETRIDE_APIKEY`). For a clustered deployment, see the Helm
-chart under `deploy/helm/rocketride/`.
+authentication: set `RR_APIKEY` in the engine's environment, and clients send
+that key as `ROCKETRIDE_APIKEY`. An engine that has `ROCKETRIDE_APIKEY` but not
+`RR_APIKEY` refuses to start, so a key meant for it is never silently ignored.
+For a clustered deployment, see the Helm chart under `deploy/helm/rocketride/`.
 
 ## Provider credentials
 

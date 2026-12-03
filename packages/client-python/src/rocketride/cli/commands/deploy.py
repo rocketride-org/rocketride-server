@@ -34,11 +34,12 @@ deploy fallback. Kept in exact parity with the TypeScript CLI's
 """
 
 import json
+import os
 import sys
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from ..utils.common import connect_client, run_cli_command
+from ..utils.common import connect_client, prompt_line, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
 from ..utils.output import Output
 
@@ -140,9 +141,15 @@ async def run_deploy(args) -> int:
             if client is None:
                 return 1
             if args.kind == 'pipe':
-                with open(args.file, 'r', encoding='utf-8') as f:
-                    pipeline = json.load(f)
-                result = await client.deploy.add(pipeline, kind='pipe', comment=args.comment, deploy_to=args.deploy_to)
+                # A pipeline publishes PER PIPE (plan 9): the .pipe itself,
+                # plus the readme, icon and README-referenced files its store
+                # block names. The argument names the file, never a folder.
+                if os.path.isdir(args.file):
+                    return out.fail(
+                        f'{args.file} is a folder',
+                        'name the pipeline file: rocketride deploy add pipelines/<id>/<id>.pipe',
+                    )
+                result = await client.deploy.add_pipe(args.file, comment=args.comment, deploy_to=args.deploy_to)
             else:
                 with open(args.file, 'rb') as f:
                     data = f.read()
@@ -260,6 +267,32 @@ async def run_deploy(args) -> int:
             out.result(artifact)
             return 0
 
+        # deploy interfaces: what the publication that answers an address
+        # offers a front end — its callable nodes by address and catalog
+        # classType (plan 3.6). A pure read on the server; nothing starts.
+        if subcommand == 'interfaces':
+            client = await _connect_deploy(args, out)
+            if client is None:
+                return 1
+            answer = await client.interfaces(args.address)
+            if not out.json_requested:
+                rung = answer.get('rung')
+                where = f'@team {answer.get("teamId")}' if rung == 'team' else f'@{rung}'
+                version = answer.get('version')
+                out.line(
+                    f'{answer.get("address")}  {"v" + str(version) if version is not None else "(your run)"}  {where}'
+                )
+                for pipe_address, by_class in (answer.get('interfaces') or {}).items():
+                    out.line(f'  {pipe_address}')
+                    for class_type, nodes in by_class.items():
+                        names = ', '.join(
+                            n['nodeId'] if n.get('name') in (None, '', n['nodeId']) else f'{n["nodeId"]} ({n["name"]})'
+                            for n in nodes
+                        )
+                        out.line(f'    {class_type}: {names}')
+            out.result(answer)
+            return 0
+
         if subcommand in ('enable', 'disable', 'remove'):
             client = await _connect_deploy(args, out)
             if client is None:
@@ -269,6 +302,13 @@ async def run_deploy(args) -> int:
             out.line(f'Deployment {args.project} {subcommand}d.')
             out.result({'deployment': deployment})
             return 0
+
+        # deploy delete: one deployed version's storage leaves the server.
+        # Destructive and final (the number is never reused), so it is
+        # confirmed on a terminal and needs --yes anywhere else; the server
+        # refuses while a rung pins the version, it is in review, or it builds.
+        if subcommand == 'delete':
+            return await _run_delete(args, out)
 
         # deploy log: fronts the build.log read verb — error detail for a
         # failed app build lives in the scrubbed build.log beside the artifact
@@ -288,6 +328,45 @@ async def run_deploy(args) -> int:
         return out.fail(f'Unknown deploy subcommand: {subcommand}')
 
     return await run_cli_command(args, action)
+
+
+async def _run_delete(args, out: Output) -> int:
+    """
+    Execute ``deploy delete <project> <version>``.
+
+    Confirms on a terminal unless ``--yes`` was given; off a terminal (CI,
+    bare ``--json``) ``--yes`` is required, so a script can never delete
+    by accident. The server owns the refusals (pinned, in review, building)
+    and states them by name.
+
+    Args:
+        args: Parsed argparse namespace (project, version, yes).
+        out: The command's output channel.
+
+    Returns:
+        Exit code.
+    """
+    label = f'{args.project} v{args.version}'
+    if not args.yes:
+        if not out.interactive:
+            return out.fail(
+                f'Deleting {label} needs confirmation',
+                'pass --yes to delete without a prompt',
+            )
+        answer = prompt_line(
+            f'Delete {label} from the server? Its storage is removed and the number is never reused [y/N]',
+        )
+        if answer.strip().lower() not in ('y', 'yes'):
+            out.line('Cancelled.')
+            out.result({'deleted': False, 'cancelled': True})
+            return 1
+    client = await _connect_deploy(args, out)
+    if client is None:
+        return 1
+    result = await client.deploy.delete(args.project, args.version)
+    out.line(f'Deleted {label} from the server.')
+    out.result(result)
+    return 0
 
 
 async def _run_schedule(args, out: Output) -> int:

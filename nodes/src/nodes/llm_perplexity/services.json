@@ -1,45 +1,241 @@
 {
+	//
+	// Required:
+	//		The displayable name of this node
+	//
 	"title": "Perplexity",
+	//
+	// Required:
+	//		The protocol is the endpoint protocol
+	//
 	"protocol": "llm_perplexity://",
+	//
+	// Required:
+	//		Class type of the node - what it does
+	//
 	"classType": ["llm"],
+	//
+	// Required:
+	//		Capabilities are flags that change the behavior of the underlying
+	//		engine
+	//
 	"capabilities": ["invoke"],
+	//
+	// Optional:
+	//		Register is either filter, endpoint or ignored if not specified. If the
+	//		type is specified, a factory is registered of that given type
+	//
 	"register": "filter",
+	//
+	// Optional:
+	//		The node is the actual physical node to instantiate - if
+	//		not specified, the protocol will be used
+	//
 	"node": "python",
+	//
+	// Optional:
+	//		The path is the executable/script code - it is node dependent
+	//		and is optional for most node
+	//
 	"path": "nodes.llm_perplexity",
+	//
+	// Required:
+	//		The prefix map when added/removed when converting URLs <=> paths
+	//
 	"prefix": "llm",
-	"description": ["A component that connects to Perplexity AI's Sonar models for advanced natural language ", "processing with real-time web search capabilities. It supports tasks such as research, ", "question answering, and chat-based interactions with access to current web information. ", "Configurable with API keys and multiple model options including reasoning and deep research ", "models for comprehensive, fact-based responses."],
+	//
+	// Optional:
+	//		Description of this driver
+	//
+	"description": [
+		"A component that connects to Perplexity AI's Sonar models for advanced natural language ",
+		"processing with real-time web search capabilities. It supports tasks such as research, ",
+		"question answering, and chat-based interactions with access to current web information. ",
+		"Configurable with API keys and multiple model options including reasoning and deep research ",
+		"models for comprehensive, fact-based responses."
+	],
+	//
+	// Optional:
+	//		The icon is the icon to display in the UI for this node
+	//
 	"icon": "perplexity.svg",
-	"documentation": "https://docs.rocketride.org/nodes/llm_perplexity",
-	"tile": ["Model: ${parameters.llm_perplexity.profile}"],
+	"documentation": "https://docs.rocketride.ai/nodes/llm_perplexity",
+	//
+	// Optional:
+	//		Rendering hints to the UI which indicate which fields of
+	//		the configuration should be used to display information
+	//
+	"tile": ["Model: ${parameters.llm_perplexity.model}"],
+	//
+	// Optional:
+	//		As a pipe component, define what this pipe component takes
+	//		and what it produces
+	//
 	"lanes": {
 		"questions": ["answers"]
 	},
-	"preconfig": {
+	//
+	// Optional:
+	//		Local property definitions. The model is the selector (one branch per
+	//		model, the branch value is the model id); each branch pins its context
+	//		window and capabilities as constants, and the leaves every model shares
+	//		(the generation settings) sit at the root and are stored flat.
+	//		The "custom" branch takes a model id the catalog does not list.
+	//
+	"propertyDefinitions": {
+		"llm_perplexity.customModel": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Model id",
+			"description": "Model id exactly as the provider names it",
+			"required": true
+		},
+		"llm_perplexity.custom.modelTotalTokens": {
+			"param": true,
+			"tool": false,
+			"type": "number",
+			"title": "Tokens",
+			"description": "Total context length of the model in tokens",
+			"minimum": 1,
+			"default": 127072
+		},
+		"llm_perplexity.custom.modelOutputTokens": {
+			"param": true,
+			"tool": false,
+			"type": "integer",
+			"title": "Output Tokens",
+			"description": "Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it.",
+			"minimum": 1024,
+			"default": 114364
+		}
+	},
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order
+	//
+	"properties": [
+		{
+			"name": "model",
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Model",
+			"description": "Perplexity AI model",
+			"default": "sonar",
+			"enum": {
+				"sonar-pro": {
+					"title": "Sonar Pro",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 8000 }
+					]
+				},
+				"sonar": {
+					"title": "Sonar",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 127072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 114364 }
+					]
+				},
+				"sonar-reasoning-pro": {
+					"title": "Sonar Reasoning Pro",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 115200 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"sonar-reasoning": {
+					"title": "Sonar Reasoning",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"sonar-deep-research": {
+					"title": "Sonar Deep Research",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 115200 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"sonar-pro-search": {
+					"title": "Perplexity: Sonar Pro Search",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 8000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"custom": {
+					"title": "Custom model",
+					"properties": [
+						"llm_perplexity.customModel",
+						"llm_perplexity.custom.modelTotalTokens",
+						"llm_perplexity.custom.modelOutputTokens"
+					]
+				}
+			}
+		}
+	],
+	//
+	// Optional:
+	//		The connection this node reaches Perplexity with: a keyring connection
+	//		of the shared "perplexity" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "perplexity" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "profiles" lists
+	//		values of the "model" selector; the framework writes the selected one
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (${NAME} reads the environment).
+	//
+	"test": {
+		"profiles": ["sonar"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "pplx-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"outputs": ["answers"],
+		"cases": [
+			{
+				"name": "LLM returns mock response",
+				"text": "What is 2+2?",
+				"expect": {
+					"answers": { "contains": "Mock LLM response" }
+				}
+			}
+		]
+	},
+	"legacy": {
+		"selector": "profile",
 		"default": "sonar",
 		"profiles": {
 			"sonar-pro": {
 				"title": "Sonar Pro",
 				"model": "sonar-pro",
 				"modelSource": "manual",
-				"modelTotalTokens": 200000, // openrouter
-				"modelOutputTokens": 8000, // openrouter
-				"apikey": ""
+				"modelTotalTokens": 200000,
+				"modelOutputTokens": 8000
 			},
 			"sonar": {
 				"title": "Sonar",
 				"model": "sonar",
 				"modelSource": "manual",
-				"modelTotalTokens": 127072, // openrouter
-				"modelOutputTokens": 114364, // openrouter
-				"apikey": ""
+				"modelTotalTokens": 127072,
+				"modelOutputTokens": 114364
 			},
 			"sonar-reasoning-pro": {
 				"title": "Sonar Reasoning Pro",
 				"model": "sonar-reasoning-pro",
 				"modelSource": "manual",
-				"modelTotalTokens": 128000, // openrouter
-				"modelOutputTokens": 115200, // openrouter
-				"apikey": "",
+				"modelTotalTokens": 128000,
+				"modelOutputTokens": 115200,
 				"capabilities": {
 					"reasoning": true
 				}
@@ -48,17 +244,15 @@
 				"title": "Sonar Reasoning",
 				"model": "sonar-reasoning",
 				"modelSource": "manual",
-				"modelTotalTokens": 128000, // manual
-				"modelOutputTokens": 4096, // manual
-				"apikey": ""
+				"modelTotalTokens": 128000,
+				"modelOutputTokens": 4096
 			},
 			"sonar-deep-research": {
 				"title": "Sonar Deep Research",
 				"model": "sonar-deep-research",
 				"modelSource": "manual",
-				"modelTotalTokens": 128000, // openrouter
-				"modelOutputTokens": 115200, // openrouter
-				"apikey": "",
+				"modelTotalTokens": 128000,
+				"modelOutputTokens": 115200,
 				"capabilities": {
 					"reasoning": true
 				}
@@ -67,136 +261,17 @@
 				"title": "Perplexity: Sonar Pro Search",
 				"model": "sonar-pro-search",
 				"modelSource": "openrouter",
-				"modelTotalTokens": 200000, // openrouter
-				"modelOutputTokens": 8000, // openrouter
-				"apikey": "",
+				"modelTotalTokens": 200000,
+				"modelOutputTokens": 8000,
 				"capabilities": {
 					"reasoning": true
 				}
 			}
-		}
-	},
-	"fields": {
-		"model": {
-			"type": "string",
-			"title": "Model",
-			"description": "Perplexity AI model"
 		},
-		"modelTotalTokens": {
-			"type": "number",
-			"title": "Tokens",
-			"description": "Total Tokens"
-		},
-		"perplexity.sonar-pro": {
-			"object": "sonar-pro",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"perplexity.sonar": {
-			"object": "sonar",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"perplexity.sonar-reasoning-pro": {
-			"object": "sonar-reasoning-pro",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"perplexity.sonar-reasoning": {
-			"object": "sonar-reasoning",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"perplexity.sonar-deep-research": {
-			"object": "sonar-deep-research",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"perplexity.profile": {
-			"title": "Model",
-			"description": "Perplexity AI model",
-			"type": "string",
-			"default": "sonar",
-			"enum": [
-				"*>preconfig.profiles.*.title"
-			],
-			"conditional": [
-				{
-					"value": "sonar-pro",
-					"properties": [
-						"perplexity.sonar-pro"
-					]
-				},
-				{
-					"value": "sonar",
-					"properties": [
-						"perplexity.sonar"
-					]
-				},
-				{
-					"value": "sonar-reasoning-pro",
-					"properties": [
-						"perplexity.sonar-reasoning-pro"
-					]
-				},
-				{
-					"value": "sonar-reasoning",
-					"properties": [
-						"perplexity.sonar-reasoning"
-					]
-				},
-				{
-					"value": "sonar-deep-research",
-					"properties": [
-						"perplexity.sonar-deep-research"
-					]
-				},
-				{
-					"value": "sonar-pro-search",
-					"properties": [
-						"perplexity.sonar-pro-search"
-					]
-				}
-			]
-		},
-		"perplexity.sonar-pro-search": {
-			"object": "sonar-pro-search",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Perplexity",
-			"properties": ["perplexity.profile"]
-		}
-	],
-	"test": {
-		"profiles": ["sonar"],
-		"outputs": ["answers"],
-		"cases": [
-			{
-				"name": "LLM returns mock response",
-				"text": "What is 2+2?",
-				"expect": {
-					"answers": {
-						"contains": "Mock LLM response"
-					}
-				}
-			}
+		"dropped": [
+			"apikey",
+			"capabilities",
+			"modelSource"
 		]
 	}
 }

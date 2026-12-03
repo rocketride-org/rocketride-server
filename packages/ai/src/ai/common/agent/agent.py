@@ -20,12 +20,11 @@ from typing import Any, Dict, List, Optional, Union
 
 from rocketlib import debug, error, warning
 from ai.common.schema import Answer, Question
-from ai.common.config import Config
 from ai.common.llm_adapter import turn_usage
 
 from ai.common.utils import parse_bool, safe_str
 
-from ._internal.host import AgentContext, AgentHostServices
+from ._internal.host import AgentContext, AgentHostServices, binding_of
 from ._internal.utils import (
     extract_text,
     messages_to_transcript,
@@ -73,35 +72,35 @@ class AgentBase(ABC):
         iGlobal: Any,
     ):
         """
-        Initialize be saving containing IInstance, and gathering tools
+        Initialize the driver for one control's IGlobal.
+
+        The driver keeps nothing from the node's configuration: every leaf an
+        agent reads (persona, instructions, guards, budgets) is a per-call
+        parameter, read from the invoking instance's ``settings`` at run time
+        (plan 4.1 rule 4).
         """
-        # Save the containing IInstance
+        # Save the containing IGlobal
         self._iGlobal = iGlobal
 
         # Get the logical type (nodeId) of our invoker
-        self._node_id = self._iGlobal.glb.logicalType
+        self._node_id = self._iGlobal.config.node.provider
 
-        # Retrieve node-specific configuration by using the logical type and
-        # the connection configuration from the global context.
-        # Config.getNodeConfig likely returns structured config data tailored
-        # for this node instance.
-        config = Config.getNodeConfig(self._iGlobal.glb.logicalType, self._iGlobal.glb.connConfig)
+    # =========================================================================
+    # PER-CALL SETTINGS
+    # =========================================================================
+    @staticmethod
+    def instructions_of(invoker: Any) -> List[str]:
+        """
+        Return the ``instructions`` of an instance's call.
 
-        # Keep the resolved config so subclasses can read their own extra fields
-        # without re-resolving (and without re-implementing shape handling).
-        self._config = config
+        Args:
+            invoker: The node instance whose settings decide (the run's
+                invoker, or a sub-agent's described instance).
 
-        # And save any specific instructions
-        self._instructions = config.get('instructions', [])
-        self._agent_description = config.get('agent_description', '') or ''
-
-        # Optional runtime guardrail.  When enabled, `run_agent` fails any run
-        # that produces an answer without invoking at least one tool (see
-        # `ToolCallRequiredError`).  Off by default — opt-in per node config so
-        # existing pipelines that legitimately answer tool-free are unaffected.
-        # parse_bool (not bool()) so a stringified "false"/"0"/"no" disables it
-        # instead of tripping the guard on every run.
-        self._require_tool_call = parse_bool(config.get('require_tool_call'), False)
+        Returns:
+            The instruction texts; empty when the node declares none.
+        """
+        return list(invoker.settings.get('instructions') or [])
 
     # =========================================================================
     # PIPELINE-FACING ENTRYPOINT
@@ -170,17 +169,23 @@ class AgentBase(ABC):
         # invokes (and may drive sub-agents), possibly on a worker thread with a copied
         # context (CrewAI); turn_usage collects them all and reads back the whole turn's
         # total here regardless of thread, then clears once this outermost scope exits.
+        # This call's guardrail.  When enabled, the run fails if it produces an
+        # answer without invoking at least one tool (see `ToolCallRequiredError`).
+        # Off by default — opt-in per call so pipelines that legitimately answer
+        # tool-free are unaffected.  parse_bool (not bool()) so a stringified
+        # "false"/"0"/"no" disables it instead of tripping the guard on every run.
+        require_tool_call = parse_bool(iInstance.settings.get('require_tool_call'), False)
+
         with turn_usage() as read_usage:
             try:
-                # Add any global instructions from the config
-                for inst in self._instructions:
+                # Add this call's instructions
+                for inst in self.instructions_of(iInstance):
                     question.addInstruction('Additional Instruction', inst.strip())
 
-                # The task's id is deliberately not read here. It is the task's
-                # private control token (tk_...): whoever holds it can stop the
-                # task or send it data. This payload is what a parent agent hands
-                # to its model when this agent runs as its tool, so it must never
-                # carry the token.
+                # The task's id is deliberately not read here. It is the
+                # control's registry key, an internal handle. This payload is
+                # what a parent agent hands to its model when this agent runs
+                # as its tool, so it must never carry server internals.
 
                 # Build the per-call context inline.  Channels come from the
                 # cached host; metadata is stamped fresh per call.
@@ -193,6 +198,9 @@ class AgentBase(ABC):
                     pipe_id=iInstance.instance.pipeId if iInstance.instance else 0,
                     framework=self.FRAMEWORK,
                     started_at=started_at,
+                    # Captured here, inside the call: an event a library
+                    # delivers after it returned still reaches this caller
+                    binding=binding_of(iInstance),
                 )
 
                 # And execute
@@ -206,7 +214,7 @@ class AgentBase(ABC):
                 # operator required it.  A weak planning model can narrate a tool
                 # chain in prose without ever calling a tool; require_tool_call
                 # turns that silent failure into a loud, structural one.
-                if self._require_tool_call and not context.invoked_tools:
+                if require_tool_call and not context.invoked_tools:
                     raise ToolCallRequiredError(
                         'require_tool_call is enabled but the agent produced an '
                         'answer without invoking any tool (possible narrated or '
@@ -280,7 +288,7 @@ class AgentBase(ABC):
                 # Only a top-level run ends the stream: a sub-agent shares its parent's, and
                 # its refusal is the parent's tool result, not the end of the parent's run.
                 if emit_answers_lane:
-                    self._send_stop_status(iInstance, 'Answer refused: no tool was called.')
+                    self._send_stop_status(iInstance, run_id, 'Answer refused: no tool was called.')
 
             except Exception as e:
                 error_type = type(e).__name__
@@ -290,7 +298,7 @@ class AgentBase(ABC):
                 # verify_tool first), so this exit must report its stop reason itself. A
                 # sub-agent does not: its failure is its parent's tool result.
                 if emit_answers_lane:
-                    self._send_stop_status(iInstance, 'The run failed.')
+                    self._send_stop_status(iInstance, run_id, 'The run failed.')
                 ended_at = now_iso()
                 answer_payload = {
                     'content': error_message or f'{error_type} (no message)',
@@ -490,7 +498,9 @@ class AgentBase(ABC):
         Send a real-time SSE status update to the UI for the given run's pipe.
 
         The invoker is read from the explicit `context` (per-call), not from
-        `self`, so concurrent pipes never cross-route SSE events.
+        `self`, so concurrent pipes never cross-route SSE events. Every event
+        carries the run's `run_id`: a parent agent and a worker it calls as a
+        tool share one pipe, and this is what tells their events apart.
 
         Args:
             context: The current run context (carries the per-pipe invoker).
@@ -498,26 +508,32 @@ class AgentBase(ABC):
             **data:  Keyword arguments included as the event data payload.
         """
         if context and context.invoker and context.invoker.instance:
-            context.invoker.instance.sendSSE(type, **data)
+            context.invoker.instance.sendSSE(type, **{**data, 'run_id': context.run_id})
 
-    def _send_stop_status(self, iInstance: Any, message: str) -> None:
+    def _send_stop_status(self, iInstance: Any, run_id: str, message: str) -> None:
         """Send the last status of a run that ended on an error, with ``stop_reason='error'``.
 
         Sent through ``iInstance``, which every run context uses as its invoker, so a run
         that fails before its context is built still reports why it stopped. Best effort:
         a failed send is logged and must not cost the run its answer.
+
+        Args:
+            iInstance: The node instance the run belongs to.
+            run_id: The run's id, passed in because the run context may not exist yet.
+            message: The status text.
         """
         try:
-            iInstance.instance.sendSSE('thinking', message=message, stop_reason='error')
+            iInstance.instance.sendSSE('thinking', message=message, stop_reason='error', run_id=run_id)
         except Exception as exc:
             warning(f'agent base stop status not sent: {type(exc).__name__}: {exc}')
 
     def _agent_id(self, pSelf: Any) -> str:
         """Return the logical agent identifier used in answer metadata."""
         try:
-            glb = getattr(pSelf, 'IGlobal', None)
-            if glb and getattr(glb, 'glb', None) and getattr(glb.glb, 'logicalType', None):
-                return str(glb.glb.logicalType)
+            iglobal = getattr(pSelf, 'IGlobal', None)
+            provider = iglobal.config.node.provider if iglobal is not None else ''
+            if provider:
+                return str(provider)
         except Exception:
             pass
         return self.__class__.__name__

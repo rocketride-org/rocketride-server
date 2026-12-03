@@ -23,7 +23,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Tenki Sandbox tool node instance: the agent tools, all on the session IGlobal.call_with_session hands out."""
+"""Luxor Sandbox tool node instance: the agent tools, all on the caller's session, held for one request by a CallerSession."""
 
 from __future__ import annotations
 
@@ -36,26 +36,29 @@ import threading
 import time
 import urllib.parse
 import uuid
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from rocketlib import IInstanceBase, tool_function, warning
 
 from ai.common.utils import normalize_tool_input, optional_bool, optional_int, optional_str, require_str
 
-from tenki import CommandTimeoutError, PermissionDeniedError, SandboxError
-from tenki import FileNotFoundError as TenkiFileNotFoundError  # also subclasses the builtin it shadows
+from luxor_ai import CommandTimeoutError, PermissionDeniedError, SandboxError
+from luxor_ai import FileNotFoundError as TenkiFileNotFoundError  # also subclasses the builtin it shadows
 
-from .IGlobal import CommandNotStartedError, IGlobal, about_the_vm_link
-from .sdk_shims import stop_keeping_output
+from .IGlobal import CallerSession, CommandNotStartedError, IGlobal, about_the_vm_link
+from .sdk_shims import run_ended, stop_keeping_output
 
-_HOME = '/home/tenki'  # the home and working directory, and the only root Tenki's file API accepts
+if TYPE_CHECKING:
+    from rocketlib.process import ProcessApi
 
-# Tenki-specific: unlike Daytona's, a Tenki session persists and is paused, not ended, at its lifetime.
+_HOME = '/home/tenki'  # the home and working directory, and the only root Luxor's file API accepts
+
+# Luxor-specific: unlike Daytona's, a Luxor session persists and is paused, not ended, at its lifetime.
 _SESSION_NOTE = (
-    'All Tenki Sandbox tools share one Linux VM, with /home/tenki as the home and working '
-    'directory; files and installed packages persist between calls. A paused session is resumed '
-    'on the next call: memory and files under /home/tenki survive, but /tmp is cleared and open '
-    'network connections drop, so keep work under /home/tenki. Tenki pauses a session that reaches '
+    'All Luxor Sandbox tools share one Linux VM of your own, with /home/tenki as the home and working '
+    'directory; files and installed packages persist between your calls and your later requests. A '
+    'paused session is resumed on the next call: memory and files under /home/tenki survive, but /tmp '
+    'is cleared and open network connections drop, so keep work under /home/tenki. Luxor pauses a session that reaches '
     'its maximum lifetime, and the next call resumes it the same way, which can take a minute. Only '
     'a session that has been terminated is replaced by a fresh, empty one.'
 )
@@ -66,7 +69,7 @@ _PATH_NOTE = (
 # git_log returns the whole log in one response, so it is always bounded.
 _DEFAULT_LOG_COUNT = 20
 _MAX_LOG_COUNT = 1000
-# Tenki stops a command at its timeout and says so on the result; only a stalled stream outlasts this grace.
+# Luxor stops a command at its timeout and says so on the result; only a stalled stream outlasts this grace.
 _RESULT_GRACE_SECS = 30
 # The most output of one command the engine keeps: the SDK keeps all of it until the command exits, with no limit.
 # Above the most the agent can be shown (1M characters, at most 4 MB of UTF-8).
@@ -78,7 +81,7 @@ _READ_LIMIT_BYTES = 4_000_000
 # sandbox's agent: measured 2026-10-16, a killed pipeline's children streamed on until the execution timeout. So each
 # command runs under `env TOOL_TENKI_RUN=<id>`, inherited by everything it starts, and this script stops, then kills,
 # every process carrying it, found in /proc with bash builtins only, until none is left, then prints its counts. Out of
-# reach: a process that clears its environment or runs as another user; Tenki's execution timeout stops those.
+# reach: a process that clears its environment or runs as another user; Luxor's execution timeout stops those.
 _RUN_MARKER = 'TOOL_TENKI_RUN'
 _KILL_TREE_SCRIPT = (
     'm="$1"; found=" "; killed=" "; '
@@ -108,10 +111,10 @@ _CUT_NOTICE = (
     '`> out.log 2>&1`) and read back the part you need.]'
 )
 
-# Tenki's documented answer (HTTP 403) when its proxy refuses to put a secret into a request; measured 2026-10-10.
+# Luxor's documented answer (HTTP 403) when its proxy refuses to put a secret into a request; measured 2026-10-10.
 _INJECTION_DENIED = 'secret_injection_denied'
 _DENIED_NOTICE = (
-    '[tool_tenki: this output contains "secret_injection_denied". Tenki documents that as its answer '
+    '[tool_tenki: this output contains "secret_injection_denied". Luxor documents that as its answer '
     '(HTTP 403) when it refuses to put a secret into a request, for example because no attached secret '
     'policy allows that secret for that host, method and path. If that is what happened here, repeating '
     'the request will not help: the policy is for the operator of this pipeline to change.]'
@@ -129,7 +132,7 @@ _SESSION_EVENT = {
     ),
 }
 
-# The interpreter and file extension per language. No TypeScript: ts-node is not in Tenki's base image, and a .ts run
+# The interpreter and file extension per language. No TypeScript: ts-node is not in Luxor's base image, and a .ts run
 # through it exited 0 with no output.
 _LANGUAGES = {'python': ('python3', '.py'), 'javascript': ('node', '.js')}
 
@@ -313,7 +316,7 @@ def _under_prefix(repo: str, prefix: str) -> bool:
 def _private_clone_argv(
     repo: str, directory: str, branch: str | None, depth: int | None, prefix: str, secret: str
 ) -> tuple[str, ...]:
-    """The clone command for a private repository, with Tenki's placeholder as its only credential."""
+    """The clone command for a private repository, with Luxor's placeholder as its only credential."""
     # Measured 2026-10-10: the header goes on the clone and stays in the clone's config, scoped to the prefix, so a
     # later fetch authenticates too. No shell, and no terminal prompt, so a refused request fails instead of waiting.
     argv = ['env', 'GIT_TERMINAL_PROMPT=0', 'git', 'clone']
@@ -330,7 +333,7 @@ def _private_clone_note(glb) -> str:
     if not glb.git_auth_secret:
         return 'Private repositories cannot be cloned: this node holds no git credentials.'
     return (
-        f'Private repositories under {glb.git_auth_url} can be cloned with an https URL: Tenki adds the '
+        f'Private repositories under {glb.git_auth_url} can be cloned with an https URL: Luxor adds the '
         'credential outside the sandbox, and a later fetch or pull in the clone, run_command included, '
         'authenticates the same way. Other private repositories cannot be cloned.'
     )
@@ -438,16 +441,10 @@ def _stopped_by_kill(report: tuple[int, int] | None, ran_on: float) -> int:
     return killed
 
 
-def _run_ended(process) -> bool:
-    """Whether ``process``'s result is in or its run failed (the SDK sets ``_done`` before it ends the streams)."""
-    done = getattr(process, '_done', None)
-    return done is not None and done.is_set()
-
-
 class _OutputGuard:
     """Reads a command's output as it arrives; past ``limit`` bytes the SDK keeps no more and the command is killed."""
 
-    def __init__(self, process, limit: int, session, marker: str):
+    def __init__(self, process, limit: int, session, marker: str, process_api: ProcessApi):
         self._process = process
         self._session = session
         self._marker = marker
@@ -458,12 +455,11 @@ class _OutputGuard:
         self.cut = False
         self.kill = None  # what _kill_command_tree reported, and when it returned
         self.kill_done = 0.0
+        # process_api is the node's self.process (process is the sandbox's command): it starts each reader
         self._readers = [
-            threading.Thread(target=self._read, args=(stream, kept), name='tool_tenki-output', daemon=True)
+            process_api.thread(self._read, stream, kept, name='tool_tenki-output', daemon=True)
             for stream, kept in zip((process.stdout, process.stderr), self._kept)
         ]
-        for reader in self._readers:
-            reader.start()
 
     def kept(self) -> tuple[bytes, bytes]:
         """The stdout and stderr kept: all of both, or once ``cut``, the first ``limit`` bytes."""
@@ -481,7 +477,7 @@ class _OutputGuard:
                 if cut:
                     stop_keeping_output(self._process)
                     # A run whose exit already arrived sends nothing more, and what it left running on purpose stays.
-                    if not _run_ended(self._process):
+                    if not run_ended(self._process):
                         self.kill = _kill_command_tree(self._session, self._process, self._marker)
                     self.kill_done = time.monotonic()
         except Exception:
@@ -552,7 +548,7 @@ def _change_once(what: str) -> _Once:
     return _Once(frozenset({'resumed'}), lambda cause: ChangeInterruptedError(what, cause))
 
 
-def _run_process(session, argv, timeout: int, once: _Once):
+def _run_process(session, argv, timeout: int, once: _Once, process_api: ProcessApi):
     """Run ``argv`` with bounded waits and output; (result, cut, killed), with ``once.done`` set once it started."""
     limit = timeout + _RESULT_GRACE_SECS
     marker = f'{_RUN_MARKER}={uuid.uuid4().hex}'
@@ -570,7 +566,7 @@ def _run_process(session, argv, timeout: int, once: _Once):
         process.kill()
         raise CommandNotStartedError('the sandbox did not start the command in time, so it was cancelled') from e
     once.done = True
-    guard = _OutputGuard(process, _OUTPUT_LIMIT_BYTES, session, marker)
+    guard = _OutputGuard(process, _OUTPUT_LIMIT_BYTES, session, marker, process_api)
     try:
         result = process.wait(timeout=limit)
         ended = time.monotonic()
@@ -579,7 +575,7 @@ def _run_process(session, argv, timeout: int, once: _Once):
     except TimeoutError as e:
         raise ResultTimeoutError(
             f'the sandbox reported no result within {limit}s, {_RESULT_GRACE_SECS}s past the execution timeout '
-            'at which Tenki stops a command. A kill was sent as well, but over a stalled connection it may '
+            'at which Luxor stops a command. A kill was sent as well, but over a stalled connection it may '
             'not have arrived.'
         ) from e
     finally:
@@ -594,6 +590,33 @@ def _run_process(session, argv, timeout: int, once: _Once):
 class IInstance(IInstanceBase):
     IGlobal: IGlobal
 
+    # This request's hold on the caller's session, made once on the first call
+    # that needs it: agents send tool calls in parallel
+    _caller_session: CallerSession | None = None
+    _caller_session_lock: threading.Lock | None = None
+
+    def beginInstance(self) -> None:
+        """Start the request holding no session; the first call that needs one reconnects or creates it."""
+        # Step 1: nothing is looked up or created until a tool call needs the session
+        self._caller_session = None
+        self._caller_session_lock = threading.Lock()
+
+    def endInstance(self) -> None:
+        """Let go of this request's handle; the session itself keeps running for the caller's next request."""
+        # Step 1: release only the local data plane; Luxor's max_duration and pause retention end the session
+        holder, self._caller_session = self._caller_session, None
+        if holder is not None:
+            holder.release()
+
+    def _session(self) -> CallerSession:
+        """This request's hold on the caller's session, kept under the caller's state key for this configuration."""
+        with self._caller_session_lock:
+            # Step 1: made once per request, with the caller's state door and this configuration's key
+            if self._caller_session is None:
+                key = f'tool_tenki.session.{self.IGlobal.area}'
+                self._caller_session = CallerSession(self.IGlobal, self.state, key)
+            return self._caller_session
+
     def _collect_tool_methods(self) -> dict[str, Callable]:
         """Publish only the tools of the enabled groups; a tool without a group is never published."""
         enabled = self.IGlobal.tool_groups
@@ -605,13 +628,16 @@ class IInstance(IInstanceBase):
 
     def _call(self, fn, shape, failed, **kwargs) -> dict:
         """``shape(fn(session))``, or ``failed(error)`` for a SandboxError, plus the session change if any."""
+        # Step 1: the call on the caller's session, shaped as the tool's output, or its failure
         events = []
         try:
-            value = self.IGlobal.call_with_session(fn, events, **kwargs)
+            value = self._session().call_with_session(fn, events, **kwargs)
         except SandboxError as e:
             output = failed(e)
         else:
             output = shape(value)
+
+        # Step 2: the last session change this call saw, so the agent knows its files may be gone
         if events:
             output['session'] = events[-1]
         return output
@@ -640,7 +666,7 @@ class IInstance(IInstanceBase):
             once=once,
         )
 
-    # Group: execution. Both tools run through a bash login shell, which puts nvm's node on PATH, as Tenki's own
+    # Group: execution. Both tools run through a bash login shell, which puts nvm's node on PATH, as Luxor's own
     # shell helper does.
 
     @_tool(
@@ -665,7 +691,7 @@ class IInstance(IInstanceBase):
         },
         output_schema=_EXEC_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Run a shell command in the remote Tenki sandbox (isolated from this machine): install '
+            'Run a shell command in the remote Luxor sandbox (isolated from this machine): install '
             'dependencies, build, run tests. On the default image commands run as user tenki with '
             'passwordless sudo, so install system packages with sudo apt-get. The call waits until '
             "the command's output streams close, so start a long-running server in the background "
@@ -675,7 +701,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def run_command(self, args):
-        """Run a shell command in the shared Tenki session."""
+        """Run a shell command in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         command = require_str(args, 'command', tool_name='tenki')
         cwd = (optional_str(args, 'cwd', tool_name='tenki') or '').strip()
@@ -684,7 +710,9 @@ class IInstance(IInstanceBase):
             # On its own line, so a failed cd ends the script instead of skipping only the first command.
             command = f'cd {shlex.quote(_normalize_path(cwd))} || exit 1\n{command}'
         timeout = self.IGlobal.exec_timeout_secs
-        return self._run(lambda session, once: _run_process(session, ('bash', '-lc', command), timeout, once))
+        return self._run(
+            lambda session, once: _run_process(session, ('bash', '-lc', command), timeout, once, self.process)
+        )
 
     @_tool(
         'execution',
@@ -705,14 +733,14 @@ class IInstance(IInstanceBase):
         },
         output_schema=_EXEC_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Execute a code snippet in the remote Tenki sandbox (isolated from this machine) and return '
+            'Execute a code snippet in the remote Luxor sandbox (isolated from this machine) and return '
             'its output. The code is saved to a temporary file under /home/tenki, run, and the file is '
             'removed afterwards. '
             f'{_SESSION_NOTE} Execution timeout: {self.IGlobal.exec_timeout_secs}s.'
         ),
     )
     def run_code(self, args):
-        """Execute a code snippet in the shared Tenki session."""
+        """Execute a code snippet in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         require_str(args, 'code', tool_name='tenki')
         code = args['code']  # as given: stripping would shift the line numbers of a traceback
@@ -727,7 +755,9 @@ class IInstance(IInstanceBase):
             # Through the file API rather than a heredoc, whose escaping would mangle multi-line code.
             session.fs.write_text(path, code)
             try:
-                return _run_process(session, ('bash', '-lc', 'exec "$@"', 'bash', interpreter, path), timeout, once)
+                return _run_process(
+                    session, ('bash', '-lc', 'exec "$@"', 'bash', interpreter, path), timeout, once, self.process
+                )
             finally:
                 try:
                     session.fs.remove(path)
@@ -751,13 +781,13 @@ class IInstance(IInstanceBase):
         },
         output_schema=_CHANGE_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Write a text file in the remote Tenki sandbox, creating it or replacing its content, '
+            'Write a text file in the remote Luxor sandbox, creating it or replacing its content, '
             f'along with any missing parent directories. Content over {_READ_LIMIT_BYTES:,} bytes is refused. '
             f'{_PATH_NOTE} {_SESSION_NOTE}'
         ),
     )
     def write_file(self, args):
-        """Write a text file in the shared Tenki session."""
+        """Write a text file in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
         content = args.get('content')
@@ -771,7 +801,10 @@ class IInstance(IInstanceBase):
             )
 
         def write(session, once):
-            with self.IGlobal.path_lock(path):
+            """Write the file on ``session``, making its parents when they are missing."""
+            # Step 1: under the path's lock, shared by every request of the caller on this session, so an edit of
+            # the same file waits; once sent it is never sent again
+            with self._session().path_lock(session, path):
                 once.done = True
                 try:
                     session.fs.write_text(path, content)
@@ -802,14 +835,14 @@ class IInstance(IInstanceBase):
         },
         output_schema=_CHANGE_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Edit a text file in the remote Tenki sandbox by replacing one exact, unique occurrence of old_text '
+            'Edit a text file in the remote Luxor sandbox by replacing one exact, unique occurrence of old_text '
             'with new_text. Refused, and nothing written, when old_text occurs zero times or more than once. '
             f'Use it for a small change instead of rewriting the whole file with write_file. {_PATH_NOTE} '
             f'{_SESSION_NOTE}'
         ),
     )
     def edit_file(self, args):
-        """Replace one exact, unique occurrence of old_text in a text file in the shared Tenki session."""
+        """Replace one exact, unique occurrence of old_text in a text file in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
         old, new = args.get('old_text'), args.get('new_text')
@@ -819,8 +852,11 @@ class IInstance(IInstanceBase):
             raise ValueError('"new_text" is required and must be a string (it may be empty)')
 
         def edit(session, once):
-            # The read-modify-write is not atomic: another change of this path through the node waits for it.
-            with self.IGlobal.path_lock(path):
+            """Replace the one occurrence on ``session``; return why it was refused, or None once written."""
+            # Step 1: the read-modify-write is not atomic: another change of this path, through this request or
+            # any other request of the caller on this session, waits for it. A directory or a file too large to
+            # read back is refused
+            with self._session().path_lock(session, path):
                 info = session.fs.stat(path)
                 if info.is_dir:
                     return f'{path} is a directory; edit_file changes one text file'
@@ -829,6 +865,8 @@ class IInstance(IInstanceBase):
                         f'{path} is {info.size:,} bytes, more than the {_READ_LIMIT_BYTES:,} edit_file reads; '
                         'change it with run_command (sed -i, for example)'
                     )
+
+                # Step 2: the text, and exactly one occurrence of old_text in it
                 try:
                     text = session.fs.read_bytes(path).decode('utf-8')
                 except UnicodeDecodeError:
@@ -838,6 +876,8 @@ class IInstance(IInstanceBase):
                     return f'old_text was found {found} times in {path}; it must occur exactly once. ' + (
                         'Check it against the file with read_file.' if found == 0 else 'Include more surrounding lines.'
                     )
+
+                # Step 3: write the edit back, when read_file could still read it
                 edited = text.replace(old, new, 1)
                 if len(edited.encode('utf-8')) > _READ_LIMIT_BYTES:
                     return (
@@ -867,13 +907,13 @@ class IInstance(IInstanceBase):
             },
         },
         description=lambda self: (
-            'Read a text file from the remote Tenki sandbox, decoded as UTF-8. At most '
+            'Read a text file from the remote Luxor sandbox, decoded as UTF-8. At most '
             f'{self.IGlobal.max_output_chars} characters are returned, and a file over '
             f'{_READ_LIMIT_BYTES:,} bytes is refused. {_PATH_NOTE} {_SESSION_NOTE}'
         ),
     )
     def read_file(self, args):
-        """Read a text file from the shared Tenki session."""
+        """Read a text file from the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
         cap = self.IGlobal.max_output_chars
@@ -932,12 +972,12 @@ class IInstance(IInstanceBase):
             },
         },
         description=lambda self: (
-            "List a directory in the remote Tenki sandbox: each entry's name, whether it is a "
+            "List a directory in the remote Luxor sandbox: each entry's name, whether it is a "
             f'directory, and its size, sorted by name. {_PATH_NOTE} {_SESSION_NOTE}'
         ),
     )
     def list_files(self, args):
-        """List a directory in the shared Tenki session."""
+        """List a directory in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path') or '.')
         include_hidden = optional_bool(args, 'include_hidden', default=False, tool_name='tenki')
@@ -963,12 +1003,12 @@ class IInstance(IInstanceBase):
         },
         output_schema=_CHANGE_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Create a directory in the remote Tenki sandbox, including any missing parent directories. '
+            'Create a directory in the remote Luxor sandbox, including any missing parent directories. '
             f'{_PATH_NOTE} {_SESSION_NOTE}'
         ),
     )
     def make_directory(self, args):
-        """Create a directory in the shared Tenki session."""
+        """Create a directory in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
 
@@ -987,26 +1027,29 @@ class IInstance(IInstanceBase):
         },
         output_schema=_CHANGE_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Delete a file or directory in the remote Tenki sandbox. A directory is deleted recursively, '
+            'Delete a file or directory in the remote Luxor sandbox. A directory is deleted recursively, '
             'with everything inside it, and cannot be recovered. /home/tenki itself cannot be deleted. '
             f'{_PATH_NOTE} {_SESSION_NOTE}'
         ),
     )
     def delete_path(self, args):
-        """Delete a file or directory, recursively, in the shared Tenki session."""
+        """Delete a file or directory, recursively, in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
         if path == _HOME:
             raise ValueError('refusing to delete /home/tenki itself; name a file or directory inside it')
 
         def remove(session, once):
-            with self.IGlobal.path_lock(path):  # an edit of this file in flight would otherwise write it back
+            """Delete the path on ``session``, once."""
+            # Step 1: under the path's lock, shared by every request of the caller on this session: an edit of this
+            # file in flight would otherwise write it back
+            with self._session().path_lock(session, path):
                 once.done = True
                 session.fs.remove(path)
 
         return self._change(path, 'delete', remove, replace=False)
 
-    # Group: git. Tenki's git helpers, which return git's raw output. Only git_clone may start a fresh session: the
+    # Group: git. Luxor's git helpers, which return git's raw output. Only git_clone may start a fresh session: the
     # others work on a repository that an ended session took with it.
 
     @_tool(
@@ -1045,14 +1088,14 @@ class IInstance(IInstanceBase):
             },
         },
         description=lambda self: (
-            "Clone a git repository into the remote Tenki sandbox, returning git's output and the folder "
+            "Clone a git repository into the remote Luxor sandbox, returning git's output and the folder "
             f'it was cloned into. {_private_clone_note(self.IGlobal)} '
             f'The clone must finish within {self.IGlobal.rpc_timeout_secs}s, so use depth for large '
             f'repositories. {_SESSION_NOTE}'
         ),
     )
     def git_clone(self, args):
-        """Clone a git repository into the shared Tenki session."""
+        """Clone a git repository into the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         repo = _clone_url(_git_arg(args, 'repo', required=True))
         branch = _git_arg(args, 'branch')
@@ -1065,7 +1108,7 @@ class IInstance(IInstanceBase):
             directory = _normalize_path(folder)
         glb = self.IGlobal
         cap = glb.max_output_chars
-        # Only clones under the private prefix carry the placeholder: Tenki refuses a request carrying one that no
+        # Only clones under the private prefix carry the placeholder: Luxor refuses a request carrying one that no
         # attached policy allows (measured: 403 secret_injection_denied on a public repository).
         private = None
         if glb.git_auth_secret and _under_prefix(repo, glb.git_auth_url):
@@ -1076,7 +1119,8 @@ class IInstance(IInstanceBase):
             if private is None:
                 once.done = True
                 return session.git.clone(repo, branch=branch, depth=depth, directory=directory)
-            return _run_process(session, private, glb.rpc_timeout_secs, once)  # sent once git started, as a command
+            # Sent once git started, as a command
+            return _run_process(session, private, glb.rpc_timeout_secs, once, self.process)
 
         def failed(error) -> dict:
             text, cut = _truncate(str(error), cap)
@@ -1093,7 +1137,7 @@ class IInstance(IInstanceBase):
                     output = f'{_CUT_NOTICE.format(limit=_OUTPUT_LIMIT_BYTES)} git printed: {output}'
                 if result.timed_out:
                     return failed(
-                        f'the clone did not finish within {glb.rpc_timeout_secs}s, when Tenki stopped it; use '
+                        f'the clone did not finish within {glb.rpc_timeout_secs}s, when Luxor stopped it; use '
                         f'depth for a large repository. git printed: {output}'
                     )
                 if result.exit_code != 0:
@@ -1118,12 +1162,12 @@ class IInstance(IInstanceBase):
         },
         output_schema=_GIT_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Check out a branch, tag or commit in a git repository in the remote Tenki sandbox, or create '
+            'Check out a branch, tag or commit in a git repository in the remote Luxor sandbox, or create '
             f'a new branch. {_SESSION_NOTE}'
         ),
     )
     def git_checkout(self, args):
-        """Check out a ref in a repository in the shared Tenki session."""
+        """Check out a ref in a repository in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         ref = _git_arg(args, 'ref', required=True)
         create = optional_bool(args, 'create', default=False, tool_name='tenki')
@@ -1154,12 +1198,12 @@ class IInstance(IInstanceBase):
         },
         output_schema=_GIT_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Show a git diff for a repository in the remote Tenki sandbox. Choose the revisions with a '
+            'Show a git diff for a repository in the remote Luxor sandbox. Choose the revisions with a '
             f'range, or with base and head, and narrow it with path. {_SESSION_NOTE}'
         ),
     )
     def git_diff(self, args):
-        """Show a diff for a repository in the shared Tenki session."""
+        """Show a diff for a repository in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         revisions = {key: _git_arg(args, key) for key in ('range', 'base', 'head')}
         if revisions['range'] and (revisions['base'] or revisions['head']):
@@ -1195,12 +1239,12 @@ class IInstance(IInstanceBase):
         },
         output_schema=_GIT_OUTPUT_SCHEMA,
         description=lambda self: (
-            'Show the commit log of a git repository in the remote Tenki sandbox, newest first, '
+            'Show the commit log of a git repository in the remote Luxor sandbox, newest first, '
             f'{_DEFAULT_LOG_COUNT} commits unless max_count says otherwise. {_SESSION_NOTE}'
         ),
     )
     def git_log(self, args):
-        """Show the commit log of a repository in the shared Tenki session."""
+        """Show the commit log of a repository in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         max_count = optional_int(
             args, 'max_count', default=_DEFAULT_LOG_COUNT, lo=1, hi=_MAX_LOG_COUNT, tool_name='tenki'

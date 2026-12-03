@@ -37,25 +37,44 @@ inherit the engine's full environment, only an allowlist:
 
 - process basics: `PATH`, `HOME`, locale, TLS and proxy settings
 - interpreter and ML runtime settings (`PYTHON*`, `HF_*`, `CUDA_*`, and similar)
-- every `ROCKETRIDE_` variable except five the engine removes:
-  `ROCKETRIDE_DB_BROKER_URL`, `ROCKETRIDE_DB_BROKER_TOKEN`,
+- every `ROCKETRIDE_` variable except three the engine removes:
   `ROCKETRIDE_DB_DSNS`, `ROCKETRIDE_DB_DSN`, and `ROCKETRIDE_DB_RESOLVE_ERROR`.
   A task that uses a RocketRide database node then gets `ROCKETRIDE_DB_DSNS`,
   holding the DSN of each database the run was approved for.
-  Any other `ROCKETRIDE_DB_*` name passes through like the rest.
-- what nodes and the task itself use directly: `RR_STORE_URL`,
-  `RR_STORE_SECRET_KEY`, `RR_SIGNING_KEY`, `RR_BASE_URL`, `RR_CORS_ORIGINS`,
-  `RR_OAUTH_BROKER_URL`, `RR_PROC_PRIVATE`, `MEDIA_TOOLKIT_FFMPEG`, `AWS_*`, and
-  the API-key fallbacks individual node pages document (such as
-  `OPENAI_API_KEY`)
+  Any other `ROCKETRIDE_DB_*` name passes through like the rest, except the
+  data-core broker's retired `ROCKETRIDE_DB_BROKER_URL` and
+  `ROCKETRIDE_DB_BROKER_TOKEN` spellings (below).
+  `ROCKETRIDE_` is the pipelines' and the clients' namespace; the engine's own
+  settings are `RR_` names, which a task does not get unless listed below.
+- what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
+  `RR_OAUTH_BROKER_URL`, `RR_PROC_PRIVATE`, `RR_MOCK` (test servers only),
+  `MEDIA_TOOLKIT_FFMPEG`, `AWS_*`, and the API-key fallbacks individual node
+  pages document (such as `OPENAI_API_KEY`). The object store and its secret,
+  the engine's address, its API key and the fetch-URL signing key stay in the
+  engine: a task's files and state go through it.
 
 Pipeline code can read everything on that list. Any other engine setting stays
 in the engine.
 
-| Variable            | Effect                                                                                                                                                                                                                                                                                                                                           |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except `RR_TASK_TOKEN_KEY`, which tasks never get, and the five `ROCKETRIDE_DB_` variables the engine removes (listed above); use a bare `*` only on a single-user install. |
-| `RR_PROC_PRIVATE`   | `1` makes the engine and each task restrict their sensitive `/proc/<pid>` entries (environment, memory, open files) to root. Linux only. Hosted engines turn this on automatically.                                                                                                                                                              |
+An engine started with a retired `ROCKETRIDE_` spelling of one of its own
+settings refuses to start and names the replacement (`ROCKETRIDE_MOCK` is now
+`RR_MOCK`; the data-core provisioner's `ROCKETRIDE_DB_BROKER_URL` and
+`ROCKETRIDE_DB_BROKER_TOKEN` are now `RR_DB_BROKER_URL` and
+`RR_DB_BROKER_TOKEN`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
+is what a client sends, and an engine that has it but not `RR_APIKEY` refuses
+to start.
+
+| Variable            | Effect                                                                                                                                                                                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the three `ROCKETRIDE_DB_` variables the engine removes (listed above) and the names below; use a bare `*` only on a single-user install. |
+| `RR_PROC_PRIVATE`   | `1` makes the engine and each task restrict their sensitive `/proc/<pid>` entries (environment, memory, open files) to root. Linux only. Hosted engines turn this on automatically.                                                                                                              |
+
+Five of the engine's own settings never reach a task, whatever
+`RR_SUBPROCESS_ENV` names, a prefix such as `RR_*` and a bare `*` included:
+`RR_APIKEY`, `RR_MCP_ENGINE_AUTH`, `RR_DATACORE_GRANT_KEY`,
+`RR_DB_BROKER_TOKEN` and `RR_DB_BROKER_URL` (a URL may carry credentials).
+The broker's retired `ROCKETRIDE_DB_BROKER_URL` and
+`ROCKETRIDE_DB_BROKER_TOKEN` spellings never reach a task either.
 
 Set both in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.
@@ -102,42 +121,46 @@ reaches the engine.
 
 ## Endpoint authentication
 
-When a Webhook, Chat, or Dropper source node starts, the engine generates two
-credentials and writes them to the Project Log:
+A Webhook, Chat, or Dropper source node generates no credential of its own.
+When the pipeline starts, the node's Endpoint Info shows its address,
+`developerId.pipelineId.source`, and its URL, `<server>/webhook/<address>`.
+Every request carries an account API key (`rr_...`) in the
+`Authorization: Bearer <key>` header, and the server checks on every call that
+the key's account may send to that address. Whose key is on the request is who
+pays. A URL never carries a credential: `?auth=` is not accepted. The URL may
+root the address at one rung (`<server>/webhook/=team/<tid>/<address>`); the
+root is a selector, never a way out of a key's scope, and an endpoint-scoped
+key's frozen team refuses every other team root.
 
-- **Public authorization key** - presented by external callers in the
-  `Authorization: Bearer <key>` header. Safe to share with trusted API clients.
-  It is accepted only while the run's source is a Webhook, Chat, Dropper,
-  Discord or Telegram node: on any other run it authenticates nothing.
-- **Private token** - the internal credential for the endpoint. Used by the SDK
-  to connect to a running task via `--token`. Do not share this publicly.
+- **Endpoint-scoped key** - minted from the Endpoint Info panel: permission
+  `task.data` on that one address, frozen to your home team. Hand this one to
+  external systems that can set a request header (n8n, scripts, partners); it
+  reaches nothing else. A native provider webhook that cannot add a header,
+  such as GitHub's or Stripe's (they sign the request with their own secret),
+  needs an HTTPS relay that verifies the provider's signature, then adds the
+  key and forwards the request: the server does not check provider signatures.
+- **Account key** - your whole account, for first-party callers and your own
+  automation. Do not share it.
 
-The Project Log is local to the operator who started the pipeline (it is not a
-shared or exportable log), so the private token is only visible to that
-operator. Retrieve it from your own Project Log when you need to connect a client
-with `--token`.
-
-The private token is an HMAC of the run's identity under the engine's
-`RR_TASK_TOKEN_KEY`, so it cannot be worked out from the project, source or
-owner. A relaunch of the same run gets the same private token while the key
-stays the same. Without `RR_TASK_TOKEN_KEY` the engine uses a random key of its
-own process, and the private token changes whenever the engine restarts. Set
-the key (at least 32 characters, the same value on every replica) to keep it.
-The engine never passes the key to pipeline code, even when `RR_SUBPROCESS_ENV`
-names it. Tasks run as the engine's OS user, so on Linux set `RR_PROC_PRIVATE=1`
-(hosted engines do this already) or a task can read the engine's
-`/proc/<pid>/environ`; and keep the key out of any file the task can read, such
-as the engine's `.env`, on an engine shared by several users.
+Keys persist until they expire or you revoke them in your API keys, so revoke
+an endpoint key when the system holding it no longer needs it. Stopping or
+restarting a pipeline does not change its address or its keys.
 
 ## MCP authentication
 
-The [MCP server](/connect/mcp/stdio) authenticates callers in two ways:
+The engine's built-in [MCP server](/connect/mcp/http) (`/mcp`) accepts two
+credentials and rejects everything else:
 
-- **`ROCKETRIDE_AUTH` / `ROCKETRIDE_APIKEY`** — the API key used to connect the
-  MCP server to the RocketRide engine. Required; set in the environment.
-- **`MCP_API_KEY`** — a Bearer token that clients must present to the MCP
-  server when it is running in SSE (HTTP) mode. Optional for stdio mode,
-  required for any network-exposed SSE deployment.
+- **OAuth access token**, for Claude, ChatGPT, Cursor, VS Code and other OAuth
+  clients. The client discovers the sign-in flow from the endpoint itself.
+- **RocketRide API key** (`rr_...`), sent as `Authorization: Bearer rr_...`, for
+  scripts, CI jobs and any client that cannot open a browser.
+
+No other credential is accepted on this endpoint: a PKCE exchange code (`cd_`)
+never grants access to `/mcp`. The only exception is the `MCP_DEV_NO_AUTH=1` development
+bypass, which the engine honors only on a loopback address. A self-hosted engine on a non-loopback address refuses OAuth
+tokens until `MCP_EXPECTED_AUDIENCE` is set; see
+[Self-hosting the MCP server](/connect/mcp/http/self-hosting).
 
 ## Pipeline file security
 
@@ -168,5 +191,5 @@ vulnerability reporting process and SLA.
 
 - [Best Practices](/guides/best-practices): credential management patterns.
 - [Self-hosting](/operate/self-hosting): network configuration.
-- [MCP Server](/connect/mcp/stdio): MCP-specific authentication.
+- [MCP Server](/connect/mcp/http/connect#authentication): MCP-specific authentication.
 - [Security policy](/support/security-policy): vulnerability reporting.

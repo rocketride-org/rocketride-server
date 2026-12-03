@@ -26,9 +26,7 @@ from typing import Any, List
 
 import numpy as np
 from rocketlib import IGlobalBase, debug
-from ai.common.config import Config
 from ai.common.models import Whisper
-from ai.common.models.base import make_device_lock
 
 
 class IGlobal(IGlobalBase):
@@ -39,12 +37,13 @@ class IGlobal(IGlobalBase):
     --modelserver is set, otherwise runs locally with faster-whisper.
     """
 
-    def transcribe(self, audio: Any) -> List[SimpleNamespace]:
+    def transcribe(self, audio: Any, settings: Any) -> List[SimpleNamespace]:
         """
-        Transcribe the given audio using the Whisper model.
+        Transcribe the given audio using the Whisper model, decoding by one call's settings.
 
         Args:
             audio: PCM int16 bytes (16 kHz mono), or numpy float32 array in [-1, 1].
+            settings: The call's settings: language, beam_size, vad_filter and the four VAD values.
 
         Returns:
             List of segment-like objects with .text, .start, .end for downstream use.
@@ -54,21 +53,24 @@ class IGlobal(IGlobalBase):
             return []
 
         vad_parameters = {
-            'threshold': self._whisper_threshold,
-            'min_silence_duration_ms': self._whisper_min_silence_duration_ms,
-            'speech_pad_ms': self._whisper_speech_pad_ms,
+            'threshold': settings.vad_threshold,
+            'min_silence_duration_ms': settings.vad_min_silence_duration_ms,
+            'speech_pad_ms': settings.vad_speech_pad_ms,
         }
         # 0 = no limit: upstream's default is inf, which JSON cannot express, so omit the
         # key. This key only — threshold=0 and speech_pad_ms=0 are real values.
-        if self._whisper_max_speech_duration_s:
-            vad_parameters['max_speech_duration_s'] = self._whisper_max_speech_duration_s
+        if settings.vad_max_speech_duration_s:
+            vad_parameters['max_speech_duration_s'] = settings.vad_max_speech_duration_s
 
+        # The language and the decode values travel with the request; they are not part of
+        # the loaded model's identity (one model serves every call)
         with self.transcribe_lock:
             result = self._whisper.transcribe(
                 audio_bytes,
-                beam_size=self._whisper_beam_size,
-                vad_filter=self._whisper_vad_filter,
+                beam_size=settings.beam_size,
+                vad_filter=settings.vad_filter,
                 vad_parameters=vad_parameters,
+                language=settings.language,
             )
 
         segments = result.get('$segments') or []
@@ -97,47 +99,32 @@ class IGlobal(IGlobalBase):
         """
         Initialize the global state.
 
-        - Reading configuration values
-        - Loading the Whisper model via ai.common.models (model server or local)
-        - Preparing the transcription guard: a lock in-process, a no-op with --modelserver
+        - Loading the Whisper model via ai.common.models (model server or local) for the
+          control's model and precision; the language and the decode values are each call's
+        - Preparing the transcription guard: the model's own lock in-process, a no-op with --modelserver
         """
-        # Local inference serializes here: one in-process copy with one CTranslate2
-        # worker (WhisperLoader holds a per-model lock as well). With --modelserver the
-        # transcription runs in the model server, so a node-side lock held across the
-        # round trip would only hold the task to one request in flight:
-        # make_device_lock() is a no-op there.
-        self.transcribe_lock = make_device_lock()
+        # The resolved config: defaults applied and every value validated
+        # against its declared type, so nothing is cast or defaulted here
+        config = self.config
 
-        config = Config.getNodeConfig(
-            self.glb.logicalType,
-            self.glb.connConfig,
-        )
-
-        self.model_name = config.get('model', 'base')
-        language = config.get('language', 'en')
-        compute_type = config.get('compute_type', 'float16')
+        self.model_name = config.model
+        compute_type = config.compute_type
 
         # ai.common.models.Whisper: uses model server if --modelserver set, else local
         self._whisper = Whisper(
             self.model_name,
             output_fields=['$text', '$segments'],
-            language=language,
             compute_type=compute_type,
         )
 
-        # Transcribe()'s own default; IInstance passes it through (#1809).
-        self.chunk_duration = int(config.get('chunk_duration', 60))
+        # Local inference serializes on the model's own lock: one in-process copy with one
+        # CTranslate2 worker serves every control naming it (ai.common.models.shared;
+        # WhisperLoader holds a per-model lock as well). With --modelserver the transcription
+        # runs in the model server, so the facade's lock is a no-op: a node-side lock held across
+        # the round trip would only hold the task to one request in flight.
+        self.transcribe_lock = self._whisper.lock
 
-        # Cast to the types VadOptions declares — JSON does not distinguish 5 from 5.0.
-        self._whisper_beam_size = int(config.get('beam_size', 5))
-        self._whisper_vad_filter = bool(config.get('vad_filter', True))
-        self._whisper_threshold = float(config.get('vad_threshold', 0.5))
-        self._whisper_min_silence_duration_ms = int(config.get('vad_min_silence_duration_ms', 500))
-        self._whisper_speech_pad_ms = int(config.get('vad_speech_pad_ms', 400))
-        # Was 20, but it never reached the decoder — 0 is what actually runs today.
-        self._whisper_max_speech_duration_s = float(config.get('vad_max_speech_duration_s', 0))
-
-        debug(f'    Audio transcribe: model={self.model_name}, language={language}, compute_type={compute_type}')
+        debug(f'    Audio transcribe: model={self.model_name}, compute_type={compute_type}')
 
     def endGlobal(self):
         """Clean up global state."""

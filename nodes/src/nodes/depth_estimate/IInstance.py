@@ -25,7 +25,7 @@
 import json
 import time
 
-from rocketlib import IInstanceBase, AVI_ACTION, debug, warning
+from rocketlib import IInstanceBase, AVI_ACTION, debug
 from ai.common.image import ImageProcessor
 from ai.common.image.dense_resize import resize_for_inference, restore_dense_output
 from ai.common.utils import colorize_depth
@@ -53,13 +53,22 @@ class IInstance(IInstanceBase):
         self._image_data = None
         self._source_descriptor = None  # stream descriptor parsed on the image BEGIN
 
+    def open(self, object):
+        """Reset the per-object buffers and counters so nothing from a previous object carries over.
+
+        Args:
+            object: The entry being opened (unused; the reset is the point).
+        """
+        self._image_data = None
+        self._source_descriptor = None
+
     def _emit(self, image):
         """Estimate depth for one image; write JSON stats (text lane) and a colorized map (image lane).
 
         Args:
             image: Decoded input PIL image for this frame.
         """
-        resized, original_size = resize_for_inference(image, self.IGlobal.max_edge)
+        resized, original_size = resize_for_inference(image, self.settings.maxEdge)
         t0 = time.perf_counter()
         with self.IGlobal.device_lock:
             depth_np = self.IGlobal.estimator.estimate(resized)
@@ -89,6 +98,12 @@ class IInstance(IInstanceBase):
 
         Returns:
             preventDefault() on END to suppress default forwarding; None otherwise.
+
+        Raises:
+            RuntimeError: On END, the frame could not be decoded, processed or written;
+                the message names the cause.
+            Exception: An engine error raised through a lane write, for example by a
+                downstream node, re-raised unchanged with its own code, text and location.
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor (provenance), not image bytes.
@@ -101,7 +116,11 @@ class IInstance(IInstanceBase):
                 image = ImageProcessor.load_image_from_bytes(self._image_data)
                 self._emit(image)
             except Exception as exc:
-                warning(f'depth_estimate: dropping frame due to inference error: {exc}')
+                # A downstream node's engine error: keep its own code, text and location
+                if hasattr(exc, '__formatted'):
+                    raise
+                cause = str(exc) or type(exc).__name__
+                raise RuntimeError(f'depth_estimate failed to process the input frame: {cause}') from exc
             finally:
                 self._image_data = None
             return self.preventDefault()

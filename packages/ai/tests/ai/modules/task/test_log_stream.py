@@ -48,7 +48,7 @@ from rocketride.log_stream import LogEventStream
 
 # Shared helpers from the writer test module.
 from .test_run_log import (
-    CLIENT,
+    OWNER,
     KIND,
     PROJECT,
     SOURCE,
@@ -86,10 +86,12 @@ class _StubLogApi:
     def __init__(self, reader):
         self._reader = reader
 
-    async def chapters(self, project_id, source, *, team_id='', run_kind=''):
+    async def chapters(self, project_id, source, *, team_id='', run_kind='', owner='', version=None):
         return await self._reader.chapters()
 
-    async def segment(self, project_id, source, segment, *, team_id='', run_kind='', offset=0, max_bytes=None):
+    async def segment(
+        self, project_id, source, segment, *, team_id='', run_kind='', owner='', version=None, offset=0, max_bytes=None
+    ):
         if max_bytes is None:
             return await self._reader.segment_raw(segment, offset=offset)
         return await self._reader.segment_raw(segment, offset=offset, max_bytes=max_bytes)
@@ -129,6 +131,9 @@ async def seed_rich(istore, spool_root, monkeypatch):
             # Overlapping status bodies so interior updates delta-encode.
             writer.append(stamp(status_event(state='running', objects={'ok': i, 'bad': 0})))
     writer.append(stamp(sse_event(7, 'embedding chunk 3/10')))
+    # An SSE on the same SLOT but another tree: a reader correlating by slot
+    # would take it; the trace id says it is not this request's
+    writer.append(stamp(sse_event(7, 'another tree on slot 7', tree='1.1.70')))
     writer.append(stamp(flow_op('leave', pid=7, component='loader', data={'doc': 'a.txt', 'step': 2})))
     writer.append(stamp(flow_op('end', pid=7, component='loader')))
 
@@ -151,7 +156,7 @@ async def seed_rich(istore, spool_root, monkeypatch):
     await writer.end_run('ok')
     return run_log.RunLogReader(
         make_file_store(istore),
-        CLIENT,
+        OWNER,
         PROJECT,
         SOURCE,
         KIND,
@@ -159,9 +164,13 @@ async def seed_rich(istore, spool_root, monkeypatch):
     )
 
 
-def sse_event(pid, message):
-    """A node-authored SSE narration message on a pipe slot (unstamped)."""
-    return {'type': 'event', 'event': 'apaevt_sse', 'body': {'pipe_id': pid, 'message': message}}
+def sse_event(pid, message, tree=None):
+    """A node-authored SSE narration message on a pipe slot (unstamped); the tree matches flow_op's unless given."""
+    return {
+        'type': 'event',
+        'event': 'apaevt_sse',
+        'body': {'pipeId': pid, 'traceId': tree or f'1.1.{pid}', 'message': message},
+    }
 
 
 def golden_trace_windows(golden):
@@ -171,11 +180,13 @@ def golden_trace_windows(golden):
         if ev.get('event') != 'apaevt_flow' or (ev.get('body') or {}).get('op') != 'begin':
             continue
         slot = ev['body'].get('id')
+        tree = ev['body'].get('traceId')
         window = []
         for later in golden[i:]:
             body = later.get('body') or {}
             is_flow = later.get('event') == 'apaevt_flow' and body.get('id') == slot
-            is_sse = later.get('event') == 'apaevt_sse' and body.get('pipe_id') == slot
+            # An SSE belongs to the request by its TREE, never by the reused slot
+            is_sse = later.get('event') == 'apaevt_sse' and body.get('traceId') == tree
             if not is_flow and not is_sse:
                 continue
             window.append(later)
@@ -369,7 +380,7 @@ class TestSeededReads:
         await writer.end_run('ok')
         reader = run_log.RunLogReader(
             make_file_store(istore),
-            CLIENT,
+            OWNER,
             PROJECT,
             SOURCE,
             KIND,
@@ -446,6 +457,8 @@ class TestSeededReads:
         # NEW request runs — its events exist only in the segment's growth
         # (and the live tail). get_trace must re-extend the stale cached
         # copy and resolve the new begin seq.
+        # A live run (one large segment, so everything stays in the active
+        # one) holding one finished request, and a reader over its stream
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1 << 20)
         stamp, raise_floor, state = make_stamp()
         writer = await open_writer(istore, spool_root, stamp, raise_floor)
@@ -453,7 +466,7 @@ class TestSeededReads:
         writer.append(stamp(flow_op('end', pid=3, component='x')))
         reader = run_log.RunLogReader(
             make_file_store(istore),
-            CLIENT,
+            OWNER,
             PROJECT,
             SOURCE,
             KIND,
@@ -465,12 +478,14 @@ class TestSeededReads:
         # events land behind it.
         await session.seek(time.time())
 
+        # A new request runs: its events exist only in the active segment's growth
         begin_seq = state['next']
         writer.append(stamp(flow_op('begin', pid=3, component='y')))
         writer.append(stamp(flow_op('enter', pid=3, component='y', data={'k': 1})))
         writer.append(stamp(flow_op('leave', pid=3, component='y', data={'k': 2})))
         writer.append(stamp(flow_op('end', pid=3, component='y')))
 
+        # get_trace re-extends the stale cached copy and resolves it by its begin seq
         detail = await session.get_trace(begin_seq)
         assert [e['body']['op'] for e in detail['events']] == ['begin', 'enter', 'leave', 'end']
         # The growth decodes correctly too (leave deltas resolve against
@@ -478,6 +493,9 @@ class TestSeededReads:
         assert detail['events'][2]['body']['trace']['data'] == {'k': 2}
         assert detail['summary']['open'] is False
         session.close_event_stream()
+        # The run stayed live for the test; ending it closes its spool file
+        # and stops its worker, as the task does at teardown
+        await writer.end_run('ok')
 
 
 # =============================================================================
@@ -490,19 +508,21 @@ class TestLiveIngest:
     async def test_live_arrivals_deliver_through_the_pump(self, istore, spool_root, monkeypatch):
         # A LIVE (no end_run) stream: play drains the disk and auto-pins;
         # arrivals then POKE the pump, which is the one delivery path.
+        # A live run with one event (one large segment) and a reader over its stream
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1 << 20)
         stamp, raise_floor, state = make_stamp()
         writer = await open_writer(istore, spool_root, stamp, raise_floor)
         writer.append(stamp(output_event('boot')))
         reader = run_log.RunLogReader(
             make_file_store(istore),
-            CLIENT,
+            OWNER,
             PROJECT,
             SOURCE,
             KIND,
             spool_root=spool_root,
         )
 
+        # Playing from the start drains the disk and flips the session to live mode
         session = open_session(reader)
         delivered = []
         await session.seek(0.0)
@@ -511,6 +531,7 @@ class TestLiveIngest:
         assert session._pinned is True, 'exhausting the walk on a live stream flips to live mode'
         base = len(delivered)
 
+        # One arrival past everything on disk
         event = {
             'type': 'event',
             'event': 'output',
@@ -528,6 +549,9 @@ class TestLiveIngest:
         assert delivered[base:] == [event]
         assert session._watermark == event['body']['logSeq']
         session.close_event_stream()
+        # The run stayed live for the test; ending it closes its spool file
+        # and stops its worker, as the task does at teardown
+        await writer.end_run('ok')
 
     @pytest.mark.asyncio
     async def test_raced_fetch_still_delivers_through_poke(self, istore, spool_root, monkeypatch):
@@ -535,19 +559,21 @@ class TestLiveIngest:
         # the wire — the arrivals are then "already on disk" and skipped,
         # but they MUST still deliver: the dropped arrival pokes the pump,
         # which serves the fetched growth from the cache in order.
+        # A live run with one event (one large segment) and a reader over its stream
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1 << 20)
         stamp, raise_floor, state = make_stamp()
         writer = await open_writer(istore, spool_root, stamp, raise_floor)
         writer.append(stamp(output_event('boot')))
         reader = run_log.RunLogReader(
             make_file_store(istore),
-            CLIENT,
+            OWNER,
             PROJECT,
             SOURCE,
             KIND,
             spool_root=spool_root,
         )
 
+        # Playing from the start drains the disk and flips the session to live mode
         session = open_session(reader)
         delivered = []
         await session.seek(0.0)
@@ -584,6 +610,9 @@ class TestLiveIngest:
         assert seqs == sorted(set(seqs)), 'no duplicates, strict order'
         assert [seq_of(e) for e in golden] == seqs[-len(golden) :]
         session.close_event_stream()
+        # The run stayed live for the test; ending it closes its spool file
+        # and stops its worker, as the task does at teardown
+        await writer.end_run('ok')
 
     @pytest.mark.asyncio
     async def test_size_trigger_reconciles_tail_against_catalog(self, istore, spool_root, monkeypatch):

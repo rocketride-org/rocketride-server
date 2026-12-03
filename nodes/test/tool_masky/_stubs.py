@@ -27,6 +27,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import threading
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -42,7 +43,6 @@ STUB_MODULE_NAMES = (
     'ai',
     'ai.common',
     'ai.common.utils',
-    'ai.common.config',
     'ai.common.tools',
     'ai.common.avi',
     'ai.common.avi.descriptor',
@@ -72,6 +72,45 @@ class PreventDefault(Exception):
     """Raised by the stub ``IInstanceBase.preventDefault`` (the engine's version stops the chain)."""
 
 
+class FakeState:
+    """One caller's node state (``self.state``): JSON values with their ttl, and a lock per key.
+
+    Values pass through JSON, as the server stores them; ``lock`` serializes a
+    read-modify-write the way the server's lease does.
+    """
+
+    def __init__(self):
+        """Start empty."""
+        self.values = {}
+        self.ttls = {}
+        self.locked = []
+        self._locks = {}
+        self._guard = threading.Lock()
+
+    def get(self, key, default=None):
+        """The stored value, a fresh copy, or ``default``."""
+        raw = self.values.get(key)
+        return default if raw is None else json.loads(raw)
+
+    def put(self, key, value, ttl=None):
+        """Store a value and the ttl it was written with."""
+        self.values[key] = json.dumps(value)
+        self.ttls[key] = ttl
+
+    def delete(self, key):
+        """Remove a value; whether one was there."""
+        return self.values.pop(key, None) is not None
+
+    @contextmanager
+    def lock(self, key, timeout=10.0):
+        """Hold ``key`` for a read-modify-write, recording that it was locked."""
+        with self._guard:
+            held = self._locks.setdefault(key, threading.RLock())
+        with held:
+            self.locked.append(key)
+            yield
+
+
 class APERR(Exception):
     """Stand-in for ``rocketlib.filters.APERR``: ``APERR(ec, message)``."""
 
@@ -94,18 +133,6 @@ def _load_source(name: str, path: Path):
 
 # config_utils has no engine imports, so it loads standalone.
 parse_bool = _load_source('_tool_masky_test_config_utils', _COMMON / 'utils' / 'config_utils.py').parse_bool
-
-
-def check_credential_resolved(logicalType, field, value, connConfig=None):
-    """Stand-in for ai.common.config.check_credential_resolved: rejects unfilled placeholders."""
-    if isinstance(value, str) and ('${' in value or '<REDACTED>' in value):
-        raise ValueError(f'{logicalType}.{field} is an unfilled placeholder')
-
-
-class Config:
-    @staticmethod
-    def getNodeConfig(*_a, **_k):
-        return {}
 
 
 def make_requests() -> types.ModuleType:
@@ -135,16 +162,48 @@ def _forwarder(kind):
     return forward
 
 
-def _make_rocketlib() -> types.ModuleType:
+def rocketlib_package() -> types.ModuleType:
+    """An empty ``rocketlib`` stand-in shaped like the real package.
+
+    It searches the real package's directory, so a submodule nobody imported yet
+    (``rocketlib.process``, which IGlobalBase's begin/end hook imports) loads the
+    real one instead of failing with "'rocketlib' is not a package".
+    """
     rl = types.ModuleType('rocketlib')
+    rl.__path__ = [str(Path(importlib.import_module('rocketlib.engine').__file__).parent)]
+    rl.__package__ = 'rocketlib'
+    return rl
+
+
+def _make_rocketlib() -> types.ModuleType:
+    rl = rocketlib_package()
 
     class IInstanceBase:
         def preventDefault(self):
             raise PreventDefault()
 
+        @property
+        def state(self):
+            """The binding's node state: its own empty one unless a test gave it a caller's."""
+            # One door per instance, as the engine's base builds it; a test sets one to share a caller's state
+            if '_state' not in self.__dict__:
+                self.__dict__['_state'] = FakeState()
+            return self.__dict__['_state']
+
+        @state.setter
+        def state(self, door):
+            """Give the instance a caller's state, shared by that caller's requests."""
+            self.__dict__['_state'] = door
+
+    # The real base: its ``config`` property resolves self.glb.connConfig against
+    # the engine's schema for tool_masky. Imported before this stub shadows
+    # rocketlib.filters below; the real engine/config submodules stay in sys.modules.
+    from rocketlib.filters import IGlobalBase
+
     rl.IInstanceBase = IInstanceBase
-    rl.IGlobalBase = type('IGlobalBase', (), {})
-    rl.OPEN_MODE = type('OPEN_MODE', (), {'CONFIG': 'config', 'SOURCE': 'source'})
+    rl.IGlobalBase = IGlobalBase
+    rl.engine = importlib.import_module('rocketlib.engine')
+    rl.config = importlib.import_module('rocketlib.config')
     rl.AVI_ACTION = type('AVI_ACTION', (), {'BEGIN': BEGIN, 'WRITE': WRITE, 'END': END})
     rl.debug = rl.error = lambda *a, **k: None
     rl.warning = lambda msg, *a, **k: WARNINGS.append(msg)
@@ -161,7 +220,7 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
     """Install the stand-ins into ``sys.modules`` and return handles the tests need."""
     sys.modules['rocketlib'] = _make_rocketlib()
 
-    for name in ('ai', 'ai.common', 'ai.common.utils', 'ai.common.config', 'ai.common.tools', 'ai.common.avi'):
+    for name in ('ai', 'ai.common', 'ai.common.utils', 'ai.common.tools', 'ai.common.avi'):
         sys.modules[name] = types.ModuleType(name)
     for name in ('ai', 'ai.common', 'ai.common.avi'):
         sys.modules[name].__path__ = []
@@ -178,10 +237,6 @@ def install_stubs(*, real_tools_base: bool = False, stub_network: bool = True) -
     else:
         tools_base = type('ToolsBase', (), {})
     sys.modules['ai.common.tools'].ToolsBase = tools_base
-
-    cfg = sys.modules['ai.common.config']
-    cfg.Config = Config
-    cfg.check_credential_resolved = check_credential_resolved
 
     desc = types.ModuleType('ai.common.avi.descriptor')
     desc.forward_enriched_audio = _forwarder('Audio')

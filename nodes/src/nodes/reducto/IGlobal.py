@@ -22,21 +22,53 @@
 # =============================================================================
 
 import os
+
 from rocketlib import IGlobalBase, debug
-from ai.common.config import Config
+
+from ai.egress.sdk import sdk_http_client
+
+#: The variable that once chose this node's Reducto endpoint (the EU or AU platform, or your own Reducto).
+BASE_URL_ENV = 'REDUCTO_BASE_URL'
+
+#: Why the node will not start while that variable is set: fixed, it names no value.
+BASE_URL_ENV_REFUSED = (
+    "REDUCTO_BASE_URL is set in the engine's environment: it chose this node's Reducto endpoint (the EU or "
+    "AU platform, or your own Reducto), and the node's connection reaches only https://platform.reducto.ai "
+    'for now, so its documents would go there instead. Unset it to run the node on that platform.'
+)
 
 
 class IGlobal(IGlobalBase):
-    """Global configuration for the Reducto node."""
+    """
+    Global configuration for the Reducto node.
+
+    The node holds no key: its service declares a ``reducto`` credential, so
+    the server resolves the connection the caller's levels chose, and the
+    parser's Reducto clients reach Reducto through the egress proxy, which
+    writes the connection's key into each request.
+    """
 
     def __init__(self):
         """Declare instance attributes; heavy initialization happens in beginGlobal."""
         super().__init__()
         self.parser = None
+        self._http_client = None
 
     def beginGlobal(self):
-        """Initialize the global configuration."""
+        """
+        Install the dependencies and create the parser on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+            RuntimeError: REDUCTO_BASE_URL is set (R344: a pipe that reached the EU
+                or AU platform, or its own Reducto, is never moved to another one silently).
+        """
         debug('Reducto Global: Starting global initialization')
+
+        # The variable once chose the endpoint; the connection's origin is the US
+        # platform until the type takes a region (R344 L7): refuse, never move
+        if os.getenv(BASE_URL_ENV):
+            raise RuntimeError(BASE_URL_ENV_REFUSED)
 
         self.ensureDependencies()
 
@@ -48,67 +80,15 @@ class IGlobal(IGlobalBase):
         bag = self.IEndpoint.endpoint.bag
         debug('Reducto Global: Retrieved endpoint bag')
 
-        # Get this node's config
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
 
-        # Check if config has nested structure
-        if 'default' in config:
-            config = config.get('default', {})
+        # One httpx client carrying the proxy's hooks, shared by every parse's Reducto client
+        self._http_client = sdk_http_client(credential)
 
-        # Initialize the parser with the full configuration
+        # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')
-        self.parser = Parser(self.glb.logicalType, self.glb.connConfig, bag)
-
-    def validateConfig(self):
-        """Validate the Reducto node configuration."""
-        import ast
-
-        self.ensureDependencies()
-        # Get the configuration parameters
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        # Handle nested config structure (default profile)
-        if 'default' in config:
-            config = config.get('default', {})
-
-        # Validate API key by performing a minimal upload
-        try:
-            from reducto import Reducto
-
-            api_key = config.get('api_key')
-            reducto = Reducto(api_key=api_key)
-            # Minimal in-memory text; upload only (no parsing) to validate credentials
-            _ = reducto.upload(file=('ping.txt', b'ping'))
-            debug('Reducto Global: API key validation succeeded')
-
-        except Exception as e:
-            raise RuntimeError(f'Reducto API key validation failed: {str(e)}')
-
-        # Advanced mode Python dict validation
-        if config.get('parse_mode'):
-            dict_fields = ['options', 'advanced_options', 'experimental_options']
-
-            for field_name in dict_fields:
-                field_value = config.get(field_name)
-
-                # Skip empty/None values (they're optional)
-                if not field_value or not field_value.strip():
-                    continue
-
-                # Validate Python dict syntax
-                try:
-                    parsed_dict = ast.literal_eval(field_value)
-
-                    # Ensure it's actually a dictionary
-                    if not isinstance(parsed_dict, dict):
-                        raise ValueError(
-                            f'Reducto {field_name} must be a Python dictionary, got {type(parsed_dict).__name__}'
-                        )
-
-                except (ValueError, SyntaxError) as e:
-                    raise ValueError(f'Reducto {field_name} contains invalid Python dictionary syntax: {str(e)}')
-
-        debug('Reducto config validation completed successfully')
+        self.parser = Parser(self.config.node.provider, bag, credential, self._http_client)
 
     def ensureDependencies(self):
         """Ensure the dependencies are installed."""
@@ -120,8 +100,9 @@ class IGlobal(IGlobalBase):
     def endGlobal(self):
         """Clean up resources when global configuration is being destroyed."""
         debug('Reducto Global: Starting global cleanup')
-        # Clean up resources and keep bag in sync
-        if hasattr(self.IEndpoint.endpoint, 'bag') and 'reducto' in self.IEndpoint.endpoint.bag:
-            del self.IEndpoint.endpoint.bag['reducto']
+        # Release this control's parser and close the client its parses sent through
         self.parser = None
+        http_client, self._http_client = self._http_client, None
+        if http_client is not None:
+            http_client.close()
         debug('Reducto Global: Cleanup completed')

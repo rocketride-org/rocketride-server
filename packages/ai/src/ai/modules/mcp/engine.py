@@ -37,7 +37,7 @@ class EngineClient(Protocol):
         mimetype: Optional[str] = None,
         on_sse: Optional[Any] = None,
     ) -> Any: ...
-    async def get_services(self) -> Dict[str, Any]: ...
+    async def get_services(self, *, definitions: bool = False) -> Dict[str, Any]: ...
     async def get_service(self, name: str) -> Optional[Dict[str, Any]]: ...
     async def validate(self, pipeline: dict, source: Optional[str] = None) -> Dict[str, Any]: ...
     async def resolve_config(self, provider: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
@@ -103,6 +103,9 @@ class EngineClient(Protocol):
         self, project_id: str, source: str, team_id: str = '', *, begin_seq: int = 0
     ) -> Dict[str, Any]: ...
     async def get_environment_keys(self) -> List[str]: ...
+    async def credential_types(self) -> List[Dict[str, Any]]: ...
+    async def credential_list(self) -> List[Dict[str, Any]]: ...
+    async def credential_context(self) -> Dict[str, Any]: ...
     async def close(self) -> None: ...
 
 
@@ -140,7 +143,7 @@ class WsEngineClient:
     def base_url(self) -> str:
         """HTTP(S) base for the engine REST surface, derived from the WS/HTTP uri.
 
-        The data-ingress endpoint (`/task/data`) is HTTP, but ``ROCKETRIDE_URI``
+        The data-ingress endpoint (`/task/data`) is HTTP, but the engine URI
         may be a ``ws://`` URL. Normalize the scheme and strip any trailing slash.
         """
         uri = self._uri
@@ -222,8 +225,10 @@ class WsEngineClient:
             lambda: self._client.send(token, data, objinfo=objinfo, mimetype=mimetype, on_sse=on_sse)
         )
 
-    async def get_services(self) -> Dict[str, Any]:
-        return await self._guarded(lambda: self._client.get_services())
+    async def get_services(self, *, definitions: bool = False) -> Dict[str, Any]:
+        # definitions=True asks for every service's FULL definition (properties
+        # included), the form list_integrations / list_components read
+        return await self._guarded(lambda: self._client.get_services(definitions=definitions))
 
     async def get_service(self, name: str) -> Optional[Dict[str, Any]]:
         return await self._guarded(lambda: self._client.get_service(name))
@@ -432,16 +437,35 @@ class WsEngineClient:
     async def get_environment_keys(self) -> List[str]:
         return await self._guarded(lambda: self._client.account.get_environment_keys())
 
+    async def credential_types(self) -> List[Dict[str, Any]]:
+        # The credential types this server serves (rrext_credentials types);
+        # a node whose type is not among them cannot run here
+        return await self._guarded(lambda: self._client.credentials.types())
+
+    async def credential_list(self) -> List[Dict[str, Any]]:
+        # Every connection the caller sees, of every type: their own, their
+        # teams' and the org's, whatever the status; one read serves every
+        # type a call needs, and a record never carries a secret
+        return await self._guarded(lambda: self._client.credentials.list())
+
+    async def credential_context(self) -> Dict[str, Any]:
+        # Who the caller is to Agent Connections: their home team among it,
+        # the one team whose connections serve their own runs
+        return await self._guarded(lambda: self._client.credentials.context())
+
 
 def make_engine_client(config: Dict[str, Any]) -> EngineClient:
     """Build the seam client. ``config`` keys (``rocketride_uri``,
-    ``rocketride_auth``) take precedence; the environment variables are the
-    fallback so existing deployments keep working unchanged.
+    ``rocketride_auth``) take precedence; the server's own settings are the
+    fallback: ``RR_MCP_ENGINE_URI``, and ``RR_MCP_ENGINE_AUTH`` then the
+    server's API key ``RR_APIKEY`` (on a standalone server, the key that opens
+    this engine). ``ROCKETRIDE_URI``/``ROCKETRIDE_APIKEY`` are what a CLIENT
+    reads, and this module is part of the server, so it reads neither.
 
     The MCP module always passes a resolved ``rocketride_uri`` (explicit,
     loopback default or public default -- see
-    ``ai.modules.mcp._resolve_engine_uri``), so ``ROCKETRIDE_URI`` is optional
-    there; only a direct caller with neither set hits the URI error below.
+    ``ai.modules.mcp._resolve_engine_uri``), so ``RR_MCP_ENGINE_URI`` is
+    optional there; only a direct caller with neither set hits the URI error below.
 
     ``local_engine`` (injected by ``ai.modules.mcp.initModule``, true only on a
     loopback bind) keeps the SDK's default env. Otherwise the client is built
@@ -451,12 +475,10 @@ def make_engine_client(config: Dict[str, Any]) -> EngineClient:
     would override a customer's same-named secrets.
     """
     config = config or {}
-    uri = config.get('rocketride_uri') or os.environ.get('ROCKETRIDE_URI') or ''
-    auth = (
-        config.get('rocketride_auth') or os.environ.get('ROCKETRIDE_AUTH') or os.environ.get('ROCKETRIDE_APIKEY') or ''
-    )
+    uri = config.get('rocketride_uri') or os.environ.get('RR_MCP_ENGINE_URI') or ''
+    auth = config.get('rocketride_auth') or os.environ.get('RR_MCP_ENGINE_AUTH') or os.environ.get('RR_APIKEY') or ''
     if not uri:
-        raise ValueError('Missing engine URI: set config rocketride_uri or env ROCKETRIDE_URI')
+        raise ValueError('Missing engine URI: set config rocketride_uri or env RR_MCP_ENGINE_URI')
     if not auth:
-        raise ValueError('Missing engine auth: set config rocketride_auth or env ROCKETRIDE_AUTH/ROCKETRIDE_APIKEY')
+        raise ValueError('Missing engine auth: set config rocketride_auth or env RR_MCP_ENGINE_AUTH/RR_APIKEY')
     return WsEngineClient(uri=uri, auth=auth, env=None if config.get('local_engine') else {})

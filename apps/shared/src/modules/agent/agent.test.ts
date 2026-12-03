@@ -37,7 +37,7 @@ import type { ChatTurn } from 'shell/src/components/chat/types';
 import { CachedVfs } from 'shell/src/modules/explorer/CachedVfs';
 import type { IVirtualFileSystem } from 'shell/src/modules/explorer/types';
 
-import { Answer, Question } from '../../../../../packages/client-typescript/src/client/schema/Question';
+import type { Question } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession } from './agent';
 import { grantsFrom, setAgentHost, type AgentHost, type AgentLimits, type ApprovalSettings } from './host';
@@ -52,9 +52,6 @@ import { CONTINUE, CONTINUE_TEXT, OPEN_VARIABLES, UNDO, usageMeta } from './turn
 // =============================================================================
 // HELPERS
 // =============================================================================
-
-// The run builds a Question for each model call and reads each Answer, and the 'rocketride' stub has neither: the client's own run, turn rules included.
-Object.assign(require('rocketride') as object, { Answer, Question });
 
 /** What a node without native tool calling answers a turn question with, before any provider call. */
 const TOOLS_UNSUPPORTED = { answers: [{ error: { code: 'tools_unsupported', message: 'this node has no native tool calling' } }] };
@@ -470,8 +467,7 @@ test('a refusal a fresh task repeats ends on the Variable card, and after the fi
 	assert.deepEqual({ outcome: fixed.outcome, finalText: fixed.finalText }, { outcome: 'done', finalText: 'Answered.' });
 });
 
-test('each provider in the table names the Variable credentials.json suggests for its node, and the pipeline asks for it by name', async () => {
-	const credentials = JSON.parse(readFileSync(path.join(__dirname, '../../../../../packages/ai/src/ai/modules/mcp/credentials.json'), 'utf8')) as Record<string, { fields: Array<{ path: string; suggests: string }> }>;
+test('each provider asks for its key by the Variable its missing-key failure names', async () => {
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
 	for (const provider of PROVIDER_IDS) {
 		const ask = (client: unknown) =>
@@ -490,9 +486,7 @@ test('each provider in the table names the Variable credentials.json suggests fo
 			},
 		});
 		assert.equal(pipeline?.project_id, `chat-${provider}-model_1`, 'the id holds no dot');
-		const node = pipeline.components[1];
-		assert.equal(credentials[node.provider].fields.find((field) => field.path === 'llm.apikey')?.suggests, variable, provider);
-		assert.equal(node.config['model.1'].apikey, `\${${variable}}`, 'the browser only ever names the key');
+		assert.equal(pipeline.components[1].config['model.1'].apikey, `\${${variable}}`, 'the browser only ever names the key');
 	}
 });
 

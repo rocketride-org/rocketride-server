@@ -22,41 +22,76 @@
 # SOFTWARE.
 # =============================================================================
 
-import threading
+"""
+Global handler for the Face Detection node.
 
-from rocketlib import IGlobalBase, OPEN_MODE
+The confidence threshold and the landmark flag are per-call parameters. The
+threshold is bound into a MediaPipe detector when it is built, so the control
+keeps a small bounded cache of detectors keyed by threshold, built on first
+use and closed when evicted or when the control ends. Every use of a detector
+(build, detect, evict) happens under the device lock. The detector is the
+``FaceDetector`` facade (ai.common.models): the model server's when one is
+configured, else the process's one copy per threshold, shared with every other
+control (ai.common.models.shared).
+"""
+
+import threading
+from collections import OrderedDict
+
+from rocketlib import IGlobalBase
+
+from ai.common.models import FaceDetector
+
+# ==== Constants ==================================================================
+
+#: The most detectors one control keeps; the least recently used is closed first.
+MAX_DETECTORS = 4
 
 
 class IGlobal(IGlobalBase):
     """
     IGlobal for the Face Detection node.
 
-    Loads MediaPipe BlazeFace once at pipeline start and exposes a device
-    lock for thread-safe inference across concurrent IInstance handlers.
+    Holds the device lock and the bounded cache of MediaPipe BlazeFace
+    detectors, one per threshold a call has asked for.
     """
 
     def beginGlobal(self):
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-
-        from depends import load_depends
-
-        load_depends(__file__)
-
-        from .face_detection import FaceDetector
-
-        bag = self.IEndpoint.endpoint.bag
-
-        self.detector = FaceDetector(self.glb.logicalType, self.glb.connConfig, bag)
-
+        """Create the device lock and the empty detector cache."""
         self.device_lock = threading.Lock()
+        self.detectors = OrderedDict()
+
+    def detector_for(self, threshold: float) -> FaceDetector:
+        """
+        The detector for one threshold, built on first use; call under ``device_lock``.
+
+        Args:
+            threshold: The call's minimum detection confidence.
+
+        Returns:
+            The cached or newly built detector.
+        """
+        key = float(threshold)
+        detector = self.detectors.get(key)
+        if detector is not None:
+            self.detectors.move_to_end(key)
+            return detector
+
+        # Build the new one, then evict the least recently used past the bound
+        detector = FaceDetector(key)
+        self.detectors[key] = detector
+        while len(self.detectors) > MAX_DETECTORS:
+            _, evicted = self.detectors.popitem(last=False)
+            evicted.close()
+        return detector
 
     def endGlobal(self):
-        detector = getattr(self, 'detector', None)
-        if detector is not None:
+        """Close every cached detector and drop the lock."""
+        detectors = getattr(self, 'detectors', None) or {}
+        for detector in detectors.values():
             try:
                 detector.close()
             except Exception:
                 pass
-        self.detector = None
+        self.detectors = None
         self.device_lock = None

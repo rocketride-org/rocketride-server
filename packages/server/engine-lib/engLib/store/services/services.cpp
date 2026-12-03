@@ -34,20 +34,38 @@ static application::Opt ServiceCat{"--serviceCategory"};
 //-------------------------------------------------------------------------
 /// @details
 ///		The most JSON values one definition may expand to: each
-///		reference copies its field, and each combo its providers' schemas
+///		reference copies its property definition, and each hoisted leaf
+///		is copied into every branch
 //-------------------------------------------------------------------------
 static constexpr size_t MaxExpanded = 100000;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		The most JSON values the custom services of one call may expand
-///		to together, the registered nodes resolved again with them included
+///		to together
 //-------------------------------------------------------------------------
 static constexpr size_t MaxExpandedPerCall = 10 * MaxExpanded;
 
 //-------------------------------------------------------------------------
 /// @details
-///		The JSON values one more expansion of this field copies
+///		The deepest a definition may nest: the JSON objects and arrays of
+///		a caller's definition within each other, and property expansions
+///		within each other. Both are walked recursively, so a deeper one
+///		could exhaust the stack
+//-------------------------------------------------------------------------
+static constexpr size_t MaxDepth = 64;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The longest a credential type's rule pattern may be, in
+///		characters. std::regex compiles a pattern recursively, so its
+///		length (with MaxDepth on its groups) bounds that recursion
+//-------------------------------------------------------------------------
+static constexpr size_t MaxPattern = 1024;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The JSON values one more copy of this value adds
 //-------------------------------------------------------------------------
 static size_t weigh(const json::Value &value) noexcept {
     size_t total = 1;
@@ -57,132 +75,2875 @@ static size_t weigh(const json::Value &value) noexcept {
 }
 
 //-------------------------------------------------------------------------
+/// @details
+///		Refuses a caller's definition whose JSON nests deeper than
+///		MaxDepth. Walked with an explicit stack, so the check itself
+///		cannot be what exhausts the thread's stack
+///	@param[in] definition
+///		The definition, as the caller passed it
+//-------------------------------------------------------------------------
+static Error checkDepth(const json::Value &definition) noexcept {
+    std::vector<std::pair<const json::Value *, size_t>> pending{
+        {&definition, 1}};
+    while (!pending.empty()) {
+        const auto [value, depth] = pending.back();
+        pending.pop_back();
+        if (!value->isObject() && !value->isArray()) continue;
+        if (depth > MaxDepth)
+            return APERR(Ec::InvalidParam,
+                         "A custom service definition nests deeper than",
+                         MaxDepth, "levels");
+        for (const auto &item : *value) pending.emplace_back(&item, depth + 1);
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+// Credential types: the checks of a type's schema (see "Credential types"
+// below). Each returns what is wrong as text, empty when nothing is; the
+// caller names the type and the file
+//-------------------------------------------------------------------------
+
+//-------------------------------------------------------------------------
+/// @details
+///		The members a credential type declares. A node's "credentials"
+///		block holding any of them declares a type of its own; one holding
+///		none of them references a shared type
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 24> TypeKeys{
+    "label",      "description",  "properties",  "origin",    "auth",
+    "allow",      "deny",         "bodyTargets", "usage",     "includeUsage",
+    "clientBase", "authorize",    "token",       "refresh",   "protocol",
+    "tiers",      "regions",      "hostLabels",  "transport", "grpcServices",
+    "unprefixed", "grpcMetadata", "objectPaths", "tls"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Does this node "credentials" block declare a type (rather than
+///		reference a shared one)?
+///	@param[in] block
+///		The block as authored
+//-------------------------------------------------------------------------
+static bool declaresType(const json::Value &block) noexcept {
+    if (!block.isObject()) return false;
+    for (const auto *key : TypeKeys)
+        if (block.isMember(key)) return true;
+    return false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is every character of text one of the allowed ones, and its length
+///		1 to max?
+//-------------------------------------------------------------------------
+static bool isWord(const std::string &text, const char *allowed,
+                   size_t max = 64) noexcept {
+    if (text.empty() || text.size() > max) return false;
+    for (const auto c : text) {
+        const bool alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                           (c >= 'A' && c <= 'Z');
+        if (!alnum && (!c || !std::strchr(allowed, c))) return false;
+    }
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A credential type's name: 1 to 64 lowercase letters, digits or
+///		"_", the label's rule, since a type travels in a label
+//-------------------------------------------------------------------------
+static bool isTypeName(const std::string &name) noexcept {
+    for (const auto c : name)
+        if (c >= 'A' && c <= 'Z') return false;
+    return isWord(name, "_");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The name of a built-in the proxy runs (a usage parser, a signer,
+///		an OAuth flow): lowercase letters, digits, "_" or "-"
+//-------------------------------------------------------------------------
+static bool isBuiltinName(const json::Value &value) noexcept {
+    if (!value.isString()) return false;
+    const std::string name = value.asString();
+    for (const auto c : name)
+        if (c >= 'A' && c <= 'Z') return false;
+    return isWord(name, "_-");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Can c start a "$name" reference (a credential field's short name)?
+//-------------------------------------------------------------------------
+static bool isNameStart(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Can c continue a "$name" reference?
+//-------------------------------------------------------------------------
+static bool isNameChar(char c) noexcept {
+    return isNameStart(c) || (c >= '0' && c <= '9');
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one character of UTF-8 text: its code point and how many
+///		bytes it takes, which its lead byte says (never past the text's
+///		end)
+///	@param[in] text
+///		The text
+///	@param[in] at
+///		Where the character starts
+//-------------------------------------------------------------------------
+static std::pair<uint32_t, size_t> readUtf8(const std::string &text,
+                                            size_t at) noexcept {
+    const auto lead = static_cast<unsigned char>(text[at]);
+    uint32_t code = lead;
+    size_t length = 1;
+    if (lead >= 0xF0) {
+        code = lead & 0x07;
+        length = 4;
+    } else if (lead >= 0xE0) {
+        code = lead & 0x0F;
+        length = 3;
+    } else if (lead >= 0xC0) {
+        code = lead & 0x1F;
+        length = 2;
+    }
+    length = std::min(length, text.size() - at);
+    for (size_t next = 1; next < length; ++next)
+        code = (code << 6) |
+               (static_cast<unsigned char>(text[at + next]) & 0x3F);
+    return {code, length};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one member of a character class: an escape or a character.
+///		It has a value, its code point, when every std::regex and RE2
+///		read it alike: a character, an escaped character that is no
+///		letter or digit ("\]", "\-", "\/"), "\x" and two hex digits, or
+///		"\n", "\r", "\t", "\f" or "\v". Any other escape ("\d", "\b",
+///		"\u0041") has none, and a range it ends is left to the compile.
+///		The same reading as the proxy's _class_member (packages/ai/src/
+///		ai/egress/rules.py); a change to one is a change to both. A named
+///		element ("[:alpha:]", "[.x.]", "[=x=]") is one member with none,
+///		so its "]" does not end the class and a range beside it is still
+///		checked ("[[:alpha:]z-a]")
+///	@param[in] pattern
+///		The pattern
+///	@param[in] at
+///		Where the member starts, inside the class
+///	@param[out] value
+///		Its code point, or nothing
+///	@returns
+///		Where the member ends
+//-------------------------------------------------------------------------
+static size_t classMember(const std::string &pattern, size_t at,
+                          std::optional<uint32_t> &value) noexcept {
+    value.reset();
+
+    // A named element ("[:alpha:]", "[.x.]", "[=x=]") is one member with no
+    // value: its "]" does not end the class
+    if (pattern[at] == '[' && at + 1 < pattern.size() &&
+        (pattern[at + 1] == ':' || pattern[at + 1] == '.' ||
+         pattern[at + 1] == '=')) {
+        const char close[] = {pattern[at + 1], ']', '\0'};
+        const auto end = pattern.find(close, at + 2);
+        if (end != std::string::npos) return end + 2;
+    }
+    if (pattern[at] != '\\') {
+        const auto [code, length] = readUtf8(pattern, at);
+        value = code;
+        return at + length;
+    }
+    if (at + 1 >= pattern.size()) return pattern.size();
+    const char next = pattern[at + 1];
+    const auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    switch (next) {
+        case 'x':
+            if (at + 3 < pattern.size() && hex(pattern[at + 2]) >= 0 &&
+                hex(pattern[at + 3]) >= 0) {
+                value = static_cast<uint32_t>(hex(pattern[at + 2]) * 16 +
+                                              hex(pattern[at + 3]));
+                return at + 4;
+            }
+            return at + 2;
+        case 'n':
+            value = '\n';
+            return at + 2;
+        case 'r':
+            value = '\r';
+            return at + 2;
+        case 't':
+            value = '\t';
+            return at + 2;
+        case 'f':
+            value = '\f';
+            return at + 2;
+        case 'v':
+            value = '\v';
+            return at + 2;
+        default:
+            break;
+    }
+    const auto code = static_cast<unsigned char>(next);
+    if (code >= 0x80) return at + 1 + readUtf8(pattern, at + 1).second;
+    if (!isNameChar(next) || next == '_') value = code;
+    return at + 2;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Finds a character class's range whose start is above its end
+///		("[z-a]"). MSVC's std::regex refuses one and libc++'s accepts it
+///		(it matches nothing), so the engine refuses it itself rather
+///		than leave the answer to the library it was built with; RE2
+///		refuses it too. A class ends at its first unescaped "]", as
+///		checkPattern reads it, after an optional "^". The same check as
+///		the proxy's reversed_range (packages/ai/src/ai/egress/rules.py),
+///		with the same refusal; a change to one is a change to both
+///	@param[in] pattern
+///		The pattern
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text reversedRange(const std::string &pattern) {
+    for (size_t at = 0; at < pattern.size();) {
+        if (pattern[at] == '\\') {
+            at += 2;
+            continue;
+        }
+        if (pattern[at++] != '[') continue;
+        if (at < pattern.size() && pattern[at] == '^') ++at;
+        while (at < pattern.size() && pattern[at] != ']') {
+            const auto start = at;
+            std::optional<uint32_t> low, high;
+            at = classMember(pattern, at, low);
+
+            // A member with no value starts no range: its "-" is itself, and
+            // the next member may start one
+            if (!low || at + 1 >= pattern.size() || pattern[at] != '-' ||
+                pattern[at + 1] == ']')
+                continue;
+            at = classMember(pattern, at + 1, high);
+            if (low && high && *low > *high)
+                return _ts("\"", pattern, "\" has a reversed range ",
+                           pattern.substr(start, at - start), " in a class");
+        }
+        ++at;
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The largest repeat count a pattern may hold (RE2's)
+//-------------------------------------------------------------------------
+static constexpr size_t MaxRepeat = 1000;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is c printable ASCII (a space to "~")?
+//-------------------------------------------------------------------------
+static bool isPrintable(char c) noexcept { return c >= ' ' && c <= '~'; }
+
+//-------------------------------------------------------------------------
+/// @details
+///		The kinds of what patternGrammar reads: a character (or an escape
+///		of one), a set escape ("\d"), an assertion ("\b"), or nothing
+//-------------------------------------------------------------------------
+enum class GrammarKind { None, Value, Set, Assert };
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one escape of the grammar both regex engines read alike
+///		(patternGrammar). The same reading as the proxy's _escape
+///		(packages/ai/src/ai/egress/rules.py), with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where its "\" is; where it ends
+///	@param[in] inClass
+///		Whether it is inside a character class
+///	@param[out] kind
+///		What it is
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarEscape(const std::string &pattern, size_t &at, bool inClass,
+                          GrammarKind &kind) {
+    kind = GrammarKind::None;
+    if (at + 1 >= pattern.size()) {
+        ++at;
+        return _ts("\"", pattern, "\" ends with a lone \\");
+    }
+    const char escaped = pattern[at + 1];
+    at += 2;
+    if (!isPrintable(escaped))
+        return _ts("\"", pattern, "\" holds a control or non-ASCII character");
+    if (!inClass && ((escaped >= '1' && escaped <= '9') || escaped == 'k'))
+        return _ts("\"", pattern, "\" uses a backreference");
+    switch (escaped) {
+        case 'n':
+        case 'r':
+        case 't':
+        case 'f':
+        case 'v':
+            kind = GrammarKind::Value;
+            return {};
+        case 'x': {
+            const auto hex = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            if (at + 1 >= pattern.size() || hex(pattern[at]) < 0 ||
+                hex(pattern[at + 1]) < 0 ||
+                hex(pattern[at]) * 16 + hex(pattern[at + 1]) > 0x7F)
+                return _ts("\"", pattern,
+                           "\" has a \\x escape that is not two hex digits "
+                           "of an ASCII character");
+            at += 2;
+            kind = GrammarKind::Value;
+            return {};
+        }
+        case 'd':
+        case 'D':
+        case 'w':
+        case 'W':
+            kind = GrammarKind::Set;
+            return {};
+        default:
+            break;
+    }
+    if ((escaped == 'b' || escaped == 'B') && !inClass) {
+        kind = GrammarKind::Assert;
+        return {};
+    }
+    if (escaped == '$' && at < pattern.size() && isNameStart(pattern[at]))
+        return _ts("\"", pattern,
+                   "\" escapes a $ before a name: write [$] for the character");
+    if (escaped != ' ' && !isNameChar(escaped)) {
+        kind = GrammarKind::Value;
+        return {};
+    }
+    return _ts("\"", pattern, "\" uses the escape \\", std::string(1, escaped),
+               ", which not every regex engine reads alike");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a "$name" reference: "$scopes", as a whole group. The same
+///		reading as the proxy's _reference, with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where its "$" is (a name starts after it); where the name ends
+///	@param[in] groupBody
+///		Where the innermost group's body starts (npos: none)
+///	@param[in] inClass
+///		Whether it is inside a character class
+///	@param[out] refs
+///		Where the reference is added
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarReference(const std::string &pattern, size_t &at,
+                             size_t groupBody, bool inClass,
+                             std::vector<Text> &refs) {
+    const auto start = at;
+    size_t end = at + 1;
+    while (end < pattern.size() && isNameChar(pattern[end])) ++end;
+    const auto name = pattern.substr(at + 1, end - at - 1);
+    at = end;
+    if (name != "scopes")
+        return _ts("\"", pattern, "\" names $", name,
+                   ": a rule may name only $scopes");
+    if (inClass || groupBody != start || end >= pattern.size() ||
+        pattern[end] != ')')
+        return _ts("\"", pattern,
+                   "\" must hold $scopes as a whole group: ($scopes)");
+    refs.push_back(Text{name});
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one member of a class of the grammar. The same reading as
+///		the proxy's _grammar_member, with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where the member starts; where it ends
+///	@param[in] first
+///		Whether it is the class's first member (after an optional "^")
+///	@param[out] kind
+///		What it is: a character or a set escape
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarMember(const std::string &pattern, size_t &at, bool first,
+                          GrammarKind &kind) {
+    kind = GrammarKind::None;
+    const char c = pattern[at];
+    if (!isPrintable(c)) {
+        ++at;
+        return _ts("\"", pattern, "\" holds a control or non-ASCII character");
+    }
+    if (c == '\\') return grammarEscape(pattern, at, true, kind);
+    if (c == '[') {
+        ++at;
+        return _ts("\"", pattern,
+                   "\" has a [ inside a class (write \\[ for the character; "
+                   "a POSIX class such as [:alpha:] is not read alike)");
+    }
+    if (c == '$' && at + 1 < pattern.size() && isNameStart(pattern[at + 1])) {
+        std::vector<Text> none;
+        return grammarReference(pattern, at, std::string::npos, true, none);
+    }
+    if (c == '-' && !first &&
+        !(at + 1 < pattern.size() && pattern[at + 1] == ']')) {
+        ++at;
+        return _ts("\"", pattern,
+                   "\" has a - in a class that is neither a range nor its "
+                   "first or last member (write \\- for the character)");
+    }
+    ++at;
+    kind = GrammarKind::Value;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one character class of the grammar, from its "[". The same
+///		reading as the proxy's _grammar_class, with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where its "[" is; where it ends
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarClass(const std::string &pattern, size_t &at) {
+    ++at;
+    if (at < pattern.size() && pattern[at] == '^') ++at;
+    if (at < pattern.size() && pattern[at] == ']')
+        return _ts("\"", pattern,
+                   "\" has a class that is empty or starts with ] (write \\] "
+                   "for the character)");
+    bool first = true;
+    while (at < pattern.size() && pattern[at] != ']') {
+        // One member, then a range when a "-" that is not the class's last
+        // follows it
+        GrammarKind low, high;
+        if (auto wrong = grammarMember(pattern, at, first, low)) return wrong;
+        first = false;
+        if (at + 1 < pattern.size() && pattern[at] == '-' &&
+            pattern[at + 1] != ']') {
+            ++at;
+            if (auto wrong = grammarMember(pattern, at, false, high))
+                return wrong;
+            if (low != GrammarKind::Value || high != GrammarKind::Value)
+                return _ts("\"", pattern,
+                           "\" has a range with a class escape such as \\d "
+                           "at one end");
+        }
+    }
+    if (at >= pattern.size())
+        return _ts("\"", pattern, "\" leaves a group or a class open");
+    ++at;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a repeat count from its "{": "{n}", "{n,}" or "{n,m}". The
+///		same reading as the proxy's _repeat_count, with the same refusals
+///	@param[in] pattern
+///		The pattern
+///	@param[in,out] at
+///		Where its "{" is; where it ends
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text grammarRepeat(const std::string &pattern, size_t &at) {
+    // A run of digits and its value, held at MaxRepeat + 1 once above it
+    const auto digits = [&pattern](size_t from, size_t &value) {
+        value = 0;
+        while (from < pattern.size() && pattern[from] >= '0' &&
+               pattern[from] <= '9')
+            value =
+                std::min(value * 10 + (pattern[from++] - '0'), MaxRepeat + 1);
+        return from;
+    };
+    size_t least = 0, most = 0;
+    size_t end = digits(at + 1, least);
+    const bool hasLeast = end > at + 1;
+    bool hasMost = true;
+    most = least;
+    if (end < pattern.size() && pattern[end] == ',') {
+        const auto start = end + 1;
+        end = digits(start, most);
+        hasMost = end > start;
+    }
+    at = end;
+    if (!hasLeast || end >= pattern.size() || pattern[end] != '}')
+        return _ts("\"", pattern,
+                   "\" has a lone {: write \\{ for the character");
+    if (least > MaxRepeat || (hasMost && (most > MaxRepeat || most < least)))
+        return _ts("\"", pattern, "\" has a repeat count above ", MaxRepeat,
+                   ", or with its least above its most");
+    at = end + 1;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Checks a rule's expression against the grammar every regex engine
+///		that reads it reads alike: the engine checks it with std::regex
+///		(ECMAScript; MSVC's and libc++'s differ) and the proxy matches it
+///		with RE2 (R330).
+///		- Printable ASCII only: std::regex reads bytes and RE2 code
+///		  points, so a control or non-ASCII character has no form here
+///		  ("\xHH" stops at 7F).
+///		- Escapes: "\n \r \t \f \v", "\x" and two hex digits up to 7F,
+///		  "\d \D \w \W", "\b \B" outside a class, and "\" before
+///		  punctuation ("\.", "\/", "\-"). No other: "\s" (its set
+///		  differs), "\p", "\Q", "\A", "\z", "\a", "\u", "\c", an octal or
+///		  a backreference. A "$" before a name is written "[$]", so
+///		  "$scopes" is always the reference.
+///		- Groups "(...)" and "(?:...)", at most MaxDepth deep; no other
+///		  "(?" form. "|" only inside a group, so the expression stays
+///		  anchored. "$scopes" only as a whole group: "($scopes)".
+///		- Repeats "*", "+", "?" and "{n}", "{n,}", "{n,m}" (at most
+///		  MaxRepeat, the least no more than the most), each after
+///		  something that repeats (not "^", "$", "\b", "(", "|" or another
+///		  repeat), with one "?" after it to make it lazy. A "{", "}" or
+///		  "]" that is no part of one is escaped.
+///		- Classes: an optional "^", then members up to the first
+///		  unescaped "]"; never empty and never starting with "]". A member
+///		  is a character, a value escape or a set escape ("\d"); "[" is
+///		  escaped (no POSIX classes); "-" is first, last, or a range
+///		  between two characters.
+///		Left as they are, since no request reaches a rule with them: "."
+///		against "\r" and "$" before a trailing "\n" (a ruled query holding
+///		a control character is refused first, a path is matched raw, a
+///		header cannot carry one); and RE2's limit on a compiled program's
+///		size, which only the proxy refuses. The same check as the proxy's
+///		pattern_grammar (packages/ai/src/ai/egress/rules.py), with the
+///		same refusals; a change to one is a change to both
+///	@param[in] pattern
+///		The pattern, its "^" first
+///	@param[out] refs
+///		The references it makes
+///	@returns
+///		The refusal, or nothing
+//-------------------------------------------------------------------------
+static Text patternGrammar(const std::string &pattern,
+                           std::vector<Text> &refs) {
+    size_t depth = 0;
+    size_t groupBody = std::string::npos;
+    bool repeatable = false;
+    for (size_t at = 0; at < pattern.size();) {
+        const char c = pattern[at];
+        if (!isPrintable(c))
+            return _ts("\"", pattern,
+                       "\" holds a control or non-ASCII character");
+
+        // An escape: one character, a set, or a word boundary
+        if (c == '\\') {
+            GrammarKind kind;
+            if (auto wrong = grammarEscape(pattern, at, false, kind))
+                return wrong;
+            repeatable = kind != GrammarKind::Assert;
+            continue;
+        }
+
+        // A reference ("$" and a name), or the end anchor
+        if (c == '$') {
+            if (at + 1 < pattern.size() && isNameStart(pattern[at + 1])) {
+                if (auto wrong =
+                        grammarReference(pattern, at, groupBody, false, refs))
+                    return wrong;
+            } else
+                ++at;
+            repeatable = false;
+            continue;
+        }
+
+        // A repeat, and the one "?" that makes it lazy
+        if (c == '*' || c == '+' || c == '?' || c == '{') {
+            size_t end = at + 1;
+            if (c == '{') {
+                end = at;
+                if (auto wrong = grammarRepeat(pattern, end)) return wrong;
+            }
+            if (!repeatable)
+                return _ts("\"", pattern,
+                           "\" has a repeat with nothing before it to repeat");
+            at = end < pattern.size() && pattern[end] == '?' ? end + 1 : end;
+            repeatable = false;
+            continue;
+        }
+
+        if (c == '[') {
+            if (auto wrong = grammarClass(pattern, at)) return wrong;
+            repeatable = true;
+            continue;
+        }
+        if (c == '(') {
+            if (at + 1 < pattern.size() && pattern[at + 1] == '?') {
+                if (at + 2 >= pattern.size() || pattern[at + 2] != ':')
+                    return _ts("\"", pattern,
+                               "\" uses a (? form other than (?:, which a "
+                               "linear-time engine refuses");
+                at += 2;
+            }
+            if (++depth > MaxDepth)
+                return _ts("\"", pattern, "\" nests groups deeper than ",
+                           MaxDepth, " levels");
+            groupBody = ++at;
+            repeatable = false;
+            continue;
+        }
+        if (c == ')') {
+            if (!depth)
+                return _ts("\"", pattern, "\" closes a group it never opened");
+            --depth;
+            repeatable = true;
+        } else if (c == '|') {
+            if (!depth)
+                return _ts("\"", pattern,
+                           "\" has an alternative outside a group, which is "
+                           "not anchored");
+            repeatable = false;
+        } else if (c == '}' || c == ']')
+            return _ts("\"", pattern, "\" has a lone ", std::string(1, c),
+                       ": write \\", std::string(1, c), " for the character");
+        else
+            // "^" is an anchor; "." and every other character repeat
+            repeatable = c != '^';
+        ++at;
+    }
+    if (depth) return _ts("\"", pattern, "\" leaves a group or a class open");
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a value template ("Bearer $apikey"): every "$" starts the
+///		short name of a credential field, collected into refs for the
+///		check once the type's fields are expanded. There is no escape: a
+///		"$" that starts no name is refused
+///	@param[in] value
+///		The template
+///	@param[out] refs
+///		The field names it reads
+//-------------------------------------------------------------------------
+static Text checkTemplate(const json::Value &value, std::vector<Text> &refs) {
+    if (!value.isString()) return "is not a string";
+    const std::string text = value.asString();
+    if (text.empty()) return "is empty";
+    for (size_t at = 0; at < text.size(); ++at) {
+        if (text[at] != '$') continue;
+        if (at + 1 >= text.size() || !isNameStart(text[at + 1]))
+            return _ts("\"", text, "\" has a \"$\" that names no field");
+        size_t end = at + 1;
+        while (end < text.size() && isNameChar(text[end])) ++end;
+        refs.push_back(Text{text.substr(at + 1, end - at - 1)});
+        at = end - 1;
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The most regions a type offers, and the most labels a host
+///		template's field may hold ("hostLabels")
+//-------------------------------------------------------------------------
+static constexpr size_t MaxRegions = 16;
+static constexpr int MaxHostLabels = 4;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The field the engine adds to a type with regions: the connection's
+///		choice among them
+//-------------------------------------------------------------------------
+static constexpr const char *RegionField = "region";
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is text one or more lowercase DNS labels joined by "."? Each label
+///		is 1 to 63 of a-z, 0-9 and "-", and neither starts nor ends with
+///		"-"
+///	@param[in] text
+///		The labels
+///	@param[in] least
+///		The fewest labels it must hold
+//-------------------------------------------------------------------------
+static bool isDnsLabels(const std::string &text, size_t least) {
+    size_t count = 0;
+    for (size_t start = 0;; ++count) {
+        const auto end = std::min(text.find('.', start), text.size());
+        const auto label = text.substr(start, end - start);
+        if (label.empty() || label.size() > 63 || label.front() == '-' ||
+            label.back() == '-')
+            return false;
+        for (const auto c : label)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  c == '-'))
+                return false;
+        if (end == text.size()) return count + 1 >= least;
+        start = end + 1;
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a host template origin, "https://$field.<suffix>": the
+///		connection's field as the host's leftmost labels, then a fixed
+///		suffix of at least two lowercase DNS labels. https only, with no
+///		port, path, query or user information, and one "$field", the whole
+///		of the host's leftmost part. The proxy always appends the suffix,
+///		so no value of the field leaves the provider's domain
+///	@param[in] origin
+///		The origin as authored, holding a "$" that does not start it
+///	@param[out] refs
+///		The field it reads
+//-------------------------------------------------------------------------
+static Text checkHostTemplate(const std::string &origin,
+                              std::vector<Text> &refs) {
+    if (origin.rfind("https://", 0) != 0)
+        return "is a host template, which is https only";
+    const auto host = origin.substr(8);
+    for (const auto c : host)
+        if (c == '/' || c == '?' || c == '#' || c == '@' || c == ':' ||
+            c == '\\' || static_cast<unsigned char>(c) <= ' ')
+            return "is a host template with a port, path, query or user "
+                   "information - it is https://$field.<suffix> alone";
+    if (std::count(host.begin(), host.end(), '$') != 1)
+        return "is a host template that names more than one \"$field\"";
+    if (host[0] != '$')
+        return "is a host template whose \"$field\" is not the host's "
+               "leftmost part";
+    size_t end = 1;
+    if (end >= host.size() || !isNameStart(host[end]))
+        return "is a host template whose \"$\" names no field";
+    while (end < host.size() && isNameChar(host[end])) ++end;
+    if (end >= host.size() || host[end] != '.')
+        return "is a host template whose \"$field\" is not a whole label "
+               "before the suffix";
+    if (!isDnsLabels(host.substr(end + 1), 2))
+        return "is a host template whose suffix is not two or more "
+               "lowercase DNS labels";
+    refs.push_back(Text{host.substr(1, end - 1)});
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Does a type's origin build its host from a connection's field (a
+///		host template)? An origin holding a "$" that does not start it,
+///		once checkOrigin has read it
+///	@param[in] decl
+///		The type as authored
+//-------------------------------------------------------------------------
+static bool isHostTemplate(const json::Value &decl) {
+    if (!decl["origin"].isString()) return false;
+    const std::string origin = decl["origin"].asString();
+    return !origin.empty() && origin[0] != '$' &&
+           origin.find('$') != std::string::npos;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "origin": a fixed https://host[:port] (plain http
+///		on loopback only, for a local server or a test's stand-in), one
+///		"$field" whose value the connection holds, or a host template
+///		over one (checkHostTemplate). No path, query, fragment or user
+///		information: the node never chooses where its credential goes
+///	@param[in] value
+///		The origin as authored
+///	@param[out] refs
+///		The field a "$field" origin reads
+//-------------------------------------------------------------------------
+static Text checkOrigin(const json::Value &value, std::vector<Text> &refs) {
+    const Text wrong =
+        "is neither a fixed https://host[:port] nor one \"$field\"";
+    if (!value.isString()) return wrong;
+    const std::string origin = value.asString();
+
+    // A field of the connection, the whole value
+    if (!origin.empty() && origin[0] == '$') {
+        if (origin.size() < 2 || !isNameStart(origin[1])) return wrong;
+        for (size_t at = 2; at < origin.size(); ++at)
+            if (!isNameChar(origin[at])) return wrong;
+        refs.push_back(Text{origin.substr(1)});
+        return {};
+    }
+
+    // A host template: one "$field" as the host's leftmost labels
+    if (origin.find('$') != std::string::npos)
+        return checkHostTemplate(origin, refs);
+
+    // A fixed origin: scheme://host[:port] and nothing else
+    std::string scheme, authority;
+    if (origin.rfind("https://", 0) == 0) {
+        scheme = "https";
+        authority = origin.substr(8);
+    } else if (origin.rfind("http://", 0) == 0) {
+        scheme = "http";
+        authority = origin.substr(7);
+    } else
+        return wrong;
+    if (authority.empty()) return wrong;
+    for (const auto c : authority)
+        if (c == '/' || c == '?' || c == '#' || c == '@' || c == '\\' ||
+            static_cast<unsigned char>(c) <= ' ')
+            return wrong;
+
+    std::string host = authority, port;
+    bool hasPort = false;
+    if (authority[0] == '[') {
+        const auto close = authority.find(']');
+        if (close == std::string::npos) return wrong;
+        host = authority.substr(1, close - 1);
+        const auto rest = authority.substr(close + 1);
+        if (!rest.empty()) {
+            if (rest[0] != ':') return wrong;
+            hasPort = true;
+            port = rest.substr(1);
+        }
+    } else if (const auto colon = authority.find(':');
+               colon != std::string::npos) {
+        host = authority.substr(0, colon);
+        hasPort = true;
+        port = authority.substr(colon + 1);
+    }
+    if (host.empty()) return wrong;
+    if (hasPort) {
+        if (port.empty() || port.size() > 5) return wrong;
+        for (const auto c : port)
+            if (c < '0' || c > '9') return wrong;
+        const auto number = std::stoul(port);
+        if (number == 0 || number > 65535) return wrong;
+    }
+    if (scheme == "http" && host != "127.0.0.1" && host != "localhost" &&
+        host != "::1")
+        return "is plain http, which only a loopback origin may be";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a rule's regular expression. It must be anchored: it leads
+///		with "^" and has no alternative outside a group, so a search
+///		cannot match it in the middle of a path. A class's range may not
+///		be reversed (reversedRange), whichever library would read it, and
+///		it keeps to the grammar every regex engine reads alike
+///		(patternGrammar): nothing a linear-time engine refuses (a
+///		backreference, lookaround or any "(?" form but "(?:"), and
+///		"$scopes", the node's approved targets as an escaped alternation,
+///		only as a whole group ("($scopes)" or "(?:$scopes)") so the
+///		alternation stays inside it. With each reference replaced, it
+///		must compile.
+///		std::regex compiles by recursion, so a pattern longer than
+///		MaxPattern or nesting groups deeper than MaxDepth is refused
+///		before it is compiled: a type comes from a custom service or any
+///		node, and one could otherwise exhaust the stack of every server
+///		that loads it
+///	@param[in] value
+///		The expression
+///	@param[out] refs
+///		The references it makes
+//-------------------------------------------------------------------------
+static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
+    if (!value.isString()) return "is not a string";
+    const std::string pattern = value.asString();
+    if (pattern.size() > MaxPattern)
+        return _ts("of ", pattern.size(), " characters: a pattern is at most ",
+                   MaxPattern);
+    if (pattern.empty() || pattern[0] != '^')
+        return _ts("\"", pattern, "\" is not anchored: it must start with ^");
+
+    // The grammar every regex engine reads alike, after the reversed range
+    // check (both parsers in that order)
+    if (auto wrong = reversedRange(pattern)) return wrong;
+    if (auto wrong = patternGrammar(pattern, refs)) return wrong;
+
+    // Each reference replaced: the grammar holds "$scopes" only as one,
+    // never escaped
+    std::string compiled = pattern;
+    for (auto at = compiled.find("$scopes"); at != std::string::npos;
+         at = compiled.find("$scopes", at + 1))
+        compiled.replace(at, 7, "x");
+
+    try {
+        std::regex check{compiled, std::regex::ECMAScript};
+    } catch (const std::regex_error &) {
+        return _ts("\"", pattern, "\" is not a regular expression");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The headers a header placement may never name, lower case: the
+///		request's own framing, and the proxy's. The same list as the
+///		proxy's _RESERVED_HEADERS (packages/ai/src/ai/egress/
+///		credential_types.py); a change to one is a change to both
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 12> ProxyHeaders{
+    "host",
+    "connection",
+    "content-length",
+    "transfer-encoding",
+    "upgrade",
+    "te",
+    "trailer",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-connection",
+    egress::CredentialHeader,
+    egress::EngineHeader};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The usage parsers the proxy reads a provider's token counts with.
+///		The same list as the proxy's USAGE_KINDS (packages/ai/src/ai/
+///		egress/usage.py); a change to one is a change to both
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 3> UsageKinds{"openai", "anthropic",
+                                                        "gemini"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Does text (UTF-8) hold a character Python's str.isspace() calls
+///		space? The proxy refuses a "clientBase" holding one, so the engine
+///		refuses the same set: U+0009-U+000D, U+001C-U+0020, U+0085,
+///		U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F
+///		and U+3000
+///	@param[in] text
+///		The text
+//-------------------------------------------------------------------------
+static bool hasPythonSpace(const std::string &text) noexcept {
+    for (size_t at = 0; at < text.size();) {
+        const auto [code, length] = readUtf8(text, at);
+        at += length;
+
+        if ((code >= 0x09 && code <= 0x0D) || (code >= 0x1C && code <= 0x20) ||
+            code == 0x85 || code == 0xA0 || code == 0x1680 ||
+            (code >= 0x2000 && code <= 0x200A) || code == 0x2028 ||
+            code == 0x2029 || code == 0x202F || code == 0x205F ||
+            code == 0x3000)
+            return true;
+    }
+    return false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a region's "origin": a fixed origin (checkOrigin) and an
+///		optional base path ("https://qianfan.baidubce.com/v2"). Nothing in
+///		it is a "?", "#", "$" or space; the fixed part takes no user
+///		information, and plain http only on loopback
+///	@param[in] value
+///		The origin as authored
+//-------------------------------------------------------------------------
+static Text checkRegionOrigin(const json::Value &value) {
+    const Text wrong =
+        "is not https://host[:port][/base path] holding no ?, #, $ or space";
+    if (!value.isString()) return wrong;
+    const std::string origin = value.asString();
+    if (origin.find_first_of("?#$") != std::string::npos ||
+        hasPythonSpace(origin))
+        return wrong;
+    const auto scheme = origin.find("://");
+    const auto slash = scheme == std::string::npos
+                           ? std::string::npos
+                           : origin.find('/', scheme + 3);
+    std::vector<Text> none;
+    return checkOrigin(json::Value{origin.substr(0, slash)}, none);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "regions", in place of its origin: the places a
+///		connection may pick its provider's API at.
+///			[{"id": <built-in name>, "label": <text>,
+///			  "origin": "https://host[:port][/base path]"}, ...]
+///		1 to MaxRegions of them, each id unique, each label text. The
+///		first is the default: the type's origin before it had regions
+///	@param[in] regions
+///		The list as authored
+//-------------------------------------------------------------------------
+static Text checkRegions(const json::Value &regions) {
+    if (!regions.isArray() || regions.empty() || regions.size() > MaxRegions)
+        return _ts("is not a list of 1 to ", MaxRegions, " regions");
+    std::vector<std::string> ids;
+    for (const auto &region : regions) {
+        if (!region.isObject())
+            return "has a region that is not {id, label, origin}";
+        for (const auto &member : region.getMemberNames())
+            if (member != "id" && member != "label" && member != "origin")
+                return _ts("has a region with the unknown member \"", member,
+                           "\"");
+        if (!isBuiltinName(region["id"]))
+            return "has a region whose id is not 1 to 64 lowercase letters, "
+                   "digits, \"_\" or \"-\"";
+        const auto id = region["id"].asString();
+        if (std::find(ids.begin(), ids.end(), id) != ids.end())
+            return _ts("has the region id \"", id, "\" twice");
+        ids.push_back(id);
+        if (!region["label"].isString() || region["label"].asString().empty())
+            return _ts("has the region ", id, " with no label");
+        if (auto wrong = checkRegionOrigin(region["origin"]))
+            return _ts("has the region ", id, " whose origin ", wrong);
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads what a type with regions or a host template may not hold
+///		beside them: a frame (its socket opens at a fixed origin, before
+///		any connection is chosen) for either; a signer for a host
+///		template, and a region with a base path for a type that signs (its
+///		signer refuses a pathed endpoint at every request); and
+///		"hostLabels" (1 to MaxHostLabels) anywhere but beside a host
+///		template
+///	@param[in] decl
+///		The type as authored, its origin, regions and auth already read
+//-------------------------------------------------------------------------
+static Text checkRegionsAndTemplate(const json::Value &decl) {
+    const bool templated = isHostTemplate(decl);
+    size_t frames = 0, signs = 0;
+    for (const auto &entry : decl["auth"]) {
+        if (entry["type"].asString() == "frame") ++frames;
+        if (entry["type"].asString() == "sign") ++signs;
+    }
+    if (frames && decl.isMember("regions"))
+        return "takes its credential in a frame, so its origin is a fixed "
+               "https://host[:port], not regions";
+    if (templated && (frames || signs))
+        return "has a host template origin, which takes no sign or frame "
+               "placement";
+    if (signs && decl.isMember("regions"))
+        for (const auto &region : decl["regions"]) {
+            // The path is what follows the authority, as checkRegionOrigin
+            // splits it
+            const std::string origin = region["origin"].asString();
+            const auto scheme = origin.find("://");
+            const auto slash = scheme == std::string::npos
+                                   ? std::string::npos
+                                   : origin.find('/', scheme + 3);
+            if (slash != std::string::npos && origin.substr(slash) != "/")
+                return _ts("has the region ", region["id"].asString(),
+                           " whose origin has a base path, which a signing "
+                           "type's requests cannot carry (the signer refuses "
+                           "a pathed endpoint)");
+        }
+    if (decl.isMember("hostLabels")) {
+        const auto &labels = decl["hostLabels"];
+        if (!templated)
+            return "has \"hostLabels\" but no host template origin";
+        const bool integer = labels.type() == json::ValueType::intValue ||
+                             labels.type() == json::ValueType::uintValue;
+        if (!integer || !labels.isInt() || labels.asInt() < 1 ||
+            labels.asInt() > MaxHostLabels)
+            return _ts("has \"hostLabels\" that is not 1 to ", MaxHostLabels);
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one "auth" entry: where the proxy puts the credential.
+///			{"type": "header", "name": <header>, "value": <template>,
+///			 "optional": <bool>, "encoding": "base64"}
+///			{"type": "query", "name": <parameter>, "value": <template>,
+///			 "optional": <bool>}
+///			{"type": "url", "value": <template>}
+///			{"type": "frame", "pointer": <JSON pointer>, "value": <template>,
+///			 "when": {<JSON pointer>: [<values>]}}
+///			{"type": "sign", "sign": <signer>, "values": {<name>: <template>}}
+///		"optional" (a header or a query parameter only) leaves the whole
+///		placement out when a field it reads is missing or empty; which
+///		fields it may read is checked once they are expanded
+///		(checkOptionalPlacements)
+///	@param[in] entry
+///		The entry
+///	@param[out] refs
+///		The credential fields its templates read
+//-------------------------------------------------------------------------
+static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
+    if (!entry.isObject() || !entry["type"].isString())
+        return "is not an object with a \"type\"";
+    const std::string type = entry["type"].asString();
+
+    // The members each placement takes
+    std::vector<std::string> members;
+    if (type == "header")
+        members = {"type", "name", "value", "optional", "encoding"};
+    else if (type == "query")
+        members = {"type", "name", "value", "optional"};
+    else if (type == "url")
+        members = {"type", "value"};
+    else if (type == "frame")
+        members = {"type", "pointer", "value", "when"};
+    else if (type == "sign")
+        members = {"type", "sign", "values"};
+    else
+        return _ts("has the type \"", type,
+                   "\", not header, query, url, frame or sign");
+    for (const auto &member : entry.getMemberNames())
+        if (std::find(members.begin(), members.end(), member) == members.end())
+            return _ts("of type ", type, " has the unknown member \"", member,
+                       "\"");
+
+    // Whether it is left out when a field it reads is missing or empty
+    if (entry.isMember("optional") && !entry["optional"].isBool())
+        return "has an \"optional\" that is not true or false";
+
+    // A header's or a query parameter's name; never a header the proxy
+    // writes itself
+    if (type == "header" && (!entry["name"].isString() ||
+                             !isWord(entry["name"].asString(), "-_.", 128)))
+        return "names no header (letters, digits, \"-\", \"_\" or \".\")";
+    if (type == "header") {
+        std::string lower = entry["name"].asString();
+        for (auto &c : lower)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        for (const auto *reserved : ProxyHeaders)
+            if (lower == reserved)
+                return _ts("names the header \"", entry["name"].asString(),
+                           "\", which the proxy writes itself");
+    }
+    if (type == "query" && (!entry["name"].isString() ||
+                            !isWord(entry["name"].asString(), "-_.~", 128)))
+        return "names no query parameter";
+
+    // How a header's value is written: as rendered, or its UTF-8 in base64
+    if (type == "header" && entry.isMember("encoding") &&
+        (!entry["encoding"].isString() || entry["encoding"].asString() != "base64"))
+        return "has an \"encoding\" that is not \"base64\"";
+
+    // A frame: the pointer the value goes to, and the frames it goes into
+    if (type == "frame") {
+        const auto isPointer = [](const json::Value &value) {
+            return value.isString() && value.asString().rfind("/", 0) == 0;
+        };
+        if (!isPointer(entry["pointer"]))
+            return "names no JSON pointer (\"/d/token\")";
+        const auto &when = entry["when"];
+        if (!when.isObject() || when.empty())
+            return "says in no \"when\" which frames the value goes into";
+        for (const auto &pointer : when.getMemberNames()) {
+            const auto &values = when[pointer];
+            if (pointer.empty() || pointer[0] != '/' || !values.isArray() ||
+                values.empty())
+                return "has a \"when\" that is not {<JSON pointer>: [values]}";
+            for (const auto &item : values)
+                if (item.isObject() || item.isArray() || item.isNull())
+                    return "has a \"when\" value that is not a scalar";
+        }
+    }
+
+    // A signer: a built-in, the values it signs with
+    if (type == "sign") {
+        if (!isBuiltinName(entry["sign"])) return "names no signer";
+        if (entry.isMember("values")) {
+            const auto &values = entry["values"];
+            if (!values.isObject())
+                return "has \"values\" that are not {<name>: <template>}";
+            for (const auto &name : values.getMemberNames())
+                if (auto wrong = checkTemplate(values[name], refs))
+                    return _ts("has the value ", name, " that ", wrong);
+        }
+        return {};
+    }
+
+    if (auto wrong = checkTemplate(entry["value"], refs))
+        return _ts("has a value that ", wrong);
+
+    // A url value is a path prefix the key goes into ("/bot$token")
+    if (type == "url") {
+        const std::string value = entry["value"].asString();
+        if (value[0] != '/' || value.find_first_of("?#") != std::string::npos)
+            return _ts("has the url value \"", value,
+                       "\", which is not a path prefix starting with \"/\" "
+                       "and holding no ? or # (such as \"/bot$token\")");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a rule's "method": one upper-case METHOD or a list of them
+///	@param[in] methods
+///		The member as authored
+//-------------------------------------------------------------------------
+static Text checkMethod(const json::Value &methods) {
+    if (methods.isString()) {
+        json::Value list{json::arrayValue};
+        list.append(methods);
+        return checkMethod(list);
+    }
+    if (!methods.isArray() || methods.empty())
+        return "has a method that is not a METHOD or a list of them";
+    for (const auto &method : methods) {
+        bool upper = method.isString() && !method.asString().empty();
+        if (upper)
+            for (const auto c : method.asString())
+                if (c < 'A' || c > 'Z') upper = false;
+        if (!upper) return "has a method that is not an upper-case METHOD";
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads an "allow" or "deny" list:
+///			[{"url": <path regex>, "method": <METHOD> | [<METHOD>, ...],
+///			  "header": {<name>: <regex>}, "query": {<name>: <regex>},
+///			  "queryNames": <regex>}]
+///		Each rule names at least one condition; every regex is checked by
+///		checkPattern. "query" holds a query parameter that must be present
+///		with a value its regex matches; "queryNames" a regex every
+///		parameter's name must match (none at all matches). An allow list
+///		names at least one rule (leaving it out is how a type allows every
+///		request), and "$scopes" stands only in a url
+///	@param[in] rules
+///		The list
+///	@param[in] allow
+///		Whether it is the allow list
+///	@param[out] refs
+///		The references its regexes make
+//-------------------------------------------------------------------------
+static Text checkRules(const json::Value &rules, bool allow,
+                       std::vector<Text> &refs) {
+    if (!rules.isArray()) return "is not a list of rules";
+    if (allow && rules.empty())
+        return "names no rule - leave \"allow\" out to allow every request";
+    for (const auto &rule : rules) {
+        if (!rule.isObject() || rule.empty())
+            return "has a rule that is not {url, method, header, query, "
+                   "queryNames}";
+        for (const auto &member : rule.getMemberNames())
+            if (member != "url" && member != "method" && member != "header" &&
+                member != "query" && member != "queryNames")
+                return _ts("has a rule with the unknown member \"", member,
+                           "\"");
+
+        if (rule.isMember("url"))
+            if (auto wrong = checkPattern(rule["url"], refs))
+                return _ts("has a url ", wrong);
+
+        if (rule.isMember("method"))
+            if (auto wrong = checkMethod(rule["method"])) return wrong;
+
+        if (rule.isMember("header")) {
+            const auto &headers = rule["header"];
+            if (!headers.isObject() || headers.empty())
+                return "has a header that is not {<name>: <regex>}";
+            for (const auto &name : headers.getMemberNames()) {
+                if (!isWord(name, "-_.", 128))
+                    return _ts("has the header \"", name,
+                               "\", which is no header name");
+                if (headers[name].isString() &&
+                    headers[name].asString().find("$scopes") !=
+                        std::string::npos)
+                    return _ts("has a header ", name,
+                               " that names $scopes, which stands only in a "
+                               "url");
+                if (auto wrong = checkPattern(headers[name], refs))
+                    return _ts("has a header ", name, " ", wrong);
+            }
+        }
+
+        // A query parameter that must be there, and what every parameter's
+        // name may be; neither names $scopes, which stands only in a url
+        if (rule.isMember("query")) {
+            const auto &params = rule["query"];
+            if (!params.isObject() || params.empty())
+                return "has a query that is not {<name>: <regex>}";
+            for (const auto &name : params.getMemberNames()) {
+                if (!isWord(name, "-_.~", 128))
+                    return _ts("has the query parameter \"", name,
+                               "\", which is no parameter name");
+                if (params[name].isString() &&
+                    params[name].asString().find("$scopes") !=
+                        std::string::npos)
+                    return _ts("has a query parameter ", name,
+                               " that names $scopes, which stands only in a "
+                               "url");
+                if (auto wrong = checkPattern(params[name], refs))
+                    return _ts("has a query parameter ", name, " ", wrong);
+            }
+        }
+        if (rule.isMember("queryNames")) {
+            const auto &names = rule["queryNames"];
+            if (names.isString() &&
+                names.asString().find("$scopes") != std::string::npos)
+                return "has queryNames that names $scopes, which stands only "
+                       "in a url";
+            if (auto wrong = checkPattern(names, refs))
+                return _ts("has queryNames ", wrong);
+        }
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The most a type's "bodyTargets" may hold: entries, paths in one
+///		entry, and characters in one path
+//-------------------------------------------------------------------------
+static constexpr size_t MaxBodyTargets = 32;
+static constexpr size_t MaxBodyPaths = 16;
+static constexpr size_t MaxBodyPath = 256;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one path of a "bodyTargets" entry: a JSON pointer (RFC 6901)
+///		into a request's body, at most MaxBodyPath characters. It starts
+///		with "/", no segment is empty, "~" is only "~0" or "~1", and "*"
+///		stands only as a whole segment ("*": every member of an object or
+///		element of an array) or after a member's name ("name*": one or
+///		more levels of that member, each an object or an array of
+///		objects), never in a path's last segment - a path names a value,
+///		not the levels it is found in. "**" (any depth) is no longer read:
+///		it could not tell a server's array form of an object from data, so
+///		a target written that way went unchecked
+///	@param[in] value
+///		The path as authored
+//-------------------------------------------------------------------------
+static Text checkBodyPath(const json::Value &value) {
+    if (!value.isString()) return "has a path that is not a string";
+    const std::string path = value.asString();
+    if (path.size() > MaxBodyPath)
+        return _ts("has a path of ", path.size(),
+                   " characters: a path is at most ", MaxBodyPath);
+    if (path.empty() || path[0] != '/')
+        return _ts("has the path \"", path,
+                   "\", which is not a JSON pointer starting with /");
+
+    std::string segment;
+    for (size_t at = 1; at <= path.size(); ++at) {
+        if (at < path.size() && path[at] != '/') {
+            segment += path[at];
+            continue;
+        }
+
+        // One whole segment
+        if (segment.empty())
+            return _ts("has the path \"", path,
+                       "\", which has an empty segment");
+        if (segment == "**")
+            return _ts("has the path \"", path,
+                       "\", which uses ** - name the member a level repeats "
+                       "in instead, as \"/prefetch*/lookup_from/collection\"");
+        const size_t star = segment.find('*');
+        const bool repeat = star != std::string::npos && star > 0 &&
+                            star + 1 == segment.size();
+        if (star != std::string::npos && segment != "*" && !repeat)
+            return _ts("has the path \"", path,
+                       "\", which uses * other than as a whole segment (*) "
+                       "or after a member's name (name*)");
+        if (at == path.size() && repeat)
+            return _ts("has the path \"", path,
+                       "\", which ends in a repeated member - a path names "
+                       "one value");
+        for (size_t tilde = segment.find('~'); tilde != std::string::npos;
+             tilde = segment.find('~', tilde + 1))
+            if (tilde + 1 >= segment.size() ||
+                (segment[tilde + 1] != '0' && segment[tilde + 1] != '1'))
+                return _ts("has the path \"", path,
+                           "\", which has a ~ that is not ~0 or ~1");
+        segment.clear();
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "bodyTargets": the requests whose body names a
+///		target, and where.
+///			[{"url": <path regex>, "method": <METHOD> | [<METHOD>, ...],
+///			  "paths": [<JSON pointer>, ...]}]
+///		At most MaxBodyTargets entries, each with a url (an allow rule's
+///		regex, checked by checkPattern, but never naming $scopes), an
+///		optional method (checkMethod), and 1 to MaxBodyPaths paths
+///		(checkBodyPath). The values at those paths must be targets the
+///		connection grants, so the type needs a "scopes" field
+///		(resolveCredentialType)
+///	@param[in] targets
+///		The list as authored
+//-------------------------------------------------------------------------
+static Text checkBodyTargets(const json::Value &targets) {
+    if (!targets.isArray()) return "is not a list";
+    if (targets.empty())
+        return "names no entry - leave \"bodyTargets\" out when no body "
+               "names a target";
+    if (targets.size() > MaxBodyTargets)
+        return _ts("has ", targets.size(), " entries: a type has at most ",
+                   MaxBodyTargets);
+    for (const auto &target : targets) {
+        if (!target.isObject())
+            return "has an entry that is not {url, method, paths}";
+        for (const auto &member : target.getMemberNames())
+            if (member != "url" && member != "method" && member != "paths")
+                return _ts("has an entry with the unknown member \"", member,
+                           "\"");
+
+        // The requests it reads: a url, and the methods if it names them
+        if (!target.isMember("url")) return "has an entry with no url";
+        if (target["url"].isString() &&
+            target["url"].asString().find("$scopes") != std::string::npos)
+            return "has an entry whose url names $scopes, which a body "
+                   "target's url may not";
+        std::vector<Text> refs;
+        if (auto wrong = checkPattern(target["url"], refs))
+            return _ts("has an entry with a url ", wrong);
+        if (target.isMember("method"))
+            if (auto wrong = checkMethod(target["method"]))
+                return _ts("has an entry that ", wrong);
+
+        // Where in the body the targets are
+        const auto &paths = target["paths"];
+        if (!paths.isArray() || paths.empty())
+            return "has an entry with no \"paths\" (JSON pointers)";
+        if (paths.size() > MaxBodyPaths)
+            return _ts("has an entry with ", paths.size(),
+                       " paths: an entry has at most ", MaxBodyPaths);
+        for (const auto &path : paths)
+            if (auto wrong = checkBodyPath(path))
+                return _ts("has an entry that ", wrong);
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The most templates a type's "objectPaths" lists
+//-------------------------------------------------------------------------
+static constexpr size_t MaxObjectPaths = 8;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "objectPaths": the paths where its provider takes an
+///		object's name as data after a scope (R261). Each template is a path
+///		of segments: exactly one "{scope}" (the segment a rule's $scopes
+///		binds), the last "{object}" (one segment, a "/" in the name
+///		escaped) or "{object*}" (the rest of the path), and every other a
+///		literal of letters, digits, "-", ".", "_" or "~", never "." or
+///		"..". On those paths the proxy judges the scope strictly and sends
+///		the name on untouched (rules.object_path_verdict); the engine only
+///		checks the member's form. The same check as the proxy's
+///		parse_object_paths (packages/ai/src/ai/egress/rules.py), with the
+///		same refusals; a change to one is a change to both
+///	@param[in] paths
+///		The list as authored
+//-------------------------------------------------------------------------
+static Text checkObjectPaths(const json::Value &paths) {
+    if (!paths.isArray() || paths.empty() || paths.size() > MaxObjectPaths)
+        return _ts("it lists 1 to ", MaxObjectPaths, " path templates");
+    for (const auto &path : paths) {
+        if (!path.isString() || path.asString().rfind("/", 0) != 0)
+            return "each template starts with \"/\"";
+        const auto text = path.asString();
+
+        // Its segments, after the leading "/"
+        std::vector<std::string> segments;
+        for (size_t start = 1;;) {
+            const auto end = text.find('/', start);
+            segments.push_back(text.substr(start, end - start));
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+        const auto scopes =
+            std::count(segments.begin(), segments.end(), "{scope}");
+        if (scopes != 1)
+            return _ts("\"", text, "\" holds {scope} exactly once");
+        if (segments.back() != "{object}" && segments.back() != "{object*}")
+            return _ts("\"", text, "\" ends with {object} or {object*}");
+
+        // Every other segment a literal
+        for (size_t at = 0; at + 1 < segments.size(); ++at) {
+            const auto &segment = segments[at];
+            if (segment == "{scope}") continue;
+            bool literal =
+                !segment.empty() && segment != "." && segment != "..";
+            for (const char c : segment)
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                      (c >= '0' && c <= '9') || c == '-' || c == '.' ||
+                      c == '_' || c == '~'))
+                    literal = false;
+            if (!literal)
+                return _ts("\"", text, "\" has the segment \"", segment,
+                           "\", which is neither {scope}, {object} nor a "
+                           "literal of letters, digits, \"-\", \".\", "
+                           "\"_\" or \"~\"");
+        }
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The wire protocols a login type may speak: the databases the
+///		egress proxy's login lane knows of. The proxy serves postgres,
+///		mysql and mariadb, and keeps a type speaking another out of its
+///		table as not built yet. The same lists as the proxy's
+///		LOGIN_PROTOCOLS and UNBUILT_PROTOCOLS (packages/ai/src/ai/egress/
+///		credential_types.py); a change to one is a change to both
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 8> LoginProtocols{
+    "postgres", "mysql", "mariadb", "clickhouse",
+    "redis",    "bolt",  "mongo",   "iggy"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The members a login type never takes: they read the requests of
+///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
+///		type, which the login lane never sees
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 15> HttpOnlyKeys{
+    "allow",        "deny",       "bodyTargets",  "clientBase",  "usage",
+    "includeUsage", "authorize",  "token",        "refresh",     "transport",
+    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a value that is exactly one "$field", the whole of it, and
+///		collects the field's short name into refs for the check once the
+///		type's fields are expanded
+///	@param[in] value
+///		The value as authored
+///	@param[out] refs
+///		The field it reads, when it is one
+///	@returns
+///		Whether it is one "$field"
+//-------------------------------------------------------------------------
+static bool readsField(const json::Value &value, std::vector<Text> &refs) {
+    if (!value.isString()) return false;
+    const std::string text = value.asString();
+    if (text.size() < 2 || text[0] != '$' || !isNameStart(text[1]))
+        return false;
+    for (size_t at = 2; at < text.size(); ++at)
+        if (!isNameChar(text[at])) return false;
+    refs.push_back(Text{text.substr(1)});
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Splits text at every sep, keeping empty parts: "::1" at ':' is
+///		"", "" and "1"
+///	@param[in] text
+///		The text
+///	@param[in] sep
+///		The separator
+//-------------------------------------------------------------------------
+static std::vector<std::string> splitAll(const std::string &text,
+                                         const char sep) {
+    std::vector<std::string> parts;
+    for (size_t at = 0;;) {
+        const size_t end = std::min(text.find(sep, at), text.size());
+        parts.push_back(text.substr(at, end - at));
+        if (end == text.size()) break;
+        at = end + 1;
+    }
+    return parts;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether text is an IPv4 address as Python's ipaddress reads one:
+///		four decimal parts, each 0 to 255 with no leading zero. The tail
+///		an IPv6 address may end with (isIpv6Address)
+///	@param[in] text
+///		The text
+//-------------------------------------------------------------------------
+static bool isIpv4Address(const std::string &text) {
+    const auto parts = splitAll(text, '.');
+    if (parts.size() != 4u) return false;
+    for (const auto &part : parts) {
+        if (part.empty() || part.size() > 3u) return false;
+        int value = 0;
+        for (const auto c : part) {
+            if (c < '0' || c > '9') return false;
+            value = value * 10 + (c - '0');
+        }
+        if (value > 255 || (part.size() > 1u && part[0] == '0'))
+            return false;
+    }
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether text is an IPv6 address with no zone, exactly as Python's
+///		ipaddress.IPv6Address reads one - the egress proxy's reading of a
+///		login host holding a colon (task_identity.py): up to eight groups
+///		of 1 to 4 hex digits, at most one "::" standing for one or more
+///		zero groups, the last two groups optionally an IPv4 address
+///	@param[in] text
+///		The text, without brackets
+//-------------------------------------------------------------------------
+static bool isIpv6Address(const std::string &text) {
+    // Its groups; a dotted last one is an IPv4 address standing for two
+    auto parts = splitAll(text, ':');
+    if (parts.size() < 3u) return false;
+    if (parts.back().find('.') != std::string::npos) {
+        if (!isIpv4Address(parts.back())) return false;
+        parts.back() = "0";
+        parts.push_back("0");
+    }
+    if (parts.size() > 9u) return false;
+
+    // At most one "::": one empty group that is neither the first nor
+    // the last. An empty first or last group belongs to a "::" only
+    size_t skip = 0;
+    for (size_t at = 1; at + 1 < parts.size(); ++at) {
+        if (!parts[at].empty()) continue;
+        if (skip) return false;
+        skip = at;
+    }
+    if (skip) {
+        size_t high = skip, low = parts.size() - skip - 1;
+        if (parts.front().empty() && --high) return false;
+        if (parts.back().empty() && --low) return false;
+        if (high + low > 7u) return false;
+    } else if (parts.size() != 8u || parts.front().empty() ||
+               parts.back().empty())
+        return false;
+
+    // Every other group: 1 to 4 hex digits
+    for (const auto &part : parts) {
+        if (part.size() > 4u) return false;
+        for (const auto c : part)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                  (c >= 'A' && c <= 'F')))
+                return false;
+    }
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a login origin's literal host is one the egress proxy can
+///		log in to: a host name, or an IPv6 address bracketed or not. It
+///		holds no /, ?, #, @, \, $, space or control character, and nothing
+///		outside printable ASCII (every byte of a UTF-8 sequence is above
+///		0x7e): an internationalised name is written in punycode
+///		("xn--..."), so no Unicode space or look-alike reaches the login,
+///		which would refuse it. The proxy
+///		reads a host holding a colon as an IPv6 address, so
+///		"db.example.com:5432" is no host; brackets stand only around a
+///		whole IPv6 address ("[::1]"); an address with a zone
+///		("fe80::1%eth0") is refused. The same rule as the proxy's
+///		(credential_types.py, _is_literal_host)
+///	@param[in] text
+///		The host as authored
+//-------------------------------------------------------------------------
+static bool isLiteralHost(const std::string &text) {
+    if (text.empty()) return false;
+    for (const auto c : text)
+        if (c == '$' || c == '/' || c == '?' || c == '#' || c == '@' ||
+            c == '\\' || static_cast<unsigned char>(c) <= ' ' ||
+            static_cast<unsigned char>(c) >= 0x7f)
+            return false;
+    const bool bracketed =
+        text.size() > 1u && text.front() == '[' && text.back() == ']';
+    const std::string bare =
+        bracketed ? text.substr(1, text.size() - 2) : text;
+    if (bare.find_first_of("[]") != std::string::npos) return false;
+    if (!bracketed && bare.find(':') == std::string::npos) return true;
+    if (bare.find('%') != std::string::npos) return false;
+    return isIpv6Address(bare);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a login type's "origin": exactly
+///			{"host": <host>, "port": <port>}
+///		each one "$field" or a literal. A literal host is a host name or
+///		an IPv6 address, bracketed or not (isLiteralHost): no scheme, no
+///		port, and no /, ?, #, @, \, $, space, control or non-ASCII
+///		character. A literal port is a JSON integer from 1 to 65535
+///	@param[in] origin
+///		The origin as authored
+///	@param[out] refs
+///		The fields it reads
+//-------------------------------------------------------------------------
+static Text checkLoginOrigin(const json::Value &origin,
+                             std::vector<Text> &refs) {
+    if (!origin.isObject())
+        return "is not {\"host\": ..., \"port\": ...}, as a login type's is";
+    for (const auto &member : origin.getMemberNames())
+        if (member != "host" && member != "port")
+            return _ts("has the unknown member \"", member, "\"");
+    if (!origin.isMember("host") || !origin.isMember("port"))
+        return "does not name both its \"host\" and its \"port\"";
+
+    // The host: a field, a host name, or an IPv6 address
+    const auto &host = origin["host"];
+    if (!readsField(host, refs)) {
+        if (!host.isString() || host.asString().empty())
+            return "has a host that is neither one \"$field\" nor a host "
+                   "name or address";
+        if (!isLiteralHost(host.asString()))
+            return _ts("has the host \"", host.asString(),
+                       "\", which is neither one \"$field\" nor a host "
+                       "name or address (a host name or an IPv6 address, "
+                       "bracketed or not, in ASCII: no scheme, no port, and "
+                       "no /, ?, #, @, \\, $, space or control character)");
+    }
+
+    // The port: a field, or a number from 1 to 65535 (a JSON integer: the
+    // proxy reads a real or a string as no port)
+    const auto &port = origin["port"];
+    if (!readsField(port, refs)) {
+        const bool number =
+            (port.type() == json::ValueType::intValue &&
+             port.asInt64() >= 1 && port.asInt64() <= 65535) ||
+            (port.type() == json::ValueType::uintValue &&
+             port.asUInt64() >= 1 && port.asUInt64() <= 65535);
+        if (!number)
+            return "has a port that is neither one \"$field\" nor a number "
+                   "from 1 to 65535";
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a login type's "auth": exactly one login placement.
+///			[{"type": "login", "user": <user>, "password": "$field"}]
+///		The user is one "$field" or a literal name holding no "$"; the
+///		password is one "$field", never a literal - a password is never
+///		written in a type
+///	@param[in] auth
+///		The list as authored
+///	@param[out] refs
+///		The fields it reads
+//-------------------------------------------------------------------------
+static Text checkLoginAuth(const json::Value &auth, std::vector<Text> &refs) {
+    if (!auth.isArray() || auth.size() != 1u)
+        return "does not list exactly one \"auth\" entry - a login type "
+               "takes one login placement";
+    const auto &entry = auth[0];
+    if (!entry.isObject() || !entry["type"].isString())
+        return "has an auth entry that is not an object with a \"type\"";
+    if (entry["type"].asString() != "login")
+        return _ts("has an auth entry of the type \"", entry["type"].asString(),
+                   "\" - a login type takes a login placement and no other");
+    for (const auto &member : entry.getMemberNames())
+        if (member != "type" && member != "user" && member != "password")
+            return _ts("has a login placement with the unknown member \"",
+                       member, "\"");
+
+    const auto &user = entry["user"];
+    if (!readsField(user, refs) &&
+        (!user.isString() || user.asString().empty() ||
+         user.asString().find('$') != std::string::npos))
+        return "has a login placement whose user is neither one \"$field\" "
+               "nor a literal name holding no \"$\"";
+    if (!readsField(entry["password"], refs))
+        return "has a login placement whose password is not one \"$field\" "
+               "- a password is never written in a type";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a login type's "tiers": the read-only user a connection that
+///		allows "read" and not "write" logs in as.
+///			{"read": {"user": "$field", "password": "$field"}}
+///		The read tier is the only one, and each of its values is one
+///		"$field"
+///	@param[in] tiers
+///		The member as authored
+///	@param[out] refs
+///		The fields it reads
+//-------------------------------------------------------------------------
+static Text checkLoginTiers(const json::Value &tiers,
+                            std::vector<Text> &refs) {
+    if (!tiers.isObject() || tiers.empty())
+        return "has \"tiers\" that are not {\"read\": {\"user\": \"$field\", "
+               "\"password\": \"$field\"}}";
+    for (const auto &member : tiers.getMemberNames())
+        if (member != "read")
+            return _ts("has the tier \"", member,
+                       "\" - a login type has a read tier only");
+    const auto &read = tiers["read"];
+    if (!read.isObject())
+        return "has a read tier that is not {\"user\": \"$field\", "
+               "\"password\": \"$field\"}";
+    for (const auto &member : read.getMemberNames())
+        if (member != "user" && member != "password")
+            return _ts("has a read tier with the unknown member \"", member,
+                       "\"");
+    if (!readsField(read["user"], refs) || !readsField(read["password"], refs))
+        return "has a read tier whose user and password are not each one "
+               "\"$field\"";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads the rest of a login type's schema - one whose "protocol"
+///		names a database wire protocol - once checkTypeShape has read what
+///		every type shares (its members, label, description and
+///		properties). The login lane serves it: it reads no request, so it
+///		takes none of the HTTP lane's members (HttpOnlyKeys), and its
+///		origin, auth and tiers have shapes of their own
+///	@param[in] decl
+///		The type as authored
+///	@param[in] inNode
+///		A node's block, which may list the node's "scopes"
+///	@param[out] refs
+///		The credential fields its origin, login placement and read tier
+///		read
+//-------------------------------------------------------------------------
+static Text checkLoginType(const json::Value &decl, bool inNode,
+                           std::vector<Text> &refs) {
+    // A wire protocol the login lane knows of
+    const auto &protocol = decl["protocol"];
+    bool known = false;
+    for (const auto *name : LoginProtocols)
+        if (protocol.isString() && protocol.asString() == name) known = true;
+    if (!known)
+        return "has a \"protocol\" that names no login protocol (postgres, "
+               "mysql, mariadb, clickhouse, redis, bolt, mongo or iggy)";
+
+    // None of the HTTP lane's members
+    for (const auto *key : HttpOnlyKeys)
+        if (decl.isMember(key))
+            return _ts("has \"", key,
+                       "\", which a login type (one with a \"protocol\") does "
+                       "not take");
+
+    // Where it logs in, as whom, and as whom to read only
+    if (!decl.isMember("origin")) return "has no \"origin\"";
+    if (auto wrong = checkLoginOrigin(decl["origin"], refs))
+        return _ts("has an origin that ", wrong);
+    if (auto wrong = checkLoginAuth(decl["auth"], refs)) return wrong;
+    if (decl.isMember("tiers"))
+        if (auto wrong = checkLoginTiers(decl["tiers"], refs)) return wrong;
+
+    // The node's own scopes ride along; the server reads them
+    if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
+        return "has \"scopes\" that are not a list";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is this a gRPC service's full name: dotted identifiers, each a
+///		letter or "_" then letters, digits or "_"
+///		("milvus.proto.milvus.MilvusService")?
+///	@param[in] name
+///		The name
+//-------------------------------------------------------------------------
+static bool isGrpcService(const std::string &name) noexcept {
+    if (name.empty() || name.size() > 256) return false;
+    bool start = true;
+    for (const char c : name) {
+        const bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+        const bool digit = c >= '0' && c <= '9';
+        if (c == '.') {
+            if (start) return false;
+            start = true;
+            continue;
+        }
+        if (start ? !letter : !(letter || digit)) return false;
+        start = false;
+    }
+    return !start;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "transport": "http" (the default) or "grpc". A
+///		gRPC type's credential is gRPC metadata, so it takes header
+///		placements only; its requests are protobuf streams to fixed method
+///		paths, so it has no client base, body targets, usage parser or
+///		query rule; and it lists the gRPC services it serves in
+///		"grpcServices", which only a gRPC type has. That no two types
+///		claim one service is the proxy's check (its table sees every type)
+///	@param[in] decl
+///		The type as authored
+//-------------------------------------------------------------------------
+static Text checkTransport(const json::Value &decl) {
+    // Served unprefixed on the HTTP listener as well: such a request names no
+    // type, so its label comes from the hooks' header only, and the type
+    // takes its credential in headers only
+    if (decl.isMember("unprefixed")) {
+        if (!decl["unprefixed"].isBool())
+            return "has an \"unprefixed\" that is not true or false";
+        if (decl["unprefixed"].asBool())
+            for (const auto &entry : decl["auth"])
+                if (entry["type"].asString() != "header")
+                    return "is \"unprefixed\", so it takes its credential in "
+                           "headers only";
+    }
+
+    const bool grpc = decl.isMember("transport") && decl["transport"].isString() &&
+                      decl["transport"].asString() == "grpc";
+    if (decl.isMember("transport") &&
+        (!decl["transport"].isString() ||
+         (decl["transport"].asString() != "http" && !grpc)))
+        return "has a \"transport\" that is not \"http\" or \"grpc\"";
+    if (!grpc) {
+        for (const auto *key : {"grpcServices", "grpcMetadata"})
+            if (decl.isMember(key))
+                return _ts("has \"", key,
+                           "\", which only a type whose transport is grpc has");
+        return {};
+    }
+
+    // Never served unprefixed too: that route is HTTP's, and would carry a
+    // query a gRPC type's rules never judge
+    if (decl.isMember("unprefixed") && decl["unprefixed"].isBool() &&
+        decl["unprefixed"].asBool())
+        return "has the transport grpc, which is not served \"unprefixed\"";
+
+    // No regions or host template yet: the relay's origin rules were built
+    // for one fixed or field origin (the same rule as the proxy's parser)
+    if (decl.isMember("regions") || isHostTemplate(decl))
+        return "has the transport grpc, which takes no regions or host "
+               "template (yet)";
+
+    // What a gRPC stream can carry: metadata, and nothing of HTTP's
+    for (const auto &entry : decl["auth"])
+        if (entry["type"].asString() != "header")
+            return "has the transport grpc, so it takes its credential in "
+                   "headers only";
+    if (decl.isMember("clientBase") && !decl["clientBase"].asString().empty())
+        return "has the transport grpc, which has no \"clientBase\"";
+    if (decl.isMember("bodyTargets"))
+        return "has the transport grpc, which has no \"bodyTargets\" (its "
+               "bodies are protobuf)";
+    if (decl.isMember("objectPaths"))
+        return "has the transport grpc, which has no \"objectPaths\" (its "
+               "paths are fixed methods)";
+    if (decl.isMember("tls"))
+        return "has the transport grpc, which has no \"tls\"";
+    if (decl.isMember("usage") && !decl["usage"].asString().empty())
+        return "has the transport grpc, which has no \"usage\" parser";
+    for (const auto *key : {"allow", "deny"})
+        if (decl.isMember(key))
+            for (const auto &rule : decl[key])
+                if (rule.isMember("query") || rule.isMember("queryNames"))
+                    return "has the transport grpc, whose rules judge no "
+                           "query (a gRPC request has none)";
+
+    // The services it serves, each a full name, none twice
+    const auto &services = decl["grpcServices"];
+    if (!services.isArray() || services.empty())
+        return "has the transport grpc and lists no \"grpcServices\"";
+    std::vector<std::string> seen;
+    for (const auto &service : services) {
+        if (!service.isString() || !isGrpcService(service.asString()))
+            return "has a \"grpcServices\" entry that is not a gRPC service "
+                   "name (\"milvus.proto.milvus.MilvusService\")";
+        if (std::find(seen.begin(), seen.end(), service.asString()) != seen.end())
+            return "names a service twice in \"grpcServices\"";
+        seen.push_back(service.asString());
+    }
+
+    // The engine metadata it lets through beyond gRPC's own: lower-case
+    // header names, none a credential, one of its slots or one the proxy writes
+    if (decl.isMember("grpcMetadata")) {
+        const auto &metadata = decl["grpcMetadata"];
+        if (!metadata.isArray())
+            return "has a \"grpcMetadata\" that is not a list of header names";
+        std::vector<std::string> named;
+        for (const auto &entry : metadata) {
+            if (!entry.isString() || !isWord(entry.asString(), "-_.", 128))
+                return "has a \"grpcMetadata\" entry that is not a header name";
+            const std::string name = entry.asString();
+            for (const char c : name)
+                if (c >= 'A' && c <= 'Z')
+                    return "has a \"grpcMetadata\" entry that is not lower case";
+            bool forbidden = false;
+            for (const auto *reserved : ProxyHeaders)
+                if (name == reserved) forbidden = true;
+            for (const auto *credential :
+                 {"authorization", "x-api-key", "api-key", "proxy-authorization", "cookie"})
+                if (name == credential) forbidden = true;
+            // a slot's name in any case (the proxy reads header names lower-cased)
+            for (const auto &slot : decl["auth"]) {
+                if (!slot["name"].isString()) continue;
+                std::string lowered = slot["name"].asString();
+                for (auto &c : lowered)
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                if (lowered == name) forbidden = true;
+            }
+            if (forbidden)
+                return _ts("has \"grpcMetadata\" naming \"", name,
+                           "\", a credential, one of its slots or a header the "
+                           "proxy writes");
+            if (std::find(named.begin(), named.end(), name) != named.end())
+                return "names a header twice in \"grpcMetadata\"";
+            named.push_back(name);
+        }
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a credential type's schema as authored - everything but its
+///		fields, which expand once every property definition is known -
+///		collecting the "$name" references of its origin and auth
+///		templates (refs) and of its rules (ruleRefs) for the check
+///		against the expanded fields. A login type (one with a
+///		"protocol") is read the same way up to its properties, and the
+///		rest by checkLoginType
+///	@param[in] decl
+///		The type as authored: an entry of a shared file's "credentials",
+///		or a node's block that declares one
+///	@param[in] inNode
+///		A node's block, which also names its "type" and may list the
+///		node's "scopes"
+///	@param[out] refs
+///		The credential fields the origin and the auth templates read (a
+///		login type's origin, login placement and read tier)
+///	@param[out] ruleRefs
+///		The references the allow and deny rules make
+//-------------------------------------------------------------------------
+static Text checkTypeShape(const json::Value &decl, bool inNode,
+                           std::vector<Text> &refs,
+                           std::vector<Text> &ruleRefs) {
+    if (!decl.isObject()) return "is not an object";
+    for (const auto &member : decl.getMemberNames()) {
+        if (std::find_if(TypeKeys.begin(), TypeKeys.end(),
+                         [&](const char *key) { return member == key; }) !=
+            TypeKeys.end())
+            continue;
+        if (inNode && (member == "type" || member == "scopes")) continue;
+        return _ts("has the unknown member \"", member, "\"");
+    }
+
+    // What the Add connection form shows
+    if (!decl["label"].isString() || decl["label"].asString().empty())
+        return "has no \"label\"";
+    if (decl.isMember("description")) {
+        const auto &description = decl["description"];
+        bool text = description.isString();
+        if (description.isArray()) {
+            text = true;
+            for (const auto &line : description)
+                if (!line.isString()) text = false;
+        }
+        if (!text) return "has a \"description\" that is not text";
+    }
+
+    // Its fields, by property definition name
+    const auto &properties = decl["properties"];
+    if (!properties.isArray() || properties.empty())
+        return "lists no \"properties\" (property definition names)";
+    for (const auto &name : properties)
+        if (!name.isString() || name.asString().empty())
+            return "has \"properties\" that are not property definition names";
+
+    // A login type - one with a "protocol" - is read on its own from here;
+    // a read tier is a login type's alone. The login lane resolves a login
+    // type's origin itself, so it takes no regions and no host template
+    if (decl.isMember("protocol")) {
+        if (decl.isMember("regions") || decl.isMember("hostLabels") ||
+            isHostTemplate(decl))
+            return "is a login type (one with a \"protocol\"), whose login "
+                   "lane resolves its origin itself - it takes no "
+                   "\"regions\", host template or \"hostLabels\"";
+        return checkLoginType(decl, inNode, refs);
+    }
+    if (decl.isMember("tiers"))
+        return "has \"tiers\", which only a login type (one with a "
+               "\"protocol\") takes";
+
+    // Where its requests go (an origin, or the regions a connection picks
+    // among), and where the credential goes in them
+    if (decl.isMember("regions")) {
+        if (decl.isMember("origin"))
+            return "has both \"origin\" and \"regions\" - a type with regions "
+                   "has no origin: each region names its own";
+        if (auto wrong = checkRegions(decl["regions"]))
+            return _ts("has \"regions\" that ", wrong);
+    } else {
+        if (!decl.isMember("origin")) return "has no \"origin\"";
+        if (auto wrong = checkOrigin(decl["origin"], refs))
+            return _ts("has an origin that ", wrong);
+    }
+    const auto &auth = decl["auth"];
+    if (!auth.isArray() || auth.empty())
+        return "lists no \"auth\" (where the credential goes)";
+    size_t frames = 0, urls = 0;
+    for (const auto &entry : auth) {
+        if (auto wrong = checkAuth(entry, refs))
+            return _ts("has an auth entry that ", wrong);
+        if (entry["type"].asString() == "frame") ++frames;
+        if (entry["type"].asString() == "url") ++urls;
+    }
+
+    // A frame takes the credential inside a WebSocket's frames only, and
+    // one url placement is the one place in the path it goes
+    if (frames && frames != auth.size())
+        return "takes its credential in a frame and somewhere else - a type "
+               "with a frame takes it nowhere else";
+    if (urls > 1) return "has more than one url placement in \"auth\"";
+
+    // A frame's socket opens before any connection is chosen, so its
+    // origin is a fixed one, never a connection's field
+    if (frames && decl["origin"].asString().rfind("$", 0) == 0)
+        return "takes its credential in a frame, so its origin is a fixed "
+               "https://host[:port], not a \"$field\"";
+
+    // What regions and a host template take beside them
+    if (auto wrong = checkRegionsAndTemplate(decl)) return wrong;
+
+    // What it may reach
+    for (const auto *key : {"allow", "deny"})
+        if (decl.isMember(key))
+            if (auto wrong = checkRules(decl[key], key == std::string{"allow"},
+                                        ruleRefs))
+                return _ts("has an \"", key, "\" list that ", wrong);
+    if (decl.isMember("bodyTargets"))
+        if (auto wrong = checkBodyTargets(decl["bodyTargets"]))
+            return _ts("has a \"bodyTargets\" list that ", wrong);
+
+    // Where an object's name follows a scope as data (R261): never on a
+    // frame type, whose socket opens on one fixed path
+    if (decl.isMember("objectPaths")) {
+        if (frames)
+            return "takes its credential in a frame, so it has no "
+                   "\"objectPaths\"";
+        if (auto wrong = checkObjectPaths(decl["objectPaths"]))
+            return _ts("has an \"objectPaths\" list where ", wrong);
+    }
+
+    // The store's own TLS (O7): {"ca": "$field", "verify": "$field"}, each a
+    // field of the type (collected into refs, checked once the fields are
+    // expanded); "verify" only on a type whose requests are signed, since
+    // any other would send its secret to whoever answers. The same check as
+    // the proxy's _tls (credential_types.py), in the same words
+    if (decl.isMember("tls")) {
+        const auto &tls = decl["tls"];
+        const char *form =
+            "has a \"tls\" that is not {\"ca\": \"$field\", \"verify\": "
+            "\"$field\"}";
+        if (!tls.isObject() || tls.empty()) return form;
+        for (const auto &member : tls.getMemberNames())
+            if (member != "ca" && member != "verify") return form;
+        if (frames)
+            return "takes its credential in a frame, so it has no \"tls\"";
+        for (const auto *key : {"ca", "verify"}) {
+            if (!tls.isMember(key)) continue;
+            const auto &value = tls[key];
+            if (!value.isString() || value.asString().size() < 2 ||
+                value.asString()[0] != '$')
+                return form;
+            refs.push_back(Text{value.asString().substr(1)});
+        }
+        bool signs = false;
+        for (const auto &entry : decl["auth"])
+            if (entry.isObject() && entry["type"].isString() &&
+                entry["type"].asString() == "sign")
+                signs = true;
+        if (tls.isMember("verify") && !signs)
+            return "has a \"tls\" verify, which only a type whose requests "
+                   "are signed may name: any other would send its secret to "
+                   "whoever answers";
+    }
+
+    // The named built-ins: a usage parser the proxy runs (an empty one is
+    // none, as the proxy reads it), and the OAuth flows
+    if (decl.isMember("usage")) {
+        const auto &usage = decl["usage"];
+        bool known = usage.isString() && usage.asString().empty();
+        for (const auto *kind : UsageKinds)
+            if (usage.isString() && usage.asString() == kind) known = true;
+        if (!known)
+            return "has a \"usage\" that names no usage parser the proxy runs "
+                   "(openai, anthropic or gemini)";
+    }
+    for (const auto *key : {"authorize", "token", "refresh"})
+        if (decl.isMember(key) && !isBuiltinName(decl[key]))
+            return _ts("has a \"", key, "\" that names no built-in");
+
+    // Asking a stream for its usage: the proxy does it for one parser
+    if (decl.isMember("includeUsage")) {
+        if (!decl["includeUsage"].isBool())
+            return "has an \"includeUsage\" that is not true or false";
+        if (decl["includeUsage"].asBool() &&
+            (!decl.isMember("usage") || decl["usage"].asString() != "openai"))
+            return "has \"includeUsage\", which the proxy does for the openai "
+                   "usage parser only";
+    }
+
+    // The path a client's base URL ends with (an empty one is none, as
+    // the proxy reads it)
+    if (decl.isMember("clientBase")) {
+        const auto &base = decl["clientBase"];
+        if (!base.isString() ||
+            (!base.asString().empty() &&
+             (base.asString().rfind("/", 0) != 0 ||
+              base.asString().find_first_of("?#") != std::string::npos ||
+              hasPythonSpace(base.asString()))))
+            return "has a \"clientBase\" that is not a path starting with / "
+                   "and holding no space, ? or #";
+    }
+
+    // How its requests reach the proxy, and for gRPC the services it serves
+    if (auto wrong = checkTransport(decl)) return wrong;
+
+    // The node's own scopes ride along; the server reads them
+    if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
+        return "has \"scopes\" that are not a list";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The short names of a credential type's expanded fields that hold a
+///		value: every leaf with a "path", inside groups and selector
+///		branches, but not an array's item (the array is the value)
+//-------------------------------------------------------------------------
+static void collectFieldNames(const json::Value &properties,
+                              std::vector<Text> &names) noexcept {
+    for (const auto &property : properties) {
+        if (property.isMember("path"))
+            names.push_back(property.lookup<Text>("name"));
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectFieldNames(property["properties"], names);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectFieldNames(fields, names);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The short names of a credential type's expanded fields it requires
+///		("required": true), found where collectFieldNames finds its fields
+//-------------------------------------------------------------------------
+static void collectRequiredNames(const json::Value &properties,
+                                 std::vector<Text> &names) noexcept {
+    for (const auto &property : properties) {
+        if (property.isMember("path") && property["required"].isBool() &&
+            property["required"].asBool())
+            names.push_back(property.lookup<Text>("name"));
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectRequiredNames(property["properties"], names);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectRequiredNames(fields, names);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The short names of a credential type's expanded fields marked
+///		secret ("secret": true), found where collectFieldNames finds its
+///		fields
+//-------------------------------------------------------------------------
+static void collectSecretNames(const json::Value &properties,
+                               std::vector<Text> &names) noexcept {
+    for (const auto &property : properties) {
+        if (property.isMember("path") && property["secret"].isBool() &&
+            property["secret"].asBool())
+            names.push_back(property.lookup<Text>("name"));
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectSecretNames(property["properties"], names);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectSecretNames(fields, names);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A login type's password, and its read tier's, are each read from a
+///		field marked "secret": true. A connection's secret fields are kept
+///		in the keyring; any other is saved in plain text and listed to
+///		everyone who sees the connection, so a password read from one would
+///		be shown to them. The same rule as the proxy's
+///		(credential_types.py, _secret_password)
+///	@param[in] decl
+///		The login type as authored, its auth and tiers already read by
+///		checkLoginType
+///	@param[in] fields
+///		Its expanded fields
+//-------------------------------------------------------------------------
+static Text checkLoginSecrets(const json::Value &decl,
+                              const json::Value &fields) {
+    std::vector<Text> secret;
+    collectSecretNames(fields, secret);
+    const auto check = [&](const json::Value &password,
+                           const char *whose) -> Text {
+        std::vector<Text> reads;
+        if (!readsField(password, reads)) return {};
+        if (std::find(secret.begin(), secret.end(), reads[0]) != secret.end())
+            return {};
+        return _ts("has ", whose, " whose password reads $", reads[0],
+                   ", a field without \"secret\": true - a password is read "
+                   "from a secret field only");
+    };
+    if (auto wrong = check(decl["auth"][0]["password"], "a login placement"))
+        return wrong;
+    if (decl.isMember("tiers"))
+        if (auto wrong = check(decl["tiers"]["read"]["password"], "a read tier"))
+            return wrong;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		An optional placement ("optional": true) is left out whole when a
+///		field it reads is missing or empty, so it reads no field the type
+///		requires. Optional is said outright, never inferred from
+///		"required", so no type takes keyless requests by an omission. The
+///		same rule as the proxy's (credential_types.py, _placement)
+///	@param[in] decl
+///		The type as authored, its auth entries already read by checkAuth
+///	@param[in] fields
+///		Its expanded fields
+//-------------------------------------------------------------------------
+static Text checkOptionalPlacements(const json::Value &decl,
+                                    const json::Value &fields) {
+    std::vector<Text> required;
+    collectRequiredNames(fields, required);
+    for (const auto &entry : decl["auth"]) {
+        if (!entry["optional"].isBool() || !entry["optional"].asBool())
+            continue;
+        std::vector<Text> reads;
+        (void)checkTemplate(entry["value"], reads);
+        for (const auto &ref : reads)
+            if (std::find(required.begin(), required.end(), ref) !=
+                required.end())
+                return _ts("has an optional auth entry that reads $", ref,
+                           ", a field the type requires - an optional "
+                           "placement reads only fields it does not");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A credential type's expanded fields of one short name, where
+///		collectFieldNames finds them
+///	@param[in] properties
+///		The expanded fields
+///	@param[in] name
+///		The short name
+///	@param[out] found
+///		The fields
+//-------------------------------------------------------------------------
+static void collectFieldsNamed(const json::Value &properties, const Text &name,
+                               std::vector<const json::Value *> &found) {
+    for (const auto &property : properties) {
+        if (property.isMember("path") && property.lookup<Text>("name") == name)
+            found.push_back(&property);
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectFieldsNamed(property["properties"], name, found);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectFieldsNamed(fields, name, found);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads the fields a type with regions or a host template relies on,
+///		once they are expanded: a type with regions declares no "region"
+///		field (the engine adds it, regionField), nor anything else of that
+///		name at its top level (a group), and a host template's
+///		field is one field at the type's top level (a connection's fields
+///		are kept by path, and the proxy reads it at its name), a plain
+///		string, never a secret
+///	@param[in] decl
+///		The type as authored
+///	@param[in] fields
+///		Its expanded fields
+//-------------------------------------------------------------------------
+static Text checkHostFields(const json::Value &decl, const json::Value &fields) {
+    std::vector<const json::Value *> found;
+    if (decl.isMember("regions")) {
+        // A field of that name anywhere, or anything at the top level the
+        // added field would share its name with: a group has no path, but
+        // its name is in the same namespace
+        collectFieldsNamed(fields, Text{RegionField}, found);
+        bool named = false;
+        for (const auto &field : fields)
+            if (field.lookup<Text>("name") == RegionField) named = true;
+        if (!found.empty() || named)
+            return "has regions and declares a \"region\" field - the engine "
+                   "adds that field to a type with regions";
+    }
+    if (isHostTemplate(decl)) {
+        const std::string origin = decl["origin"].asString();
+        const auto end = origin.find('.');
+        const Text name{origin.substr(9, end - 9)};
+        collectFieldsNamed(fields, name, found);
+        bool topLevel = false;
+        if (found.size() == 1)
+            for (const auto &field : fields)
+                if (&field == found[0] && field.lookup<Text>("path") == name)
+                    topLevel = true;
+        if (!topLevel)
+            return _ts("has a host template that reads $", name,
+                       ", which is not one top-level field of the type");
+        for (const auto *field : found)
+            if (field->lookup<Text>("type") != "string" ||
+                ((*field)["secret"].isBool() && (*field)["secret"].asBool()))
+                return _ts("has a host template that reads $", name,
+                           ", which is not a plain string field");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The field the engine adds to a type with regions: the connection's
+///		choice among them, a string enum of their ids by label in order,
+///		defaulting to the first. Neither secret nor required: empty is the
+///		first region
+///	@param[in] regions
+///		The type's regions, checked by checkRegions
+//-------------------------------------------------------------------------
+static json::Value regionField(const json::Value &regions) {
+    json::Value options{json::arrayValue};
+    for (const auto &region : regions) {
+        json::Value option{json::arrayValue};
+        option.append(region["id"]);
+        option.append(region["label"]);
+        options.append(option);
+    }
+    json::Value field;
+    field["name"] = RegionField;
+    field["path"] = RegionField;
+    field["type"] = "string";
+    field["title"] = "Region";
+    field["enum"] = _mv(options);
+    field["default"] = regions[0u]["id"];
+    return field;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a node's "credentials" block: one object naming its "type".
+///		With none of a type's members it references a shared type and may
+///		add only the node's "scopes"; with any it declares a type of its
+///		own, read whole by checkTypeShape
+///	@param[in] block
+///		The block as authored
+//-------------------------------------------------------------------------
+static Text checkCredentialsBlock(const json::Value &block) {
+    if (!block.isObject()) return "is not one object";
+    if (!block["type"].isString() || !isTypeName(block["type"].asString()))
+        return "names no \"type\" of 1 to 64 lowercase letters, digits or _";
+    if (declaresType(block)) {
+        std::vector<Text> refs, ruleRefs;
+        if (auto wrong = checkTypeShape(block, true, refs, ruleRefs))
+            return _ts("declares a type that ", wrong);
+        return {};
+    }
+    for (const auto &member : block.getMemberNames())
+        if (member != "type" && member != "scopes")
+            return _ts("has the unknown member \"", member, "\"");
+    if (block.isMember("scopes") && !block["scopes"].isArray())
+        return "has \"scopes\" that are not a list";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Lists names for a message: "a", "a and b", "a, b and c"
+//-------------------------------------------------------------------------
+static Text joinNames(std::vector<Text> names) {
+    std::sort(names.begin(), names.end());
+    Text joined;
+    for (size_t index = 0; index < names.size(); ++index) {
+        if (index && index + 1 == names.size())
+            joined += " and ";
+        else if (index)
+            joined += ", ";
+        joined += names[index];
+    }
+    return joined;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Names a service for a message: its file, or a custom service's
+///		logical type (it has no file)
+//-------------------------------------------------------------------------
+static Text describeService(const IServices::ServiceDefinition &def) {
+    if (def.definitionPath) return _ts(def.definitionPath);
+    return _ts("the custom service ", def.logicalType);
+}
+
+//-------------------------------------------------------------------------
 //
-//	The format for the service entries is pretty complex, but easy
-//	once you understand it. Each service .json file, located in the
-//	services directories are one of types. A field definition file
-//	or a service defintion file.
+//	Each service .json file, located under the services directories, is
+//	one of two kinds: a property definition file, or a service definition
+//	file.
 //
-//	Field definitions
-//	-----------------
-//	Field defitions may be one of three types:
-//
-//		Section field:
-//			A section field, expands the field to additional fields. Using
-//			this field, you may create subforms within the form. A section
-//			field has the {"section": "name",...} member. A section
-//			should have a title but is required to have a properties: []
-//			member as well which enumerates the fields to place in the
-//			section. The top level of each endpoint service definition
-//			must contain either a "Source" or "Target" section.
-//
-//			{
-//				"section": "Source",
-//				"title": "One Drive Source",
-//				"properties": [
-//					[field specifiers]
-//				]
-//			}
-//
-//		Array field:
-//			An array field is similar to a section field but requires
-//			the "items: {...}" member to define the type of item for
-//			each member of the array. Each member of the array can be
-//			a simple type (like "items": { "type": "string"}), or it can
-//			be a complex type ("items": { "type": "object", "properties": []})
-//			In the case of a complex type, fields can be reference just
-//			as within a section field
-//
-//			"include": {
-//				"title": "Include paths",
-//				"type": "array",
-//				"minItems": 1,
-//				"items": {
-//					"type": "object",
-//					"properties": [
-//						"include.path",
-//						"include.index",
-//						"include.classify",
-//						"include.ocr"
-//					]
-//				}
-//			}
-//
-//		Standard field:
-//			A standard field definition describes the field. It will not
-//			be exanded or traversed any further. Additional properties,
-//			above those included in the json schema/react-jsonschema-form
-//			specifications are:
-//
-//			"ui": {...}
-//				When specified, the content of the object will be placed
-//				into the UISchema defition to customize the presentation
-//				of the field
-//
-//			"include.ocr": {
-//				"title": "Enable OCR",
-//				"type": "boolean",
-//				"default": false,
-//				"ui": {
-//					"ui:widget": "hidden"
-//				}
-//			}
-//
-//		Enum field:
-//			An enum field allows selections from a list. You
-//			must define the "enum": [] property, and optionally,
-//			the "enumNames": [] property which is used for displaying
-//			user friendly text for each option in the "enum" list.
-//			You may optionally define a "conditional":[] property which
-//			adds additional subfields when one of the values is
-//			selected.
-//
-//		 	"ms.auth": {
-//				"type": "string",
-//				"title": "Authentication Type",
-//				"default": "password",
-//				"enum": [
-//					"password",
-//					"security"
-//				],
-//				"enumNames": [
-//					"Username/Password",
-//					"Secure Web-Web Access"
-//				],
-//				"conditional": [
-//					{
-//						"value": "security",
-//						"properties": [
-//							"ms.tenant",
-//							"ms.clientId",
-//							"ms.clientSecret"
-//						]
-//					},
-//					{
-//						"value": "password",
-//						"properties": [
-//							"ms.accountName",
-//							"ms.accountPassword"
-//						]
-//					}
-//				]
-//			}
-//
-//
-//	Field definition file
+//	Property definitions
 //	-----------------------------------
-//	A field definition files does not define a service itself, but
-//	rather defines fields that can be used in the definition of
-//	other fields and services. The only key in this file is the
-//	fields key:
+//	A property definition describes a single configuration field. It is
+//	stored under a "propertyDefinitions" map, keyed by the property's
+//	name (the name is the map key, not a member of the value):
 //
 //		{
-//			"fields": {
-//				"aws.bucket": {...}
+//			"propertyDefinitions": {
+//				"aws.bucket": {
+//					"type": "string",
+//					"title": "Bucket"
+//				}
 //			}
 //		}
 //
-//	Service defintion file
+//	A property definition may describe:
+//
+//		A plain field:
+//			Any simple leaf value. Common members: "type", "title",
+//			"description", "default". Flags such as "hidden", "secret",
+//			"readonly" and "required" may also be present and are passed
+//			through to the final schema as-is - the UI decides how to
+//			render them.
+//
+//			"param": true is the one flag the parser itself acts on: the
+//			property becomes a pipeline parameter (a caller may override
+//			its value per call), it is described in the resolved schema's
+//			"params" list, and the flag is stripped. It is legal on any
+//			leaf: a plain field, a plain enum, a leaf inside a selector
+//			branch, a selector itself (an enum with property sets: the
+//			call's value picks the branch its settings resolve under) and
+//			a whole array (the caller always sends the whole list). It is
+//			a load error on a grouped subsection (flag its leaves), inside
+//			an array item (items have no path of their own), and on a
+//			"constant", "oauth2" or "upload" property or one flagged
+//			"secret" or "env": a parameter is never credential-shaped.
+//			Whether a key SHOULD be a parameter is the node author's cost
+//			judgement: a value the IGlobal builds something expensive
+//			from stays configuration.
+//
+//			"tool" rides beside it: whether an LLM may set the value
+//			through a tool input schema. It defaults to the value of
+//			"param", so "tool": false on a parameter is the only value
+//			ever written (a safety switch, a gate, a budget), and
+//			"tool": true without "param": true is a load error. It is
+//			stripped the same way and carried on the descriptor.
+//
+//		An enum field:
+//			{
+//				"type": "string",
+//				"enum": [["value", "Label"], ...]
+//			}
+//			or, when different values should expose different sets of
+//			sub-properties, an object keyed by value instead of an array:
+//			{
+//				"type": "string",
+//				"enum": {
+//					"value": {
+//						"title": "Label",
+//						"properties": [ [property specifiers] ]
+//					}
+//				}
+//			}
+//
+//		A grouped subsection:
+//			{
+//				"name": "parameters",
+//				"properties": [ [property specifiers] ]
+//			}
+//
+//		An array field:
+//			{
+//				"name": "include",
+//				"type": "array",
+//				"item": [a property specifier for a single array item]
+//			}
+//
+//	A property specifier (used within any "properties" array, or as the
+//	"item" of an array field) is one of:
+//		- a bare string: a reference to a property definition (local
+//		  propertyDefinitions take precedence over global ones on a name
+//		  collision).
+//		- {"base": "name", ...overrides}: same, with the listed members
+//		  merged/overridden on top of the referenced definition.
+//		- a fully inline object carrying its own "name".
+//
+//	Resolved schema
+//	-----------------------------------
+//	Every service's "properties" are expanded into a resolved schema
+//	(IServices::buildSchema) that carries what the raw file does not:
+//
+//		"path" on every leaf:
+//			The dotted key the leaf's value is stored under in a node's
+//			config. For each level's properties (root path = empty) a
+//			plain leaf is at parent + leaf; a grouped subsection's
+//			children are at parent + group + leaf; a selector (an enum
+//			with property sets) is itself a leaf at parent + selector,
+//			and each branch's properties resolve at parent + branch -
+//			EXCEPT a property referenced by the IDENTICAL specifier in
+//			EVERY branch, which is HOISTED to parent (shared across the
+//			branches). A nested selector is just a leaf of its level, so
+//			the same two rules apply recursively. Hoisting is by
+//			specifier identity: one definition referenced in every
+//			branch is shared; per-branch definitions (qdrant.cloud.host
+//			vs qdrant.local.host, both shortened to "host") are
+//			branch-specific. Branch names and leaf names share one
+//			namespace per level. An array item resolves per element, so
+//			its paths are relative to "<array path>[]".
+//
+//		"params":
+//			The flat, self-contained descriptors of the "param"-flagged
+//			properties - {field, type, title, description, default, tool}
+//			plus "enum"/"minimum"/"maximum" when the leaf has them and
+//			"item" (the expanded item schema) on an array - copied from
+//			the resolved leaf so a consumer validates a parameter value
+//			from the descriptor alone, never re-walking the schema.
+//			"field" is the leaf's "path"; "tool" says whether an LLM may
+//			set it. A selector's descriptor lists its branch names as its
+//			"enum".
+//
+//		"capabilities":
+//			The node's PROTOCOL_CAPS bitmask - the same value the service
+//			summary carries - so a consumer of the resolved schema (the
+//			config resolver, which hands it to the node as
+//			config.node.capabilities) needs no second lookup.
+//
+//		"credentials":
+//			Only for a node that has one: the credential type its block
+//			(see below) names or declares, resolved (see "Credential
+//			types"), with the node's "scopes" as authored - so a UI
+//			renders the Add connection form from its fields and the
+//			server reads where the credential goes and what it reaches.
+//
+//	Property definition file
+//	-----------------------------------
+//	A property definition file does not define a service itself (it names
+//	no protocol); it contributes propertyDefinitions available to every
+//	service, and the shared credential types (services.credentials.json):
+//
+//		{
+//			"propertyDefinitions": {
+//				"aws.bucket": {...}
+//			},
+//			"credentials": {
+//				"openai": {...a credential type...}
+//			}
+//		}
+//
+//	Those two are its only members: any other is a load error naming the
+//	file. "credentials" is accepted only from core/services.credentials.json
+//	under the nodes directory; another file that declares it is refused.
+//
+//	Credential types
+//	-----------------------------------
+//	A credential type says what a connection to an outside service holds
+//	and how the egress proxy uses it. The shared types are declared in
+//	the "credentials" of one property definition file (core/
+//	services.credentials.json) and no other; a node may declare one only
+//	it uses in its own "credentials" block. A type is an HTTP type, which
+//	the proxy's HTTP relays serve, or a login type (one with a
+//	"protocol", below), which its login lane serves. A type is:
+//
+//		"label", "description" (required, optional):
+//			What the Add connection form shows. A description may be a
+//			list of strings, joined.
+//		"properties" (required):
+//			The connection's fields, ordinary property definition names
+//			(local or global), expanded like a node's "properties" in a
+//			namespace of their own: none is the node's config, so none is
+//			registered for its encrypt/decrypt and none may be a
+//			parameter. "<type>.scopes" (form key "scopes"), in the list
+//			itself and not in a group or branch, is what the connection
+//			allows: empty allows nothing. It is a list of names, an
+//			"array" whose item (when it declares one) is a "string".
+//		"origin" (required, unless "regions"):
+//			Where its requests go: a fixed https://host[:port] (plain http
+//			on loopback only), "$field", a field of the connection, or a
+//			host template "https://$field.<suffix>": the connection's
+//			field (one field at the type's top level, a plain string,
+//			never secret) as the host's leftmost labels and a fixed suffix
+//			of two or more lowercase DNS labels,
+//			https only, with no port, path, query or user information and
+//			no sign or frame placement beside it. The proxy always appends
+//			the suffix, so no value leaves the provider's domain. The node
+//			never chooses it. A type with a frame has a fixed one. A
+//			login type's is its own (see "protocol"), never regions or a
+//			host template.
+//		"hostLabels" (optional, beside a host template only):
+//			How many labels the template's field may hold: 1 to 4, 1 when
+//			left out.
+//		"regions" (in place of "origin"):
+//			The places a connection may pick its provider's API at:
+//			[{"id": <built-in name>, "label": <text>,
+//			  "origin": "https://host[:port][/base path]"}], 1 to 16, each
+//			id unique. A region's origin is a fixed one with an optional
+//			base path holding no "?", "#", "$" or space. The first is the
+//			default, the type's origin before it had regions. The engine
+//			adds the connection's "region" field to the resolved type (a
+//			string enum of the ids by label, defaulting to the first, not
+//			secret, not required), so the type declares none of its own;
+//			"region" is reserved on a type with regions only. A type with
+//			regions takes no frame placement, and one that signs has no
+//			base path in any region (its signer refuses a pathed
+//			endpoint). "clientBase" is the part of the path every region
+//			shares.
+//		"auth" (required):
+//			Where the credential goes, one or more of
+//				{"type": "header", "name": <header>, "value": <template>,
+//				 "optional": <bool>}
+//				{"type": "query", "name": <parameter>, "value": <template>,
+//				 "optional": <bool>}
+//				{"type": "url", "value": <template>}
+//				{"type": "frame", "pointer": <JSON pointer>,
+//				 "value": <template>, "when": {<JSON pointer>: [values]}}
+//				{"type": "sign", "sign": <signer>,
+//				 "values": {<name>: <template>}}
+//			A template ("Bearer $apikey") names a field of the connection
+//			by its short name after each "$" - not ${...}, which reads
+//			like an env variable. A header is never one the proxy writes
+//			itself (ProxyHeaders); a url value is a path prefix starting
+//			with "/" and holding no "?" or "#" ("/bot$token"), at most one
+//			per type; a type with a frame takes its credential in frames
+//			and nowhere else. A header or query placement that says
+//			"optional": true is left out whole when a field it reads is
+//			missing or empty (a keyless local server's connection); it
+//			reads only fields the type does not require.
+//		"allow", "deny" (optional):
+//			[{"url": <path regex>, "method": <METHOD> | [...],
+//			  "header": {<name>: <regex>}}], each rule naming at least one.
+//			Deny wins; with an allow list a request must match one of its
+//			rules; a type with scopes and no allow list allows nothing.
+//			An allow list names at least one rule: leaving it out is how
+//			a type allows every request. Every regex is anchored (it
+//			starts with "^" and has no alternative outside a group),
+//			uses only what a linear-time engine runs (no backreference,
+//			no lookaround, no "(?" form but "(?:"), and may name
+//			"$scopes" - the node's approved targets as an escaped
+//			alternation - only in a url, only as a whole group,
+//			"^/collections/($scopes)(/|$)", and only in a type with that
+//			"scopes" field.
+//		"tls" (optional):
+//			{"ca": "$field", "verify": "$field"}: the store's own TLS (O7),
+//			each a plain field of the type: a CA's PEM text its certificate
+//			is checked against beside the usual roots, and (on a type whose
+//			requests are signed only) a boolean that turns the check off.
+//		"objectPaths" (optional):
+//			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
+//			1 to 8 paths where the provider takes an object's name as data
+//			after a scope (R261, checkObjectPaths), in a type with the
+//			"scopes" field. On them the proxy judges the scope strictly and
+//			sends the name on byte for byte, refusing only an escaped NUL,
+//			a "%" that starts no escape, or a name that climbs above its
+//			scope with "..".
+//		"bodyTargets" (optional):
+//			[{"url": <path regex>, "method": <METHOD> | [...],
+//			  "paths": [<JSON pointer>, ...]}]: the requests whose JSON
+//			body names a target, and where. The proxy refuses such a
+//			request when a value at one of its paths is not a target the
+//			connection grants, so a type with them has the "scopes" field.
+//			url and method are an allow rule's, but the url never names
+//			$scopes. A path starts with "/", has no empty segment, and
+//			uses "*" only as a whole segment (every member or element) or
+//			after a member's name ("name*": one or more levels of it,
+//			never last); "**" is refused. At most 32 entries, 16 paths an
+//			entry, 256 characters a path.
+//		"usage", "includeUsage", "clientBase" (optional):
+//			The parser the proxy reads token usage with (one of
+//			UsageKinds), whether it may ask a stream for its usage (the
+//			"openai" parser only), and the path a client's base URL ends
+//			with ("/v1": a "/", then no space, "?" or "#"). An empty
+//			"usage" or "clientBase" is none, as the proxy reads it.
+//		"authorize", "token", "refresh" (optional):
+//			The OAuth flows, named built-ins. A signer is one too
+//			("sign": "aws-sigv4").
+//		"protocol" (a login type only):
+//			Makes it a login type: the database wire protocol its
+//			connections speak, one of LoginProtocols (postgres, mysql,
+//			mariadb, clickhouse, redis, bolt, mongo, iggy). The egress
+//			proxy's login lane serves it: the node's own driver logs in to
+//			the proxy, which logs in to the database and relays the bytes.
+//			The proxy serves postgres, mysql and mariadb and keeps a type
+//			speaking another out of its table as not built yet. A login
+//			type reads no request, so it takes none of "allow", "deny",
+//			"bodyTargets", "usage", "includeUsage", "clientBase",
+//			"authorize", "token" or "refresh" (HttpOnlyKeys), and its
+//			"origin", "auth" and "tiers" are:
+//				"origin": {"host": <host>, "port": <port>}
+//					Each one "$field", or a literal: a host name or an IPv6
+//					address, bracketed or not (no scheme, no port, no zone,
+//					and no /, ?, #, @, \, $, space or control character), a
+//					port a JSON integer from 1 to 65535.
+//				"auth": [{"type": "login", "user": <user>,
+//				          "password": "$field"}]
+//					Exactly one placement; the user one "$field" or a
+//					literal name holding no "$", the password one "$field"
+//					and never a literal. A login placement is a login
+//					type's only, and a login type takes no other.
+//				"tiers" (optional): {"read": {"user": "$field",
+//				                              "password": "$field"}}
+//					The read-only user a connection that allows "read" and
+//					not "write" logs in as; "read" is the only tier.
+//			It must have the "scopes" field (at its top level, as above):
+//			its connection lists there "read" and/or "write", its tiers,
+//			and the databases it may log in to, its targets. Without one
+//			it could never log in, so it is refused.
+//		"tiers" (a login type only):
+//			See "protocol"; any other type holding it is refused.
+//		"transport", "grpcServices" (optional):
+//			"http" (the default) or "grpc". A gRPC type is served by the
+//			proxy's gRPC relay: it takes header placements only (written
+//			as gRPC metadata), has no "clientBase", "bodyTargets",
+//			"usage" or query rule, and lists in "grpcServices" the gRPC
+//			services whose streams it serves (full names,
+//			"milvus.proto.milvus.MilvusService"), which only a gRPC type
+//			has. The proxy picks a stream's type by its service, so it
+//			refuses a service two types claim.
+//		"unprefixed" (optional):
+//			true: the HTTP listener also serves the type at a path with no
+//			"/h/<type>/" prefix, for an SDK that cannot add one (weaviate-
+//			client's REST half), with the label in the hooks' header only;
+//			such a type takes its credential in headers only.
+//		A header placement's "encoding" (optional):
+//			"base64" writes the rendered value's UTF-8 bytes in base64
+//			(Milvus's "authorization").
+//
+//	Every "$name" a template, the origin or a tier reads must be one of
+//	the type's fields. A type's name is 1 to 64 lowercase letters, digits or
+//	"_" (it travels in a label). The types are settled once the whole
+//	directory is scanned, so the order files load in changes nothing: a
+//	type the shared file declares is the shared file's, and a node that
+//	declares it again is refused; a type two nodes declare is refused for
+//	both. The error names every file involved. A call's custom services
+//	are held to the same rules against the registered types.
+//
+//	Service definition file
 //	-----------------------------------
 //	The service definition file is central to configuration and managing
 //	an endpoint type. It defines key information about the endpoint and
@@ -226,29 +2987,24 @@ static size_t weigh(const json::Value &value) noexcept {
 //          use these on creating configurations and for hiding
 //          nodes from the services.json
 //
+//      "sourceKind": "request" | "listener" | "scan" (sources only)
+//          How work reaches the source: every unit of work arrives as a
+//          caller's request, it listens on an outside channel, or it reads
+//          a store on its own. Passed through to getServiceDefinitions; the
+//          server reads an undeclared kind as "scan"
+//
 //      "register": empty | "filter" | "endpoint"
 //          Used to automatically register a python filter or endpoint. If
 //          set, registration of the appropriate Factories will be called.
 //          This is done so we do not need to recompile and create C++
 //          wrappers for new python nodes
 //
-//		"prefix":
+//		"prefix": (optional)
 //			Defines the prefix that will be added to a path when creating
 //			a url, or removed from a url when creating a path. This can
 //			have multiple components like "File System/Fixed Disks" for
-//			example.
-//
-//		"config":
-//			Defines the readonly/secure fields in the parameters section of
-//			the service definition. This provides a method to obscure the
-//			sensitive fields and ensure non-changeable fields are maintained
-//			accross service configurations. For example:
-//				"config": {
-//					"container": "readonly",
-//					"accountName": "readonly",
-//					"endpointSuffix": "readonly",
-//					"accountKey": "secure"
-//				}
+//			example. Legacy source-mode services only; omitted, the url/path
+//			conversion is an identity.
 //
 //      "lanes":
 //          An indication for the UI what pipes can be connected to what
@@ -266,23 +3022,48 @@ static size_t weigh(const json::Value &value) noexcept {
 //          If it is only passing through data on other lanes, it should
 //          not be included.
 //
-//      "render":
-//          Array of strings that define the fields within the configuration
-//          information which should be rendered to a summmary title. They
-//          are complex strings like "parameters.collection" which means in
-//          the parameters object, display the collection key
+//		"propertyDefinitions":
+//			Defines property definitions used locally only to this service
+//			definition. The same rules apply as above; on a name collision
+//			with a global propertyDefinitions entry, the local one wins.
 //
-//      "preconfig":
-//          "default": { default configuration }
-//          "profiles": { "profile1": {}, "profile2": {}}
+//		"properties":
+//			The ordered list of property specifiers shown in the node's
+//			config panel. Every reference within it is fully expanded
+//			(recursively) into the final schema returned to the caller.
 //
-//		"fields":
-//			Defines fields used locally only to this service definition. The
-//			same rules apply as above.
+//		"credentials": (optional)
+//			The credential the node reaches an outside service with. It
+//			references a shared credential type:
+//				{
+//					"type": "qdrant",
+//					"scopes": [{"field": "collection"}]
+//				}
+//			or declares a type only this node uses: "type" and "scopes"
+//			beside the members of a credential type (see "Credential
+//			types"). A block with none of a type's members references; a
+//			block naming a shared type and declaring it is refused. A
+//			reference names a shared type only: a type a node declares is
+//			that node's alone. "scopes" passes through as authored: the
+//			server reads and checks it (ai.modules.task.task_credentials).
 //
-//		"shape":
-//			The shape section declares the "shape" of the service
-//			will be used to generate the service schema and uiSchema
+//	Custom services
+//	-----------------------------------
+//	A caller may pass its own service definitions with a call (the
+//	catalog, pipeline validation and the pipe stack build take an optional
+//	"custom" list). Each is parsed by the same parseDefinition and
+//	expanded by the same buildSchema as a scanned file - an old-format
+//	definition is refused - and is seen only by the lookups of that call
+//	(IServices::withCustomServices). Nothing is registered for it: no
+//	factory, no url mapper. Its logical type may not be a registered one
+//	nor be listed twice, a credential type it declares may not be a
+//	registered one nor be declared twice in the call, its icon must be
+//	inline (a data: URL), a property that contains itself is refused,
+//	its JSON and its property expansion nest at most MaxDepth deep, and
+//	its expansion is bounded
+//	per definition (MaxExpanded) and per call (MaxExpandedPerCall). A
+//	call with no custom services (an empty list) adds none: the lookups
+//	still see those of any call it runs inside on the same thread.
 //
 //-------------------------------------------------------------------------
 
@@ -356,63 +3137,85 @@ Error IServices::declareDefaultUrlMappers() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		For a field definition json, load all the fields specified into
-///		the global field name space
+///		The one file that declares the shared credential types, relative
+///		to the nodes directory a walk starts at
+//-------------------------------------------------------------------------
+static constexpr const char *SharedCredentialsDir = "core";
+static constexpr const char *SharedCredentialsFile =
+    "services.credentials.json";
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a property definition file (one that names no protocol) into
+///		the walk: its propertyDefinitions join the global property name
+///		space and its credential types wait for the walk to end, when they
+///		are settled (settleCredentialTypes). "propertyDefinitions" and
+///		"credentials" are its only members; anything else refuses the
+///		file, so nothing it holds is ever silently ignored. Only
+///		SharedCredentialsFile, under the walk's root, may hold
+///		"credentials": it is the one file a code owner reviews for what a
+///		credential may reach, so a type in any other file is refused
 ///	@param[in] definition
 ///		The full parsed json definition
+///	@param[in] definitionPath
+///		The file, for the errors
+///	@param[in,out] scan
+///		The walk
 //-------------------------------------------------------------------------
-Error IServices::loadGlobalFields(json::Value &definition) noexcept {
-    // Get the fields subkey
-    json::Value &definitionFields = definition["fields"];
-    if (definitionFields.type() != json::ValueType::objectValue) return {};
+Error IServices::readSharedFile(const json::Value &definition,
+                                const Path &definitionPath, Scan &scan) {
+    for (const auto &member : definition.getMemberNames())
+        if (member != "propertyDefinitions" && member != "credentials")
+            return APERR(Ec::InvalidJson, "Unknown member", member,
+                         "in the property definition file", definitionPath,
+                         "- it may declare only \"propertyDefinitions\" and "
+                         "\"credentials\"");
 
-    // Get the field member names
-    auto members = definitionFields.getMemberNames();
+    if (definition.isMember("propertyDefinitions")) {
+        const auto &fields = definition["propertyDefinitions"];
+        if (!fields.isObject())
+            return APERR(Ec::InvalidJson,
+                         "\"propertyDefinitions\" is not an object in",
+                         definitionPath);
+        for (const auto &field : fields.getMemberNames())
+            scan.fields[field] = fields[field];
+    }
 
-    for (auto &field : members) {
-        // Get the field
-        json::Value &fieldValue = definitionFields[field];
+    if (definition.isMember("credentials")) {
+        if (definitionPath !=
+            scan.root / SharedCredentialsDir / SharedCredentialsFile)
+            return APERR(Ec::InvalidParam, "The property definition file",
+                         definitionPath,
+                         "declares \"credentials\" - shared credential types "
+                         "are declared only in",
+                         _ts(SharedCredentialsDir, "/", SharedCredentialsFile),
+                         "under the nodes directory");
 
-        // Add the name member if it is not specified
-        // if (!fieldValue.isMember("name"))
-        //     fieldValue["name"] = getFieldName(field);
-
-        // Save it into the fields list
-        m_fields[field] = fieldValue;
+        const auto &types = definition["credentials"];
+        if (!types.isObject())
+            return APERR(Ec::InvalidJson,
+                         "\"credentials\" is not an object of credential "
+                         "types in",
+                         definitionPath);
+        for (const auto &name : types.getMemberNames()) {
+            if (!isTypeName(name))
+                return APERR(Ec::InvalidParam, "The credential type name", name,
+                             "in", definitionPath,
+                             "is not 1 to 64 lowercase letters, digits or _");
+            scan.types[name].emplace_back(definitionPath, types[name]);
+        }
     }
     return {};
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		This function will return the last component of a field name
-///		or, if no periods, the field name itself
-///		their field settings
-///	@param[in] fieldName
-///		The field name
-//-------------------------------------------------------------------------
-Text IServices::getFieldName(TextView fieldName) noexcept {
-    // If it doesn't contain a ., use as is
-    if (!fieldName.contains(".")) return fieldName;
-
-    // Return after the last period
-    auto index = fieldName.find_last_of(".");
-
-    // Get the portion of it
-    auto name = fieldName.substr(index + 1);
-    return _mv(name);
-}
-
-//-------------------------------------------------------------------------
-/// @details
 ///		This function will lookup the field in the private field definitions
 ///		or, if not found there, the global field defintions
-///	@param[in] definitionPath
-///		The path of the definition file being processed - used to output
-///		in error messages
-///	@param[in] privateFields
-///		The private fields defined in the definition file
-///	@param[in] fieldName
+///	@param[in] context
+///		The context we are working in - holds the private (local)
+///		propertyDefinitions of the service being processed
+///	@param[in] fieldId
 ///		The field name
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::lookupField(ServiceContext &context,
@@ -425,7 +3228,7 @@ ErrorOr<json::Value> IServices::lookupField(ServiceContext &context,
 
     if (privateField != context.privateFields.end()) {
         // If both the private and the global fields found
-        // then merge them
+        // then merge them - the private (local) definition wins
         if (globalField != m_fields.end()) {
             auto mergedField = globalField->second;
             mergedField.merge(privateField->second);
@@ -448,1168 +3251,864 @@ ErrorOr<json::Value> IServices::lookupField(ServiceContext &context,
 
 //-------------------------------------------------------------------------
 /// @details
-///		Recursively parse a field
-///	@param[in] context
-///		The context we are working in
-///	@param[in] value
-///		Has either a string, or an object
+///		Returns the last dot-separated component of a property reference,
+///		or the reference itself if it has no dot. This becomes the
+///		property's name in the final schema - the dotted prefix
+///		("vector.", "google.", ...) exists only to keep propertyDefinitions
+///		keys globally unique, and is not part of the final property name.
+///	@param[in] fieldId
+///		The property reference to shorten
 //-------------------------------------------------------------------------
-ErrorOr<IServices::ServiceSchema> IServices::getField(
-    ServiceContext &context, TextView fieldName, json::Value &field) {
-    // Determines if this field is actually a reference to
-    // a field in the private/global field list
-    const auto isReference = localfcn(json::Value & fieldInfo)->bool {
-        return fieldInfo.isString();
-    };
-
-    // Determines if this is a combo field. This is when the
-    // object contains the "combo" member
-    const auto isCombo = localfcn(json::Value & fieldInfo)->bool {
-        return fieldInfo.isMember("combo");
-    };
-
-    // Determines if this is a subsection field. This is when the
-    // object contains the "section" member
-    const auto isSubsection = localfcn(json::Value & fieldInfo)->bool {
-        return fieldInfo.isMember("section") || fieldInfo.isMember("object");
-    };
-
-    // Determines if this is a subsection field. This is when the
-    // object contains the "section" member
-    const auto isArray = localfcn(json::Value & fieldInfo)->bool {
-        if (fieldInfo.lookup<Text>("type") != "array") return false;
-        return fieldInfo.isMember("items");
-    };
-
-    // Get the flag setting
-    const auto getFlag =
-        localfcn(json::Value & fieldInfo, TextView name, bool &flag) {
-        // If the flag setting is present
-        if (fieldInfo.isMember(name)) {
-            // If it is, set it
-            flag = fieldInfo.lookup<bool>(name);
-
-            // Revert optional flag to required flag
-            if (name == "optional") flag = !flag;
-
-            // Remove the flag field
-            fieldInfo.removeMember(name);
-
-        } else if (name == "optional") {
-            // Optional not specified, it is required
-            flag = true;
-        }
-    };
-
-    // Process the flag settings
-    const auto processFlags = localfcn(IServices::ServiceSchema & info) {
-        getFlag(info.field, "optional", info.isRequired);
-        getFlag(info.field, "readonly", info.isReadonly);
-        getFlag(info.field, "secure", info.isSecured);
-
-        if (info.isReadonly) {
-            context.def.secureParameters[info.name] = PARAM_TYPE::READONLY;
-            info.ui["ui:readonlyOnEdit"] = true;
-        }
-
-        if (info.isSecured) {
-            context.def.secureParameters[info.name] = PARAM_TYPE::SECURE;
-            info.ui["ui:secure"] = true;
-        }
-    };
-
-    // Reads all the ui specifiers and puts them into the info.ui
-    const auto processUI =
-        localfcn(IServices::ServiceSchema & info, json::Value & fieldInfo) {
-        json::Value ui = json::objectValue;
-        bool nonNestedDisplay = false;
-        bool hidden = false;
-
-        // Setup the ui field
-        info.ui = json::Value(json::objectValue);
-
-        // If this is a const, default to being hidden
-        if (fieldInfo.isMember("const")) hidden = true;
-
-        // If this is an object, default to being nonNested
-        if (fieldInfo.isMember("object")) nonNestedDisplay = true;
-
-        // For each key in the field
-        for (const auto &member : fieldInfo.getMemberNames()) {
-            // Process hidden option
-            if (member == "hidden") {
-                hidden = fieldInfo["hidden"].asBool();
-                fieldInfo.removeMember(member);
-                continue;
-            }
-
-            // Handle
-            //	field: {
-            //		"ui": {
-            //			"ui:options": {
-            //				"label": false
-            //			},
-            //			"ui:widget": "hidden"
-            //		}
-            //	}
-            if (member == "ui") {
-                // Walk each member of ui
-                for (const auto &uiMember :
-                     fieldInfo[member].getMemberNames()) {
-                    // Get the value
-                    auto value = fieldInfo[member][uiMember];
-
-                    // If this an object, enumerate the keys
-                    if (value.isObject()) {
-                        // Create it if we need to
-                        if (!ui.isMember(uiMember))
-                            ui[uiMember] = json::Value(json::objectValue);
-
-                        // Add all the values
-                        for (auto &valueMember : value.getMemberNames()) {
-                            ui[uiMember][valueMember] = value[valueMember];
-                        }
-                    } else {
-                        // Just copy it over
-                        ui[uiMember] = value;
-                    }
-                }
-                fieldInfo.removeMember(member);
-                continue;
-            }
-
-            // Handle
-            //	field: {
-            //		"ui:options:label": any
-            //	}
-            if (member.startsWith("ui:options:")) {
-                // Split it up on the :
-                auto key = member.substr(11);
-
-                // Make sure it exists
-                if (!ui.isMember("ui:options"))
-                    ui["ui:options"] = json::Value(json::objectValue);
-
-                // Put it in the ui:options
-                ui["ui:options"][key] = fieldInfo[member];
-                fieldInfo.removeMember(member);
-                continue;
-            }
-
-            // Handle
-            //	field: {
-            //		"ui:..." : any"
-            //	}
-            if (member.startsWith("ui:")) {
-                ui[member] = fieldInfo[member];
-                fieldInfo.removeMember(member);
-            }
-        }
-
-        // If not title, say no label
-        if (!fieldInfo.isMember("title")) {
-            // Make sure it exists
-            if (!ui.isMember("ui:options"))
-                ui["ui:options"] = json::Value(json::objectValue);
-
-            // Save it
-            ui["ui:options"]["label"] = false;
-        }
-
-        // If auto non nested display (using type=object)
-        if (nonNestedDisplay) {
-            if (!ui.isMember("ui:options"))
-                ui["ui:options"] = json::Value(json::objectValue);
-            ui["ui:options"]["nonNestedDisplay"] = true;
-        }
-
-        // If hidden, override any width specified
-        if (hidden) ui["ui:widget"] = "hidden";
-
-        // If we have any ui specifiers, save them
-        if (ui.size()) info.ui = ui;
-    };
-
-    // Counts the JSON values each reference and combo copies: a field
-    // listed many times is copied again each time, with no cycle
-    const auto expand = localfcn(size_t count)->Error {
-        context.expanded += count;
-        if (context.expanded > MaxExpanded)
-            return APERR(Ec::InvalidParam, "The fields of",
-                         context.def.logicalType, "expand to more than",
-                         MaxExpanded, "JSON values");
-        if (!context.total) return {};
-        *context.total += count;
-        if (*context.total <= MaxExpandedPerCall) return {};
-        return APERR(Ec::InvalidParam,
-                     "The custom services expand to more than",
-                     MaxExpandedPerCall, "JSON values together");
-    };
-
-    // Process a reference
-    const auto processReference =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
-        // Get the fieldId
-        auto fieldId = fieldInfo.asString();
-
-        // The name of this field is the end of the reference
-        // everything after the last .
-        auto fieldName = getFieldName(fieldId);
-
-        // A field that reaches itself again would recurse without end
-        const iText id{fieldId};
-        if (std::find(context.chain.begin(), context.chain.end(), id) !=
-            context.chain.end())
-            return APERR(Ec::InvalidParam, "Field", fieldId,
-                         "refers to itself");
-
-        // Get the field def from the global/private field list
-        auto refField = lookupField(context, fieldId);
-        if (!refField) return refField.ccode();
-        if (auto ccode = expand(weigh(*refField))) return ccode;
-
-        // Parse it and process the field
-        context.chain.push_back(id);
-        auto info = getField(context, fieldName, *refField);
-        context.chain.pop_back();
-        if (!info) return info.ccode();
-
-        // The name of this field is the end of the reference
-        // everything after the last .
-        if (info->name != fieldName) _constCast<Text &>(info->name) = fieldName;
-
-        return *info;
-    };
-
-    // Process a subsection
-    const auto processSubsection =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
-        auto fieldName = fieldInfo.lookup<Text>(
-            fieldInfo.isMember("section") ? "section" : "object");
-
-        IServices::ServiceSchema info{fieldName};
-
-        // This is a normal field definition
-        // Remove the ui customization field if present
-        // This is a normal field definition, process any ui specifiers
-        processUI(info, fieldInfo);
-
-        // Setup the subsection name
-        info.isSection = true;
-
-        // This is a normal field definition, process any ui specifiers
-        processUI(info, fieldInfo);
-
-        info.field = fieldInfo;
-        info.field["type"] = "object";
-
-        // Get the properties - which defines fields within the section
-        auto &props = fieldInfo["properties"];
-
-        // Say this field is resolved
-        info.isResolved = true;
-
-        // For each field
-        for (auto &field : props) {
-            // Get the field info (or subfields, etc)
-            auto subfield = getField(context, "", field);
-            if (!subfield) return subfield.ccode();
-
-            // If we couldn't resolve this child, we can't resolve the section
-            if (!subfield->isResolved) info.isResolved = false;
-
-            // Save this childs field info
-            info.children.push_back(_mv(subfield));
-        }
-
-        // For "object" subsections (profile fields), inject preconfig profile
-        // values as field defaults so the UI can display them (e.g. modelSource).
-        // The profile key is fieldName; child names match preconfig keys by the
-        // last segment of their field ID (e.g. "modelSource" from
-        // "llm.cloud.modelSource").
-        if (fieldInfo.isMember("object")) {
-            auto &svcDef = context.def.serviceDefinition;
-            if (svcDef.isMember("preconfig") &&
-                svcDef["preconfig"].isMember("profiles")) {
-                const auto &profiles = svcDef["preconfig"]["profiles"];
-                if (profiles.isMember(fieldName)) {
-                    const auto &profile = profiles[fieldName];
-                    for (auto &child : info.children) {
-                        // Only inject defaults for readonly string fields
-                        // (e.g. "modelSource") from the preconfig profile.
-                        // Skip user-configurable fields like "apikey".
-                        const bool isReadonly =
-                            child.ui.isMember("ui:readonly") &&
-                            child.ui["ui:readonly"].asBool();
-                        if (isReadonly && profile.isMember(child.name) &&
-                            !child.field.isMember("default") &&
-                            profile[child.name].isString()) {
-                            child.field["default"] =
-                                profile[child.name].asString();
-                        }
-                    }
-                }
-            }
-        }
-
-        // Remove what we have parsed
-        info.field.removeMember("section");
-        info.field.removeMember("properties");
-
-        // And return the info we built
-        return info;
-    };
-
-    // Process an normal field
-    const auto processField =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
-        IServices::ServiceSchema info{fieldName};
-
-        // Determine if a field has a conditional with the given value
-        const auto hasConditional = localfcn(const json::Value &value) {
-            for (const auto &cond : info.conditionals) {
-                if (cond.value == value) return true;
-            }
-            return false;
-        };
-
-        // This is a normal field definition
-        // Remove the ui customization field if present
-        // This is a normal field definition, process any ui specifiers
-        processUI(info, fieldInfo);
-
-        // Get the conditional dependencies, they need to be
-        // combined at the end
-        if (fieldInfo.isMember("conditional")) {
-            // Get the conditional fields
-            auto &conds = fieldInfo["conditional"];
-
-            // Get the conditional controlling field name
-            Text condName;
-            if (fieldInfo.isMember("field")) {
-                condName = fieldInfo.lookup<Text>("field");
-                fieldInfo.removeMember("field");
-            }
-
-            // For each of the condtional set
-            if (conds.size()) {
-                // Add them...
-                for (int index = 0; index < (int)conds.size(); index++) {
-                    ServiceSchemaConditional condSet;
-
-                    // Get the condition field
-                    auto &cond = conds[index];
-
-                    // Get the conditional controlling value and name
-                    condSet.value = cond["value"];
-
-                    // Get the field specifier key
-                    auto &props = cond["properties"];
-
-                    // For each field
-                    for (auto &field : props) {
-                        // Get the field info (or subfields, etc)
-                        auto subfield = getField(context, "", field);
-                        if (!subfield) return subfield.ccode();
-
-                        // Save this subfield
-                        condSet.fields.push_back(_mv(subfield));
-                    }
-
-                    // Save it as one of the conditions
-                    info.conditionals.push_back(_mv(condSet));
-                }
-            }
-
-            // Remove the conditional - it is not passed through
-            fieldInfo.removeMember("conditional");
-        }
-
-        // If this field has an enum member
-        if (fieldInfo.isMember("enum")) {
-            // Determines if enum names are specified
-            const auto hasEnumNames = fieldInfo.isMember("enumNames");
-
-            // Declare our enum values and names arrays
-            json::Value enumValues(json::arrayValue);
-            json::Value enumNames(json::arrayValue);
-
-            // Grab our input arrays
-            const auto &inputValues = fieldInfo["enum"];
-            const auto &inputNames =
-                hasEnumNames ? fieldInfo["enumNames"] : json::nullValue;
-
-            // For each item
-            for (json::Value::ArrayIndex index = 0; index < inputValues.size();
-                 index++) {
-                // Get our item
-                const auto &item = inputValues.get(index, json::nullValue);
-
-                // If it is one or two strings, use the first as the value
-                // and the second (if specified) as the name
-                if (item.isArray()) {
-                    enumValues.append(item[0]);
-                    if (item.size() > 1)
-                        enumNames.append(item[1]);
-                    else
-                        enumNames.append(item[0]);
-                    continue;
-                }
-
-                // Get the item text
-                const Text &itemText = (Text)item.asString();
-
-                // If it is a normal item, just append it and continue
-                if (!itemText.startsWith("*>")) {
-                    // Append the value
-                    enumValues.append(itemText);
-
-                    // If we have names, add it, otherwise, just use the value
-                    if (hasEnumNames)
-                        enumNames.append(inputNames.get(index, itemText));
-                    else
-                        enumNames.append(itemText);
-                    continue;
-                }
-
-                // Determine if it is of the form object.*.title
-                auto titlePos = itemText.find(".*.");
-                auto hasTitle = titlePos == std::string::npos ? false : true;
-
-                // Create the reference path from either the while string
-                // or if there is a .*., then everything up to that
-                auto path = itemText.substrView(
-                    2, hasTitle ? titlePos - 2 : std::string::npos);
-
-                // Get the key within the object if it has the form or .*. or
-                // a blank
-                auto title =
-                    hasTitle ? itemText.substrView(titlePos + 3) : ""_tv;
-
-                // Find the path to it
-                const auto &obj = context.def.serviceDefinition.lookup(path);
-
-                // Now, enumerate them
-                for (auto &itemValue : obj.getMemberNames()) {
-                    enumValues.append(itemValue);
-                    if (hasTitle)
-                        enumNames.append(obj[itemValue][title]);
-                    else
-                        enumNames.append(itemValue);
-                }
-            }
-
-            // If there are any conditions on the enum, we need to make sure
-            // that there is a condition for every possible enum value
-            if (!info.conditionals.empty()) {
-                // Find all of our empty conditionals
-                json::Value emptyConditionals = json::Value(json::arrayValue);
-                for (const auto &enumValue : enumValues) {
-                    if (!hasConditional(enumValue))
-                        emptyConditionals.append(enumValue);
-                }
-
-                // If we have some conditionals that were not specified...
-                if (!emptyConditionals.empty()) {
-                    // Create a conditional that encompasses all the unspecified
-                    // conditions
-                    ServiceSchemaConditional condSet;
-
-                    // Set it up to be empty
-                    condSet.value = emptyConditionals;
-
-                    // Add it
-                    info.conditionals.push_back(_mv(condSet));
-                }
-            }
-
-            // Save the transform values into the field
-            fieldInfo["enum"] = enumValues;
-
-            // Add the enum names
-            info.ui["ui:enumNames"] = enumNames;
-
-            // Remove it from the field info - it is obsolete here
-            fieldInfo.removeMember("enumNames");
-        }
-
-        info.field = fieldInfo;
-
-        // Process the flags
-        processFlags(info);
-
-        // And return the inf we built
-        return info;
-    };
-
-    // Process an array field
-    const auto processArray =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
-        IServices::ServiceSchema info{fieldName};
-
-        // Remove the ui customization field if present
-        // This is a normal field definition, process any ui specifiers
-        processUI(info, fieldInfo);
-
-        // Setup the subsection name
-        info.isArray = true;
-        info.field = fieldInfo;
-        info.field["type"] = "array";
-
-        // Get the properties - which defines fields within the section
-        auto &items = fieldInfo["items"];
-
-        // If this is an object - compound fields
-        if (items["type"] == "object") {
-            IServices::ServiceSchema itemSection{"items"};
-
-            // Set it up
-            itemSection.field = items;
-            itemSection.isSection = true;
-
-            // Get the properties - which defines fields within the section
-            auto &props = items["properties"];
-
-            // For each field
-            for (auto &field : props) {
-                // Get the field info (or subfields, etc)
-                auto subfield = getField(context, "", field);
-                if (!subfield) return subfield.ccode();
-
-                // Save this childs field info
-                itemSection.children.push_back(_mv(subfield));
-            }
-
-            // We don't return this directly
-            itemSection.field.removeMember("properties");
-
-            // Save it
-            info.children.push_back(_mv(itemSection));
-        } else {
-            // Get the field info (or subfields, etc)
-            auto subfield = getField(context, "items", items);
-            if (!subfield) return subfield.ccode();
-
-            // Get the single field
-            info.arrayItem.push_back(_mv(subfield));
-        }
-
-        // Process the flags
-        processFlags(info);
-
-        // Remove what we have parsed
-        info.field.removeMember("items");
-
-        // And return the info we built
-        return info;
-    };
-
-    // Process a combo field - a combo field is specified in the defintion as
-    //  {
-    //      title: '...'
-    //      combo: '...',
-    //		section: '...',
-    //      ui: {...}
-    //  }
-    //  Where combo is a string which is used to match all drivers of
-    //  classType=type. This is used to create a super type across multiple
-    //  drivers. This will create a drop down list (using enums) of the drivers,
-    //  and then add the configuration forms for each driver as a conditional of
-    //  the given driver. This, for example, allows us to create a filter called
-    //  embeddings, which knows about all defined embeddings. Note that is only
-    //  includes drivers with the capability flag of "hidden" so it won't return
-    //  duplicates
-    //
-    const auto processCombo =
-        localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
-        IServices::ServiceSchema info{
-            fieldInfo.isMember("section")
-                ? _cast<TextView>(fieldInfo.lookup<Text>("section"))
-                : fieldName};
-
-        // Setup the subsection name
-        info.isCombo = true;
-
-        // Grab any UI parameters
-        processUI(info, fieldInfo);
-
-        // Get the enum array
-        json::Value enumValues(json::arrayValue);
-        json::Value enumNames(json::arrayValue);
-
-        // Build the basic structure
-        json::Value field(json::objectValue);
-        field["title"] = fieldInfo["title"];
-        field["type"] = "object";
-        field["properties"]["provider"]["type"] = "string";
-        field["properties"]["provider"]["title"] =
-            fieldInfo.lookup<Text>("providerTitle", "Provider");
-        field["dependencies"]["provider"]["oneOf"] =
-            json::Value(json::arrayValue);
-        field["required"] = json::Value(json::arrayValue);
-        field["required"].append("provider");
-
-        // Add the provider as the first entry
-        info.ui["ui:order"] = json::Value(json::arrayValue);
-        info.ui["ui:order"].append("provider");
-
-        // Get the service types we are looking for and to include
-        const Text classType = fieldInfo.lookup<Text>("combo");
-
-        // Get the section we are talking about
-        const Text section = fieldInfo.lookup<Text>("section", "Pipe");
-
-        // Define the default provider - the 1st one
-        Text defaultProvider;
-
-        // Recorded so a call that brings nodes of this class type
-        // resolves this definition again
-        auto &listed = context.def.comboClassTypes;
-        if (std::find(listed.begin(), listed.end(), classType) == listed.end())
-            listed.push_back(classType);
-
-        // The registered services, then the ones a call resolves with this
-        // one (its own nodes, and the registered ones it resolves again)
-        const bool inCall = context.scope && context.scope != &m_services;
-        std::vector<const ServiceDefinition *> providers;
-        for (auto &service : m_services)
-            if (!inCall || !context.scope->count(service.first))
-                providers.push_back(&service.second);
-        if (inCall)
-            for (auto &service : *context.scope)
-                providers.push_back(&service.second);
-
-        // Go through all the services looking for services matching
-        // the class type and section given
-        for (const auto *provider : providers) {
-            // Get its definition
-            const auto &def = *provider;
-
-            // Make sure it is an array
-            if (!def.classType.isArray()) continue;
-
-            // See if this type is in the classType:[]
-            bool hasClassType = false;
-            for (const auto &item : def.classType) {
-                if (item.isString() && item.asString() == classType) {
-                    hasClassType = true;
-                    break;
-                }
-            }
-
-            // If it is not the correct class type, skip it
-            if (!hasClassType) continue;
-
-            // Make sure this
-            auto &serviceSchema = def.serviceSchema;
-
-            // If the field we may be dependent on is not resolved, we
-            // can be resolved yet
-            if (!def.isResolved) {
-                info.isResolved = false;
-                continue;
-            }
-
-            // See if this has a section for this type that we
-            // are working on.. (Pipe, Transform, Source, etc)
-            if (!serviceSchema.isMember(section)) continue;
-            if (auto ccode = expand(weigh(serviceSchema[section])))
-                return ccode;
-
-            // Get a copy of this schema and ui
-            auto subformSchema = serviceSchema[section]["schema"];
-            auto subformUI = serviceSchema[section]["ui"];
-
-            // Get the logical type
-            const Text logicalType = (Text)def.logicalType;
-
-            // Save the default provider for the first one
-            if (!defaultProvider) defaultProvider = logicalType;
-
-            // Add the logical type to the enum values
-            enumValues.append(logicalType);
-
-            // Add the title to the enum names
-            enumNames.append(
-                subformSchema.lookup<Text>("title", (Text)def.title));
-
-            // Supress the title on the subform
-            subformSchema["title"] = "";
-
-            // Wrap it into an object
-            json::Value subform;
-            subform["type"] = "object";
-            subform["properties"]["provider"]["const"] = logicalType;
-            subform["properties"][logicalType] = subformSchema;
-
-            // And add it to the oneOf conditions
-            field["dependencies"]["provider"]["oneOf"].append(subform);
-
-            // Make sure it's subform is not nested
-            subformUI["ui:options"]["nonNestedDisplay"] = true;
-
-            // Save the UI info
-            info.ui[logicalType] = subformUI;
-
-            // Add the section to the main order list
-            info.ui["ui:order"].append(logicalType);
-        }
-
-        // Setup the default - respect explicit default from combo field definition if provided
-        Text explicitDefault = fieldInfo.lookup<Text>("default", "");
-        field["properties"]["provider"]["default"] = explicitDefault ? explicitDefault : defaultProvider;
-
-        // Set the enum values
-        field["properties"]["provider"]["enum"] = enumValues;
-
-        // Set the ui names and the order
-        info.ui["provider"]["ui:enumNames"] = enumNames;
-
-        // Save the results
-        info.field = field;
-
-        // And return the info we built
-        return info;
-    };
-
-    // If reference...
-    if (isReference(field)) return processReference(field);
-
-    // If an array...
-    if (isArray(field)) return processArray(field);
-
-    // If a combo...
-    if (isCombo(field)) return processCombo(field);
-
-    // If a section...
-    if (isSubsection(field)) return processSubsection(field);
-
-    // Normal field
-    return processField(field);
-}
-
-//
-// Get the names of the elements recursively
-//
-// This will walk through the given schema recursively and produce the
-// names from it for `ui:order`.
-//
-std::list<Text> IServices::getFieldNames(const ServiceSchema &schema) noexcept {
-    std::list<Text> fieldsNames;
-    // If this also has conditionals
-    for (auto &cond : schema.conditionals) {
-        // For each of the conditional fields
-        for (auto &condField : cond.fields) {
-            // Get it's UI fields
-            auto childFieldsNames = getFieldNames(condField);
-
-            // Save any UI options under this key
-            fieldsNames.push_back(condField.name);
-            if (!childFieldsNames.empty()) fieldsNames.merge(childFieldsNames);
-        }
-    }
-    return fieldsNames;
-}
-
-//
-// Get the child conditional UI elements recursively
-//
-// This will walk through the given schema recursively and produce the
-// child conditional UI elements.
-//
-json::Value IServices::getChildConditionalUIElements(
-    const ServiceSchema &schema) noexcept {
-    json::Value uiElements;
-    for (auto &cond : schema.conditionals) {
-        // For each of the conditional fields
-        for (auto &condField : cond.fields) {
-            // Get it's Childs UI fields
-            auto childFieldsNames = getChildConditionalUIElements(condField);
-            if (!childFieldsNames.empty()) {
-                uiElements.merge(childFieldsNames);
-            }
-            if (!condField.ui.isNull()) {
-                uiElements[condField.name] = condField.ui;
-            }
-        }
-    }
-    return uiElements;
+static Text getShortName(TextView fieldId) noexcept {
+    if (!fieldId.contains(".")) return fieldId;
+    auto index = fieldId.find_last_of(".");
+    return fieldId.substr(index + 1);
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		This function will walk through all the declared services and
-///		update their field settings
+///		Records name as seen within a single "properties" array, failing
+///		if it collides with a sibling already recorded - siblings must be
+///		unique once their reference prefixes have been stripped down to
+///		the short name
+///	@param[in,out] seen
+///		The names already recorded for this "properties" array
+///	@param[in] name
+///		The name to record
+///	@param[in] context
+///		The context we are working in - used for the error message
 //-------------------------------------------------------------------------
-Error IServices::updateDefinitions(ServiceDefinitions &services) {
-    // forward declaration
-    std::function<json::Value(ServiceSchema &, ServiceDefinition &)>
-        traverseSchema;
+Error IServices::requireUniqueName(std::vector<Text> &seen, const Text &name,
+                                   ServiceContext &context) noexcept {
+    for (const auto &existing : seen) {
+        if (existing == name)
+            return APERR(Ec::InvalidParam, "Duplicate property name", name,
+                         "in", context.def.definitionPath);
+    }
+    seen.push_back(name);
+    return {};
+}
 
-    //
-    // Produce the json schema dependencies recursively
-    //
-    // This will walk through the given schema recursively and produce the
-    // dependencies json schema from it. This json schema describes all the
-    // field validators for the service and can be passed to
-    // react-jsonschema-form to present the UI
-    //
-    std::function<json::Value(ServiceSchema &, ServiceDefinition &)>
-        getDependencies =
-            localfcn(ServiceSchema & field, ServiceDefinition & def) {
-        json::Value oneOf;
-        json::Value dependencies;
-        Text condName = field.name;
+//-------------------------------------------------------------------------
+/// @details
+///		Counts the JSON values one more expansion copies. A definition
+///		listed many times is copied again each time with no cycle, so the
+///		copies are what is bounded: per definition always, and per call
+///		for custom services (context.total)
+///	@param[in] context
+///		The context we are working in
+///	@param[in] count
+///		The JSON values copied
+//-------------------------------------------------------------------------
+Error IServices::charge(ServiceContext &context, size_t count) noexcept {
+    context.expanded += count;
+    if (context.expanded > MaxExpanded)
+        return APERR(Ec::InvalidParam, "The properties of",
+                     context.def.logicalType, "expand to more than",
+                     MaxExpanded, "JSON values");
+    if (!context.total) return {};
+    *context.total += count;
+    if (*context.total <= MaxExpandedPerCall) return {};
+    return APERR(Ec::InvalidParam, "The custom services expand to more than",
+                 MaxExpandedPerCall, "JSON values together");
+}
 
-        // For each conditional specified
-        for (auto conditional : field.conditionals) {
-            // Add all the conditional fields to this properties and childrens
-            json::Value props;
-            json::Value childProps;
+//-------------------------------------------------------------------------
+/// @details
+///		Joins a path prefix and a leaf name into the dotted "path" the
+///		leaf's value is stored under in a node's config
+///	@param[in] prefix
+///		The path segments of the level the leaf belongs to
+///	@param[in] leaf
+///		The leaf's (short) name
+//-------------------------------------------------------------------------
+static Text joinPath(const std::vector<Text> &prefix, TextView leaf) noexcept {
+    Text path;
+    for (const auto &segment : prefix) path = _ts(path, segment, ".");
+    return _ts(path, leaf);
+}
 
-            for (auto condfield : conditional.fields) {
-                // Get the field info
-                auto fieldInfo = traverseSchema(condfield, def);
+//-------------------------------------------------------------------------
+/// @details
+///		Expands one level's property specifiers - the root "properties",
+///		a grouped subsection's "properties" - into the resolved array,
+///		requiring the names of the level to be unique. A selector in the
+///		level registers its branch names and its hoisted leaves into the
+///		same namespace (through context.levelNames)
+///	@param[in] context
+///		The context we are working in
+///	@param[in] specifiers
+///		The "properties" array of the level
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> IServices::expandProperties(ServiceContext &context,
+                                                 json::Value &specifiers) {
+    json::Value children(json::arrayValue);
+    std::vector<Text> seen;
 
-                // Save it
-                props[condfield.name] = fieldInfo;
+    // This level's namespace - restored once the level is done
+    auto *outerNames = context.levelNames;
+    context.levelNames = &seen;
 
-                // Get the Child info
-                if (condfield.conditionals.size()) {
-                    childProps = getDependencies(condfield, def);
-                    if (childProps) {
-                        dependencies.merge(childProps);
-                    }
-                }
-            }
+    for (auto &specifier : specifiers) {
+        auto res = expandProperty(context, specifier);
+        if (!res) return res.ccode();
 
-            // Construct the value into an array if not already one
-            json::Value condvalue;
-            if (conditional.value.isArray())
-                condvalue = conditional.value;
-            else
-                condvalue.append(conditional.value);
+        if (auto ccode =
+                requireUniqueName(seen, res->lookup<Text>("name"), context))
+            return ccode;
 
-            // Construct the enum
-            json::Value condenum;
-            condenum["enum"] = condvalue;
+        children.append(*res);
+    }
 
-            // Save the controlling enum
-            props[condName] = condenum;
+    context.levelNames = outerNames;
+    return children;
+}
 
-            json::Value propobj;
-            propobj["properties"] = props;
+//-------------------------------------------------------------------------
+/// @details
+///		Expands the per-value property sets of a selector (an enum field
+///		whose "enum" is an object keyed by value). Hoisting is by
+///		specifier identity: a specifier listed (JSON-equal) in EVERY
+///		branch is branch-invariant, so it is expanded ONCE at the parent
+///		path, outside any branch, and that expansion is placed into each
+///		branch. Every other specifier resolves at parent + branch, inside
+///		the branch. Branch names and hoisted leaves share the parent
+///		level's namespace with its sibling leaves
+///	@param[in] context
+///		The context we are working in
+///	@param[in] branches
+///		The selector's "enum" object (taken by value, mutated and
+///		returned)
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> IServices::expandBranches(ServiceContext &context,
+                                               json::Value branches) {
+    const auto branchNames = branches.getMemberNames();
 
-            // Add it to our one of list
-            oneOf.append(propobj);
+    // Branch names become path segments at the parent level, so they
+    // share its namespace
+    for (const auto &branchName : branchNames)
+        if (auto ccode = requireUniqueName(*context.levelNames,
+                                           Text{branchName}, context))
+            return ccode;
+
+    // Intersect the branches' specifier lists - a branch with no
+    // properties references nothing, so nothing hoists past it
+    std::vector<json::Value> hoisted;
+    bool firstBranch = true;
+    for (const auto &branchName : branchNames) {
+        const auto &branch = branches[branchName];
+
+        std::vector<json::Value> listed;
+        if (branch.isMember("properties") && branch["properties"].isArray())
+            for (const auto &specifier : branch["properties"])
+                listed.push_back(specifier);
+
+        if (firstBranch) {
+            hoisted = _mv(listed);
+            firstBranch = false;
+            continue;
         }
 
-        // Create the dependency
-        json::Value dependency;
-        dependency["oneOf"] = oneOf;
+        std::vector<json::Value> kept;
+        for (auto &candidate : hoisted)
+            for (const auto &specifier : listed)
+                if (candidate == specifier) {
+                    kept.push_back(candidate);
+                    break;
+                }
+        hoisted = _mv(kept);
+    }
 
-        // Save it in the dependency object
-        dependencies[condName] = dependency;
-        return dependencies;
-    };
+    // Expand each hoisted specifier once, at the parent path and outside
+    // any branch; its name joins the parent level's namespace. Hoisting is
+    // a storage rule only: it decides which key survives a selector switch,
+    // never whether a leaf may be a parameter
+    std::vector<json::Value> hoistedExpanded;
+    for (auto &specifier : hoisted) {
+        auto res = expandProperty(context, specifier);
+        if (!res) return res.ccode();
 
-    //
-    // Produce the json schema recursively
-    //
-    // This will walk through the given schema recursively and produce the
-    // json schema from it. This json schema describes all the field validators
-    // for the service and can be passed to react-jsonschema-form to present
-    // the UI
-    //
-    traverseSchema = localfcn(ServiceSchema & schema, ServiceDefinition & def) {
-        // Use whatever we put in the field
-        json::Value value = schema.field;
-        json::Value required;
+        if (auto ccode = requireUniqueName(*context.levelNames,
+                                           res->lookup<Text>("name"), context))
+            return ccode;
 
-        // Determine the type - if it is a section, it is an object
-        auto type = value["type"];
-        if (schema.isSection) type = "object";
+        hoistedExpanded.push_back(*res);
+    }
 
-        // If we have a component array item list
-        if (schema.isArray) {
-            // Temp
-            if (schema.children.size()) {
-                // Get the first child - it will be the "items"
-                auto itemList = schema.children[0];
+    // Expand every branch
+    for (const auto &branchName : branchNames) {
+        auto &branch = branches[branchName];
+        if (!branch.isMember("properties") || !branch["properties"].isArray())
+            continue;
 
-                // Save it
-                value["items"] = traverseSchema(itemList, def);
+        json::Value children(json::arrayValue);
+        std::vector<Text> seen;
+        for (auto &specifier : branch["properties"]) {
+            // A hoisted specifier reuses its expansion
+            size_t index = 0;
+            while (index < hoisted.size() && !(hoisted[index] == specifier))
+                ++index;
+
+            json::Value child;
+            if (index < hoisted.size()) {
+                child = hoistedExpanded[index];
+                if (auto ccode = charge(context, weigh(child))) return ccode;
             } else {
-                // Get the one and only field
-                auto field = schema.arrayItem[0];
+                // Everything else resolves at parent + branch, inside the
+                // branch. A nested selector's branch names and hoists join
+                // this branch's namespace. A branch inside an array item is
+                // still inside the item, so the item's refusals ("param",
+                // "secret") carry into it unchanged
+                auto *outerNames = context.levelNames;
+                context.pathPrefix.push_back(Text{branchName});
+                context.levelNames = &seen;
 
-                // A single field as an array
-                value["items"] = traverseSchema(field, def);
+                auto res = expandProperty(context, specifier);
+
+                context.levelNames = outerNames;
+                context.pathPrefix.pop_back();
+                if (!res) return res.ccode();
+
+                child = _mv(*res);
             }
+
+            if (auto ccode = requireUniqueName(
+                    seen, child.lookup<Text>("name"), context))
+                return ccode;
+
+            children.append(child);
+        }
+        branch["properties"] = _mv(children);
+    }
+
+    return branches;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Expands the structural members of an already-resolved property -
+///		a grouped subsection's "properties", an array field's "item", or
+///		an enum field's per-value "properties" - by recursively expanding
+///		every property specifier they contain, each at its own path.
+///		Properties with none of these members (plain leaf fields) are
+///		returned unchanged.
+///	@param[in] context
+///		The context we are working in
+///	@param[in] property
+///		The resolved property definition (taken by value, mutated and
+///		returned)
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> IServices::expandChildren(ServiceContext &context,
+                                               json::Value property) {
+    // A grouped subsection - its children resolve under the group's name
+    if (property.isMember("properties") && property["properties"].isArray()) {
+        context.pathPrefix.push_back(property.lookup<Text>("name"));
+        auto res = expandProperties(context, property["properties"]);
+        context.pathPrefix.pop_back();
+        if (!res) return res.ccode();
+
+        property["properties"] = _mv(*res);
+    }
+
+    // An array field - expand its single item specifier. "type": "array"
+    // is required so an array field is unambiguous from a plain field that
+    // happens to carry an "item" member. Items resolve per element, so the
+    // item's paths are relative to "<array path>[]" and nothing inside one
+    // may be a parameter or a secret (the array as a whole may be one)
+    if (property.isMember("item")) {
+        if (property.lookup<Text>("type") != "array")
+            return APERR(Ec::InvalidParam,
+                         "Array field", property.lookup<Text>("name"),
+                         "must declare \"type\": \"array\" in",
+                         context.def.definitionPath);
+
+        const auto outerPrefix = context.pathPrefix;
+        const auto outerNestedIn = context.nestedIn;
+        context.pathPrefix = {_ts(property.lookup<Text>("path"), "[]")};
+        context.nestedIn = "an array item";
+
+        auto res = expandProperty(context, property["item"]);
+
+        context.pathPrefix = outerPrefix;
+        context.nestedIn = outerNestedIn;
+        if (!res) return res.ccode();
+
+        property["item"] = *res;
+    }
+
+    // An enum field with per-value property sets
+    if (property.isMember("enum") && property["enum"].isObject()) {
+        auto res = expandBranches(context, property["enum"]);
+        if (!res) return res.ccode();
+
+        property["enum"] = _mv(*res);
+    }
+
+    return property;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Acts on a resolved property's "param" and "tool" flags: validates
+///		that the property may be a pipeline parameter, records its flat
+///		descriptor in context.params, and strips both flags from the
+///		schema. Called with the FINAL field - name shortened, every
+///		{base, ...} override merged in - so a reference that adds "secret"
+///		or "env" is seen. Eligibility is a cost judgement of the node
+///		author (plan 5.1): any leaf, selector or whole array may be a
+///		parameter; only the credential-shaped kinds may not. An array's
+///		descriptor gets its "item" once the item is expanded
+///		(expandProperty)
+///	@param[in] context
+///		The context we are working in
+///	@param[in,out] field
+///		The resolved property carrying "param" and/or "tool"
+//-------------------------------------------------------------------------
+Error IServices::applyParam(ServiceContext &context, json::Value &field) {
+    const auto name = field.lookup<Text>("name");
+
+    // Neither flag is ever part of the schema
+    const auto flag = field.isMember("param") ? field["param"] : json::Value{};
+    const auto tool = field.isMember("tool") ? field["tool"] : json::Value{};
+    field.removeMember("param");
+    field.removeMember("tool");
+
+    if (!flag.isNull() && !flag.isBool())
+        return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
+                     context.def.definitionPath, "must be a boolean");
+    if (!tool.isNull() && !tool.isBool())
+        return APERR(Ec::InvalidParam, "\"tool\" on property", name, "in",
+                     context.def.definitionPath, "must be a boolean");
+
+    // "tool" defaults to "param": an LLM may set exactly what a caller may,
+    // unless the author narrows it with "tool": false. A value an LLM sets
+    // is always a parameter, so the reverse is a load error
+    const bool isParam = flag.isBool() && flag.asBool();
+    if (tool.isBool() && tool.asBool() && !isParam)
+        return APERR(Ec::InvalidParam, "\"tool\": true on property", name, "in",
+                     context.def.definitionPath, "requires \"param\": true");
+    if (!isParam) return {};
+
+    // Nothing inside an array item is a parameter: an item has no path of
+    // its own and the caller always sends the whole list, so the ARRAY is
+    // the parameter
+    if (context.nestedIn)
+        return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
+                     context.def.definitionPath, "is not allowed inside",
+                     context.nestedIn);
+
+    // A credential's field is never in the pipeline, so no caller sets it
+    if (context.credential)
+        return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
+                     context.def.definitionPath,
+                     "is not allowed on a credential's field");
+
+    // A grouped subsection is not a value: its leaves are, one by one
+    if (field.isMember("properties") && !field.isMember("enum"))
+        return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
+                     context.def.definitionPath,
+                     "is not allowed on a group; flag its leaves instead");
+
+    // ... and is never fixed or credential-shaped
+    const auto type = field.lookup<Text>("type");
+    if (type == "constant" || type == "oauth2" || type == "upload")
+        return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
+                     context.def.definitionPath, "is not allowed on a", type,
+                     "property");
+    if (field.isMember("secret") && field["secret"].isBool() &&
+        field["secret"].asBool())
+        return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
+                     context.def.definitionPath,
+                     "is not allowed on a secret property");
+    if (field.isMember("env"))
+        return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
+                     context.def.definitionPath,
+                     "is not allowed on an env-backed property");
+
+    // The self-contained descriptor: copied from the resolved leaf so a
+    // consumer validates a value from it alone
+    json::Value descriptor;
+    descriptor["field"] = field["path"];
+    for (const auto *member : {"type", "title", "description", "default"})
+        descriptor[member] =
+            field.isMember(member) ? field[member] : json::Value{};
+    for (const auto *member : {"minimum", "maximum"})
+        if (field.isMember(member)) descriptor[member] = field[member];
+    descriptor["tool"] = tool.isBool() ? tool.asBool() : true;
+
+    // The enum's values - [["value", "Label"], ...] / ["value", ...] /
+    // {"value": {...}} all reduce to the list of values; a selector's are
+    // its branch names
+    if (field.isMember("enum")) {
+        json::Value values(json::arrayValue);
+        const auto &options = field["enum"];
+        if (options.isObject()) {
+            for (const auto &value : options.getMemberNames())
+                values.append(value);
         } else {
-            // If we have children
-            if (schema.children.size()) {
-                // Add all the fields
-                json::Value obj;
-                for (auto &field : schema.children) {
-                    // Append to required if needed
-                    if (field.isRequired) required.append(field.name);
-
-                    obj[field.name] = traverseSchema(field, def);
-                }
-
-                // Save the properties
-                value["properties"] = obj;
-
-                // If any field has a conditional
-                json::Value dependencies;
-                for (auto &field : schema.children) {
-                    // If we do not have conditional fields, skip it
-                    if (!field.conditionals.size()) continue;
-
-                    // get dependencies
-                    json::Value dependency = getDependencies(field, def);
-                    dependencies.merge(dependency);
-                }
-
-                // If we have conditionals, save them
-                if (dependencies) value["dependencies"] = dependencies;
-            }
+            for (const auto &option : options)
+                values.append(option.isArray() ? option[0] : option);
         }
-
-        // Add the required fields if needed
-        if (required) {
-            value["required"] = required;
-        }
-
-        // Return the value
-        return _mv(value);
-    };
-
-    //
-    // Produce the json ui recursively
-    //
-    // This will walk through the given schema recursively and produce the
-    // json UI options from it. These are optional UI customizations used
-    // by react-jsonschema-form to perform all the nicities of a UI, for
-    // example, ordering, formatting, etc
-    //
-    std::function<json::Value(const ServiceSchema &, const ServiceDefinition &)>
-        traverseUI = localfcn(const ServiceSchema &schema,
-                              const ServiceDefinition &serviceDefinition) {
-        // Setup the default
-        json::Value value = schema.ui;
-
-        // For each field in this schema
-        for (auto &field : schema.children) {
-            // If it has a name, add it to the order list and check for secure
-            // parameters
-            if (field.name) {
-                value["ui:order"].append(field.name);
-                // Check if it is an action
-                // if actions, add the UI fields
-                if (field.name == "actions") {
-                    if (!(serviceDefinition.supportedActions &
-                          SUPPORTED_ACTIONS::DELETION)) {
-                        value[field.name]["ui:delete:disable"] = true;
-                    }
-                    if (!(serviceDefinition.supportedActions &
-                          SUPPORTED_ACTIONS::EXPORT)) {
-                        value[field.name]["ui:export:disable"] = true;
-                    }
-                    if (!(serviceDefinition.supportedActions &
-                          SUPPORTED_ACTIONS::DOWNLOAD)) {
-                        value[field.name]["ui:download:disable"] = true;
-                    }
-                }
-            }
-
-            // Get its UI fields
-            auto childUI = traverseUI(field, serviceDefinition);
-
-            // If it has them, then add it
-            if (childUI) value[field.name].merge(childUI);
-
-            // If this also has conditionals
-            for (auto &cond : field.conditionals) {
-                // For each of the conditional fields
-                for (auto &condField : cond.fields) {
-                    // Get it's UI fields
-                    auto childUI = traverseUI(condField, serviceDefinition);
-                    std::list<Text> fieldNames = getFieldNames(condField);
-
-                    // Remove the field if it is already appended to "ui:order"
-                    // for avoiding field duplication
-                    for (json::Value::ArrayIndex i = 0;
-                         i != value["ui:order"].size(); i++)
-                        if (condField.name == value["ui:order"][i].asString()) {
-                            value["ui:order"].removeIndex(i);
-                            break;
-                        }
-
-                    if (condField.name)
-                        value["ui:order"].append(condField.name);
-
-                    for (auto fieldName : fieldNames) {
-                        // Remove the field if it is already appended to
-                        // "ui:order" for avoiding field duplication
-                        for (json::Value::ArrayIndex j = 0;
-                             j != value["ui:order"].size(); ++j) {
-                            if (fieldName == value["ui:order"][j].asString()) {
-                                value["ui:order"].removeIndex(j);
-                                break;
-                            }
-                        }
-                        value["ui:order"].append(fieldName);
-                    }
-
-                    // Save any UI options under this key
-                    if (childUI) value[condField.name].merge(childUI);
-
-                    auto childCondUi = getChildConditionalUIElements(condField);
-                    if (childCondUi) value.merge(childCondUi);
-                }
-            }
-        }
-
-        // And return it
-        return _mv(value);
-    };
-
-    // JSON values expanded by every definition of a call, re-passes included
-    size_t total = 0;
-
-    //
-    // Generate the serviceSchema for the given service definition
-    //
-    const auto processService = localfcn(ServiceDefinition & def)->Error {
-        // Create the context we pass around
-        ServiceContext context(def);
-        context.scope = &services;
-        context.total = &services != &m_services ? &total : nullptr;
-
-        // Default to resolved
-        def.isResolved = true;
-
-        // Get the private fields
-        auto fields = def.serviceDefinition["fields"];
-        if (fields.type() == json::ValueType::objectValue) {
-            // Get the field member names
-            auto members = fields.getMemberNames();
-
-            // For each field definition, add it to the private fields
-            for (auto field : members) {
-                json::Value &fieldValue = fields[field];
-                context.privateFields[field] = fieldValue;
-            }
-        }
-
-        // Make a protocol out of it
-        Text protocol = def.serviceDefinition.lookup<Text>("protocol");
-        Url url = Url{protocol};
-
-        // Make sure we recognized it
-        if (!url.protocol())
-            return APERR(Ec::InvalidJson, "Protocol missing or invalid in",
-                         def.definitionPath);
-
-        // Build up the "type" field so it can be referenced. We put
-        // it in the local fields in case someone actually defined
-        // a global "type" field - which would be bad
-
-        // Setup a ui widget to hide it
-        json::Value ui;
-        ui["ui:widget"] = "hidden";
-
-        // Add the "type" field
-        json::Value typeField;
-        typeField["type"] = "string";
-
-        // Setup the default to be our protocol
-        typeField["default"] = url.protocol();
-
-        // Create a ui section for the type
-        typeField["ui"] = ui;
-
-        // And add it into our private field definitions so we use it
-        context.privateFields["type"] = typeField;
-
-        // Get the raw shape section
-        auto &shape = def.serviceDefinition["shape"];
-
-        // Create the schema
-        json::Value schema;
-
-        // For each type in the shape
-        for (auto &section : shape) {
-            // Transform it
-            auto res = getField(context, "", section);
-            if (!res) return res.ccode();
-
-            // Pull the the info
-            auto info = *res;
-
-            auto sectionSchema = traverseSchema(info, def);
-            auto sectionUI = traverseUI(info, def);
-
-            // If we need another pass at resolution due to the fact
-            // that some fields could not be resolved, mark it
-            if (!info.isResolved) def.isResolved = false;
-
-            // Create the item and add our two sections
-            json::Value sectionShape;
-            sectionShape["schema"] = sectionSchema;
-            sectionShape["ui"] = sectionUI;
-
-            // Save it in the schema
-            schema[info.name] = sectionShape;
-        }
-
-        // Save the schema
-        def.serviceSchema = _mv(schema);
-        return {};
-    };
-
-    // For each service non-combine driver
-    for (auto attempts = 0; attempts < 16; attempts++) {
-        bool resolved = true;
-
-        // Loop through the services
-        for (auto &item : services) {
-            // Get the logical type
-            auto type = item.first;
-
-            // Get the definition
-            auto &def = item.second;
-
-            // If we have already resolved this, skip it
-            if (def.isResolved) continue;
-
-            // Process this one
-            if (auto ccode = processService(def)) return ccode;
-
-            // If we could not entirely resolve this yet, try again
-            if (!def.isResolved) resolved = false;
-        }
-
-        if (resolved) break;
+        descriptor["enum"] = _mv(values);
     }
 
-    // Output any that couldn't be resolved
-    for (auto &item : services) {
-        // Get the logical type
-        auto type = item.first;
+    context.params.append(descriptor);
+    return {};
+}
 
-        // Get the definition
-        auto &def = item.second;
+//-------------------------------------------------------------------------
+/// @details
+///		Resolves a single property specifier - a bare string reference, a
+///		{"base": name, ...overrides} reference, or an already-inline
+///		definition - into its fully expanded final form. Referenced
+///		definitions are recursively expanded via expandChildren, so a
+///		reference to a grouped subsection, array, or enum field resolves
+///		completely. Every leaf gets its "path"; the "param" and "tool"
+///		flags are acted on and stripped, and an array parameter's
+///		descriptor takes the expanded item schema.
+///	@param[in] context
+///		The context we are working in
+///	@param[in] property
+///		The property specifier to expand
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
+                                               json::Value &property) {
+    json::Value field;
+    Text originalId;
 
-        // If we have already resolved this, skip it
-        if (def.isResolved) continue;
+    // A bare string is a reference to a property definition
+    if (property.isString()) {
+        originalId = property.asString();
 
-        // Output it
-        LOG(Services, "Could not resolve", def.logicalType,
-            " -- circular reference");
+        auto resolved = lookupField(context, originalId);
+        if (!resolved) return resolved.ccode();
+        if (auto ccode = charge(context, weigh(*resolved))) return ccode;
+
+        field = *resolved;
     }
+    // A {"base": name, ...overrides} reference
+    else if (property.isMember("base")) {
+        originalId = property.lookup<Text>("base");
+
+        auto resolved = lookupField(context, originalId);
+        if (!resolved) return resolved.ccode();
+        if (auto ccode = charge(context, weigh(*resolved))) return ccode;
+
+        field = *resolved;
+
+        // Overlay the overrides (everything but "base") on top - the
+        // overrides win over the referenced definition
+        auto overrides = property;
+        overrides.removeMember("base");
+        field.merge(overrides);
+    }
+    // Already an inline definition
+    else {
+        field = property;
+    }
+
+    // A propertyDefinitions entry may itself be defined as an alias -
+    // {"base": name, ...overrides} - of another property (typically to
+    // give a global definition a locally-unique name, e.g.
+    // "qdrant.cloud.host": {"base": "vector.host", ...}). Keep following
+    // "base" until we reach a real definition; each layer's own overrides
+    // win over the definition it points to. An alias that leads back to
+    // one already followed (itself, or a longer cycle) is a load error
+    std::vector<Text> followed;
+    if (originalId) followed.push_back(originalId);
+    while (field.isMember("base")) {
+        auto aliasId = field.lookup<Text>("base");
+
+        for (const auto &earlier : followed)
+            if (earlier == aliasId)
+                return APERR(Ec::InvalidParam, "Property alias", aliasId,
+                             "refers back to itself in",
+                             context.def.definitionPath);
+        followed.push_back(aliasId);
+
+        auto resolved = lookupField(context, aliasId);
+        if (!resolved) return resolved.ccode();
+        if (auto ccode = charge(context, weigh(*resolved))) return ccode;
+
+        auto base = *resolved;
+
+        auto overrides = field;
+        overrides.removeMember("base");
+        base.merge(overrides);
+
+        field = _mv(base);
+    }
+
+    // Default the name from whichever reference we resolved, unless a
+    // "name" was already set explicitly somewhere along the chain
+    if (!field.isMember("name") && originalId) field["name"] = originalId;
+
+    // The dotted reference prefix ("vector.", "google.", ...) exists only
+    // to keep propertyDefinitions keys globally unique - shorten it down
+    // to the last component for the final schema's property name,
+    // regardless of whether "name" came from a reference or was authored
+    // inline
+    if (field.isMember("name"))
+        field["name"] = getShortName(field.lookup<Text>("name"));
+
+    // "description" may be authored as an array of strings for
+    // readability - join it into a single string for the final schema.
+    // Done here (rather than relying solely on the whole-file
+    // resolveDescriptions() pass in init()) so it also applies to
+    // descriptions coming from global propertyDefinitions files, which
+    // are never run through that pass.
+    if (field.isMember("description")) resolveString(field["description"]);
+
+    // The field is final from here on - every override merged, the name
+    // shortened. A leaf (anything but a grouped subsection) is addressed
+    // by its "path"; a group's children carry the dotted path instead
+    const bool isGroup = field.isMember("properties") &&
+                         field["properties"].isArray() &&
+                         !field.isMember("enum");
+    if (!isGroup && field.isMember("name"))
+        field["path"] = joinPath(context.pathPrefix, field.lookup<Text>("name"));
+
+    // A "secret" or "readonly" leaf is registered by its path, so the
+    // stored config's encrypt/decrypt (endpoint.config.cpp) knows which
+    // values to protect. A hoisted leaf is expanded once, so it lands once
+    // at its hoisted path; "secret" wins when both flags are set. A leaf
+    // without a path (or an empty one) is never registered, and a secret
+    // inside an array item is a load error: the encrypt/decrypt walk has
+    // no "[]" semantics, so such a value could never be protected. A
+    // credential's field is kept in the keyring, not the node's config,
+    // so it is never registered
+    if (field.isMember("path") && !context.credential) {
+        const auto isFlagged = [&field](const char *flag) noexcept {
+            return field.isMember(flag) && field[flag].isBool() &&
+                   field[flag].asBool();
+        };
+        const auto path = field.lookup<Text>("path");
+        if (path) {
+            if (isFlagged("secret") && context.nestedIn == "an array item")
+                return APERR(Ec::InvalidParam, "\"secret\" on property",
+                             field.lookup<Text>("name"), "in",
+                             context.def.definitionPath,
+                             "is not allowed inside an array item");
+            if (isFlagged("readonly"))
+                context.def.secureParameters[path] = PARAM_TYPE::READONLY;
+            if (isFlagged("secret"))
+                context.def.secureParameters[path] = PARAM_TYPE::SECURE;
+        }
+    }
+
+    // "param" and "tool" are read, acted on and stripped. The descriptor a
+    // parameter adds is the last one when applyParam returns; nothing
+    // inside an array item can add another, so an array keeps that index
+    // until its item is expanded below
+    const auto descriptors = context.params.size();
+    if (field.isMember("param") || field.isMember("tool"))
+        if (auto ccode = applyParam(context, field)) return ccode;
+    const bool described = context.params.size() > descriptors;
+
+    // A property reached again inside its own expansion (a group, branch
+    // or array item that lists a property it belongs to) would recurse
+    // without end
+    for (const auto &id : followed)
+        for (const auto &outer : context.chain)
+            if (outer == id)
+                return APERR(Ec::InvalidParam, "Property", id,
+                             "contains itself in",
+                             context.def.definitionPath);
+
+    // Expansions nest through references, which a flat set of property
+    // definitions can chain without end short of a cycle; each level is a
+    // recursion, so the nesting is bounded
+    if (context.depth >= MaxDepth)
+        return APERR(Ec::InvalidParam, "The properties of",
+                     context.def.logicalType, "nest deeper than", MaxDepth,
+                     "levels");
+
+    const auto chained = context.chain.size();
+    context.chain.insert(context.chain.end(), followed.begin(),
+                         followed.end());
+    ++context.depth;
+    auto expanded = expandChildren(context, _mv(field));
+    --context.depth;
+    context.chain.resize(chained);
+
+    // An array parameter is validated per element by its item schema, so
+    // the descriptor carries the item as the schema resolved it
+    if (expanded && described && expanded->isMember("item"))
+        context.params[static_cast<int>(descriptors)]["item"] =
+            (*expanded)["item"];
+    return expanded;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Resolves one credential type - see "Credential types" at the top
+///		of this file: its schema is checked, its fields expanded like a
+///		node's properties (in a namespace of their own, never the node's
+///		config), and every "$name" its origin, auth, tiers and rules read
+///		must be one of those fields
+///	@param[in,out] context
+///		The context its fields expand in: a node's (its local property
+///		definitions), or the walk's for a shared type
+///	@param[in] name
+///		The type's name
+///	@param[in] decl
+///		The type as authored
+///	@param[in] inNode
+///		A node's block, which also carries "type" and "scopes"
+///	@returns
+///		{type, label, description, properties, origin or regions, auth,
+///		and the optional members it declares (a login type's protocol and
+///		tiers)}, properties expanded (with the "region" field a type with
+///		regions gets) and the description joined
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
+                                                      const Text &name,
+                                                      const json::Value &decl,
+                                                      bool inNode) {
+    const auto refuse = [&](const Text &wrong) -> Error {
+        return APERR(Ec::InvalidParam, "The credential type", name, "in",
+                     describeService(context.def), wrong);
+    };
+
+    // The schema as authored, and the fields its templates and rules read
+    if (!isTypeName(name))
+        return refuse(
+            "does not have a name of 1 to 64 lowercase letters, "
+            "digits or _");
+    std::vector<Text> refs, ruleRefs;
+    if (auto wrong = checkTypeShape(decl, inNode, refs, ruleRefs))
+        return refuse(wrong);
+
+    // Its fields, expanded like the node's properties, in their own
+    // namespace and from their own root
+    auto specifiers = decl["properties"];
+    context.credential = true;
+    auto fields = expandProperties(context, specifiers);
+    context.credential = false;
+    if (!fields) return fields.ccode();
+
+    // Every "$name" reads one of them: an HTTP type's origin and auth
+    // templates, a login type's origin, login placement and read tier
+    // A type with regions also has the region field the engine adds below,
+    // which a placement may read like any other ($region); one the type
+    // declares itself is refused by checkHostFields
+    std::vector<Text> names;
+    collectFieldNames(*fields, names);
+    if (decl.isMember("regions")) names.push_back(Text{RegionField});
+    for (const auto &ref : refs)
+        if (std::find(names.begin(), names.end(), ref) == names.end())
+            return refuse(_ts("reads $", ref, ", which is none of its fields"));
+
+    // An optional placement reads none the type requires
+    if (auto wrong = checkOptionalPlacements(decl, *fields))
+        return refuse(wrong);
+
+    // A login type's passwords are read from secret fields only
+    if (decl.isMember("protocol"))
+        if (auto wrong = checkLoginSecrets(decl, *fields))
+            return refuse(wrong);
+
+    // A store's CA and its verify switch are plain fields (O7): listed and
+    // shown, as the proxy's _tls reads them
+    if (decl.isMember("tls")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        for (const auto *key : {"ca", "verify"}) {
+            if (!decl["tls"].isMember(key)) continue;
+            const Text field{decl["tls"][key].asString().substr(1)};
+            if (std::find(secret.begin(), secret.end(), field) != secret.end())
+                return refuse(_ts("has a \"tls\" that reads $", field,
+                                  ", a field with \"secret\": true - a CA and "
+                                  "the verify switch are plain fields"));
+        }
+    }
+
+    // The region field is the engine's to add; a host template reads a
+    // plain string
+    if (auto wrong = checkHostFields(decl, *fields)) return refuse(wrong);
+
+    // A rule's "$scopes", and a body target, need the connection's scopes
+    // where the egress proxy reads them (credential_types.py): a field of
+    // the type's own list whose path is exactly "scopes", never one in a
+    // group or branch
+    bool scoped = false;
+    for (const auto &field : *fields)
+        if (field.lookup<Text>("path") == "scopes") scoped = true;
+
+    // That field holds what a connection allows, a list of names, as the
+    // server saves it (cmd_credentials.py, _scope_list): a field of another
+    // shape would load, and no connection of the type could be saved
+    for (const auto &field : *fields) {
+        if (field.lookup<Text>("path") != "scopes") continue;
+        const auto &item = field["item"];
+        if (field.lookup<Text>("type") != "array" ||
+            (field.isMember("item") &&
+             (!item.isObject() || !item["type"].isString() ||
+              item["type"].asString() != "string")))
+            return refuse(
+                "has a \"scopes\" field that is not a list of names "
+                "(\"type\": \"array\" of \"string\" items), where a "
+                "connection lists what it allows");
+    }
+    for (const auto &ref : ruleRefs)
+        if (!scoped)
+            return refuse(_ts("has a rule naming $", ref, " but no \"", ref,
+                              "\" field at its top level"));
+    if (decl.isMember("bodyTargets") && !scoped)
+        return refuse(
+            "has \"bodyTargets\" but no \"scopes\" field at its top level - "
+            "the targets a body may name are the connection's scopes");
+    if (decl.isMember("objectPaths") && !scoped)
+        return refuse(
+            "has \"objectPaths\" but no \"scopes\" field at its top level - "
+            "the scope an object's name follows is one the connection lists");
+
+    // A login type's connection lists there its tiers (read, write) and the
+    // databases it may log in to, so a login type without the field could
+    // never log in (credential_types.py)
+    if (decl.isMember("protocol") && !scoped)
+        return refuse(
+            "has no \"scopes\" field at its top level - a login connection "
+            "lists there read and/or write and the databases it may log in "
+            "to, so without one it could never log in");
+
+    // The resolved type
+    json::Value type;
+    type["type"] = name;
+    for (const auto *key : TypeKeys)
+        if (decl.isMember(key)) type[key] = decl[key];
+    if (type.isMember("description")) resolveString(type["description"]);
+    type["properties"] = _mv(*fields);
+
+    // A type with regions: the field the connection picks one with
+    if (decl.isMember("regions"))
+        type["properties"].append(regionField(decl["regions"]));
+    return type;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Expands one service definition's "properties" into its resolved
+///		schema - see "Resolved schema" at the top of this file
+///	@param[in,out] def
+///		The service definition; serviceSchema is written
+///	@param[in,out] total
+///		The JSON values expanded by every definition of one call, or
+///		nullptr on the start-up scan
+//-------------------------------------------------------------------------
+Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
+    // Create the context we pass around
+    ServiceContext context(def);
+    context.total = total;
+
+    // Get the local propertyDefinitions
+    auto localDefs = def.serviceDefinition["propertyDefinitions"];
+    if (localDefs.type() == json::ValueType::objectValue) {
+        // Get the member names
+        auto members = localDefs.getMemberNames();
+
+        // For each property definition, add it to the private fields
+        for (auto &field : members) {
+            json::Value &fieldValue = localDefs[field];
+            context.privateFields[field] = fieldValue;
+        }
+    }
+
+    // Make a protocol out of it
+    Text protocol = def.serviceDefinition.lookup<Text>("protocol");
+    Url url = Url{protocol};
+
+    // Make sure we recognized it
+    if (!url.protocol())
+        return APERR(Ec::InvalidJson, "Protocol missing or invalid in",
+                     def.definitionPath);
+
+    // Build up the "type" field so it can be referenced. We put it in
+    // the local fields in case someone actually defined a global
+    // "type" field - which would be bad
+    json::Value typeField;
+    typeField["type"] = "constant";
+    typeField["default"] = url.protocol();
+
+    // And add it into our private field definitions so we can use it
+    context.privateFields["type"] = typeField;
+
+    // Expand the root level
+    auto expanded =
+        expandProperties(context, def.serviceDefinition["properties"]);
+    if (!expanded) return expanded.ccode();
+
+    json::Value schema;
+
+    // A node's credential: the shared type its block references, or the
+    // type it declares for itself, resolved; the node's "scopes" ride
+    // along as authored
+    if (def.serviceDefinition.isMember("credentials")) {
+        const auto &block = def.serviceDefinition["credentials"];
+        if (auto wrong = checkCredentialsBlock(block))
+            return APERR(Ec::InvalidParam, "The credentials block of",
+                         describeService(def), wrong);
+
+        const auto name = block.lookup<Text>("type");
+        const auto shared = m_credentialTypes.find(name);
+
+        json::Value credential;
+        if (declaresType(block)) {
+            // The shared file's type is the shared file's
+            if (shared != m_credentialTypes.end())
+                return APERR(Ec::InvalidParam, "The credential type", name,
+                             "is declared by the shared file",
+                             shared->second.definitionPath, "and again by",
+                             describeService(def),
+                             "- a node may only reference it");
+
+            auto resolved = resolveCredentialType(context, name, block, true);
+            if (!resolved) return resolved.ccode();
+            credential = _mv(*resolved);
+        } else {
+            if (shared == m_credentialTypes.end())
+                return APERR(Ec::InvalidParam, "The credentials block of",
+                             describeService(def), "references the type", name,
+                             "which no shared file (services.credentials."
+                             "json) declares");
+            credential = shared->second.schema;
+            if (auto ccode = charge(context, weigh(credential))) return ccode;
+        }
+
+        if (block.isMember("scopes")) credential["scopes"] = block["scopes"];
+        schema["credentials"] = _mv(credential);
+    }
+
+    // Save the schema
+    schema["properties"] = _mv(*expanded);
+    schema["params"] = _mv(context.params);
+
+    // The capabilities bitmask - the one carrier of the node's
+    // capabilities, so the resolved schema is self-contained for the
+    // config resolver (config.node.capabilities reads it here)
+    schema["capabilities"] = def.capabilities;
+
+    def.serviceSchema = _mv(schema);
+
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		This function will walk through a set of services - the
+///		registered ones, or the custom ones of a call - and expand their
+///		"properties" into the final, fully-resolved schema
+///	@param[in,out] services
+///		The services to resolve
+///	@param[in,out] total
+///		The JSON values expanded by every definition of one call, or
+///		nullptr on the start-up scan
+//-------------------------------------------------------------------------
+Error IServices::updateDefinitions(ServiceDefinitions &services,
+                                   size_t *total) {
+    // For each service
+    for (auto &item : services)
+        if (auto ccode = buildSchema(item.second, total)) return ccode;
 
     // And done
     return {};
@@ -1631,9 +4130,6 @@ void IServices::resolveString(json::Value &value) noexcept {
         std::string concatenatedString;
         for (const auto &item : value) {
             if (item.isString()) {
-                if (!concatenatedString.empty()) {
-                    concatenatedString += "\n";
-                }
                 concatenatedString += item.asString();
             }
         }
@@ -1687,6 +4183,12 @@ void IServices::resolveDescriptions(json::Value &node) noexcept {
 ///		The service definition carrying "node": "cpp"
 //-------------------------------------------------------------------------
 Error IServices::declareNode(const ServiceDefinition &def) noexcept {
+    // The library base name is required - without it there is nothing to load
+    if (!def.nodePath)
+        return APERR(Ec::InvalidParam,
+                     "A cpp node requires a path to its shared library in",
+                     def.definitionPath);
+
     // The node directory is the one holding the definition we just read.
     // Kept as a named local rather than chaining .fileName() off the
     // parent() temporary directly.
@@ -1716,9 +4218,45 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Refuses a member whose type the engine reads another way: read
-///		later with asString() or as a list, it would throw, and inside a
-///		noexcept function that stops the process
+///		Rejects a parsed services.*json that is still in the old format.
+///		A property definition file declares "propertyDefinitions" or
+///		"credentials" (the old format used "fields"); a service definition
+///		declares "properties" (the old format used "shape"). Either
+///		omission is a hard load error naming the file - there is no
+///		runtime acceptance of the old format
+///	@param[in] serviceInfo
+///		The parsed file
+///	@param[in] definitionPath
+///		The file's path, for the error
+//-------------------------------------------------------------------------
+Error IServices::requireNewFormat(const json::Value &serviceInfo,
+                                  const Path &definitionPath) {
+    // No protocol: a property definition file
+    if (!serviceInfo.lookup<iText>("protocol")) {
+        if (!serviceInfo.isMember("propertyDefinitions") &&
+            !serviceInfo.isMember("credentials"))
+            return APERR(Ec::InvalidJson,
+                         "Old-format property definitions (\"fields\") are "
+                         "not supported - declare \"propertyDefinitions\" in",
+                         definitionPath);
+        return {};
+    }
+
+    // A service definition
+    if (!serviceInfo.isMember("properties"))
+        return APERR(Ec::InvalidJson,
+                     "Old-format service definition (\"shape\") is not "
+                     "supported - declare \"properties\" in",
+                     definitionPath);
+
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Refuses a definition whose members are read later as a type they
+///		are not: jsoncpp throws on such a read, which a caller's custom
+///		definition must not be able to cause
 ///	@param[in]	info
 ///		The definition
 ///	@param[in]	protocol
@@ -1769,225 +4307,34 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
 
     if (info.isMember("tile") && !isStrings(info["tile"]))
         return refuse("tile", "a list of strings");
-    return {};
-}
 
-//-------------------------------------------------------------------------
-/// @details
-///		Sets the capability flags a definition lists
-///	@param[in]	info
-///		The definition
-///	@param[out]	def
-///		Gets the flags
-///	@param[out]	debugMode
-///		Set when it lists "debug"
-///	@param[in]	definitionPath
-///		The services file it came from, for the message
-//-------------------------------------------------------------------------
-static Error parseCapabilities(const json::Value &info,
-                               IServices::ServiceDefinition &def,
-                               bool &debugMode,
-                               const file::Path &definitionPath) {
-    // Get the capabilities flags
-    iTextVector caps = info.lookup<iTextVector>("capabilities");
+    // A node's credential is one object that references a shared type or
+    // declares one of its own
+    if (info.isMember("credentials"))
+        if (auto wrong = checkCredentialsBlock(info["credentials"]))
+            return APERR(Ec::InvalidParam, "The credentials block of", protocol,
+                         wrong);
 
-    // We now default to remoting enabled. It is cleared by specifying
-    // noremote in the capabilities list
-    def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::REMOTING;
-
-    // Parse the capabilities
-    for (auto &cap : caps) {
-        if (cap == "security")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::SECURITY;
-        else if (cap == "filesystem")
-            def.capabilities |=
-                url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM;
-        else if (cap == "substream")
-            def.capabilities |=
-                url::UrlConfig::PROTOCOL_CAPS::SUBSTREAM;
-        else if (cap == "network")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NETWORK;
-        else if (cap == "datanet")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::DATANET;
-        else if (cap == "sync")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::SYNC;
-        else if (cap == "internal")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::INTERNAL;
-        else if (cap == "catalog")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::CATALOG;
-        else if (cap == "nomonitor")
-            def.capabilities |=
-                url::UrlConfig::PROTOCOL_CAPS::NOMONITOR;
-        else if (cap == "noinclude")
-            def.capabilities |=
-                url::UrlConfig::PROTOCOL_CAPS::NOINCLUDE;
-        else if (cap == "invoke")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::INVOKE;
-        else if (cap == "gpu")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::GPU;
-        else if (cap == "nosaas")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NOSAAS;
-        else if (cap == "focus")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::FOCUS;
-        else if (cap == "debug")
-            debugMode = true;
-        else if (cap == "noremote")
-            def.capabilities &=
-                ~url::UrlConfig::PROTOCOL_CAPS::REMOTING;
-        else if (cap == "deprecated")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::DEPRECATED;
-        else if (cap == "experimental")
-            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL;
-        else
-            return APERR(Ec::InvalidParam, "Invalid cap setting", cap,
-                         "in", definitionPath);
+    // How work reaches a source: one of three words (an undeclared kind is
+    // read as "scan" by the server, never decided here)
+    if (info.isMember("sourceKind")) {
+        const auto &kind = info["sourceKind"];
+        if (!kind.isString() ||
+            (kind.asString() != "request" && kind.asString() != "listener" &&
+             kind.asString() != "scan"))
+            return refuse("sourceKind",
+                          "one of \"request\", \"listener\" or \"scan\"");
     }
     return {};
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		Sets the action flags a definition lists
-///	@param[in]	info
-///		The definition
-///	@param[out]	def
-///		Gets the flags
-///	@param[in]	definitionPath
-///		The services file it came from, for the message
-//-------------------------------------------------------------------------
-static Error parseActions(const json::Value &info,
-                          IServices::ServiceDefinition &def,
-                          const file::Path &definitionPath) {
-    using SUPPORTED_ACTIONS = IServices::SUPPORTED_ACTIONS;
-
-    // Get the capabilities flags
-    iTextVector actions = info.lookup<iTextVector>("actions");
-
-    // Parse the supported actions
-    for (auto &action : actions) {
-        if (action == "delete") {
-            LOG(Services, "    Action        : Delete");
-            def.supportedActions |= SUPPORTED_ACTIONS::DELETION;
-        } else if (action == "export") {
-            LOG(Services, "    Action        : Export");
-            def.supportedActions |= SUPPORTED_ACTIONS::EXPORT;
-        } else if (action == "download") {
-            LOG(Services, "    Action        : Download");
-            def.supportedActions |= SUPPORTED_ACTIONS::DOWNLOAD;
-        } else
-            return APERR(Ec::InvalidParam, "Invalid action setting",
-                         action, "in", definitionPath);
-    }
-    return {};
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		Logs a parsed definition. Log only: checkShape() has refused
-///		every member read here with a type it cannot be read as
-///	@param[in]	def
-///		The parsed definition
-///	@param[in]	info
-///		Its services.json content
-//-------------------------------------------------------------------------
-static void logDefinition(const IServices::ServiceDefinition &def,
-                          const json::Value &info) {
-    LOG(Services, "    Title         :", def.title);
-    LOG(Services, "    Logical type  :", def.logicalType);
-    LOG(Services, "    Pyhsical type :", def.physicalType);
-
-    // Output description
-    if (auto msg = info.lookup<Text>("description")) {
-        if (msg.size() > 60) msg = msg.substr(0, 57) + "...";
-
-        LOG(Services, "    Description   :", msg);
-    } else {
-        LOG(Services,
-            "    Description   : **** MISSING description ****");
-    }
-
-    if (def.nodePath) {
-        LOG(Services, "    node path:", def.nodePath);
-    }
-
-    // Output the lane info
-    if (info.isMember("lanes")) {
-        // Get the lanes array
-        const auto &lanes = info["lanes"];
-
-        // Iterate through each lane
-        for (const auto &laneId : lanes.getMemberNames()) {
-            // Get the lane's source
-            std::string fmt = "";
-            for (const auto &dst : lanes[laneId]) {
-                if (!fmt.empty()) fmt += ", ";
-                fmt += dst.asString();
-            }
-
-            fmt = "[" + fmt + "]";
-
-            // Output the lane and its targets
-            LOG(Services, "    Lane          :", laneId, " -> ", fmt);
-        }
-    }
-
-    // Output the lane info
-    if (info.isMember("input")) {
-        // Iterate through each lane
-        for (const auto &input : info["input"]) {
-            // Get the laneId and what it outputs
-            auto inputLaneId = input.lookup<Text>("lane");
-
-            // If no description, flag it
-            if (!input.isMember("description"))
-                inputLaneId += " (no description)";
-
-            // Get the lane's source
-            std::string fmt = "";
-            for (const auto &output : input["output"]) {
-                auto outputLaneIds = output.lookup<Text>("lane");
-
-                // If no description, flag it
-                if (!output.isMember("description"))
-                    outputLaneIds += " (no description)";
-
-                if (!fmt.empty()) fmt += ", ";
-
-                fmt += outputLaneIds;
-            }
-
-            fmt = "[" + fmt + "]";
-
-            // Output the lane and its targets
-            LOG(Services, "    Input         :", inputLaneId, " -> ",
-                fmt);
-        }
-    } else {
-        LOG(Services, "    Input param   : **** MISSING input ****");
-    }
-
-    // Output the tile info
-    if (info.isMember("tile")) {
-        for (const auto &param : info["tile"])
-            LOG(Services, "    Tile param    :", param.asString());
-    } else {
-        LOG(Services, "    Tile param    : **** MISSING tile  ****");
-    }
-
-    // Output the icon info
-    if (info.isMember("icon")) {
-        LOG(Services, "    Icon          :", info["icon"].asString());
-    } else {
-        LOG(Services, "    Icon param    : **** MISSING icon ****");
-    }
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		Parses one service definition into a value, without reading
-///		anything from disk or touching the service map. The directory walk
-///		stores what it returns; a call with custom services keeps it for
-///		that call only.
+///		Turns one service definition into a ServiceDefinition: the
+///		start-up scan stores what it returns, a call with custom services
+///		keeps it for that call only. An old-format definition is refused.
+///		The "properties" are not expanded here - updateDefinitions does
+///		that for the whole set
 ///	@param[in]	serviceInfo
 ///		The parsed services.json content; it must name a protocol
 ///	@param[in]	definitionPath
@@ -1999,12 +4346,17 @@ static void logDefinition(const IServices::ServiceDefinition &def,
 ///		release build
 //-------------------------------------------------------------------------
 ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
-    json::Value serviceInfo, const file::Path &definitionPath) {
+    json::Value serviceInfo, const Path &definitionPath) {
     // Get the type
     iText protocol = serviceInfo.lookup<iText>("protocol");
     if (!protocol)
         return APERR(Ec::InvalidParam, "A service definition needs a protocol",
                      definitionPath);
+
+    // An old-format definition is a hard error naming the file: there is
+    // no runtime acceptance of "fields"/"shape"
+    if (auto ccode = requireNewFormat(serviceInfo, definitionPath))
+        return ccode;
 
     // Refuse the members read later as a type they are not
     if (auto ccode = checkShape(serviceInfo, protocol)) return ccode;
@@ -2026,8 +4378,8 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
         } else {
             const auto iconPath = (definitionPath.parent() / iconName).resolve();
             if (!file::exists(iconPath))
-                LOG(Services, "    Icon          : **** MISSING",
-                    iconPath, "****");
+                LOG(Services, "    Icon          : **** MISSING", iconPath,
+                    "****");
             serviceInfo["icon"] = static_cast<const Utf8Chr *>(iconPath);
         }
     }
@@ -2037,15 +4389,17 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
 
     // Parse off the ://
     iTextVector parsed = protocol.split(':');
-    if (parsed.empty())
+    if (parsed.empty() || !parsed[0])
         return APERR(Ec::InvalidParam, "No logical type in protocol",
                      protocol);
 
     // Save the bare logical type (filesys, ms-onedrive, etc)
     def.logicalType = _mv(parsed[0]);
+    LOG(Services, "    Logical type  :", def.logicalType);
 
     // The title defaults to the logical type
     def.title = serviceInfo.lookup<iText>("title", def.logicalType);
+    LOG(Services, "    Title         :", def.title);
 
     // Get the physical type (filesys, python, etc)
     def.physicalType = serviceInfo.lookup<iText>("node");
@@ -2053,19 +4407,33 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     // A C++ node names no factory - it registers its own under the
     // logical type, so that is the physical type too
     const bool isCppNode = def.physicalType == "cpp";
-    if (!def.physicalType || isCppNode)
-        def.physicalType = def.logicalType;
+    if (!def.physicalType || isCppNode) def.physicalType = def.logicalType;
+
+    LOG(Services, "    Pyhsical type :", def.physicalType);
+
+    // Output description
+    if (serviceInfo.isMember("description")) {
+        auto msg = serviceInfo["description"].asString();
+        if (msg.size() > 60) msg = msg.substr(0, 57) + "...";
+
+        LOG(Services, "    Description   :", msg);
+    } else {
+        LOG(Services, "    Description   : **** MISSING description ****");
+    }
 
     def.classType = serviceInfo.lookup("classType");
     if (!def.classType) def.classType = json::arrayValue;
 
     // Get the optional node path
     def.nodePath = serviceInfo.lookup<Text>("path");
+    if (def.nodePath) {
+        LOG(Services, "    node path:", def.nodePath);
+    }
 
     // Save the service definition path to the file
     def.definitionPath = definitionPath;
 
-    // Get the optional node path
+    // Get the optional url prefix
     def.prefix = serviceInfo.lookup<Text>("prefix");
 
     // Get the required plans
@@ -2080,10 +4448,56 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     def.prefixComponents = prefixPath.count();
 
     // Get the capabilities flags
+    iTextVector caps = serviceInfo.lookup<iTextVector>("capabilities");
+
     bool debugMode = false;
-    if (auto ccode =
-            parseCapabilities(serviceInfo, def, debugMode, definitionPath))
-        return ccode;
+
+    // We now default to remoting enabled. It is cleared by specifying
+    // noremote in the capabilities list
+    def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::REMOTING;
+
+    // Parse the capabilities
+    for (auto &cap : caps) {
+        if (cap == "security")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::SECURITY;
+        else if (cap == "filesystem")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM;
+        else if (cap == "substream")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::SUBSTREAM;
+        else if (cap == "network")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NETWORK;
+        else if (cap == "datanet")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::DATANET;
+        else if (cap == "sync")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::SYNC;
+        else if (cap == "internal")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::INTERNAL;
+        else if (cap == "catalog")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::CATALOG;
+        else if (cap == "nomonitor")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NOMONITOR;
+        else if (cap == "noinclude")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NOINCLUDE;
+        else if (cap == "invoke")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::INVOKE;
+        else if (cap == "gpu")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::GPU;
+        else if (cap == "nosaas")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::NOSAAS;
+        else if (cap == "focus")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::FOCUS;
+        else if (cap == "debug")
+            debugMode = true;
+        else if (cap == "noremote")
+            def.capabilities &= ~url::UrlConfig::PROTOCOL_CAPS::REMOTING;
+        else if (cap == "deprecated")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::DEPRECATED;
+        else if (cap == "experimental")
+            def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL;
+        else
+            return APERR(Ec::InvalidParam, "Invalid cap setting", cap, "in",
+                         definitionPath);
+    }
 
     if (debugMode) {
 #ifdef NDEBUG
@@ -2091,20 +4505,116 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
 #endif  // NDEBUG
     }
 
-    // Get the actions flags
-    if (auto ccode = parseActions(serviceInfo, def, definitionPath))
-        return ccode;
+    // Get the capabilities flags
+    iTextVector actions = serviceInfo.lookup<iTextVector>("actions");
+
+    // Parse the supported actions
+    for (auto &action : actions) {
+        if (action == "delete") {
+            LOG(Services, "    Action        : Delete");
+            def.supportedActions |= SUPPORTED_ACTIONS::DELETION;
+        } else if (action == "export") {
+            LOG(Services, "    Action        : Export");
+            def.supportedActions |= SUPPORTED_ACTIONS::EXPORT;
+        } else if (action == "download") {
+            LOG(Services, "    Action        : Download");
+            def.supportedActions |= SUPPORTED_ACTIONS::DOWNLOAD;
+        } else
+            return APERR(Ec::InvalidParam, "Invalid action setting", action,
+                         "in", definitionPath);
+    }
 
     if (serviceInfo.isMember("config"))
         return APERR(Ec::InvalidParam, "Unexpected config section in",
                      definitionPath);
 
-    logDefinition(def, serviceInfo);
+    // Output the lane info
+    if (serviceInfo.isMember("lanes")) {
+        // Get the lanes array
+        const auto &lanes = serviceInfo["lanes"];
+
+        // Iterate through each lane
+        for (const auto &laneId : lanes.getMemberNames()) {
+            // Get the lane
+            auto lane = lanes[laneId];
+
+            // Get the lane's source
+            std::string fmt = "";
+            for (const auto &dst : lane) {
+                if (!fmt.empty()) fmt += ", ";
+                fmt += dst.asString();
+            }
+
+            fmt = "[" + fmt + "]";
+
+            // Output the lane and its targets
+            LOG(Services, "    Lane          :", laneId, " -> ", fmt);
+        }
+    }
+
+    // Output the lane info
+    if (serviceInfo.isMember("input")) {
+        // Get the lanes array
+        const auto &inputs = serviceInfo["input"];
+
+        // Iterate through each lane
+        for (const auto &input : inputs) {
+            // Get the laneId and what it outputs
+            auto inputLaneId = input["lane"].asString();
+            auto outputs = input["output"];
+
+            // If no description, flag it
+            if (!input.isMember("description"))
+                inputLaneId += " (no description)";
+
+            // Get the lane's source
+            std::string fmt = "";
+            for (const auto &output : outputs) {
+                auto outputLaneIds = output["lane"].asString();
+
+                // If no description, flag it
+                if (!output.isMember("description"))
+                    outputLaneIds += " (no description)";
+
+                if (!fmt.empty()) fmt += ", ";
+
+                fmt += outputLaneIds;
+            }
+
+            fmt = "[" + fmt + "]";
+
+            // Output the lane and its targets
+            LOG(Services, "    Input         :", inputLaneId, " -> ", fmt);
+        }
+    } else {
+        LOG(Services, "    Input param   : **** MISSING input ****");
+    }
+
+    // Output the tile info
+    if (serviceInfo.isMember("tile")) {
+        const auto &params = serviceInfo["tile"];
+
+        // Show all parameters
+        for (const auto &param : params) {
+            // Output the lane and its targets
+            LOG(Services, "    Tile param    :", param.asString());
+        }
+    } else {
+        LOG(Services, "    Tile param    : **** MISSING tile  ****");
+    }
+
+    // Output the icon info
+    if (serviceInfo.isMember("icon")) {
+        LOG(Services, "    Icon param    :", serviceInfo["icon"].asString());
+    } else {
+        LOG(Services, "    Icon param    : **** MISSING icon ****");
+    }
 
     // Save our service definition info
     def.serviceDefinition = _mv(serviceInfo);
 
-    // A C++ node is loaded from its library: without one there is nothing to load
+    // A C++ node is loaded from its library: without one there is nothing
+    // to load
     if (isCppNode && !def.nodePath)
         return APERR(Ec::InvalidParam,
                      "A cpp node requires a path to its shared library in",
@@ -2115,41 +4625,292 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
 
 //-------------------------------------------------------------------------
 /// @details
-///		Puts in place the factories a definition's "register" asks for; a
-///		C++ node brings its own, so it is only declared
+///		Puts in place the factories a registered definition's "register"
+///		asks for; a C++ node brings its own, so it is only declared. A
+///		call's custom services never get here: their code is not on this
+///		engine
 ///	@param[in]	def
 ///		The registered definition
 //-------------------------------------------------------------------------
 Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
+    // A C++ node brings its own factories, so it is only declared here -
+    // the "register" field does not apply
     if (def.serviceDefinition.lookup<iText>("node") == "cpp")
         return declareNode(def);
 
+    // Get the node type field - used to figure out factory registration
     const auto registerType = def.serviceDefinition.lookup<iText>("register");
+
+    // Register the factories if needed
     if (registerType == "filter") {
         LOG(Services, "    Register      : Filter");
-        auto factoryGlobal = Factory::makeFactory<
-            engine::store::filter::python::IFilterGlobal,
-            engine::store::pythonBase::IPythonGlobalBase>(def.logicalType);
+        auto factoryGlobal =
+            Factory::makeFactory<engine::store::filter::python::IFilterGlobal,
+                                 engine::store::pythonBase::IPythonGlobalBase>(
+                def.logicalType);
+
         Factory::registerFactory(factoryGlobal);
+
         auto factoryInstance = Factory::makeFactory<
             engine::store::filter::python::IFilterInstance,
             engine::store::pythonBase::IPythonInstanceBase>(def.logicalType);
+
         Factory::registerFactory(factoryInstance);
     }
+
     if (registerType == "endpoint") {
         LOG(Services, "    Register      : Endpoint");
         auto factoryEndpoint = Factory::makeFactory<
             engine::store::filter::python::IFilterEndpoint,
             engine::store::pythonBase::IPythonEndpointBase>(def.logicalType);
+
         Factory::registerFactory(factoryEndpoint);
-        auto factoryGlobal = Factory::makeFactory<
-            engine::store::filter::python::IFilterGlobal,
-            engine::store::pythonBase::IPythonGlobalBase>(def.logicalType);
+
+        auto factoryGlobal =
+            Factory::makeFactory<engine::store::filter::python::IFilterGlobal,
+                                 engine::store::pythonBase::IPythonGlobalBase>(
+                def.logicalType);
+
         Factory::registerFactory(factoryGlobal);
+
         auto factoryInstance = Factory::makeFactory<
             engine::store::filter::python::IFilterInstance,
             engine::store::pythonBase::IPythonInstanceBase>(def.logicalType);
+
         Factory::registerFactory(factoryInstance);
+    }
+
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Refuses a credential type a node declares when a shared file
+///		declares it (the shared file's is the type), and one more than one
+///		node declares (each is refused: neither is the type). The given
+///		services are checked with the registered ones they do not replace,
+///		so a node scanned later, or a custom service, meets every
+///		declaration already made. The error names every file involved.
+///		A node that references a type must name a shared one, so a walk
+///		refuses a dangling reference before it registers anything
+///	@param[in] services
+///		The services being added: a walk's, or a call's custom ones
+///	@param[in] pending
+///		The shared types the same walk declares, not yet registered
+//-------------------------------------------------------------------------
+Error IServices::checkDeclarations(const ServiceDefinitions &services,
+                                   const CredentialTypes &pending) {
+    // Who declares each type a node declares
+    std::map<Text, std::vector<Text>> declared;
+    const auto collect = [&](const ServiceDefinition &def) {
+        if (!def.serviceDefinition.isMember("credentials")) return;
+        const auto &block = def.serviceDefinition["credentials"];
+        if (!declaresType(block) || !block["type"].isString()) return;
+        declared[Text{block["type"].asString()}].push_back(
+            describeService(def));
+    };
+    for (const auto &[logicalType, def] : m_services)
+        if (services.find(logicalType) == services.end()) collect(def);
+    for (const auto &item : services) collect(item.second);
+
+    for (const auto &[name, who] : declared) {
+        // A shared type is the shared file's
+        const CredentialType *shared = nullptr;
+        if (const auto found = pending.find(name); found != pending.end())
+            shared = &found->second;
+        else if (const auto registered = m_credentialTypes.find(name);
+                 registered != m_credentialTypes.end())
+            shared = &registered->second;
+        if (shared)
+            return APERR(Ec::InvalidParam, "The credential type", name,
+                         "is declared by the shared file",
+                         shared->definitionPath, "and again by", joinNames(who),
+                         "- a node may only reference it");
+
+        // A node's own type is that node's alone
+        if (who.size() > 1)
+            return APERR(Ec::InvalidParam, "The credential type", name,
+                         "is declared by", joinNames(who),
+                         "- a type more than one node uses belongs in the "
+                         "shared file (services.credentials.json)");
+    }
+
+    // A node that references a type names a shared one: the same walk's
+    // or a registered one
+    for (const auto &item : services) {
+        const auto &def = item.second;
+        if (!def.serviceDefinition.isMember("credentials")) continue;
+        const auto &block = def.serviceDefinition["credentials"];
+        if (declaresType(block) || !block["type"].isString()) continue;
+        const Text name{block["type"].asString()};
+        if (pending.find(name) == pending.end() &&
+            m_credentialTypes.find(name) == m_credentialTypes.end())
+            return APERR(Ec::InvalidParam, "The credentials block of",
+                         describeService(def), "references the type", name,
+                         "which no shared file (services.credentials."
+                         "json) declares");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Settles the credential types a walk found, once the walk is done,
+///		so the order the files were read in changes nothing: a type two
+///		shared files declare is refused naming both, every shared type is
+///		resolved against the walk's property definitions and the
+///		registered ones, and the nodes' declarations and references are
+///		checked (checkDeclarations). Only when everything holds are the
+///		shared types registered
+///	@param[in,out] scan
+///		The walk
+//-------------------------------------------------------------------------
+Error IServices::settleCredentialTypes(Scan &scan) {
+    // One context for every shared type, its fields read from the walk's
+    // global definitions first, then the registered ones
+    ServiceDefinition holder;
+    ServiceContext context(holder);
+    context.privateFields = scan.fields;
+
+    CredentialTypes pending;
+    for (const auto &[name, declarations] : scan.types) {
+        // Declared once, by one shared file
+        std::vector<Text> files;
+        for (const auto &declaration : declarations)
+            files.push_back(_ts(declaration.first));
+        if (const auto registered = m_credentialTypes.find(name);
+            registered != m_credentialTypes.end())
+            files.push_back(_ts(registered->second.definitionPath));
+        if (files.size() > 1)
+            return APERR(Ec::InvalidParam, "The credential type", name,
+                         "is declared by", joinNames(files),
+                         "- a shared type is declared once");
+
+        // Resolved
+        const auto &[definitionPath, decl] = declarations.front();
+        holder.definitionPath = definitionPath;
+        holder.logicalType = name;
+        context.expanded = 0;
+        auto resolved = resolveCredentialType(context, name, decl, false);
+        if (!resolved) return resolved.ccode();
+        pending[name] = CredentialType{_mv(*resolved), definitionPath};
+    }
+
+    // No node declares a shared type, and no two declare the same one
+    if (auto ccode = checkDeclarations(scan.services, pending)) return ccode;
+
+    for (auto &[name, type] : pending) {
+        LOG(Services, "Credential type", name);
+        m_credentialTypes[name] = _mv(type);
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Walks one directory of service definitions, recursively, into
+///		scan: a property definition file's property definitions and
+///		credential types (readSharedFile), and every service definition,
+///		parsed and refused if still in the old format. Nothing is
+///		registered here
+///	@param[in] path
+///		The directory to walk
+///	@param[in] mask
+///		The file mask to scan with at this level
+///	@param[in,out] scan
+///		What the walk found
+//-------------------------------------------------------------------------
+Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
+    // Get the scanner
+    file::FileScanner scanner(path / mask);
+
+    // Start the scan - if nothing found, it's okay
+    if (auto ccode = scanner.open()) return {};
+
+    // While we have entries
+    _forever() {
+        // Get the next file
+        auto entry = scanner.next();
+        if (!entry) return {};
+
+        // If this is a directory, walk into it
+        if (entry->second.isDir) {
+            auto newPath = path / entry->first;
+            if (auto ccode =
+                    scanServices(newPath, (Text) "services.*json", scan))
+                return ccode;
+            continue;
+        }
+
+        // If this is not a services file, skip it
+        if (!entry->first.startsWith("services.")) continue;
+
+        // If this is not a json file, skip it
+        if (!entry->first.endsWith(".json")) continue;
+
+        // Get the path
+        const auto definitionPath = path / entry->first;
+
+        LOG(Services, "Loading", definitionPath);
+
+        // Get the service info
+        auto contents = file::fetch<TextChr>(definitionPath);
+        if (!contents) continue;
+
+        // Parse it into json
+        auto serviceJson = json::parse(*contents);
+        if (!serviceJson)
+            return APERR(Ec::InvalidJson, serviceJson.ccode().message(), " in",
+                         definitionPath);
+
+        // A file with no protocol defines global property definitions and
+        // shared credential types - refused if still in the old format, or
+        // if it holds anything else
+        if (!serviceJson->lookup<iText>("protocol")) {
+            if (auto ccode = requireNewFormat(*serviceJson, definitionPath))
+                return ccode;
+
+            LOG(Services, "    Define global fields and credential types");
+            if (auto ccode = readSharedFile(*serviceJson, definitionPath, scan))
+                return ccode;
+            continue;
+        }
+
+        // Parse it the way a custom service is parsed, then keep it
+        auto def = parseDefinition(_mv(*serviceJson), definitionPath);
+        if (!def) return def.ccode();
+        if (!*def) continue;
+
+        const auto logicalType = (*def)->logicalType;
+        scan.services[logicalType] = _mv(**def);
+    }
+
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Walks one directory of service definitions (scanServices), settles
+///		the credential types it found (settleCredentialTypes) and only
+///		then registers what it found: the global property definitions,
+///		then every service and its factories. A refused directory
+///		registers nothing. init() runs it over the nodes tree
+///	@param[in] path
+///		The directory to walk
+///	@param[in] mask
+///		The file mask to scan with at this level
+//-------------------------------------------------------------------------
+Error IServices::loadServices(const Path &path, const Text &mask) noexcept {
+    Scan scan;
+    scan.root = path;
+    if (auto ccode = scanServices(path, mask, scan)) return ccode;
+    if (auto ccode = settleCredentialTypes(scan)) return ccode;
+
+    for (auto &[name, field] : scan.fields) m_fields[name] = _mv(field);
+    for (auto &[logicalType, def] : scan.services) {
+        m_services[logicalType] = _mv(def);
+        if (auto ccode = registerFactories(m_services[logicalType]))
+            return ccode;
     }
     return {};
 }
@@ -2159,73 +4920,10 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 ///		Loads all the service definitions
 //-------------------------------------------------------------------------
 Error IServices::init() noexcept {
-    // Lambda to walk the paths
-    const std::function<Error(const Path &, const Text &)> loadServices =
-        localfcn(const Path &path, const Text &mask)->Error {
-        // Get the scanner
-        file::FileScanner scanner(path / mask);
-
-        // Start the scan - if nothing found, it's okay
-        if (auto ccode = scanner.open()) return {};
-
-        // While we have entries
-        _forever() {
-            // Get the next file
-            auto entry = scanner.next();
-            if (!entry) return {};
-
-            // If this is a directory, walk into it
-            if (entry->second.isDir) {
-                auto newPath = path / entry->first;
-                if (auto ccode = loadServices(newPath, (Text) "services.*json"))
-                    return ccode;
-                continue;
-            }
-
-            // If this is not a services file, skip it
-            if (!entry->first.startsWith("services.")) continue;
-
-            // If this is not a json file, skip it
-            if (!entry->first.endsWith(".json")) continue;
-
-            // Get the path
-            const auto definitionPath = path / entry->first;
-
-            LOG(Services, "Loading", definitionPath);
-
-            // Get the service info
-            auto contents = file::fetch<TextChr>(definitionPath);
-            if (!contents) continue;
-
-            // Parse it into json
-            auto serviceJson = json::parse(*contents);
-            if (!serviceJson)
-                return APERR(Ec::InvalidJson, serviceJson.ccode().message(),
-                             " in", definitionPath);
-
-            // A file with no protocol only defines global fields
-            if (!serviceJson->lookup<iText>("protocol")) {
-                LOG(Services, "    Define global fields");
-                loadGlobalFields(*serviceJson);
-                continue;
-            }
-
-            // Parse it the way a custom service is parsed, then keep it
-            auto def = parseDefinition(_mv(*serviceJson), definitionPath);
-            if (!def) return def.ccode();
-            if (!*def) continue;
-
-            const auto logicalType = (*def)->logicalType;
-            m_services[logicalType] = _mv(**def);
-            if (auto ccode = registerFactories(m_services[logicalType]))
-                return ccode;
-        }
-
-        return {};
-    };
-
     // The sources path if the engine/engtest is running in the dev mode
-    auto rootPath = application::projectDir() ? application::projectDir() / "nodes/src/nodes" : "";
+    auto rootPath = application::projectDir()
+                        ? application::projectDir() / "nodes/src/nodes"
+                        : "";
     if (!rootPath || !file::exists(rootPath) || !file::isDir(rootPath))
         // The exec path if the engine is running in the prod mode
         rootPath = application::execDir() / "nodes";
@@ -2242,14 +4940,28 @@ Error IServices::init() noexcept {
 
     // Declare any mappers that we not specifically registered
     // with the physical endpoint driver
-    return declareDefaultUrlMappers();
+    if (auto ccode = declareDefaultUrlMappers()) return ccode;
+
+    // And done
+
+    return {};
 }
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Parses and resolves the caller's custom services and returns a
 ///		scope that puts them in front of every lookup this thread makes
-///		until the scope is destroyed
+///		until the scope is destroyed. A non-empty list replaces the
+///		custom services of any scope already active on the thread while
+///		it lives. A null or empty list means the call brings no custom
+///		services, not that it hides them: the scope is empty and the
+///		thread keeps seeing the active ones. The Python surface passes
+///		an empty list when its caller names none, so a call made from
+///		inside another one (a node's code during a validation) still
+///		resolves the nodes that call is processing
+///	@param[in] custom
+///		A JSON array of service definitions, as in services.json. Each
+///		may nest at most MaxDepth deep
 //-------------------------------------------------------------------------
 ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
     const json::Value &custom) noexcept {
@@ -2264,6 +4976,9 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             if (!serviceInfo.isObject())
                 return APERR(Ec::InvalidParam,
                              "A custom service must be a JSON object");
+
+            // Before anything copies or walks it recursively
+            if (auto ccode = checkDepth(serviceInfo)) return ccode;
 
             auto def = parseDefinition(serviceInfo, {});
             if (!def) return def.ccode();
@@ -2282,38 +4997,14 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             services[logicalType] = _mv(**def);
         }
 
-        // A registered node whose combo lists a class type the call brings
-        // is resolved again in the call, so the combo offers the new nodes
-        std::vector<Text> brought;
-        for (const auto &item : services)
-            for (const auto &type : item.second.classType)
-                if (type.isString()) brought.push_back(type.asString());
-        for (const auto &item : m_services) {
-            const auto &listed = item.second.comboClassTypes;
-            const bool lists = std::any_of(
-                listed.begin(), listed.end(), [&](const Text &type) {
-                    return std::find(brought.begin(), brought.end(), type) !=
-                           brought.end();
-                });
-            if (!lists) continue;
-            auto again = item.second;
-            again.isResolved = false;
-            services[item.first] = _mv(again);
-        }
+        // A credential type one of them declares is not a registered one,
+        // nor declared by another of them
+        if (auto ccode = checkDeclarations(services)) return ccode;
 
-        if (auto ccode = updateDefinitions(services)) return ccode;
-
-        // A half-built custom schema is refused; a registered copy is dropped
-        for (auto it = services.begin(); it != services.end();) {
-            if (it->second.isResolved) {
-                ++it;
-                continue;
-            }
-            if (!m_services.count(it->first))
-                return APERR(Ec::InvalidParam, "The custom service",
-                             it->second.logicalType, "could not be resolved");
-            it = services.erase(it);
-        }
+        // The same property expansion as the start-up scan, bounded for
+        // the whole call as well as per definition
+        size_t total = 0;
+        if (auto ccode = updateDefinitions(services, &total)) return ccode;
         return _mv(services);
     });
     if (!resolved) return resolved.ccode();
@@ -2341,8 +5032,7 @@ Error IServices::deinit() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<IServices::ServiceDefinitionPtr> IServices::getServiceDefinition(
     const Text &logicalType) noexcept {
-    // The services of the call running on this thread first: its own
-    // nodes, and the registered ones it resolved again
+    // The custom services of the call running on this thread first
     if (t_custom) {
         auto custom = t_custom->find((iTextView)logicalType);
         if (custom != t_custom->end()) return &custom->second;
@@ -2350,10 +5040,14 @@ ErrorOr<IServices::ServiceDefinitionPtr> IServices::getServiceDefinition(
 
     // Then the registered ones
     auto def = m_services.find((iTextView)logicalType);
-    if (def != m_services.end()) return &def->second;
 
-    return APERR(Ec::InvalidSchema, "The service", logicalType,
-                 "was not found");
+    // If we couldn't find it
+    if (def == m_services.end())
+        return APERR(Ec::InvalidSchema, "The service", logicalType,
+                     "was not found");
+
+    // Return it
+    return &def->second;
 }
 
 //-------------------------------------------------------------------------
@@ -2389,13 +5083,19 @@ IServices::getServiceDefinitionFromService(
 /// @details
 ///		Returns all the service schemas. This is usually called to return
 ///		to the UI
-/// @param[in] logicalType
-///		The protocol type to find
+/// @param[in] includeInternal
+///		Also list the services marked "internal", which the UI never
+///		shows. A caller that serves definitions not on this engine's disk
+///		(EaaS, for the nodes of the node archive) asks for them: their
+///		resolved schema has no other source, since getServiceDefinition
+///		sees a custom service only inside the call it came with
 //-------------------------------------------------------------------------
-ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
+ErrorOr<json::Value> IServices::getServiceSchemas(
+    bool includeInternal) noexcept {
     json::Value schemas;
 
-    // The registered services, then the custom ones of the call on this thread
+    // The registered services, then the custom ones of the call running
+    // on this thread
     std::vector<ServiceDefinitions *> sources{&m_services};
     if (t_custom) sources.push_back(t_custom);
 
@@ -2411,8 +5111,9 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
             // If looking for a specific service, skip the rest
             if (ServiceName && ServiceName.val() != logicalType) continue;
 
-            // If this is marked as internal, skip it
-            if (def.capabilities & url::UrlConfig::PROTOCOL_CAPS::INTERNAL)
+            // If this is marked as internal, skip it unless asked for
+            if (!includeInternal &&
+                (def.capabilities & url::UrlConfig::PROTOCOL_CAPS::INTERNAL))
                 continue;
 
             // Does the caller wants the whole thing
@@ -2422,7 +5123,9 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
                 for (const auto &member : def.serviceSchema.getMemberNames())
                     schemas[logicalType]["sections"].append(member);
             } else {
-                // Wants the whole thing
+                // Wants the whole thing: the resolved properties, params
+                // and capabilities, and a credential's block with its
+                // fields resolved
                 schemas[logicalType] = def.serviceSchema;
             }
 
@@ -2431,8 +5134,9 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
                 def.serviceDefinition["title"].asString();
             schemas[logicalType]["protocol"] =
                 def.serviceDefinition["protocol"].asString();
-            schemas[logicalType]["prefix"] =
-                def.serviceDefinition["prefix"].asString();
+            // Always emitted: the client contract types these as required
+            // (prefix "" / plans null when the node declares neither)
+            schemas[logicalType]["prefix"] = def.prefix;
             schemas[logicalType]["plans"] = def.plans;
             schemas[logicalType]["capabilities"] = def.capabilities;
             schemas[logicalType]["classType"] = def.classType;
@@ -2454,6 +5158,11 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
             // Copy over the invoke info
             if (def.serviceDefinition.isMember("invoke"))
                 schemas[logicalType]["invoke"] = def.serviceDefinition["invoke"];
+
+            // Copy over how work reaches a source (request, listener, scan)
+            if (def.serviceDefinition.isMember("sourceKind"))
+                schemas[logicalType]["sourceKind"] =
+                    def.serviceDefinition["sourceKind"];
 
             // Copy over the render info
             if (def.serviceDefinition.isMember("tile"))
@@ -2479,6 +5188,38 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
 
     // Return the schemas of the services
     return _mv(res);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Returns every credential type this thread can see, resolved, by
+///		name: the shared ones, the ones registered nodes declare for
+///		themselves, and the ones the calling thread's custom services
+///		declare. A node's type is read from its resolved schema without
+///		the node's own "scopes"
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> IServices::getCredentialTypes() noexcept {
+    json::Value types{json::objectValue};
+    for (const auto &[name, type] : m_credentialTypes)
+        types[name] = type.schema;
+
+    std::vector<ServiceDefinitions *> sources{&m_services};
+    if (t_custom) sources.push_back(t_custom);
+    for (auto *services : sources)
+        for (const auto &item : *services) {
+            const auto &def = item.second;
+            if (!def.serviceDefinition.isMember("credentials") ||
+                !declaresType(def.serviceDefinition["credentials"]) ||
+                !def.serviceSchema.isMember("credentials"))
+                continue;
+            auto type = def.serviceSchema["credentials"];
+            type.removeMember("scopes");
+            const auto name = type.lookup<Text>("type");
+            types[name] = _mv(type);
+        }
+
+    types.clearComments();
+    return types;
 }
 
 }  // namespace engine::store

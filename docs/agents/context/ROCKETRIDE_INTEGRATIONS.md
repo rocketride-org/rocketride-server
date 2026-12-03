@@ -100,19 +100,29 @@ unencrypted. Three rules apply:
 
 1. On an engine not bound to localhost (the Docker image is one), an API key must start
    with `rr_`. This does not apply on a localhost bind.
-2. Set `ROCKETRIDE_URI` so tool calls reach your engine. For an engine in Docker on the
-   same machine as the client, use `ROCKETRIDE_URI=ws://127.0.0.1:5565`. For an engine
+2. Set `RR_MCP_ENGINE_URI` on the engine so tool calls reach it. For an engine in Docker on
+   the same machine as the client, use `RR_MCP_ENGINE_URI=ws://127.0.0.1:5565`. For an engine
    reached from other machines, put it behind a TLS proxy and use
-   `ROCKETRIDE_URI=wss://<public host>`. The MCP server refuses to start if
-   `ROCKETRIDE_URI` is an unencrypted address (`ws://` or `http://`) for any host that is
+   `RR_MCP_ENGINE_URI=wss://<public host>`. The MCP server refuses to start if
+   `RR_MCP_ENGINE_URI` is an unencrypted address (`ws://` or `http://`) for any host that is
    not a loopback address (`localhost`, `127.0.0.1`, `::1`). A LAN address of the
-   engine's own machine is refused too. If neither `ROCKETRIDE_URI` nor `MCP_RESOURCE_IDENTIFIER`
-   is set, engine image 3.6.0 and earlier connect MCP tool calls to RocketRide Cloud, where
-   they fail with `Invalid or revoked API key`.
-3. `ROCKETRIDE_URI` and `MCP_RESOURCE_IDENTIFIER` are not interchangeable.
+   engine's own machine is refused too. It is the engine's own setting: `ROCKETRIDE_URI` is
+   what a client reads. Engine images before 4.0 read it as `ROCKETRIDE_URI`; on image 3.6.0
+   and earlier, with neither it nor `MCP_RESOURCE_IDENTIFIER` set, MCP tool calls connect to
+   RocketRide Cloud, where they fail with `Invalid or revoked API key`.
+3. `RR_MCP_ENGINE_URI` and `MCP_RESOURCE_IDENTIFIER` are not interchangeable.
    `MCP_RESOURCE_IDENTIFIER` is the public URL of your `/mcp` endpoint. For OAuth sign-in on
    a self-hosted engine it must equal that URL exactly. `MCP_EXPECTED_AUDIENCE` is also
-   needed, but only when the engine is not bound to localhost. API key sign-in needs neither.
+   needed, but only when the engine is not bound to localhost. API key sign-in needs neither
+   to sign in.
+4. Upload links follow `MCP_RESOURCE_IDENTIFIER`, never `RR_MCP_ENGINE_URI`. The link a
+   file-drop tool returns (`upload_url`) names the MCP server's own address. With only
+   `RR_MCP_ENGINE_URI=wss://<public host>` set, tool calls reach the engine but the link
+   still names this machine (for the Docker image, `http://127.0.0.1:5565`), so a client
+   elsewhere sends its upload to itself. For clients on other machines also set
+   `MCP_RESOURCE_IDENTIFIER=https://<public host>/mcp`, whichever way they sign in, on an
+   engine that is not bound to localhost: an engine bound to localhost always names
+   `http://127.0.0.1:<port>`.
 
 A reverse proxy in front of an engine bound to localhost makes remote callers look local:
 `send_files`, which uploads files from the engine host's own disk, is then offered to anyone
@@ -121,15 +131,15 @@ with a valid key. Behind a proxy, run the engine on a bind that is not localhost
 or a private network; otherwise clients can reach the engine directly and skip the TLS
 proxy and its access rules.
 
-More: https://docs.rocketride.org/connect/mcp/http/ and
-https://docs.rocketride.org/connect/mcp/http/self-hosting/.
+More: https://docs.rocketride.ai/connect/mcp/http/ and
+https://docs.rocketride.ai/connect/mcp/http/self-hosting/.
 
 ### Deprecated: the `rocketride-mcp` stdio package
 
 The older `rocketride-mcp` package (`pip install rocketride-mcp`, Python 3.10+) is
 deprecated; prefer the built-in server above. It runs over stdio, exposes your running
 pipelines as tools that take a single `filepath` argument, and is configured only by
-environment variables. Full reference: https://docs.rocketride.org/connect/mcp/stdio/
+environment variables. Full reference: https://docs.rocketride.ai/connect/mcp/stdio/
 
 | Variable | Required | Description |
 |---|---|---|
@@ -175,39 +185,43 @@ lanes you need (ROCKETRIDE_PIPELINES.md §Lanes).
 
 ### URL and credentials
 
-When the pipeline starts, the Project Log (IDE task monitor) publishes three things:
+When the pipeline starts, the source node's **Endpoint Info** panel (on the canvas node and
+in the DEVELOPMENT panel) shows:
 
-- **Webhook interface URL** — `<server>/webhook/<project_id>/<source>`, where
-  `project_id` is the pipeline's GUID and `source` is the source component id
-  (e.g. `webhook_1`). On a local engine `<server>` defaults to `http://localhost:5565`.
-- **Public Authorization Key** — a `pk_...` token.
-- **Private Token** — a `tk_...` token.
+- **Endpoint URL** — `<server>/webhook/<address>`, the dotted address
+  `<developerId>.<pipelineId>.<source>`, e.g.
+  `https://api.rocketride.ai/webhook/acme.docBrain.webhook_1`. On a local engine
+  `<server>` defaults to `http://localhost:5565`. The path takes the whole address
+  grammar: a root pins one rung and never falls through
+  (`/webhook/@Production/acme.docBrain.webhook_1`, or
+  `/webhook/=team/<tid>/acme.docBrain.webhook_1` for a URL that survives a team
+  rename); `/task/data/<address>` is the same door.
+- **Address** — the same `developerId.pipelineId.source`; what a key is scoped to.
+- **Key for this endpoint** — a **Create API key** button that mints an account key
+  scoped to `task.data` on exactly this address, frozen to your home team, shown once.
+  It is listed in Settings › Account › API Keys, where you revoke it.
 
-The legacy `POST <server>/webhook` (no path segments) also works; address the run with a
-`?token=<task token>` query parameter or a task-scoped key.
+The notes carry no credential: the endpoint is reached with an account API key, never a
+per-run key.
 
 ### Authentication
 
-All requests carry an `Authorization` header. The `Bearer` scheme prefix is optional — the
-server strips it if present. Three credential types are accepted:
+Every request carries an **account API key** (`rr_...`) in the `Authorization` header
+(`Bearer` prefix optional). `?auth=` on the URL is not accepted. Who pays is whose key is
+on the request.
 
-| Credential | Prefix | Scope | Use it for |
-|---|---|---|---|
-| Public Authorization Key | `pk_` | data submission only, locked to this one run | handing to external systems (n8n, partners, webhooks) |
-| Private Token | `tk_` | this one run only: send data, monitor, read status and pipeline, terminate, restart | your own server-side automation; never share |
-| Account API key | — | your whole account | first-party callers; enables the selectors below |
+| Key | Scope | Use it for |
+|---|---|---|
+| Endpoint-scoped key (from the panel's Create API key) | `task.data` on one address, one team | handing to external systems that can set a header (n8n, scripts, partners); native GitHub/Stripe webhooks cannot, so they go through a relay that verifies the provider signature and adds the key |
+| Account key with an `endpoints` list (Settings › Account › API Keys) | `task.data` on the listed addresses or `developerId.pipelineId.*` | several webhooks of one integration |
+| Full account key | your whole account | first-party callers and your own automation |
 
-With an **account API key** and the path-addressed URL, the server resolves *your* running
-task for that project/source — your dev run by default. Two query selectors change that:
-`?teamId=<id>` addresses the team's deploy run of the same project, and `?runKind=deploy`
-addresses your personal deploy run. `pk_`/`tk_` keys are already locked to their run, so
-they need no token or selector at all. They are task-capability keys, not account keys: over
-WebSocket or HTTP they can only send that run's own commands (a `pk_` only data and event
-subscription; a `tk_` also status, pipeline, terminate and restart). Account, deploy, store,
-log and launch commands are refused for both, so use an account API key for those.
-
-If the pipeline is not running, the call fails with `Your pipeline is not running` —
-webhook endpoints exist only while their pipeline is up.
+The server resolves the address through the caller's rungs: your Play'd control (`@spec`),
+your personal deployment (`@me`), the first team in your team order that publishes it
+(`@team`), then the store (`@public`). A key with an `endpoints` scope starts at `@me`: a
+production webhook never lands on a Play'd control. A published pipe that is not running is
+started by the call; a Play'd control that is not up falls through to the next rung, and a
+name nothing publishes fails with `not_found` listing the rungs tried.
 
 ### Calling it
 
@@ -215,7 +229,7 @@ Multipart upload (file plus text fields):
 
 ```bash
 curl -X POST "$WEBHOOK_URL" \
-     -H "Authorization: $ROCKETRIDE_PUBLIC_KEY" \
+     -H "Authorization: Bearer $ROCKETRIDE_API_KEY" \
      -F 'file=@document.pdf' \
      -F 'question=What is this about?'
 ```
@@ -224,7 +238,7 @@ Raw body stream (any content type; `Content-Disposition` names the file):
 
 ```bash
 curl -X POST "$WEBHOOK_URL" \
-     -H "Authorization: $ROCKETRIDE_PUBLIC_KEY" \
+     -H "Authorization: Bearer $ROCKETRIDE_API_KEY" \
      -H 'Content-Type: application/pdf' \
      -H 'Content-Disposition: attachment; filename=document.pdf' \
      --data-binary @document.pdf
@@ -234,7 +248,7 @@ Plain text or JSON:
 
 ```bash
 curl -X POST "$WEBHOOK_URL" \
-     -H "Authorization: $ROCKETRIDE_PUBLIC_KEY" \
+     -H "Authorization: Bearer $ROCKETRIDE_API_KEY" \
      -H 'Content-Type: application/json' \
      -d '{"customer": "ACME", "total": 129.90}'
 ```
@@ -297,14 +311,14 @@ Any pipeline with a `webhook` (or `chat`/`dropper`) source is callable with n8n'
 | Setting | Value |
 |---|---|
 | Method | `POST` |
-| URL | the pipeline's webhook interface URL (from the Project Log) |
-| Header | `Authorization: <public authorization key>` |
+| URL | the pipeline's webhook interface URL, `<server>/webhook/<developerId>.<pipelineId>.<source>` (from the source node's Endpoint Info) |
+| Header | `Authorization: Bearer rr_...`: an account key, or one scoped to this endpoint (§Authentication) |
 | Body | JSON payload (or multipart / raw, as above) |
 
 The pipeline's `response_*` nodes determine what the HTTP Request node receives back, so a
 typical n8n workflow is `Webhook trigger -> HTTP Request (RocketRide) -> Respond to
-Webhook`. Remember the run must be up — a stopped pipeline answers
-`Your pipeline is not running`.
+Webhook`. A deployed pipeline that is not running is started by the call; a Play'd control
+that is not up falls through to the next rung (§Authentication).
 
 ### Calling n8n from a pipeline (`tool_n8n`)
 
@@ -681,7 +695,7 @@ Notes for reliable CI runs:
   For richer assertions drive the SDK directly (ROCKETRIDE_typescript_API.md §8 Events &
   Monitoring).
 - An alternative HTTP-level smoke for an always-on deployment: `curl` its webhook URL with
-  the `pk_` key (§Webhooks) and assert on the JSON response.
+  an `rr_` key scoped to that endpoint (§Webhooks) and assert on the JSON response.
 
 ---
 

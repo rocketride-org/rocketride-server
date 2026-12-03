@@ -42,7 +42,9 @@ from typing import Any, Dict
 
 from rocketlib import warning
 
+from ai.common.server_env import check_server_environment
 from ai.constants import CONST_TASK_DATA_PATH
+from ai.modules.task.launcher import RUNTIMES
 from ai.proc_privacy import make_process_private, should_make_private
 from ai.web import WebServer
 
@@ -58,6 +60,18 @@ def _make_engine_private() -> None:
         make_process_private()
     except Exception as e:
         warning(f'could not make the engine process private: {e}')
+
+
+def _require_current_settings() -> None:
+    """Refuse to serve with a retired ROCKETRIDE_* spelling of a server setting in the environment.
+
+    The server's own settings are RR_* names (ai.common.server_env): a retired
+    spelling would reach every pipeline and every engine, and would be ignored.
+    """
+    try:
+        check_server_environment()
+    except EnvironmentError as e:
+        raise SystemExit(str(e))
 
 
 def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
@@ -148,6 +162,14 @@ Examples:
         help='Base port for task data/debug allocation (default: 20000, range: base to base+9999)',
     )
 
+    # Task runtime
+    parser.add_argument(
+        '--runtime',
+        choices=RUNTIMES,
+        default=RUNTIMES[0],
+        help='How tasks run: spawn, a child process of this engine (default: spawn)',
+    )
+
     # Logging
     parser.add_argument(
         '--verbose',
@@ -191,6 +213,7 @@ async def run(config: Dict[str, Any] = None) -> None:
         config['port'] = args.port
         config['modelserver'] = args.modelserver
         config['base_port'] = args.base_port
+        config['runtime'] = args.runtime
         config['verbose'] = args.verbose
         if args.node_path is not None:
             warning("--node_path is no longer read: put a custom node in the engine's nodes/ directory")
@@ -198,6 +221,8 @@ async def run(config: Dict[str, Any] = None) -> None:
     if config.get('modelserver'):
         config['modelserver'] = _normalize_modelserver(config['modelserver'])
         print(f'  Model Server: {config["modelserver"]}')
+    if config.get('runtime') and config['runtime'] != 'spawn':
+        print(f'  Task runtime: {config["runtime"]}')
     if config.get('verbose'):
         print('  Verbose logging: enabled')
 
@@ -206,16 +231,25 @@ async def run(config: Dict[str, Any] = None) -> None:
     # Create the server
     server = WebServer(config=config, standardEndpoints=False)
 
+    # After WebServer, which loads the engine's .env: a retired ROCKETRIDE_*
+    # spelling of a server setting refuses the start before anything reads one
+    _require_current_settings()
+
     # After WebServer, which loads the engine's .env (RR_PROC_PRIVATE may live
     # there), and before serving, so before any task exists.
     _make_engine_private()
 
     # Add our modules
     server.use('services')
-    server.use('chat')
-    server.use('dropper')
     server.use('clients')
-    server.use('task')
+    # The egress proxy starts with the task module: enabled and not startable,
+    # the boot stops here, naming why (R344 L11), as the checks above do
+    from ai.modules.task.task_server import EgressStartError
+
+    try:
+        server.use('task')
+    except EgressStartError as e:
+        raise SystemExit(str(e)) from None
     server.use('task_http')
     server.use('shell')
     server.use('mcp')

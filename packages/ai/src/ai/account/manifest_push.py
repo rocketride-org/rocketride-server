@@ -11,29 +11,33 @@ the retired dev-overlay module: publish refreshes are platform behavior,
 not a dev feature, and they outlive the dev overlay's removal.
 """
 
-from typing import Any
+from typing import Any, Sequence
 
 from rocketlib import debug
 
 
-async def push_refresh(server: Any, user_id: str, source: str) -> None:
+async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -> None:
     """
-    Push the refreshed app manifest to every open connection of ONE user.
+    Push the rebuilt account payload to every open connection of ONE user.
 
-    Data first, signal second: on SaaS the account is rebuilt and pushed
-    via ``push_account_update``; on OSS (no DB-backed account service) the
-    connection's ``AccountInfo.apps`` is rebuilt in place and pushed as
-    ``apaext_account``. Then a ``shell:manifestRefresh`` event tells
-    consumers WHY the manifest moved.
+    On SaaS the account is rebuilt and pushed via ``push_account_update``;
+    on OSS (no DB-backed account service) the connection's
+    ``AccountInfo.apps`` is rebuilt in place — decorated by the account
+    layer with the user's real desktop — and pushed as ``apaext_account``.
+    The desktop writes (``desktop_add`` / ``desktop_remove``) call this
+    directly: the manifest did not move, only the user's membership did.
 
     Args:
         server:  TaskServer instance (holds the connection registry).
         user_id: The only user whose connections receive the push.
-        source:  Refresh reason ('app-build', 'app-publish', ...).
+        removed: The names ``desktop_remove`` just took off the desktop.
+                 On OSS each pipe among them rides this one push with
+                 ``onDesktop: False``, as an app off the desktop rides every
+                 push, so the user's other sessions stop offering Open. The
+                 SaaS rebuild does not read them.
     """
     from ai.account import account
 
-    # -- Data: rebuilt account payload ---------------------------------------
     if getattr(account, '_service', None) is not None:
         # SaaS: one rebuild+push per connection of this user
         try:
@@ -54,19 +58,49 @@ async def push_refresh(server: Any, user_id: str, source: str) -> None:
             info = getattr(conn, '_account_info', None)
             if apps is None or not info or info.userId != user_id:
                 continue
-            # Skip task-scoped connections (see push_account_update): never
-            # push a full-user rebuild onto a pk_/tk_ socket.
-            if (getattr(info, 'auth', '') or '').startswith(('pk_', 'tk_')):
-                continue
             try:
-                # Mirror the OSS authenticate() decoration: everything is
-                # free and on the desktop on a local engine.
-                info.apps = [
-                    {**a, 'appStatus': a.get('appStatus', 'free'), 'onDesktop': True} for a in apps if a.get('id')
-                ]
+                # The OSS authenticate() decoration already rode in with the
+                # rebuilt list (free + the user's real desktop membership);
+                # the desktop's agents follow, as authenticate() appends them.
+                listed = [a for a in apps if a.get('id')] + await account.desktop_pipe_tiles(info)
+
+                # A pipe just taken off the desktop is in neither part, so a
+                # session merging this push by id would keep showing it as
+                # held: it follows, off the desktop, resolved as this
+                # connection's identity reaches it. A name already listed
+                # (an app, or a pipe added back meanwhile) is left as listed,
+                # and a failed lookup costs the extra entries, never the push.
+                shown = {a.get('id') for a in listed}
+                gone = [name for name in removed if name not in shown]
+                if gone:
+                    from ai.account.pipe_deploy import removed_pipe_entries
+
+                    try:
+                        listed += await removed_pipe_entries(account, info, gone)
+                    except Exception as exc:
+                        debug(f'[manifest_push] removed agents could not be resolved: {exc}')
+
+                info.apps = listed
                 await conn.send_event('apaext_account', body=info.to_push_result())
             except Exception as exc:
                 debug(f'[manifest_push] OSS account push failed: {exc}')
+
+
+async def push_refresh(server: Any, user_id: str, source: str) -> None:
+    """
+    Push the refreshed app manifest to every open connection of ONE user.
+
+    Data first, signal second: ``push_account`` rebuilds and pushes the
+    account payload, then a ``shell:manifestRefresh`` event tells consumers
+    WHY the manifest moved.
+
+    Args:
+        server:  TaskServer instance (holds the connection registry).
+        user_id: The only user whose connections receive the push.
+        source:  Refresh reason ('app-build', 'app-publish', ...).
+    """
+    # -- Data: rebuilt account payload ---------------------------------------
+    await push_account(server, user_id)
 
     # -- Signal: why the manifest moved ---------------------------------------
     for conn in list(server._connections.values()):

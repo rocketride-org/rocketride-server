@@ -19,12 +19,12 @@ The node consumes each image frame, runs the configured Mask2Former segmentation
 
 ## Profiles
 
-Default: **Mask2Former — Object Instances (COCO, 80 classes, default)** (`mask2former-instance`).
+Default: **Mask2Former - Object Instances (COCO, 80 classes, default)** (`mask2former-instance`).
 
 | Profile | Mode | Default confidence threshold | Default max input edge |
 | ------- | ---- | ---------------------------- | ---------------------- |
-| Mask2Former — Object Instances (COCO, 80 classes, default) **(default)** | `instance` | `0.3` | `1024` px |
-| Mask2Former — Scene Regions (ADE20K, 150 classes) | `semantic` | `0.0` | `1024` px |
+| Mask2Former - Object Instances (COCO, 80 classes, default) **(default)** | `instance` | `0.3` | `1024` px |
+| Mask2Former - Scene Regions (ADE20K, 150 classes) | `semantic` | `0.0` | `1024` px |
 
 ## Configuration
 
@@ -50,7 +50,7 @@ This node declares GPU capability and uses its configured transformer engine thr
 
 ### Output and failures
 
-The text and image outputs are produced only when those lanes have listeners. If image decoding or segmentation raises an error for a frame, the node logs a warning, drops that frame, and suppresses normal image forwarding rather than emitting a partial result.
+The text and image outputs are produced only when those lanes have listeners. If a frame cannot be decoded, or segmentation or writing the outputs fails, the node raises an error that names the cause, and the engine marks the object as failed: the image, or the whole video the frame came from. The task goes on with the next object. Output already written is not withdrawn, such as the masks JSON when only the annotated image fails, or other frames of the same video. A mask or semantic map that cannot be decoded for the overlay is logged as a warning and left out of the annotated image; the JSON still carries it.
 
 ## Upstream docs
 

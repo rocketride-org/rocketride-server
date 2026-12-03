@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import type { AppListing } from 'rocketride/app-pack';
+import type { AppListing, AppListingPatch } from 'rocketride/app-pack';
 
 
 // =============================================================================
@@ -78,9 +78,9 @@ export interface AppSummary {
 // DEPLOY — versions + rungs
 // =============================================================================
 
-/** The rungs of the publish ladder: @me (personal), @team, @public.
- * (There is no org rung — "org-wide" is an org-admin-maintained team.) */
-export type RungKind = 'personal' | 'team' | 'public';
+/** The rungs of the publish ladder: @me (personal), @team, @org (every
+ * member's desktop, published by org admins), @public. */
+export type RungKind = 'personal' | 'team' | 'org' | 'public';
 
 /** One immutable published version, as rendered on the version rail. */
 export interface AppVersionInfo {
@@ -110,6 +110,11 @@ export interface AppVersionInfo {
 	 * word ('queued', 'building', ...). A 'private' review state says
 	 * nothing about servability — this does. */
 	buildStatus?: string;
+	/** Whether `deploy delete` would take this version right now: no rung
+	 * pins it, it is not in review, its build is not queued/running. The
+	 * server's own check, carried on every rail row; the card shows its
+	 * delete mark only when true (no greyed control, decided 2026-11-16). */
+	deletable?: boolean;
 }
 
 /** One row of the "Where this app is live" reverse index. */
@@ -118,9 +123,13 @@ export interface RungPin {
 	rung: RungKind;
 	/** Row label ("Personal", "Team", "Org", "Public"). */
 	label: string;
-	/** Mono handle ('@me', '@team/<name>', '@public') — doubles as the
-	 * wire target for publish/remove verbs. */
+	/** Mono handle as the server composed it for this reader ('@me',
+	 * '@<team>', '=team/<tid>', '@public') — display only. */
 	handle: string;
+	/** The pin's audience exactly as the server sent it ('=user/<uid>',
+	 * '=team/<tid>', '@public') — the wire target for publish/remove verbs,
+	 * passed back unchanged and parsed by no one (plan 2.5). */
+	target: string;
 	/** Pinned registry version int (the wire identity). */
 	registryVersion: number;
 	/** Pinned version label. */
@@ -164,6 +173,9 @@ export type { BillingPlan } from 'rocketride/app-pack';
 // shape, one owner (rocketride/app-pack reads and writes package.json's
 // appManifest). The tool-side name survives for its many consumers.
 export type ListingDraft = AppListing;
+/** What one save carries: the subset of listing fields the saving pane owns
+ * (Store: mode + plans; Package: name, description, packaging fields). */
+export type ListingPatch = AppListingPatch;
 
 /** One pre-flight readiness check row. */
 export interface PreflightCheck {
@@ -402,36 +414,37 @@ export interface IAppBuilderHost {
 	 * version (DEPLOY = copy code to the server). Binds nothing — that is the
 	 * separate publish step. */
 	deploy?: (message: string) => Promise<void>;
-	/** Publish: bind a version to an audience (@me/@team/@public) — the one
-	 * verb for first publish, update, promote, and rollback. Addressed by the
-	 * REGISTRY version int (display semvers may repeat across deploys). */
+	/** Publish: bind a version to an audience ('@me', '@public', or a team's
+	 * audience as the server sent it) — the one verb for first publish,
+	 * update, promote, and rollback. Addressed by the REGISTRY version int
+	 * (display semvers may repeat across deploys). */
 	publish?: (version: number, target: string) => Promise<void>;
 	/** Remove an audience binding (SOFT — republishing revives it). The
-	 * target is the pin's handle ('@me' | '@team/<name>' | '@public'). */
+	 * target is the pin's audience (`RungPin.target`), passed back unchanged. */
 	removePublish?: (target: string) => Promise<void>;
-	/** The caller's team roster — the publish picker's team rows. */
-	listTeams?: () => Promise<Array<{ id: string; name: string }>>;
+	/** Delete one deployed version from the server (HARD — its storage goes,
+	 * the number is never reused). Addressed by the REGISTRY version int. The
+	 * server refuses by name while a rung pins it, it is in review, or its
+	 * build runs; the card offers it only on rows the server marks deletable. */
+	deleteVersion?: (version: number) => Promise<void>;
+	/** The caller's team roster — the publish picker's team rows; each team's
+	 * `audience` is the server-composed publish target ('=team/<tid>'). */
+	listTeams?: () => Promise<Array<{ id: string; name: string; audience: string }>>;
+	/** The org rung's publish target (the organisation's server-composed
+	 * `audience`, '=org/<oid>') when the caller is an org admin, else ''. */
+	orgTarget?: () => Promise<string>;
 	/** The reverse index for the Where-live panel. */
 	getWhereLive?: () => Promise<RungPin[]>;
 	/** One version's durable server build log — the full phase output the
 	 * build worker stores beside the version's artifacts ('' = no log).
 	 * The Deploy card's "failed" badge opens it. */
 	loadBuildLog?: (version: number) => Promise<string>;
-	/** The org's registered developer id ('' = not a developer yet). An app can
-	 * only deploy inside a claimed developer namespace (`<developerId>.<name>`). */
+	/** The org's registered developer id ('' = not a developer yet). Deploying
+	 * attaches it to the app's slug: the registry name is `<developerId>.<slug>`. */
 	getDeveloperId?: () => Promise<string>;
 	/** Claim the org's developer id slug (org.admin, self-service — letters and
 	 * underscore only). Returns the assigned slug. */
 	registerDeveloper?: (developerId: string) => Promise<string>;
-	/** Move a `local.<name>` app into the org's developer namespace: rewrite
-	 * its id to `<developerId>.<name>` in the app's files (package.json, the
-	 * .rrapp trigger, src/AppDescriptor.ts). `developerId` is the id the user
-	 * confirmed; the host refuses when the org's id on the server differs or
-	 * the new id is already taken. Resolves once the files are written; the
-	 * host then reopens the App Builder on the new id, which disposes the
-	 * calling panel. Server records are untouched. Absent = the banner keeps
-	 * the hand-edit instruction. */
-	adoptDeveloperId?: (developerId: string) => Promise<void>;
 
 	// ── Dashboard ────────────────────────────────────────────────────────
 	/** Load the app's full deployment history, oldest first — the ONE fetch
@@ -446,15 +459,15 @@ export interface IAppBuilderHost {
 	// ── Store ────────────────────────────────────────────────────────────
 	/** Load the current listing draft (null = no server record yet). */
 	loadListing?: () => Promise<ListingDraft | null>;
-	/** Persist the listing draft. */
-	saveListing?: (draft: ListingDraft) => Promise<void>;
+	/** Persist the fields the patch carries; fields it omits stay as they are
+	 * on disk, so each pane writes only what it owns. */
+	saveListing?: (patch: ListingPatch) => Promise<void>;
 	/** Run the pre-flight checks for the current build. */
 	runPreflight?: () => Promise<PreflightCheck[]>;
-	/** Native file picker for a manifest asset. Returns the picked file's
-	 * APP-FOLDER-relative './'-prefixed POSIX path, or null on cancel. The
-	 * host enforces containment: assets must live inside the app folder
-	 * (the server's harvest only copies app-root-relative paths). */
-	pickAppFile?: (kind: 'icon' | 'readme') => Promise<string | null>;
+	/** Native file picker for PACKAGE › Assets: an image (the icon, a README
+	 * image) or a markdown file, anywhere on the host — the pane copies the
+	 * bytes beside the manifest itself. Null on cancel. */
+	pickAssetFile?: (accept: 'image' | 'markdown') => Promise<{ name: string; data: Uint8Array } | null>;
 	/** Native picker for an include path — a workspace FOLDER or FILE.
 	 * Returns the picked entry's WORKSPACE-relative POSIX path (no './'
 	 * prefix — include entries are workspace-relative, unlike app assets),
@@ -462,12 +475,22 @@ export interface IAppBuilderHost {
 	 * inside the workspace. */
 	pickIncludePath?: () => Promise<string | null>;
 	/** Read one app-folder-relative text file (icon SVG, README markdown)
-	 * for preview. The host guards traversal and caps the size. */
-	readAppTextFile?: (relPath: string) => Promise<string>;
+	 * for preview. The host guards traversal and caps the size. Resolves
+	 * null ONLY when the file does not exist; any other failure (over the
+	 * cap, unreadable) rejects, so PACKAGE › Assets never writes its README
+	 * stub over a file that is there. */
+	readAppTextFile?: (relPath: string) => Promise<string | null>;
 	/** Read one app-folder-relative IMAGE as a data: URI (README images are
 	 * often binary — png/jpg — so text reads would corrupt them). null =
 	 * unreadable, unsupported type, or over the host's size cap. */
 	readAppImageDataUri?: (relPath: string) => Promise<string | null>;
+	/** Write one app-folder-relative file (text or bytes), creating folders
+	 * as needed — PACKAGE › Assets writes the icon, the README and dropped
+	 * images with it. The host guards traversal. */
+	writeAppFile?: (relPath: string, data: Uint8Array | string) => Promise<void>;
+	/** Open one app-folder-relative file in the host's text editor (PACKAGE
+	 * › Assets "Open in editor"). */
+	openAppFile?: (relPath: string) => Promise<void>;
 	/** Submit the given version for public review (addressed by the registry
 	 * version int, like publish). */
 	submitForReview?: (version: number) => Promise<void>;
@@ -489,9 +512,9 @@ export interface IAppBuilderHost {
  * connection.
  */
 export interface NewAppIdentity {
-	/** The publisher slug applied to new apps — the org developer id, or 'local' when none. */
+	/** The org developer id the deploy will attach ('' when none is registered yet). */
 	developerId: string;
-	/** Where the developer id came from: the organization profile, or the local default. */
+	/** Where the developer id came from: the organization profile, or none yet. */
 	source: 'organization' | 'default';
 	/** Whether a scaffold target exists (a workspace folder / a connected store). */
 	workspaceOpen: boolean;
@@ -501,7 +524,8 @@ export interface NewAppIdentity {
 	 *  from the wizard (host.appdev.registerDeveloper). Omitted = no form. */
 	canRegisterDeveloper?: boolean;
 	/** The host could not confirm the org's developer id (the lookup failed);
-	 *  the wizard says so up front, and Create re-checks before scaffolding. */
+	 *  the wizard says so in the Developer ID row. Creating the app does not
+	 *  wait on it: the files carry the slug. */
 	lookupFailed?: boolean;
 	/** Increases with every identity the host builds; a wizard ignores an
 	 *  identity older than the one it shows. Hosts without revisions omit it. */
@@ -512,10 +536,13 @@ export interface NewAppIdentity {
 // VIEW VOCABULARY
 // =============================================================================
 
-/** The activity views. Code editing lives outside the App Builder on every
-    host (VSCode edits natively; the web edits through the workspace
-    Explorer's file tabs) — there is no Code stage. */
-export type AppBuilderStage = 'dashboard' | 'design' | 'package' | 'store' | 'deploy';
+/** The activity views: DESIGN (the landing view) · PACKAGE · DEPLOY. Code
+    editing lives outside the App Builder on every host (VSCode edits
+    natively; the web edits through the workspace Explorer's file tabs) —
+    there is no Code stage. DASHBOARD was retired and STORE became a PACKAGE
+    side tab on 2026-11-16 (named-pipes mockups 1.x); the review thread
+    lives on PACKAGE › Review. */
+export type AppBuilderStage = 'design' | 'package' | 'deploy';
 
 /** The DESIGN pill panes. */
 export type DesignPane = 'preview' | 'components' | 'events' | 'console' | 'errors';

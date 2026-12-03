@@ -21,9 +21,9 @@
 # SOFTWARE.
 # =============================================================================
 
-from rocketlib import IGlobalBase, debug, warning
+from rocketlib import IGlobalBase, debug
 
-from ..landing_ai_base import ensure_dependencies, get_node_config, validate_credentials
+from ..landing_ai_base import ensure_dependencies
 
 
 class IGlobal(IGlobalBase):
@@ -32,10 +32,10 @@ class IGlobal(IGlobalBase):
     def __init__(self):
         """Declare instance attributes; heavy initialization happens in beginGlobal."""
         super().__init__()
-        self.parser = None
+        self._parser = None
 
     def beginGlobal(self):
-        """Install dependencies and build the shared parser instance."""
+        """Install dependencies and build the shared parser instance from the resolved config."""
         debug('Landing.ai Parse Global: starting global initialization')
 
         ensure_dependencies()
@@ -43,21 +43,14 @@ class IGlobal(IGlobalBase):
         from .parse import Parser
 
         bag = self.IEndpoint.endpoint.bag
-        self.parser = Parser(self.glb.logicalType, self.glb.connConfig, bag)
+        self._parser = Parser(self.config.node.provider, self.config, bag)
         debug('Landing.ai Parse Global: parser initialized')
 
-    def validateConfig(self):
-        """Validate config + credentials with a live ADE call (warn-only, like the LLM nodes)."""
-        try:
-            ensure_dependencies()
-            config = get_node_config(self.glb.logicalType, self.glb.connConfig)
-            err = validate_credentials(config)
-            if err:
-                warning(f'Landing.ai Parse: {err}')
-        except Exception as e:  # noqa: BLE001 — warn-only; never block canvas editing
-            warning(f'Landing.ai Parse: {e}')
+    def parser(self):
+        """The shared client (an accessor: instances read IGlobal through methods)."""
+        return self._parser
 
     def endGlobal(self):
         """Clean up resources when global configuration is being destroyed."""
         debug('Landing.ai Parse Global: cleanup')
-        self.parser = None
+        self._parser = None

@@ -28,8 +28,10 @@ This module provides named entity recognition capabilities using the
 RocketRide model server's transformers pipeline support.
 """
 
-from typing import Dict, Any, List
-from ai.common.config import Config
+from typing import Any, Dict, List, Mapping
+
+from rocketlib import debug, error
+
 from ai.common.models.transformers import pipeline
 
 
@@ -41,39 +43,34 @@ class NERRecognizer:
     extraction with confidence thresholding and result formatting.
     """
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, config: Mapping[str, Any]):
         """
         Initialize NER recognizer.
 
-        Args:
-            provider: Node provider name
-            connConfig: Node configuration
-            bag: Additional context bag
-        """
-        # Get configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        The confidence threshold and the metadata switch are each call's:
+        ``extract_entities`` takes the threshold, the instance reads the switch.
 
-        # Extract settings
-        self.model_name = config.get('model', 'dbmdz/bert-large-cased-finetuned-conll03-english')
-        self.aggregation_strategy = config.get('aggregation_strategy', 'simple')
-        self.min_confidence = config.get('min_confidence', 0.9)
-        self.store_in_metadata = config.get('store_in_metadata', True)
+        Args:
+            config: The control's resolved configuration (model, aggregation_strategy:
+                both shape the loaded pipeline); defaults are the schema's.
+        """
+        self.model_name = config['model']
+        self.aggregation_strategy = config['aggregation_strategy']
 
         # Initialize the NER pipeline
         # The pipeline will automatically use the model server if available,
         # or fall back to local execution
         self.ner_pipeline = pipeline(task='ner', model=self.model_name, aggregation_strategy=self.aggregation_strategy)
 
-        print(f'[NER] Initialized with model: {self.model_name}')
-        print(f'[NER] Aggregation strategy: {self.aggregation_strategy}')
-        print(f'[NER] Minimum confidence: {self.min_confidence}')
+        debug(f'ner: initialized with model {self.model_name}, aggregation {self.aggregation_strategy}')
 
-    def extract_entities(self, text: str) -> List[Dict[str, Any]]:
+    def extract_entities(self, text: str, min_confidence: float) -> List[Dict[str, Any]]:
         """
         Extract named entities from text.
 
         Args:
             text: Input text to process
+            min_confidence: The call's threshold: entities scoring below it are dropped
 
         Returns:
             List of entity dictionaries with keys:
@@ -104,7 +101,7 @@ class NERRecognizer:
                 raw_entities = results[0]['entities']
 
             # Filter by confidence threshold
-            filtered_entities = [entity for entity in raw_entities if entity.get('score', 0) >= self.min_confidence]
+            filtered_entities = [entity for entity in raw_entities if entity.get('score', 0) >= min_confidence]
 
             # Format results
             formatted_entities = []
@@ -122,7 +119,7 @@ class NERRecognizer:
             return formatted_entities
 
         except Exception as e:
-            print(f'[NER] Error extracting entities: {str(e)}')
+            error(f'ner: error extracting entities: {e}')
             return []
 
     def get_entity_summary(self, entities: List[Dict[str, Any]]) -> Dict[str, List[str]]:

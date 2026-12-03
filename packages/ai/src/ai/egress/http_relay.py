@@ -1,0 +1,2006 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The HTTP relay: a request from an engine, sent on with the real key (egress proxy plan §6.1).
+
+``/h/<type>/<path>`` is relayed to the type's upstream with the label
+swapped for the connection's real credential. What it guarantees:
+
+- **The node never holds a key.** The label arrives in ``x-rr-credential``
+  (from the base classes' client hooks) or, for a client with no hook, in the
+  type's own slot (a header, a query parameter, a path prefix). The relay
+  deletes every credential-shaped header the engine sent and writes the
+  connection's fields into every placement the type names. A label anywhere
+  else (a body, another header) is sent on as it is, so a node cannot get a
+  key written into a message it sends.
+- **Only what the type allows goes on.** A type's allow and deny rules are
+  matched against the raw path the relay forwards and the headers it sends,
+  the connection's credential among them (:mod:`ai.egress.rules`),
+  ``$scopes`` standing for the node's granted targets; a path a server could
+  read another way, or a query parameter whose decoded name or value holds a
+  control character (400 ``bad_query``), is refused before any rule is
+  tried. A type with no rules forwards its query as sent. Where the type says
+  a request's JSON body names targets (``bodyTargets``), every target it
+  names must be one of the grant's (:func:`check_body`).
+- **Nothing is buffered but what must be read.** The request body streams
+  upstream as it arrives and the response streams back as it arrives, each
+  SSE event on its own; bodies are relayed as raw bytes, never decoded or
+  re-encoded. A body whose targets are checked is read whole first (up to
+  :data:`~ai.egress.usage.MAX_JSON`) and sent exactly as read.
+- **A refusal never reaches the upstream.** An unknown type, a missing or
+  malformed label, an engine the proxy does not recognise, a label its engine
+  may not use, or a request the type's rules refuse is answered here with a
+  JSON error, before anything is sent on.
+- **A connection cannot aim the proxy inward.** The server's upstream client
+  is built ``public_only``: an origin is reached over TLS, at a public address
+  checked as the CONNECT listener checks one, and connected to at the address
+  that passed. Where private addresses are allowed, loopback and the private
+  ranges pass as well (plain http to those only); link-local and metadata
+  addresses never do.
+
+OAuth refresh and re-signing are added with E3 (plan §15).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextvars
+import json
+import logging
+import hashlib
+import re
+import socket
+import ssl
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
+from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
+
+import anyio
+import httpcore
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
+
+from .credential_types import CredentialType, CredentialTypes, FieldMissing, pem_problem
+from .destination import DestinationRefused, Resolver, is_private, resolve_destination
+from .flows import FlowError
+from .identity import EngineRef, Grant, Identity, IdentityError
+
+# CREDENTIAL_HEADER and ENGINE_HEADER live beside the label (so the engine's
+# client names them without importing this module); this module still offers
+# them under its own name, as its readers import them from here
+from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
+from .rules import (
+    PATH_SAFE,
+    BodyShapeError,
+    BodyTarget,
+    RuleError,
+    holds_control,
+    normalized_path,
+    object_path_verdict,
+    path_ambiguity,
+    query_pairs,
+    usable_target,
+)
+from .signers import SigningError
+from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
+
+_log = logging.getLogger(__name__)
+
+#: The port a URL with none uses, by scheme: a redirect to ``https://h:443`` is on ``https://h``.
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
+
+#: Hop-by-hop headers (RFC 9110 §7.6.1), never relayed in either direction.
+HOP_BY_HOP = frozenset(
+    {
+        'connection',
+        'keep-alive',
+        'proxy-authenticate',
+        'proxy-authorization',
+        'proxy-connection',
+        'te',
+        'trailer',
+        'transfer-encoding',
+        'upgrade',
+    }
+)
+
+#: Request headers that carry a credential or the proxy's own proof; never sent upstream.
+CREDENTIAL_SHAPED = frozenset({'authorization', 'x-api-key', 'api-key', CREDENTIAL_HEADER, ENGINE_HEADER})
+
+#: Methods that carry no body unless the engine said it sends one.
+_BODYLESS = frozenset({'GET', 'HEAD', 'DELETE', 'OPTIONS'})
+
+#: The encodings a usage tap can read from its copy (usage.py's decoder).
+_TAP_ENCODINGS = frozenset({'gzip', 'x-gzip', 'deflate', 'identity'})
+
+#: The last path segment of the endpoints that take ``stream_options.include_usage``
+#: (``/v1/chat/completions``, ``/v1/completions``). The Responses API refuses
+#: the field (its ``stream_options`` has ``include_obfuscation`` only) and
+#: reports usage in ``response.completed`` unasked.
+_INCLUDE_USAGE_ENDPOINT = 'completions'
+
+#: A label as it may sit in a path the engine sent, plain or with its ``~``
+#: escaped; masked in the audit line (label.py's three parts).
+_LABEL_SHAPED = re.compile(r'[0-9a-f]{32}(?:~|%7e)[A-Za-z0-9_-]{1,64}(?:~|%7e)[a-z0-9_.]*', re.IGNORECASE)
+
+#: The longest text one audit field keeps.
+_AUDIT_FIELD_MAX = 1024
+
+#: What a header value may not hold: anything but tab and printable ASCII. A
+#: line break or NUL would end the header early, and httpx writes a header in
+#: ASCII, so any other character would fail the request after the checks; a
+#: substituted field that holds one is refused.
+_HEADER_UNSAFE = re.compile(r'[^\t\x20-\x7e]')
+
+#: The shortest secret a response header is searched for anywhere in: a
+#: shorter one would turn up by chance inside ordinary values, so it is
+#: matched only as a header's whole value or one of its tokens.
+_LEAK_MIN = 8
+
+#: What separates a response header's tokens, where a short secret is looked
+#: for: list and parameter separators, and the ``=``, ``&`` and ``?`` of a
+#: cookie's assignment or an echoed query, so a value assigned there is a token.
+_HEADER_TOKENS = re.compile(r'[\s,;=&?]+')
+
+#: Response headers a body cannot be read without: one that holds a secret
+#: withholds the response, rather than relaying the body without it.
+#: (``transfer-encoding`` is hop-by-hop and never relayed in any case.)
+_REPRESENTATION = frozenset({b'content-encoding', b'content-type', b'content-length', b'transfer-encoding'})
+
+#: The scheme of the request a connection is opened for, set by the public
+#: transport around each request and read where the connection is opened.
+_SCHEME: contextvars.ContextVar[str] = contextvars.ContextVar('egress_upstream_scheme', default='https')
+
+
+def _printable(text: str) -> str:
+    """
+    Text an audit field can carry: one token, on one line, of bounded length.
+
+    Args:
+        text: The text, which may come from the engine or the provider.
+
+    Returns:
+        The text cut to :data:`_AUDIT_FIELD_MAX`, every space or control character made ``_``.
+    """
+    return ''.join(c if c.isprintable() and not c.isspace() else '_' for c in text[:_AUDIT_FIELD_MAX])
+
+
+def _audit_target(url: str) -> Tuple[str, str]:
+    """
+    The origin and path an audit line names for the URL a request went to.
+
+    Args:
+        url: The upstream URL, which carries the key when the provider takes
+            it in the query.
+
+    Returns:
+        ``(scheme://host[:port], path)``: the origin without any user info, the
+        path without its query, a label-shaped part of it masked; both empty
+        when the URL does not parse.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return '', ''
+    host = parts.netloc.rpartition('@')[2]
+    origin = f'{parts.scheme}://{host}' if host else ''
+    return _printable(origin), _printable(_LABEL_SHAPED.sub('<label>', parts.path))
+
+
+@dataclass
+class Traffic:
+    """
+    What one relayed request moved, handed to the meter when its response ends.
+
+    It carries what the server needs to book the request on its control and
+    to write its audit line, and nothing that could open the account: no key,
+    no label, no header and no body.
+
+    Attributes:
+        provider: The credential type's name.
+        status: The status the engine got: the upstream's, or the proxy's own
+            when the upstream was not reached or its response was withheld.
+        bytes_out: Request body bytes sent upstream.
+        bytes_in: Response body bytes relayed back, as they travelled (encoded).
+        usage: The provider's own token counts, when a tap could read them.
+        engine_id: The calling engine launch, as the identity recognised it.
+        control_id: The control the label names (``=control/<hex>``), from the grant.
+        node_id: The node whose credential was used: the label's account part.
+        method: The request's method.
+        origin: The upstream's ``scheme://host[:port]``, without any user info.
+        path: The upstream path, without its query; a label-shaped part masked.
+        started: When the relay took the request, in seconds since the epoch.
+        duration: Seconds from then until the response ended.
+        grpc_status: For a gRPC stream (:mod:`ai.egress.grpc_relay`), the
+            ``grpc-status`` it ended with, the proxy's own when it ended it;
+            None for an HTTP request, or a stream that ended with none.
+    """
+
+    provider: str
+    status: int
+    bytes_out: int = 0
+    bytes_in: int = 0
+    usage: Optional[Usage] = None
+    engine_id: str = ''
+    control_id: str = ''
+    node_id: str = ''
+    method: str = ''
+    origin: str = ''
+    path: str = ''
+    started: float = 0.0
+    duration: float = 0.0
+    grpc_status: Optional[int] = None
+
+    def audit(self) -> str:
+        """
+        The request's audit line (plan §11, "Audit").
+
+        Returns:
+            ``name=value`` fields on one line: time, control, node, engine,
+            provider, method, origin, path, status, bytes, duration and usage.
+            Never a body, a header, a key or a label.
+        """
+        when = datetime.fromtimestamp(self.started, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+        usage = 'none'
+        if self.usage is not None:
+            u = self.usage
+            usage = (
+                f'{_printable(u.model) or "unknown"}'
+                f'/in:{u.input}/out:{u.output}/cache_read:{u.cache_read}/cache_write:{u.cache_write}'
+            )
+        fields = (
+            ('time', when),
+            ('control', self.control_id),
+            ('node', self.node_id),
+            ('engine', self.engine_id),
+            ('provider', self.provider),
+            ('method', self.method),
+            ('origin', self.origin),
+            ('path', self.path),
+            ('status', self.status),
+            *((('grpc_status', self.grpc_status),) if self.grpc_status is not None else ()),
+            ('bytes_out', self.bytes_out),
+            ('bytes_in', self.bytes_in),
+            ('duration_ms', round(self.duration * 1000)),
+            ('usage', usage),
+        )
+        return ' '.join(f'{name}={value}' for name, value in fields)
+
+    def counters(self) -> Dict[str, int]:
+        """
+        The traffic as metering counters, named as plan §11 names them.
+
+        Returns:
+            Token counters from the usage, plus ``egress.bytes_out:<provider>``
+            and ``egress.bytes_in:<provider>``; zero counts left out.
+        """
+        counts = dict(self.usage.counters()) if self.usage else {}
+        if self.bytes_out:
+            counts[f'egress.bytes_out:{self.provider}'] = self.bytes_out
+        if self.bytes_in:
+            counts[f'egress.bytes_in:{self.provider}'] = self.bytes_in
+        return counts
+
+
+#: Called once per request sent on, when its response ends or the upstream could
+#: not be reached: (the grant, the traffic).
+Meter = Callable[[Grant, Traffic], None]
+
+#: Connect, read (no byte for this long), write and pool-wait limits, in seconds (plan §6.1).
+DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=30.0)
+
+
+#: The header a refusal names its code and sentence in as well, for a client
+#: that reads no body (a HEAD's answer has none): ``<code>: <sentence>``.
+REFUSAL_HEADER = 'x-rr-proxy-error'
+
+
+def _error(status: int, code: str, message: str) -> JSONResponse:
+    """
+    The proxy's own refusal, never the upstream's.
+
+    Its code and sentence go in the JSON body and, for a client that reads
+    no body (a HEAD's answer has none: an SDK's stat), in
+    :data:`REFUSAL_HEADER` too, printable ASCII and 300 characters at most.
+    Neither ever names a value.
+
+    Args:
+        status: The HTTP status.
+        code: A stable error code.
+        message: A sentence for the user.
+
+    Returns:
+        The JSON response.
+    """
+    reason = ''.join(c for c in f'{code}: {message}' if ' ' <= c <= '~')[:300]
+    return JSONResponse(
+        {'error': code, 'message': message},
+        status_code=status,
+        headers={'x-rr-proxy': 'refused', REFUSAL_HEADER: reason},
+    )
+
+
+def login_type_refusal(ctype: CredentialType) -> str:
+    """
+    Why a database login type is refused on an HTTP path (E6): the body of the 400 ``login_type``.
+
+    The WebSocket lane refuses one before it accepts, so the engine sees an
+    HTTP 403 with no body and never this sentence.
+
+    Args:
+        ctype: A login type (one with a ``protocol``).
+
+    Returns:
+        The sentence.
+    """
+    return f'The {ctype.name} connection is a database login: it is reached through the {ctype.protocol} listener'
+
+
+class Refused(Exception):
+    """
+    A request the relay refuses before anything is sent: an HTTP status, a stable code and a sentence naming nothing secret.
+
+    Attributes:
+        status: The HTTP status.
+        code: A stable error code.
+    """
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        """
+        Args:
+            status: The HTTP status.
+            code: The error code.
+            message: A sentence for the user; never a key, a label or a target.
+        """
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Rendered:
+    """
+    A type's handshake placements with a connection's fields written in: what a request carries upstream.
+
+    Attributes:
+        headers: ``(name, value)`` per header placement.
+        query: ``(name, value)`` per query placement.
+        path_prefix: The url placement's path prefix (``/bot<key>``), or ``''``.
+        signed: For a type that signs, ``(name, value)`` per value its signer
+            signs with that the connection holds (:mod:`ai.egress.signers`).
+    """
+
+    headers: Tuple[Tuple[str, str], ...] = ()
+    query: Tuple[Tuple[str, str], ...] = ()
+    path_prefix: str = ''
+    signed: Tuple[Tuple[str, str], ...] = ()
+
+
+def label_and_path(
+    ctype: CredentialType, header: Callable[[str], Optional[str]], query: Callable[[str], Optional[str]], path: str
+) -> Tuple[Optional[str], str]:
+    """
+    The label a request carries, and its path with a url placement's slot taken out.
+
+    The hooks' ``x-rr-credential`` comes first; a client with no hook carries
+    the label in the type's own slot: a header or query parameter, read
+    without the value's literal text (``Bearer``), or the path where a url
+    placement puts the key (``/bot<label>/...``). That path slot is taken out
+    whichever way the label came, so the key is never written beside it.
+
+    Args:
+        ctype: The credential type.
+        header: A request header's value by name.
+        query: A query parameter's value by name.
+        path: The path after ``/h/<type>``, from its first ``/``, raw.
+
+    Returns:
+        ``(label text or None, the path the type's rules and the upstream see)``.
+    """
+    # Step 1: a url slot leaves the path, whatever carries the label
+    slot = None
+    for placement in ctype.placements('url'):
+        split = placement.split_path(path)
+        if split is not None:
+            slot, path = split
+
+    # Step 2: the hook's header, else the first slot that holds one
+    hooked = header(CREDENTIAL_HEADER)
+    if hooked:
+        return hooked, path
+    for placement in ctype.auth:
+        if placement.kind == 'header':
+            found = placement.slot_text(header(placement.name))
+        elif placement.kind == 'query':
+            found = placement.value.label_in(query(placement.name))
+        elif placement.kind == 'url':
+            found = slot
+        elif placement.kind == 'sign' and placement.signer is not None:
+            # An SDK that signs carries the label where it puts its access key id
+            found = placement.signer.label_in(header)
+        else:
+            continue
+        if found:
+            return found, path
+    return None, path
+
+
+def check_request(
+    ctype: CredentialType,
+    targets: Sequence[str],
+    method: str,
+    path: str,
+    header_values: Callable[[str], Sequence[str]],
+    query: str = '',
+) -> None:
+    """
+    Refuse a request the type's rules do not let through.
+
+    Args:
+        ctype: The credential type.
+        targets: The grant's targets, which a rule's ``$scopes`` stands for.
+        method: The request's method (``GET`` for a WebSocket's connect).
+        path: The raw path the relay forwards, from its first ``/``, without the query.
+        header_values: Every value sent upstream for a header name
+            (:func:`header_values_in` over the list that is sent): a rule
+            judges the credential written into a placement header, never the
+            value the engine put there.
+        query: The query sent upstream, without its ``?``: a rule's ``query`` and
+            ``queryNames`` judge its parameters (``rules.query_pairs``).
+
+    Raises:
+        Refused: 400 ``bad_query`` for a query parameter whose decoded name
+            or value holds a control character, on a type whose rules are
+            enforced (an unruled type's query goes on as sent); 403
+            ``object_name_refused`` for an object path whose bucket segment
+            or name cannot be sent safely (``rules.object_path_verdict``,
+            each reason named); 403 ``request_not_allowed`` for an ambiguous
+            path, or one the rules refuse. The message names the type, never
+            the path, a target, a parameter or a header's value.
+    """
+    # Step 1: a type with no rule and no scopes lets every request through,
+    # its query as sent: no rule runs, so nothing can be slipped past
+    rules = ctype.rules
+    if not rules.enforced:
+        return
+
+    # Step 2: the query decoded once, as every rule reads it; a control
+    # character in a name or a value is refused before any rule is tried, so
+    # no rule's "$" or "." ever meets a "\n" or a "\r" (rules.holds_control)
+    pairs = query_pairs(query)
+    if any(holds_control(name) or holds_control(value) for name, value in pairs):
+        raise Refused(
+            400,
+            'bad_query',
+            f'A query parameter holds a control character once decoded: the {ctype.name} credential is not used for it',
+        )
+
+    # Step 3: a path a server could read as something no rule saw. On one of
+    # the type's object paths (R261) the bucket is judged strictly and the
+    # object's name goes as data, refused only for a reason named; any other
+    # path is judged whole. Each way a server may read the path is one a deny
+    # rule reads too: its unreserved escapes decoded (R337), and on an object
+    # path the most lenient reading of all
+    readings = [normalized_path(path)]
+    structure: Tuple[str, ...] = ()
+    verdict = object_path_verdict(path, ctype.object_paths) if ctype.object_paths else None
+    if verdict is not None and verdict.fits:
+        if verdict.refusal is not None:
+            raise Refused(
+                403, 'object_name_refused', f'{verdict.refusal}: the {ctype.name} credential is not used for it'
+            )
+        readings.extend(verdict.readings)
+        structure = verdict.structure
+    else:
+        reason = path_ambiguity(path)
+        if reason is not None:
+            raise Refused(
+                403,
+                'request_not_allowed',
+                f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
+            )
+
+    # Step 4: deny wins; an allow list must match; scopes with no allow list allow nothing
+    try:
+        permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings, structure)
+    except RuleError:
+        permitted = False
+    # On an object path, a bucket the grant does not hold is named, so a tool's
+    # caller (often a model) can act on it: the name it sent, never the list
+    if not permitted and verdict is not None and verdict.fits and targets is not None and verdict.scope not in targets:
+        raise Refused(
+            403,
+            'request_not_allowed',
+            f'The {ctype.name} connection does not list "{verdict.scope}": name one it lists, or ask its owner to add it',
+        )
+    if not permitted:
+        raise Refused(403, 'request_not_allowed', f'The {ctype.name} credential does not allow this request')
+
+
+def _unique_members(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """
+    One object of a JSON body, refused when it names a member twice.
+
+    Python's parser keeps the last of two same-named members and a server
+    may keep the first, so the target judged here and the one the server
+    reads could differ.
+
+    Raises:
+        ValueError: A member named twice.
+    """
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError('a member named twice')
+    return members
+
+
+def _no_constant(name: str) -> Any:
+    """
+    Refuse ``NaN``, ``Infinity`` and ``-Infinity``, which Python's parser takes and JSON does not.
+
+    Raises:
+        ValueError: Always.
+    """
+    raise ValueError(f'{name} is not JSON')
+
+
+async def read_whole_body(request: Request, ctype: CredentialType) -> bytes:
+    """
+    A request's whole body, read for a check of the targets it names: :data:`MAX_JSON` bytes at most.
+
+    Args:
+        request: The engine's request.
+        ctype: The credential type, which a refusal names.
+
+    Returns:
+        The body's bytes, exactly as the engine sent them.
+
+    Raises:
+        Refused: 413 ``request_too_large`` for a body declared or found to be
+            over the limit; it is never sent on in part.
+    """
+    too_large = Refused(
+        413,
+        'request_too_large',
+        f'The {ctype.name} request body is over the {MAX_JSON // (1024 * 1024)} MiB the proxy reads to check it',
+    )
+    length = request.headers.get('content-length', '')
+    if length.isdigit() and int(length) > MAX_JSON:
+        raise too_large
+    chunks: List[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_JSON:
+            raise too_large
+        chunks.append(chunk)
+    return b''.join(chunks)
+
+
+def check_body(ctype: CredentialType, entries: Sequence[BodyTarget], targets: Sequence[str], body: bytes) -> None:
+    """
+    Refuse a JSON body that names a target the grant does not hold.
+
+    An empty body names nothing. Any other must be JSON as a server reads it:
+    UTF-8, no member named twice in one object, no ``NaN`` or ``Infinity``.
+    Every value found at an entry's paths must then be text that is one of
+    the grant's usable targets; a path that finds nothing is fine, and a
+    body holding anything but an object (or ``null``) where a path reads
+    one is refused (``rules.BodyPath.values``).
+
+    Args:
+        ctype: The credential type.
+        entries: Its ``bodyTargets`` entries that match the request.
+        targets: The grant's targets.
+        body: The whole body, as read.
+
+    Raises:
+        Refused: 403 ``request_not_allowed`` for a body that is not JSON, one
+            in another shape where a path reads, or one naming anything else.
+            The message names the type, never a value or a target.
+    """
+    # Step 1: the body as JSON, read as strictly as a server reads it
+    if not body:
+        return
+    try:
+        document = json.loads(body.decode('utf-8'), object_pairs_hook=_unique_members, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        # ValueError covers a body that is not UTF-8; RecursionError, nesting past the parser's limit
+        raise Refused(
+            403, 'request_not_allowed', f'The {ctype.name} credential sends this request with a JSON body only'
+        ) from None
+
+    # Step 2: every value at every path, one of the grant's targets; a body
+    # holding anything else on the way there (an object written as an array
+    # of its fields, which a server reads too) is refused, never read past
+    granted = frozenset(target for target in targets if usable_target(target))
+    try:
+        for entry in entries:
+            for value in entry.values(document):
+                if not isinstance(value, str) or value not in granted:
+                    raise Refused(
+                        403,
+                        'request_not_allowed',
+                        f'The {ctype.name} credential does not allow a body naming that target',
+                    )
+    except BodyShapeError:
+        raise Refused(
+            403,
+            'request_not_allowed',
+            f'The {ctype.name} credential does not allow a body holding anything but an object where a target may be named',
+        ) from None
+
+
+def _path_value(value: Optional[str]) -> Optional[str]:
+    """A field's value as a path carries it: escaped, so it stays inside one segment."""
+    return None if value is None else quote(value, safe=PATH_SAFE)
+
+
+def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
+    """
+    The type's header, query and url placements, with the connection's fields written in.
+
+    An optional placement (``"optional": true``) naming a field the
+    connection leaves out or empty is left out whole: a keyless connection
+    sends no ``Authorization`` at all, never a bare ``Bearer``. The engine's
+    own header in that slot is dropped all the same (:func:`_upstream_headers`).
+
+    Args:
+        ctype: The credential type.
+        grant: The connection's fields, secret and plain.
+
+    Returns:
+        The rendered placements.
+
+    Raises:
+        Refused: 403 ``credential_incomplete`` for a field the connection
+            does not hold that a placement other than an optional one
+            names (named, never a value), 403 ``unsupported_credential``
+            for a value no header can carry.
+    """
+    headers: List[Tuple[str, str]] = []
+    query: List[Tuple[str, str]] = []
+    prefix = ''
+    signed: List[Tuple[str, str]] = []
+    try:
+        for placement in ctype.auth:
+            if placement.left_out(grant.value):
+                continue
+            if placement.kind == 'sign' and placement.signer is not None:
+                # What the signer signs with: every value it needs, and each
+                # one it may take that the connection holds
+                for name, template in placement.values:
+                    try:
+                        signed.append((name, template.render(grant.value)))
+                    except FieldMissing:
+                        if name in placement.signer.required:
+                            raise
+            elif placement.kind == 'header':
+                # base64 is ASCII, so an encoded value always passes the check below
+                value = placement.encode(placement.value.render(grant.value))
+                if _HEADER_UNSAFE.search(value):
+                    raise Refused(
+                        403, 'unsupported_credential', f'The {ctype.name} connection holds a value no header can carry'
+                    )
+                headers.append((placement.name, value))
+            elif placement.kind == 'query':
+                query.append((placement.name, placement.value.render(grant.value)))
+            elif placement.kind == 'url':
+                prefix = placement.value.render(lambda name: _path_value(grant.value(name)))
+    except FieldMissing as missing:
+        raise Refused(
+            403, 'credential_incomplete', f'The {ctype.name} connection has no {missing.name} field'
+        ) from None
+    return Rendered(tuple(headers), tuple(query), prefix, tuple(signed))
+
+
+@dataclass(frozen=True)
+class SecretTexts:
+    """
+    The forms a connection's secrets travel in, to keep any of them out of the response headers that go back to the engine.
+
+    Attributes:
+        anywhere: The forms of a secret at least :data:`_LEAK_MIN` long,
+            searched for anywhere in a value.
+        whole: The forms of a shorter one, which would turn up by chance
+            inside ordinary values: matched only as a whole value or one of
+            its tokens.
+    """
+
+    anywhere: FrozenSet[str] = frozenset()
+    whole: FrozenSet[str] = frozenset()
+
+    def found_in(self, value: str) -> bool:
+        """
+        Whether a response header's value holds a secret.
+
+        Args:
+            value: The header's value, its bytes read as latin-1.
+
+        Returns:
+            True when a long secret's form is anywhere in it, or a short
+            one's is the whole value or one of its tokens (split on
+            whitespace, ``,``, ``;``, ``=``, ``&`` and ``?``: the value of
+            ``api_key=<key>`` or of an echoed query parameter is a token).
+        """
+        if any(text in value for text in self.anywhere):
+            return True
+        if not self.whole:
+            return False
+        return value.strip() in self.whole or any(token in self.whole for token in _HEADER_TOKENS.split(value))
+
+
+def secret_texts(grant: Grant, ctype: Optional[CredentialType] = None) -> SecretTexts:
+    """
+    The forms a connection's secrets travel in: as written, path-escaped, query-encoded and in base64.
+
+    With the type, a header placement that base64-encodes a value with text
+    around the secret (``"Bearer $apikey"``) adds the encoded rendered value
+    too: its base64 is not the base64 of the secret alone.
+
+    Args:
+        grant: The grant.
+        ctype: The connection's type, or None.
+
+    Returns:
+        Each secret field's value as written (and as a header's UTF-8 bytes
+        read as latin-1 show it), path-escaped (``%20`` for a space, as a url
+        placement writes it) and query-encoded (``+``, as :func:`urlencode`
+        writes a query placement): searched for anywhere when the value is at
+        least :data:`_LEAK_MIN` long, else matched whole. An empty value is
+        left out.
+    """
+    anywhere, whole = set(), set()
+    for value in grant.secrets.values():
+        if not value:
+            continue
+        # surrogatepass: a value no strict encoder writes still has its forms,
+        # and this filter never fails a response over one
+        forms = {
+            value,
+            value.encode('utf-8', 'surrogatepass').decode('latin-1'),
+            quote(value, safe=PATH_SAFE, errors='surrogatepass'),
+            quote_plus(value, errors='surrogatepass'),
+            # as a base64 placement writes a value that is the secret alone
+            base64.b64encode(value.encode('utf-8', 'surrogatepass')).decode('ascii'),
+        }
+        (anywhere if len(value) >= _LEAK_MIN else whole).update(forms)
+    # Each base64 header placement that reads a secret field, as it is written
+    for placement in ctype.auth if ctype is not None else ():
+        if placement.kind != 'header' or placement.encoding != 'base64' or placement.value is None:
+            continue
+        if not set(placement.value.names) & set(grant.secrets):
+            continue
+        try:
+            encoded = placement.encode(placement.value.render(grant.value))
+        except FieldMissing:
+            continue
+        if encoded:
+            (anywhere if len(encoded) >= _LEAK_MIN else whole).add(encoded)
+    return SecretTexts(frozenset(anywhere), frozenset(whole))
+
+
+def _upstream_headers(request: Request, ctype: CredentialType, rendered: Rendered) -> List[Tuple[str, str]]:
+    """
+    The headers sent upstream: the engine's, less hop-by-hop and credential-shaped ones, plus the type's.
+
+    The type's header rules judge this list (:func:`header_values_in`), with
+    the upstream's ``host`` before it (httpx writes that one from the URL),
+    so every header the relay sets is set here. The one exception is the
+    ``content-length`` of a body the relay holds whole (one read for the
+    targets it names, or one rewritten to ask for usage), set once that body
+    is read, which happens only for a request the rules let through.
+
+    Args:
+        request: The engine's request.
+        ctype: The credential type.
+        rendered: Its placements, written.
+
+    Returns:
+        The header list.
+    """
+    # Step 1: everything the engine sent that is neither hop-by-hop, nor a
+    # credential, nor one of the type's own slots, nor ``host`` (httpx sets it)
+    drop = HOP_BY_HOP | CREDENTIAL_SHAPED | {'host'} | {p.name for p in ctype.placements('header')}
+    signing = ctype.signing
+    if signing is not None and signing.signer is not None:
+        # The engine's signature, and what it signed with: the signer writes them anew
+        drop = drop | signing.signer.drops
+    headers = [(k, v) for k, v in request.headers.items() if k.lower() not in drop]
+
+    # Step 2: the connection's credential in the type's header slots
+    headers.extend(rendered.headers)
+
+    # Step 3: a usage tap can read only what it can decode: ask for nothing else
+    if ctype.usage:
+        headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
+        headers.append(('accept-encoding', _tap_accept_encoding(request.headers.get('accept-encoding'))))
+    return headers
+
+
+def header_values_in(headers: Sequence[Tuple[str, str]]) -> Callable[[str], List[str]]:
+    """
+    Every value a header list holds for a name: what :func:`check_request` matches a header rule on.
+
+    Args:
+        headers: ``(name, value)`` pairs, as they go upstream.
+
+    Returns:
+        A lookup from a header name, in any case, to its values in the list's order.
+    """
+
+    def values(name: str) -> List[str]:
+        """The values the list holds for one header name."""
+        wanted = name.lower()
+        return [value for key, value in headers if key.lower() == wanted]
+
+    return values
+
+
+def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered) -> str:
+    """
+    The query string sent upstream, with the connection's credential in the type's query slots.
+
+    Args:
+        request: The engine's request.
+        ctype: The credential type.
+        rendered: Its placements, written.
+
+    Returns:
+        The query string, without its ``?``: the engine's own parameters
+        byte for byte as it sent them (a ``%20`` stays ``%20``, a ``+`` a
+        ``+``: a provider that reads ``+`` literally is asked for exactly
+        what the engine asked for), then the type's slots. The rules judge
+        this string and the request line carries it (R261).
+    """
+    # Step 1: the query as the engine sent it, from the scope: ``request.url``
+    # is rebuilt from the decoded path, so a %3F in the path would move into
+    # its query. A type with no query placement leaves it exactly as it came
+    query = (request.scope.get('query_string') or b'').decode('latin-1')
+    slots = {p.name for p in ctype.placements('query')}
+    if not slots:
+        return query
+
+    # Step 2: a query placement replaces whatever the engine put in its slot
+    # (by its name, decoded as a server reads it); an optional one left out
+    # (render_auth) drops it all the same. Every other segment is kept as it
+    # was sent, and the slots are added after, each name and value escaped
+    kept = [part for part in query.split('&') if unquote_plus(part.partition('=')[0]) not in slots] if query else []
+    added = [f'{quote(name, safe="")}={quote(value, safe="")}' for name, value in rendered.query]
+    return '&'.join([*kept, *added])
+
+
+#: The prefix of the headers the proxy marks its own answers with (``x-rr-proxy``,
+#: ``x-rr-proxy-error``): never an upstream's, so a node that believes them
+#: (``ai.egress.client.proxy_refusal``, objstore, azure) believes only the proxy.
+PROXY_HEADER_PREFIX = b'x-rr-proxy'
+
+
+def _response_headers(headers: Iterable[Tuple[bytes, bytes]]) -> List[Tuple[bytes, bytes]]:
+    """
+    The upstream's response headers as raw bytes, less hop-by-hop ones and the proxy's own, names lowercased.
+
+    An upstream that sends ``x-rr-proxy: refused`` or ``x-rr-proxy-error``
+    would have its own text reported as the proxy's refusal (and a real
+    provider 401 read as anything but): every ``x-rr-proxy*`` header is the
+    proxy's alone, so an upstream's is dropped.
+
+    Args:
+        headers: The upstream's raw headers.
+
+    Returns:
+        The header list, ready for an ASGI response.
+    """
+    return [
+        (k.lower(), v)
+        for k, v in headers
+        if k.lower().decode('latin-1') not in HOP_BY_HOP and not k.lower().startswith(PROXY_HEADER_PREFIX)
+    ]
+
+
+def _tap_accept_encoding(value: Optional[str]) -> str:
+    """
+    The ``Accept-Encoding`` sent upstream when a usage tap reads the response: only encodings the tap can decode.
+
+    Args:
+        value: The engine's own header, or None.
+
+    Returns:
+        The engine's list less what the tap cannot read (``br``, ``zstd`` …),
+        or ``identity`` when nothing is left.
+    """
+    if not value:
+        return 'identity'
+    kept = [part.strip() for part in value.split(',') if part.split(';', 1)[0].strip().lower() in _TAP_ENCODINGS]
+    return ', '.join(kept) if kept else 'identity'
+
+
+def _takes_include_usage(upstream_path: str) -> bool:
+    """
+    Whether an upstream endpoint accepts ``stream_options.include_usage``.
+
+    Args:
+        upstream_path: The path sent upstream, without the provider's prefix.
+
+    Returns:
+        True for chat completions and completions; False for everything else,
+        the Responses API among them.
+    """
+    path = upstream_path.split('?', 1)[0].rstrip('/')
+    return path.rsplit('/', 1)[-1] == _INCLUDE_USAGE_ENDPOINT
+
+
+def _effective_port(port: Optional[int], scheme: str) -> Optional[int]:
+    """
+    A URL's port as it is reached: the one it names, or its scheme's default when it names none.
+
+    Args:
+        port: The port parsed from the URL, None when it names none (``0`` is a port it names).
+        scheme: The URL's scheme, lower case.
+
+    Returns:
+        The port; None for a scheme with no default and no port named.
+    """
+    return _DEFAULT_PORTS.get(scheme) if port is None else port
+
+
+def _rewrite_location(
+    value: str, origin: str, provider: str, proxy_base: str, key_prefix: str = '', route_prefix: Optional[str] = None
+) -> Optional[str]:
+    """
+    Point a redirect on the connection's own origin back through the proxy.
+
+    A redirect to any other origin is left as it is, and no key goes with it:
+    the engine's client follows it directly (its clients are built with
+    ``trust_env=False``, so not through the CONNECT listener), and the client
+    hooks strip both egress headers off any origin but the proxy's. Under the
+    lockdown (E8) that direct hop fails; routing it through CONNECT is E8's.
+
+    One origin is one scheme, host (in any case) and port, a port left out
+    being its scheme's default: ``https://api.example:443/x`` is on
+    ``https://api.example``.
+
+    Args:
+        value: The upstream's ``Location``.
+        origin: The connection's upstream origin.
+        provider: The credential type's name.
+        proxy_base: The proxy's base URL as the engine reached it.
+        key_prefix: The url placement's path prefix with the key in it
+            (``/bot<key>``): taken out of a path that starts with it, so the
+            engine is pointed at the proxy's path, never at the key.
+        route_prefix: The proxy path the type is served under: ``/h/<type>``
+            when None; ``''`` for a type served unprefixed (E4), whose
+            redirects come back on the proxy's root.
+
+    Returns:
+        The ``Location`` to relay: as it came when it does not parse
+        (``http://a]b/x``, which httpx accepts and ``urlsplit`` refuses).
+        None, so the header is dropped as a header holding a secret is, for
+        a path that runs on from the key's prefix inside the key's own
+        segment (``/bot<key>abc``): the proxy has no path for it.
+    """
+
+    def keyless(path: str) -> Optional[str]:
+        # A path under the key's prefix is the proxy's path below it: the
+        # prefix alone, or followed by "/", a query or a fragment. One that
+        # runs on in the key's segment is under no proxy path: None
+        if key_prefix and path.startswith(key_prefix):
+            path = path[len(key_prefix) :]
+            if path[:1] not in ('', '/', '?', '#'):
+                return None
+        return path
+
+    route = f'/h/{provider}' if route_prefix is None else route_prefix
+
+    # Step 1: an absolute URL on the connection's own origin goes through the
+    # proxy. A scheme-relative one (``//host/path``) is on the origin's scheme,
+    # so it is the same origin when its host is
+    try:
+        parts = urlsplit(value)
+        own = urlsplit(origin)
+        if parts.netloc:
+            scheme = (parts.scheme or own.scheme).lower()
+            # A port that does not parse raises here, and the value is relayed
+            # as it came. Only a port left out is the scheme's default: an
+            # explicit :0 is port 0, never the origin's
+            same = (scheme, parts.hostname or '', _effective_port(parts.port, scheme)) == (
+                own.scheme.lower(),
+                own.hostname or '',
+                _effective_port(own.port, own.scheme.lower()),
+            )
+    except ValueError:
+        return value
+    if parts.netloc:
+        # Userinfo is never part of the origin: a Location carrying it is another origin
+        if not same or '@' in parts.netloc:
+            return value
+        lead = f'{parts.scheme}:' if parts.scheme else ''
+        rest = keyless('/' + value[len(f'{lead}//{parts.netloc}') :].lstrip('/'))
+        if rest is None:
+            return None
+        return f'{proxy_base.rstrip("/")}{route}/{rest.lstrip("/")}'
+
+    # Step 2: a path on the upstream's root is a path under the type's prefix.
+    # The key's prefix itself (alone, or before a query or fragment) is the
+    # type's root, which the route takes with its slash: /h/<type>/
+    if value.startswith('/') and not value.startswith('//'):
+        rest = keyless(value)
+        if rest is None:
+            return None
+        if rest[:1] in ('', '?', '#'):
+            rest = '/' + rest
+        return f'{route}{rest}'
+
+    # Step 3: a relative path already resolves under the type's prefix
+    return value
+
+
+class _RelayedResponse(StreamingResponse):
+    """
+    The upstream's response on its way to the engine, released however the sending ends.
+
+    Starlette sends ``http.response.start`` before it starts the body. An
+    engine that hangs up at that send (the send raises, or the task is
+    cancelled) leaves the body generator unstarted, so its ``finally`` never
+    runs; this response runs the release itself once the sending is over.
+    """
+
+    def __init__(
+        self, content: AsyncIterator[bytes], release: Callable[[], Awaitable[None]], *, status_code: int
+    ) -> None:
+        """
+        Args:
+            content: The body, relayed as it arrives.
+            release: Releases the upstream response and tells the meter; safe to call more than once.
+            status_code: The upstream's status.
+        """
+        super().__init__(content, status_code=status_code)
+        self._release = release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """
+        Send the response, then release the upstream on every path, a failure or cancellation included.
+
+        Raises:
+            BaseException: Whatever the sending raised, cancellation included, after the release.
+        """
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._release()
+
+
+#: The most TLS settings (a CA, or the check off) the relay keeps a client for at once.
+MAX_TLS_CLIENTS = 64
+
+
+class TlsClients:
+    """
+    The upstream clients for a store's own TLS (O7): the shared one, and one per CA or with the check off.
+
+    A connection whose type reads ``tls`` may name a CA its store's
+    certificate is checked against (beside the usual roots), or, on a
+    signing type, turn the check off. Each such setting gets its own client
+    (its own pool, since a pool's connections carry one TLS context), built
+    by the service's factory with the same destination checks as the shared
+    one, kept for :data:`MAX_TLS_CLIENTS` settings at most, the oldest
+    closed. A connection with neither uses the shared client, exactly as
+    before. A connection with the check off is logged once per keyring row.
+    """
+
+    def __init__(self, shared: httpx.AsyncClient, factory: Optional[Callable[[Any], httpx.AsyncClient]] = None) -> None:
+        """
+        Args:
+            shared: The relay's shared upstream client.
+            factory: Builds a client like the shared one from a TLS context
+                (``create_upstream_client(verify=...)`` with the service's
+                settings); None builds a plain one (tests).
+        """
+        self._shared = shared
+        self._factory = factory or (
+            lambda verify: httpx.AsyncClient(
+                verify=verify, follow_redirects=False, trust_env=False, timeout=DEFAULT_TIMEOUT
+            )
+        )
+        self._clients: 'OrderedDict[Tuple[str, bool], httpx.AsyncClient]' = OrderedDict()
+        self._warned: set = set()
+
+    def client_for(self, ctype: CredentialType, grant: Grant) -> httpx.AsyncClient:
+        """
+        The client a connection's requests go upstream with.
+
+        Args:
+            ctype: The connection's type.
+            grant: The connection's grant: its plain fields hold the TLS settings.
+
+        Returns:
+            The shared client, or the one for the connection's CA or check off.
+
+        Raises:
+            Refused: 403 ``unsupported_credential`` for a CA that is not PEM
+                (refused at save; kept here for a row saved before).
+        """
+        if ctype.tls is None:
+            return self._shared
+        ca = grant.fields.get(ctype.tls.ca) if ctype.tls.ca else None
+        ca = ca if isinstance(ca, str) and ca.strip() else ''
+        # A grant's plain fields hold a flag as "true" or "false" (task_identity._plain_fields)
+        held = grant.fields.get(ctype.tls.verify) if ctype.tls.verify else None
+        verify = not (held is False or (isinstance(held, str) and held.strip().lower() == 'false'))
+        if not ca and verify:
+            return self._shared
+        if not verify and grant.row_id not in self._warned:
+            self._warned.add(grant.row_id)
+            _log.warning(
+                "The %s connection %s does not verify its store's certificate (%s): anyone between the "
+                'server and the store can pose as it and read the data both ways',
+                ctype.name,
+                grant.row_id or grant.account,
+                urlsplit(grant.origin).hostname or '',
+            )
+        key = (hashlib.sha256(ca.encode('utf-8')).hexdigest() if ca else '', verify)
+        client = self._clients.get(key)
+        if client is not None:
+            self._clients.move_to_end(key)
+            return client
+        if ca:
+            problem = pem_problem(ctype.tls.ca, ca)
+            if problem:
+                raise Refused(403, 'unsupported_credential', f'The {ctype.name} connection cannot be used: {problem}')
+        context = httpx.create_ssl_context(verify=verify, trust_env=False)
+        if ca and verify:
+            context.load_verify_locations(cadata=ca)
+        client = self._clients[key] = self._factory(context)
+        if len(self._clients) > MAX_TLS_CLIENTS:
+            _, oldest = self._clients.popitem(last=False)
+            asyncio.get_running_loop().create_task(oldest.aclose())
+        return client
+
+
+#: What a certificate check's message says, and the cause a 502 names for it (no host, no value).
+_CERTIFICATE_CAUSES = (
+    ('self-signed', 'its certificate is self-signed and no CA given for it trusts it'),
+    ('unable to get local issuer', "its certificate's authority is not one the proxy trusts (give its CA)"),
+    ('unable to get issuer', "its certificate's authority is not one the proxy trusts (give its CA)"),
+    ('hostname mismatch', "its certificate is not valid for the endpoint's host name"),
+    ('ip address mismatch', "its certificate is not valid for the endpoint's address"),
+    ('expired', 'its certificate has expired'),
+    ('not yet valid', 'its certificate is not valid yet'),
+)
+
+
+def unreachable_cause(error: BaseException) -> str:
+    """
+    Why the upstream could not be reached, as a cause class a person can act on: never a host, an address or a value.
+
+    O7/O16: a bare "could not be reached" hid a TLS failure (a private CA,
+    a self-signed store) behind what looked like a network fault.
+
+    Args:
+        error: httpx's transport error.
+
+    Returns:
+        A phrase: the TLS check and why, the TLS handshake, the host name's
+        lookup, a refused connection, a timeout, or a broken connection.
+    """
+    seen = []
+    current: Optional[BaseException] = error
+    while current is not None and len(seen) < 8:
+        seen.append(current)
+        current = current.__cause__ or current.__context__
+    for item in seen:
+        if isinstance(item, ssl.SSLCertVerificationError):
+            text = f'{item.verify_message or ""} {item}'.lower()
+            for marker, cause in _CERTIFICATE_CAUSES:
+                if marker in text:
+                    return f'the TLS check of its certificate failed: {cause}'
+            return 'the TLS check of its certificate failed'
+    text = ' '.join(str(item) for item in seen).lower()
+    if 'certificate verify failed' in text:
+        for marker, cause in _CERTIFICATE_CAUSES:
+            if marker in text:
+                return f'the TLS check of its certificate failed: {cause}'
+        return 'the TLS check of its certificate failed'
+    for item in seen:
+        if isinstance(item, ssl.SSLError):
+            return 'the TLS handshake failed'
+        if isinstance(item, socket.gaierror):
+            return "the endpoint's host name did not resolve (DNS)"
+        if isinstance(item, ConnectionRefusedError):
+            return 'the connection was refused'
+        if isinstance(item, (TimeoutError, httpx.ConnectTimeout)):
+            return 'the connection timed out'
+    if 'getaddrinfo' in text or 'name or service not known' in text or 'nodename nor servname' in text:
+        return "the endpoint's host name did not resolve (DNS)"
+    if 'refused' in text:
+        return 'the connection was refused'
+    if isinstance(error, httpx.ConnectError):
+        return 'no connection could be made'
+    if isinstance(error, httpx.RemoteProtocolError):
+        return 'it broke the HTTP protocol'
+    return 'the connection broke'
+
+
+def create_http_app(
+    *,
+    identity: Identity,
+    types: CredentialTypes,
+    client: httpx.AsyncClient,
+    peer_of: Callable[[Request], Optional[str]] = lambda request: request.client.host if request.client else None,
+    meter: Optional[Meter] = None,
+    tls_factory: Optional[Callable[[Any], httpx.AsyncClient]] = None,
+) -> FastAPI:
+    """
+    The relay's ASGI app.
+
+    Args:
+        identity: Recognises the calling engine and resolves its labels.
+        types: The credential types: where each one's credential goes and what it allows.
+        client: The upstream client, shared by every request: its pool holds
+            the expensive connections to providers. Built with
+            ``follow_redirects=False`` and no automatic decompression in play,
+            since bodies are relayed raw.
+        peer_of: The address a request's connection comes from.
+        meter: Called once per request sent on, when its response ends or
+            the upstream could not be reached (with the proxy's own status),
+            with the grant and what moved. It runs on the proxy's loop and
+            must not block; an error in it is logged and never reaches the
+            engine.
+        tls_factory: Builds a client like ``client`` from a TLS context, for
+            a connection with its own CA or with the check off (O7,
+            :class:`TlsClients`); None builds a plain one.
+
+    Returns:
+        The app, to serve on the proxy's own listener.
+    """
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    tls_clients = TlsClients(client, tls_factory)
+
+    @app.api_route(
+        '/h/{provider_name}/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
+    )
+    async def relay(provider_name: str, path: str, request: Request) -> Response:
+        """Relay one request to its type's upstream with the connection's credential (the raw path, never the decoded ``path``)."""
+        # Step 1: the type; the request's time and duration start here
+        started, clock = time.time(), time.perf_counter()
+        provider = types.get(provider_name)
+        if provider is None:
+            refusal = types.refusal(provider_name)
+            if refusal is not None:
+                return _error(403, 'unsupported_credential_type', refusal)
+            return _error(404, 'unknown_provider', f'The proxy knows no credential type named {provider_name!r}')
+        # A database login (E6) has no HTTP upstream: its driver logs in at its protocol's listener
+        if getattr(provider, 'protocol', None):
+            return _error(400, 'login_type', login_type_refusal(provider))
+        # A gRPC type is served by the gRPC listener only: its rules judge
+        # gRPC method paths, never an HTTP request's
+        if provider.transport != 'http':
+            return _error(403, 'unsupported_credential_type', f'The {provider.name} credential is used over gRPC only')
+
+        # Step 2: the path, taken raw, so an escaped character (a %2F in an
+        # object key) reaches the upstream as the engine sent it, and never
+        # decoded: a type name with an escape in it (/h/%71drant/) is routed by
+        # its decoded name, and the decoded path would make a %3F the query's
+        # start after the rules judged it part of the path. A path the engine
+        # did not send under the type's own prefix is refused
+        raw_path = (request.scope.get('raw_path') or b'').decode('latin-1')
+        prefix = f'/h/{provider.name}/'
+        if not raw_path.startswith(prefix):
+            return _error(400, 'bad_path', f'The request path is not under /h/{provider.name}/ as sent')
+
+        # A "#" anywhere in the request target: one parser keeps it in the
+        # path or the query (h11 puts "#..." in the query string) and httpx
+        # sends nothing after it, so a rule would judge text the upstream
+        # never gets. Refused, path and query alike
+        raw_query = (request.scope.get('query_string') or b'').decode('latin-1')
+        if '#' in raw_path or '#' in raw_query:
+            return _error(400, 'bad_path', 'The request target holds a "#", which would end it upstream')
+
+        # Then the label, from the hook's header or the type's slot. A path
+        # the upstream is sent holds no "?" or "#": httpx would end the path
+        # there (a server ends a raw path at "?", and h11 lets "#" through)
+        text, node_path = label_and_path(
+            provider, request.headers.get, request.query_params.get, '/' + raw_path[len(prefix) :]
+        )
+        if '?' in node_path or '#' in node_path:
+            return _error(400, 'bad_path', 'The request path holds a "?" or "#", which would end it upstream')
+        if not text:
+            return _error(401, 'no_credential', 'The request carries no credential label')
+        try:
+            label = parse_label(text)
+        except LabelError:
+            return _error(401, 'bad_credential', 'The request carries a malformed credential label')
+
+        # Step 3: the calling engine, then what its label may reach. An SDK
+        # that signs carries the engine's token where it puts a session token
+        signing = provider.signing
+        token = request.headers.get(ENGINE_HEADER)
+        if not token and signing is not None and signing.signer is not None:
+            token = signing.signer.engine_token_in(request.headers.get)
+        try:
+            engine = await identity.engine_for(token, peer_of(request))
+            grant = await identity.grant(engine, label, provider.name)
+        except IdentityError as error:
+            return _error(error.status, error.code, str(error))
+        if grant.provider != provider.name:
+            return _error(403, 'wrong_provider', f'Account {label.account!r} is not a {provider.name} account')
+
+        return await send(provider, request, node_path, engine, grant, started, clock)
+
+    async def send(
+        provider: CredentialType,
+        request: Request,
+        node_path: str,
+        engine: EngineRef,
+        grant: Grant,
+        started: float,
+        clock: float,
+        route_prefix: Optional[str] = None,
+    ) -> Response:
+        """
+        Send one request on to its type's upstream with the connection's credential, once its grant is known.
+
+        Args:
+            provider: The credential type.
+            request: The engine's request.
+            node_path: The path the type's rules and the upstream see, from its first ``/``, raw.
+            engine: The calling engine.
+            grant: The label's grant for that type.
+            started: When the relay took the request, in seconds since the epoch.
+            clock: ``time.perf_counter()`` then, for its duration.
+            route_prefix: The proxy path a redirect on the origin comes back under:
+                ``/h/<type>`` (the default), or ``''`` for the unprefixed route.
+
+        Returns:
+            The response, streamed.
+        """
+        signing = provider.signing
+
+        # A type that signs: its connection's origin must be one its rules can
+        # judge requests under (a service's root, never a bucket's own host)
+        if signing is not None and signing.signer is not None:
+            try:
+                signing.signer.check_origin(grant.origin, dict(render_auth(provider, grant).signed))
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
+            except SigningError as error:
+                return _error(403, 'unsupported_credential', f'The {provider.name} connection cannot be used: {error}')
+
+        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL, bytes]:
+            """
+            The request as it goes upstream on a grant, refused when the type's rules do not let it through.
+
+            The connection's fields in the type's placements and the headers
+            that go upstream with them, then what the type's rules allow,
+            matched on the path as it is forwarded, on the query httpx sends
+            and on those headers: a header rule judges the credential written
+            into a placement header, never the value the engine put there. So
+            a refusal comes in this order: credential_incomplete or
+            unsupported_credential (the placements), then request_not_allowed
+            (the rules). The Host a rule sees is the upstream's: httpx writes
+            it from this very URL as it builds the request (url.netloc),
+            never the engine's Host.
+
+            Args:
+                granted: The grant whose fields the placements write.
+
+            Returns:
+                (the rendered placements, the headers sent, the URL sent, and
+                the request line's target: the origin's base path, the url
+                placement's prefix and the engine's path exactly as received,
+                then the query as the rules judged it: the engine's own
+                parameters as it sent them, then the type's slots). The target goes on
+                the wire as it is (httpcore's ``target`` extension): httpx
+                would resolve a dot segment and escape characters again,
+                sending a path no rule saw (R261).
+
+            Raises:
+                Refused: As the placements or the rules refuse.
+            """
+            rendered = render_auth(provider, granted)
+            headers = _upstream_headers(request, provider, rendered)
+            query = _upstream_query(request, provider, rendered)
+            url = httpx.URL(
+                f'{granted.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
+            )
+            base = httpx.URL(granted.origin).raw_path.split(b'?', 1)[0].rstrip(b'/')
+            target = base + rendered.path_prefix.encode('ascii') + node_path.encode('latin-1')
+            if query:
+                target += b'?' + query.encode('latin-1')
+            judged = [('host', url.netloc.decode('ascii')), *headers]
+            check_request(
+                provider,
+                granted.targets,
+                request.method,
+                node_path,
+                header_values_in(judged),
+                query,
+            )
+            return rendered, headers, url, target
+
+        # A type that trades its secret for a token: its rules first, with a
+        # stand-in where the minted fields go, so a request they refuse mints
+        # nothing; then the token kept or minted for this request becomes one
+        # more secret field, which its placements write and the response
+        # filter keeps out of what the engine gets back
+        if provider.token_flow is not None:
+            stand_in = replace(
+                grant, secrets={**grant.secrets, **{name: 'minted' for name in provider.token_flow.provides}}
+            )
+            try:
+                prepare(stand_in)
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
+            try:
+                minted = await provider.token_flow.fields(grant, client)
+            except FlowError as error:
+                return _error(error.status, error.code, str(error))
+            grant = replace(grant, secrets={**grant.secrets, **minted})
+
+        # Step 4: the request as it goes upstream, and what the type's rules allow
+        try:
+            rendered, headers, url, target = prepare(grant)
+        except Refused as refused:
+            return _error(refused.status, refused.code, str(refused))
+
+        # Step 5: a body the type says may name targets (its bodyTargets
+        # entries that match the request, as the rules match it) is read
+        # whole and checked: every target it names is one the grant holds.
+        # Refused here, as the rules refuse, before anything is sent
+        has_body = (
+            request.method not in _BODYLESS
+            or 'content-length' in request.headers
+            or 'transfer-encoding' in request.headers
+        )
+        body: Optional[bytes] = None
+        entries = [entry for entry in provider.body_targets if entry.matches(request.method, node_path)]
+        if entries and has_body:
+            try:
+                # A body read in another encoding is not the one checked: identity only
+                encodings = [
+                    coding.strip().lower()
+                    for header in request.headers.getlist('content-encoding')
+                    for coding in header.split(',')
+                ]
+                if any(coding not in ('', 'identity') for coding in encodings):
+                    raise Refused(
+                        403,
+                        'request_not_allowed',
+                        f'The {provider.name} credential sends this request with an unencoded body only',
+                    )
+                body = await read_whole_body(request, provider)
+                # Parsed and walked on the worker pool: up to MAX_JSON of JSON
+                # would otherwise hold the loop every other request waits on
+                await asyncio.get_running_loop().run_in_executor(
+                    None, check_body, provider, entries, grant.targets, body
+                )
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
+
+        # Step 6: the upstream request; a body streams only when the engine sends one.
+        # What the meter books and the audit line names: the control and node
+        # from the grant, the target without its query (a query slot holds the
+        # key) and without a url placement's prefix (it holds the key too)
+        origin, audit_path = _audit_target(f'{grant.origin.rstrip("/")}{node_path}')
+        traffic = Traffic(
+            provider.name,
+            0,
+            engine_id=engine.engine_id,
+            control_id=grant.control_id,
+            node_id=grant.account,
+            method=request.method,
+            origin=origin,
+            path=audit_path,
+            started=started,
+        )
+
+        def tell() -> None:
+            # Once per request, from its end or from a failure to reach the
+            # upstream; a meter that fails never reaches the engine
+            traffic.duration = time.perf_counter() - clock
+            if meter is not None:
+                try:
+                    meter(grant, traffic)
+                except Exception:
+                    _log.exception('The egress meter failed for %s', provider.name)
+
+        def unreached(answer: JSONResponse) -> JSONResponse:
+            # The proxy's own answer is the status the engine got
+            traffic.status = answer.status_code
+            tell()
+            return answer
+
+        # A body read whole for its targets goes exactly as read (never
+        # rewritten, so the bytes checked are the bytes sent). A small
+        # streaming JSON request to an OpenAI-compatible endpoint that takes
+        # the option is asked to report its usage; any other body streams
+        # through untouched
+        content: Any = None
+        length = request.headers.get('content-length', '')
+        if body is not None:
+            content = body
+        elif (
+            provider.include_usage
+            and request.method == 'POST'
+            and _takes_include_usage(node_path)
+            and request.headers.get('content-type', '').split(';', 1)[0].strip().lower() == 'application/json'
+            and length.isdigit()
+            and int(length) <= MAX_JSON
+        ):
+            original = await request.body()
+            content = add_stream_usage(original) or original
+        elif has_body:
+
+            async def counted() -> AsyncIterator[bytes]:
+                async for chunk in request.stream():
+                    traffic.bytes_out += len(chunk)
+                    yield chunk
+
+            content = counted()
+
+        # A body held whole goes with its own length, which a chunked one never
+        # had (httpx sends no Transfer-Encoding beside a Content-Length), and
+        # is counted when the transport takes it: a request refused or
+        # unreachable before sending sent none of it, and an upstream that
+        # reads it and then fails has it all the same
+        if isinstance(content, bytes):
+            headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
+            headers.append(('content-length', str(len(content))))
+            whole = content
+
+            async def counted_whole() -> AsyncIterator[bytes]:
+                traffic.bytes_out += len(whole)
+                yield whole
+
+            content = counted_whole()
+
+        # A type that signs: signed last, with its headers, URL and length
+        # final, so the signature covers exactly what is sent
+        if signing is not None and signing.signer is not None:
+            try:
+                headers = signing.signer.sign(request.method, url, headers, dict(rendered.signed), target=target)
+            except SigningError as error:
+                return _error(400, 'unsigned_request', f'The {provider.name} request cannot be signed: {error}')
+
+        # The headers go to httpx as bytes, each the bytes the engine sent:
+        # the server read them as latin-1, and httpx writes a str value in
+        # ASCII, failing on any byte above 0x7f. The connection's credential
+        # is ASCII already (render_auth), so nothing here fails to encode
+        wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
+        # The client for the connection's TLS: the shared one, or its CA's or with the check off (O7)
+        try:
+            upstream_client = tls_clients.client_for(provider, grant)
+        except Refused as refused:
+            return _error(refused.status, refused.code, str(refused))
+
+        # The request line as judged and signed, byte for byte (R261)
+        upstream = upstream_client.build_request(
+            request.method, url, headers=wire, content=content, extensions={'target': target}
+        )
+
+        # Step 7: send; a failure to reach the upstream is the proxy's to report,
+        # and still metered and audited: part of the body may have gone out
+        try:
+            response = await upstream_client.send(upstream, stream=True)
+        except DestinationRefused as error:
+            return unreached(_error(403, 'destination_refused', str(error)))
+        except httpx.TimeoutException:
+            return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
+        except httpx.TransportError as error:
+            # Its cause named (O7, O16): a TLS failure is not a network fault, and says what to fix
+            return unreached(
+                _error(502, 'upstream_unreachable', f'{provider.name} could not be reached: {unreachable_cause(error)}')
+            )
+
+        # Step 8: the response, relayed raw as it arrives. The tap reads each
+        # chunk before it is sent on; the upstream connection is released
+        # and the meter told however the engine's side ends. A token its
+        # provider refuses is forgotten, so the next request mints a new one
+        traffic.status = response.status_code
+        if response.status_code == 401 and provider.token_flow is not None:
+            provider.token_flow.forget(grant)
+        tap = None
+        released = False
+
+        async def release() -> None:
+            # Once only: the body's end, the response's own end and a failure
+            # building it each call it, and the meter is told once per request
+            nonlocal released
+            if released:
+                return
+            released = True
+            # Shielded: an engine that hangs up cancels this task, and the
+            # upstream must still be released and the traffic still metered
+            with anyio.CancelScope(shield=True):
+                await response.aclose()
+            # A tap that fails costs the usage, never the meter's bytes; the
+            # body it read is never logged
+            if tap is not None:
+                try:
+                    traffic.usage = tap.finish()
+                except Exception as error:
+                    _log.debug('The %s usage tap failed: %s', provider.name, type(error).__name__)
+            tell()
+
+        async def body() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in response.aiter_raw():
+                    traffic.bytes_in += len(chunk)
+                    # Fed before the yield: an engine that hangs up while this
+                    # waits there closes the generator at the yield, and the
+                    # provider has billed the usage in this chunk all the same
+                    if tap is not None:
+                        tap.feed(chunk)
+                    yield chunk
+            finally:
+                await release()
+
+        try:
+            tap = make_tap(
+                provider.usage,
+                provider.name,
+                response.headers.get('content-type', ''),
+                response.headers.get('content-encoding', ''),
+            )
+
+            # Repeated headers (several Set-Cookie) are kept: the raw list, not a dict;
+            # a redirect on the connection's own origin comes back through the
+            # proxy (one into the key's own path segment is dropped), and a
+            # header that still holds a secret (an upstream echoing its key)
+            # never reaches the engine
+            proxy_base = str(request.base_url)
+            leaks = secret_texts(grant, provider)
+            raw: List[Tuple[bytes, bytes]] = []
+            withheld = False
+            for k, v in _response_headers(response.headers.raw):
+                if k == b'location':
+                    location = _rewrite_location(
+                        v.decode('latin-1'), grant.origin, provider.name, proxy_base, rendered.path_prefix, route_prefix
+                    )
+                    if location is None:
+                        continue
+                    v = location.encode('latin-1')
+                if not leaks.found_in(v.decode('latin-1')):
+                    raw.append((k, v))
+                elif k in _REPRESENTATION:
+                    withheld = True
+
+            # A body cannot be read without its representation headers: when
+            # one of them held a secret, the response is withheld whole,
+            # never relayed without it. The message names no header or value
+            if withheld:
+                traffic.status = 502
+                await release()
+                return _error(
+                    502,
+                    'response_withheld',
+                    f"The {provider.name} response was withheld: a header needed to read it held the connection's key",
+                )
+            relayed = _RelayedResponse(body(), release, status_code=response.status_code)
+            relayed.raw_headers = raw
+        except BaseException:
+            # The provider has answered but nothing reaches the engine: the
+            # upstream is still released and the request still metered
+            await release()
+            raise
+        return relayed
+
+    @app.api_route('/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+    async def relay_unprefixed(path: str, request: Request) -> Response:
+        """
+        Relay a request with no ``/h/<type>/`` prefix, for a type that opts in (``unprefixed``, E4).
+
+        The request names no type, so its label comes from the hooks'
+        ``x-rr-credential`` only and the engine's token from ``x-rr-engine``,
+        both required. The type is the one opted-in type the label's
+        connection is of: each is asked in turn, and a connection has exactly
+        one type, so at most one answers. Every other step is the prefixed
+        route's (:func:`send`), on the raw path.
+        """
+        # Step 0: /h/<type> with no slash is the prefixed route's root, which
+        # the router redirects to /h/<type>/ when nothing else matches; this
+        # catch-all matches first, so it gives the same redirect
+        if re.fullmatch(r'h/[^/]+', path):
+            return RedirectResponse(url=str(request.url.replace(path=request.url.path + '/')), status_code=307)
+
+        # Step 1: a type that opts in; with none, the route serves nothing
+        started, clock = time.time(), time.perf_counter()
+        # (an HTTP type only: a gRPC type's rules never judge an HTTP request's query)
+        candidates = [ctype for ctype in types if ctype.unprefixed and ctype.transport == 'http']
+        if not candidates:
+            return _error(404, 'unknown_provider', 'The proxy serves a credential under /h/<type>/ only')
+
+        # Step 2: the raw target, refused as the prefixed route refuses one
+        raw_path = (request.scope.get('raw_path') or b'').decode('latin-1')
+        raw_query = (request.scope.get('query_string') or b'').decode('latin-1')
+        if '#' in raw_path or '#' in raw_query or '?' in raw_path or not raw_path.startswith('/'):
+            return _error(400, 'bad_path', 'The request target holds a "?" or "#" in its path, or no path')
+
+        # Step 3: the hooks' label and the engine's token, both required
+        text, token = request.headers.get(CREDENTIAL_HEADER), request.headers.get(ENGINE_HEADER)
+        if not text:
+            return _error(401, 'no_credential', 'The request carries no credential label')
+        if not token:
+            return _error(401, 'unknown_engine', 'The request carries no engine token')
+        try:
+            label = parse_label(text)
+        except LabelError:
+            return _error(401, 'bad_credential', 'The request carries a malformed credential label')
+
+        # Step 4: the engine, then the one opted-in type the label's connection is of
+        try:
+            engine = await identity.engine_for(token, peer_of(request))
+        except IdentityError as error:
+            return _error(error.status, error.code, str(error))
+        for provider in candidates:
+            try:
+                grant = await identity.grant(engine, label, provider.name)
+            except IdentityError as error:
+                if error.code in ('no_account', 'wrong_provider'):
+                    continue
+                return _error(error.status, error.code, str(error))
+            if grant.provider == provider.name:
+                return await send(provider, request, raw_path, engine, grant, started, clock, route_prefix='')
+        return _error(403, 'no_account', f'Node {label.account!r} has no credential served without a type prefix')
+
+    return app
+
+
+class _PublicBackend(httpcore.AsyncNetworkBackend):
+    """
+    Opens upstream connections to public addresses only, and to the very address it checked.
+
+    Each name is resolved once, here, and checked as the CONNECT listener
+    checks a destination (:func:`resolve_destination`); the connection opens
+    to an address that passed, so a name cannot be re-pointed between the
+    check and the connection. TLS still names and verifies the URL's host:
+    httpcore starts it on the returned stream with that name.
+
+    Where private addresses are allowed, loopback and the private ranges pass
+    as well, and a request in plain http (which the transport then lets
+    through) is connected only when every address the name resolves to is
+    one of those: a key never crosses a public network in the clear.
+    """
+
+    def __init__(
+        self,
+        extra_refused: Iterable[str] = (),
+        *,
+        resolver: Resolver = socket.getaddrinfo,
+        inner: Optional[httpcore.AsyncNetworkBackend] = None,
+        allow_private: bool = False,
+    ) -> None:
+        """
+        Args:
+            extra_refused: The cluster's pod and service ranges, refused as well.
+            resolver: ``socket.getaddrinfo`` or a stand-in.
+            inner: The backend that opens the connection; httpcore's anyio one by default.
+            allow_private: Let loopback and the private ranges through (never
+                link-local or a metadata address).
+        """
+        self._refused = tuple(extra_refused)
+        self._resolver = resolver
+        self._inner = inner or httpcore.AnyIOBackend()
+        self._allow_private = allow_private
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options: Optional[Iterable[Any]] = None,
+    ) -> httpcore.AsyncNetworkStream:
+        """
+        Resolve and check the host, then connect to the first address that answers.
+
+        Args:
+            host: The upstream's host, as the URL names it.
+            port: The upstream's port.
+            timeout: The connect timeout. It bounds the name's resolution, and
+                each address's connect gets what remains of it.
+            local_address: The local address to connect from.
+            socket_options: Options for the socket.
+
+        Returns:
+            The connected stream.
+
+        Raises:
+            DestinationRefused: The host does not resolve, an address it
+                resolves to is refused, or a plain-http request would reach a
+                public address.
+            httpcore.ConnectTimeout: The host did not resolve within the timeout,
+                or the last address tried did not answer within what remained.
+            httpcore.ConnectError: No address answered.
+        """
+        # Step 1: resolve and check, on the proxy's worker pool (resolution
+        # blocks). The connect timeout bounds the lookup as well: httpcore sets
+        # no deadline of its own around this call, so a stalled resolver would
+        # otherwise hold the request past it
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            addresses = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,
+                    lambda: resolve_destination(
+                        host,
+                        port,
+                        extra_refused=self._refused,
+                        resolver=self._resolver,
+                        allow_private=self._allow_private,
+                    ),
+                ),
+                timeout,
+            )
+        except asyncio.TimeoutError:
+            raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
+        remaining = None if timeout is None else max(timeout - (loop.time() - started), 0.0)
+
+        # Step 2: plain http only to a private address, never across a public network
+        if _SCHEME.get() in ('http', 'ws') and not all(is_private(address) for address in addresses):
+            raise DestinationRefused(f'The proxy sends a key to a public address over TLS only, not to http://{host}')
+
+        # Step 3: connect to a checked address, never to the name again
+        failure: Optional[Exception] = None
+        for address in addresses:
+            try:
+                return await self._inner.connect_tcp(
+                    str(address), port, timeout=remaining, local_address=local_address, socket_options=socket_options
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+                failure = error
+        raise failure or httpcore.ConnectError(f'{host} has no address to connect to')
+
+    async def connect_unix_socket(
+        self, path: str, timeout: Optional[float] = None, socket_options: Optional[Iterable[Any]] = None
+    ) -> httpcore.AsyncNetworkStream:
+        """
+        Refused: an upstream is reached over TCP only.
+
+        Raises:
+            DestinationRefused: Always.
+        """
+        raise DestinationRefused('The proxy reaches an upstream over TCP only')
+
+    async def sleep(self, seconds: float) -> None:
+        """Wait between connection retries, as the inner backend waits."""
+        await self._inner.sleep(seconds)
+
+
+class _PublicTransport(httpx.AsyncHTTPTransport):
+    """The upstream transport when only public addresses may be reached (or private ones, where allowed), and a public one only over TLS."""
+
+    def __init__(
+        self,
+        *,
+        http2: bool,
+        verify: object,
+        limits: httpx.Limits,
+        extra_refused: Iterable[str],
+        allow_private: bool = False,
+    ) -> None:
+        """
+        Args:
+            http2: Use HTTP/2 where the provider offers it.
+            verify: TLS verification: True, or an ``ssl.SSLContext``.
+            limits: The pool's limits.
+            extra_refused: The cluster's pod and service ranges, refused as well.
+            allow_private: Let loopback and the private ranges through, plain
+                http included; never link-local or a metadata address.
+        """
+        super().__init__(verify=verify, http2=http2, limits=limits, trust_env=False)
+        self._allow_private = allow_private
+        # httpx's transport takes no network backend: its pool is built again,
+        # with the same settings and the checking backend
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=httpx.create_ssl_context(verify=verify, trust_env=False),
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+            http1=True,
+            http2=http2,
+            network_backend=_PublicBackend(extra_refused, allow_private=allow_private),
+        )
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        """
+        Send a request over TLS; plain http would carry the real key in the clear.
+
+        Where private addresses are allowed, plain http goes on to the backend,
+        which connects it only to a private address.
+
+        Raises:
+            DestinationRefused: The URL is not https (or wss), and private addresses are not allowed.
+        """
+        scheme = request.url.scheme
+        if scheme not in ('https', 'wss') and not self._allow_private:
+            raise DestinationRefused(f'The proxy sends a key over TLS only, not to {scheme}://{request.url.host}')
+        # The backend opens this request's connection in this task: it reads the scheme here
+        token = _SCHEME.set(scheme)
+        try:
+            return await super().handle_async_request(request)
+        finally:
+            _SCHEME.reset(token)
+
+
+def create_upstream_client(
+    *,
+    http2: bool = True,
+    verify: object = True,
+    public_only: bool = False,
+    extra_refused: Iterable[str] = (),
+    allow_private: bool = False,
+) -> httpx.AsyncClient:
+    """
+    The client the relay sends upstream with, one per proxy.
+
+    Args:
+        http2: Use HTTP/2 where the provider offers it (needs the ``h2`` package).
+        verify: TLS verification: True, or an ``ssl.SSLContext`` shared by the process.
+        public_only: Check every upstream address: the server's service turns
+            it on, since a connection may name its own origin and the proxy
+            can reach the metadata address and its own network. Each host is
+            resolved once, checked as the CONNECT listener checks one, and
+            connected to at an address that passed; a refusal reaches the
+            engine as ``403 destination_refused``. Public addresses only,
+            over TLS, unless ``allow_private``.
+        extra_refused: With ``public_only``, the cluster's pod and service
+            ranges, refused as well.
+        allow_private: With ``public_only``, let loopback and the private
+            ranges through too, in plain http as well (a local model server,
+            a Qdrant on the LAN): where the workspace's doors allow its
+            connections its own network. Link-local and metadata addresses
+            are refused all the same, and plain http to a public address.
+
+    Returns:
+        The client.
+    """
+    try:
+        import h2  # noqa: F401
+    except ImportError:
+        http2 = False
+    limits = httpx.Limits(max_connections=None, max_keepalive_connections=200, keepalive_expiry=60.0)
+    transport = (
+        _PublicTransport(
+            http2=http2, verify=verify, limits=limits, extra_refused=extra_refused, allow_private=allow_private
+        )
+        if public_only
+        else None
+    )
+    return httpx.AsyncClient(
+        http2=http2,
+        verify=verify,
+        follow_redirects=False,
+        timeout=DEFAULT_TIMEOUT,
+        limits=limits,
+        trust_env=False,
+        transport=transport,
+    )

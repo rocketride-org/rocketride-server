@@ -24,17 +24,26 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
-from rocketlib import IGlobalBase, OPEN_MODE, warning
-from ai.common.config import Config
 import os
+
+from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
+    """
+    The control's Cohere rerank client.
+
+    The node holds no key: its service declares a ``cohere`` credential, so
+    the server resolves the connection its caller's levels chose, and the
+    client reaches Cohere through the egress proxy, which writes the
+    connection's key into each request.
+    """
+
     _reranker = None
 
     def _ensure_dependencies(self):
         """Install the real SDK unless the test runner has injected mocks."""
-        if os.environ.get('ROCKETRIDE_MOCK'):
+        if os.environ.get('RR_MOCK'):
             return
 
         from depends import depends
@@ -42,56 +51,30 @@ class IGlobal(IGlobalBase):
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-    def validateConfig(self):
-        """
-        Validate the configuration for the Cohere Rerank node.
-
-        Only checks presence and format of required fields.  Does NOT make
-        a live API call — a Cohere outage or rate-limit at config time would
-        otherwise surface a misleading error to the user.
-        """
-        try:
-            self._ensure_dependencies()
-
-            # Get config
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = config.get('apikey')
-            model = config.get('model', 'rerank-english-v3.0')
-
-            if not isinstance(apikey, str) or not apikey.strip():
-                warning('Cohere API key is required')
-                return
-
-            if not isinstance(model, str) or not model.strip():
-                warning('Cohere model name must not be empty')
-                return
-
-        except Exception as e:
-            warning(str(e))
-            return
-
     def beginGlobal(self):
-        # Are we in config mode or some other mode?
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            # We are going to get a call to configureService but
-            # we don't actually need to load the driver for that
-            pass
-        else:
-            self._ensure_dependencies()
+        """
+        Build the control's rerank client on the node's connection at the egress proxy.
 
-            # Import the rerank client
-            from .rerank_client import RerankClient
+        The model (pinned by a named entry, or the custom one's name), the
+        result count and the score threshold are each call's settings.
 
-            # Get our bag
-            bag = self.IEndpoint.endpoint.bag
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
+        """
+        self._ensure_dependencies()
 
-            # Get the passed configuration
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            try:
-                self._reranker = RerankClient(self.glb.logicalType, config, bag)
-            except ValueError as e:
-                warning(f'Cohere Rerank configuration error for {self.glb.logicalType}: {e}')
-                self._reranker = None
+        # Import the rerank client
+        from .rerank_client import RerankClient
+
+        bag = self.IEndpoint.endpoint.bag
+
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        self._reranker = RerankClient(self.config.node.provider, bag, credential)
 
     def endGlobal(self):
-        self._reranker = None
+        """Close the rerank client's HTTP client and let it go."""
+        reranker, self._reranker = self._reranker, None
+        if reranker is not None:
+            reranker.close()

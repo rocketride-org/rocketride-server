@@ -163,7 +163,7 @@ Pass `slug` or `conversation_id`, plus required `text` (up to 500 characters). O
 - `mode`: `chat` (the avatar answers, the default) or `speak` (it says the text).
 - `output`: `audio` (the default) or `video`.
 - `reinterpret`: speak mode only; lets the avatar rewrite the text in its own voice.
-- `wait_for_agent`: wait until the turn renders. Waiting needs the slug (or a conversation created in this run); with only an unknown `conversation_id`, the result says it did not wait.
+- `wait_for_agent`: wait until the turn renders. Waiting needs the slug (or a conversation created or looked up by slug in this call); with only an unknown `conversation_id`, the result says it did not wait.
 
 Turns are charged after they render, with the same formula as `speak`. Chat and reinterpreted turns are estimated as if the avatar writes 500 characters, because their length is unknown (0.8755 credits for a video turn, 0.0505 for audio). `credits_charged` is null for now: Masky's turn record shows 0 even after the charge lands, so the node does not pass that on. Returns `{turn_id, role, status, user_text, avatar_text, media, share_url, created_at, credits_charged, estimated_credits, conversation_slug, warnings?}`.
 
@@ -173,7 +173,7 @@ Required `slug`. Optional `since` (a `turn_id`, or a `createdAt` value in epoch 
 
 ### `masky.set_conversation_look`
 
-Pass `slug` or `conversation_id`, plus `look_id` or `look_url`. Optional `avatar_id` when the conversation was not created in this run. Returns `{ok, look_id}`.
+Pass `slug` or `conversation_id`, plus `look_id` or `look_url`. Optional `avatar_id` when the conversation was not created in this call. Returns `{ok, look_id}`.
 
 ### `masky.delete_conversation`
 
@@ -252,7 +252,7 @@ Scene video only: up to 300 characters spoken in the Default Avatar's voice. Whe
 
 ### Conversation
 
-Live only: an existing conversation slug (`c-..`). Blank creates one conversation per pipeline run and reuses it for every record. Each record is split at sentence boundaries into turns of at most 500 characters.
+Live only: an existing conversation slug (`c-..`); every record of every caller goes to it. Blank gives each caller a conversation of their own (see [The caller's live conversation](#the-callers-live-conversation)). Each record is split at sentence boundaries into turns of at most 500 characters.
 
 ## Authentication
 
@@ -266,7 +266,11 @@ Masky's media links are signed and expire after about an hour. The pipeline step
 
 ### Looks and job ids
 
-A look's `look_id` is Masky's asset id. The avatar's primary profile image has none, so the node derives one from a hash of the image URL. Job ids carry their kind (`speak:<id>`, `video:<id>`, `image:<id>`) because Masky polls each kind at a different endpoint. Image results are returned immediately and can't be looked up later: an `image:` id resolves only within the run that created it.
+A look's `look_id` is Masky's asset id. The avatar's primary profile image has none, so the node derives one from a hash of the image URL. Job ids carry their kind (`speak:<id>`, `video:<id>`, `image:<id>`) because Masky polls each kind at a different endpoint. Image results are returned immediately and can't be looked up later: an `image:` id resolves only within the call that created it (see [What a call keeps](#what-a-call-keeps)).
+
+### What a call keeps
+
+A call is one request through the pipeline: one agent run, or one call of the pipeline with its records. Each call keeps its own image receipts, the details of the jobs it started, the conversations it created or looked up and the avatar owners it resolved, and they last only as long as the call. Callers whose node configuration is identical (the same key and base URL) share one Masky client and one read of Masky's public pricing, because both come from that configuration, but never each other's images, jobs or conversations. The live action's own conversation is the one thing kept past the call, in the caller's node state (see [The caller's live conversation](#the-callers-live-conversation)). A later call still checks a speak or video job with `get_generation`, which asks Masky; its receipt then has `estimated_credits` null, and a video's `elapsed_sec` is 0, because those came from the call that started the job.
 
 ### Cost and speed
 
@@ -275,6 +279,10 @@ A look's `look_id` is Masky's asset id. The avatar's primary profile image has n
 - **Images:** a default-engine image cost 0.005 and returned in about 3.5 s.
 - **Live turns:** each rendered turn is charged with the same formula as speech; a speak-mode audio turn finished in about 14 s. Masky's turn record currently shows 0 for the charge (a Masky bug), so receipts report `credits_charged` as null; the real charge is in the credit ledger on masky.ai.
 - **Failed video with audio:** when a talking-head video fails but its audio rendered, Masky charges only the audio.
+
+### The caller's live conversation
+
+With **Conversation** blank, the live action's conversation is the caller's working area. The node creates it on the caller's first record and keeps its slug and id in the caller's node state (key `tool_masky.conversation.<digest of the account, Default Avatar and Default Look>`), so all of that caller's requests, in any pipeline with the same Masky account, avatar and look, go to the same conversation, and no other caller's ever do. Each request finds it again by its slug, and a conversation Masky no longer has (deleted, for example with `delete_conversation`) is replaced by a new one, saved in its place. The read, the check and the save run under the state's lock, so two requests of one caller starting together make one conversation. The saved conversation is kept for seven days after its last use, the longest node state keeps a value; after that the caller's next record starts a new one. A configured **Conversation** always wins and nothing is saved for the caller.
 
 ### Live conversations
 

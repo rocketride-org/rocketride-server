@@ -40,6 +40,8 @@ def detect_silences(
     threshold_db: float = -40.0,
     min_silence_ms: int = 800,
     keep_pause_ms: int = 350,
+    *,
+    process,
 ) -> list[tuple[int, int]]:
     """
     Long silences via ffmpeg's silencedetect. Returns the *cuttable* part of
@@ -58,7 +60,7 @@ def detect_silences(
         'null',
         '-',
     ]
-    result = _run_process(cmd, check=True)
+    result = _run_process(cmd, process=process, check=True)
     starts = [float(m) for m in _SILENCE_START.findall(result.stderr)]
     ends = [float(m) for m in _SILENCE_END.findall(result.stderr)]
     cuttable = []
@@ -75,7 +77,7 @@ def detect_silences(
 _RMS_RE = re.compile(r'RMS level dB:\s*(-?[\d.]+|-inf)')
 
 
-def rms_level(path: str | Path, at_ms: int, window_ms: int = 60) -> float | None:
+def rms_level(path: str | Path, at_ms: int, window_ms: int = 60, *, process) -> float | None:
     """RMS level (dBFS) of a short window starting at at_ms; None when unmeasurable."""
     if at_ms < 0:
         return None
@@ -96,6 +98,7 @@ def rms_level(path: str | Path, at_ms: int, window_ms: int = 60) -> float | None
             'null',
             '-',
         ],
+        process=process,
         check=True,
     )
     values = _RMS_RE.findall(result.stderr or '')
@@ -109,7 +112,7 @@ _SCENE_PTS = re.compile(r'pts_time:\s*([0-9.]+)')
 
 
 def detect_scenes(
-    path: str | Path, threshold: float = 0.35, scale_width: int = 320, start_ms: int = 0, end_ms: int = 0
+    path: str | Path, threshold: float = 0.35, scale_width: int = 320, start_ms: int = 0, end_ms: int = 0, *, process
 ) -> list[int]:
     """
     Shot changes (ms) via ffmpeg's scene score on a downscaled decode.
@@ -138,6 +141,7 @@ def detect_scenes(
             'null',
             '-',
         ],
+        process=process,
         check=True,
     )
     cuts = []

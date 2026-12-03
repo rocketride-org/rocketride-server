@@ -2,7 +2,7 @@
 Mock langchain_openai for LLM and embedding node testing.
 =========================================================
 
-When ROCKETRIDE_MOCK is set, this replaces the real langchain_openai so
+When RR_MOCK is set, this replaces the real langchain_openai so
 llm_openai, llm_ollama, llm_deepseek, llm_perplexity use stubbed responses
 instead of calling real APIs. embedding_openai also uses this mock.
 
@@ -11,10 +11,13 @@ without real API keys (test_should_handle_json_response_questions,
 test_should_handle_chat_workflow_with_multiple_interactions).
 """
 
+import copy
 import json
 
 # Stub response returned by ChatOpenAI.invoke() - mirrors LangChain AIMessage
-MOCK_LLM_RESPONSE = 'Mock LLM response. This stub is used when ROCKETRIDE_MOCK is set so tests run without API keys or external services.'
+MOCK_LLM_RESPONSE = (
+    'Mock LLM response. This stub is used when RR_MOCK is set so tests run without API keys or external services.'
+)
 
 # Mock embedding dimension (OpenAI text-embedding-3-small default)
 MOCK_EMBEDDING_DIM = 1536
@@ -88,6 +91,12 @@ class ChatOpenAI:
         self.api_key = api_key
         self.temperature = temperature
         self.base_url = base_url
+
+    def bind(self, **kwargs):
+        """Bind a call's request values (model, max_tokens, ...): a copy naming the call's model, as metering reads it."""
+        bound = copy.copy(self)
+        bound.model = kwargs.get('model', self.model)
+        return bound
 
     def invoke(self, prompt) -> _MockMessage:
         return _MockMessage(MOCK_LLM_RESPONSE)

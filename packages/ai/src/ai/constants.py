@@ -40,7 +40,7 @@ CONST_TASK_DATA_PATH = os.path.abspath(os.path.join(os.path.dirname(sys.executab
 # Metrics Sampling and Reporting Intervals
 # =============================================================================
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
-CONST_BILLING_REPORT_INTERVAL = 15.0  # 5 * 60.0  # seconds between billing reports (5 minutes)
+CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
 
 # =============================================================================
@@ -64,6 +64,18 @@ CONST_SUBPROCESS_BUFFER_LIMIT = 16 * 1024 * 1024  # bytes for subprocess stdin/s
 CONST_STATUS_UPDATE_CANCEL_TIMEOUT = 2.0  # seconds to wait for status update task cancellation
 CONST_STATUS_HISTORY_LIMIT = 1000  # max error/warning messages retained per task in memory (was 50; see #1414)
 CONST_DEFAULT_TTL = 15 * 60  # default time-to-live for idle tasks in seconds (15 minutes)
+CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity before it stops (policy default, 15 minutes)
+CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
+CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per engine key per rolling hour, then it stays stopped
+CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
+CONST_SUBMIT_CLOSE_SECONDS = (
+    5.0  # bound on the CLEANUP close after a failed submit() write; the write's failure is what the caller sees
+)
+CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
+CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
+CONST_ACCEPT_PROTOCOL_1 = (
+    True  # a login with no `protocol` is protocol 1, translated at the connection (plan 11.3); False refuses it
+)
 CONST_TTL_CHECK = 60  # check for tasks to kill every 60 seconds
 
 # =============================================================================
@@ -126,6 +138,7 @@ CONST_LOG_KF_OPEN_CEILING = 4096
 # Task Server Configuration
 # =============================================================================
 CONST_CLEANUP_DELAY_TIME = 5 * 60  # seconds grace period to keep completed tasks (5 minutes)
+CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds stop_task waits for a @spec run's teardown before leaving it to cleanup
 CONST_CLEANUP_SLEEP_TIME = 1 * 60  # seconds between cleanup scans (1 minute)
 
 # =============================================================================
@@ -146,15 +159,6 @@ CONST_WEB_WS_MAX_SIZE = 250 * 1024 * 1024  # maximum WebSocket message size in b
 # the value is deliberately self-describing.
 CONST_DEFAULT_SIGNING_KEY = '<your signing key here -- replace in production>'
 
-# Key for a run's private task token (tk_): HMAC-SHA256 over the run's identity.
-# Engine-only: it is not on the task subprocess allowlist, so pipeline code
-# never sees it (RR_SIGNING_KEY is, which is why it is not reused here). Unset
-# means a random key per process: tokens stay unguessable and stable for the
-# life of the process, and change when it restarts. Set the same value on every
-# replica to keep a relaunched run's token across restarts and pods.
-CONST_TASK_TOKEN_KEY_ENV = 'RR_TASK_TOKEN_KEY'
-CONST_TASK_TOKEN_KEY_MIN_LENGTH = 32  # characters; a shorter configured key refuses to mint
-
 # =============================================================================
 # Data Connection Configuration
 # =============================================================================
@@ -163,6 +167,9 @@ CONST_DATA_SHUTDOWN_TIMEOUT = 30.0  # seconds to wait for data connection shutdo
 CONST_SPEND_CHECK_TIMEOUT = 10.0  # seconds a task waits for EaaS's answer, once connected
 CONST_BILLING_UNAVAILABLE = 'Billing is unavailable right now; try again shortly'
 CONST_SPEND_ALLOW_SECONDS = 5.0  # seconds a task trusts an "allowed" answer before asking again
+# seconds a closed binding's traceId still routes to its owner (a late event is
+# stamped late; after the grace it goes to the ops stream, never to the next holder)
+CONST_BINDING_GRACE_SECONDS = 5.0
 # seconds a data operation waits for the source to bind `state.target`
 CONST_DATA_OPEN_TARGET_WAIT = CONST_MAX_READY_TIME
 
@@ -182,6 +189,26 @@ CONST_CHANNEL_DIAL_WINDOW = 60.0  # seconds
 CONST_CHANNEL_REDIAL_DELAY = 5.0  # seconds before dialling again after a dial that failed
 
 # =============================================================================
+# Node state and files (self.state / self.files over the task channel, plan 5.7)
+# =============================================================================
+CONST_STATE_MAX_KEY_LENGTH = 512  # characters in a node's own state key
+CONST_STATE_MAX_VALUE_BYTES = 512 * 1024  # bytes of one state value, as JSON
+CONST_STATE_MAX_TTL_SECONDS = 7 * 24 * 3600  # the longest any state value lives without being written again
+CONST_STATE_MAX_KEYS_PER_SCOPE = 64  # live state keys of one scope (a user, a team or an org), every node's together
+CONST_STATE_FULL_PREFIXES_NAMED = 3  # key prefixes the refusal at the limit names, the largest first
+CONST_STATE_MAX_LEASE_SECONDS = 300.0  # the longest a node may hold a state lock unreleased
+CONST_STATE_MAX_ENTRIES = 100_000  # values the in-process (OSS) state store keeps
+
+# =============================================================================
+# Desktop (plan 9.1, Step 6b)
+# =============================================================================
+# The one app every agent (published pipe) tile opens, bound to its pipe with
+# ?pipe=<address>: the Playground, which opens any pipe a caller can send to.
+# Fixed here, never chosen per pipe and never checked (G2, 2026-11-21); a
+# per-pipe host waits until a second host app exists.
+CONST_PIPE_HOST_APP_ID = 'rocketride.playground'
+
+# =============================================================================
 # HTTP/Stream Configuration
 # =============================================================================
 CONST_HTTP_CHUNK_SIZE = 64 * 1024  # bytes per chunk for streaming data (64KB)
@@ -197,6 +224,25 @@ CONST_CHAT_MAX_DELAY = 60.0  # maximum delay in seconds between retries
 # Transport/DAP Configuration
 # =============================================================================
 CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT = 5.0  # seconds to wait for process termination
+# How long an >EXIT* line waits for the process to really exit. Node code runs
+# inside the engine process and can print the line, so it proves nothing by
+# itself. The engine writes a genuine one as its last line, then deinitializes
+# (Python's finalization, every library its nodes loaded) and exits: about a
+# second for an engine that loaded nothing, more for a real run, so the bound
+# is the teardown's own wait for a process whose output closed. A process
+# still running after it did not send the line, which is ignored. The wait
+# runs on a task of its own, so the stream goes on being read meanwhile, and
+# one exit line is judged at a time. A genuine line that loses the race is no
+# loss: the exit closes the process's output, and the run ends on that, with
+# its real exit code.
+CONST_EXIT_FRAME_WAIT_SECONDS = 5.0
+
+# How often an engine reports the lines it refused from its output, per kind
+# of line. Node code can print refused lines as fast as it likes; each one
+# reported would hand it the server log and the ops stream. The first is
+# reported at once, then at most one summary per window carrying the count
+# since the last report.
+CONST_FRAME_REFUSAL_REPORT_SECONDS = 60.0
 
 # =============================================================================
 # Model Server Configuration

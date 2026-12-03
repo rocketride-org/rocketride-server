@@ -40,12 +40,13 @@ import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { PrefsProvider } from '../contexts/PrefsContext';
 import { ConnectionManager } from '../../connection/connection';
-import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS } from '../../util/appLoader';
+import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS, loadedRegistryVersion } from '../../util/appLoader';
 import { ShellApiConfigProvider } from '../../connection/ShellApiConfigContext';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import { OverlayManager, useOverlay } from './OverlayManager';
 import { HostChromeProvider, useHostChromeState } from './HostChromeContext';
 import { AppFrame } from './AppFrame';
+import { AppClientScope } from '../../connection/appClient';
 import RocketRideWordmark from '../../assets/icons/RocketRideWordmark';
 import Sidebar, { useHasSidebarContent } from './Sidebar';
 import SidebarWorkbench from './SidebarWorkbench';
@@ -57,12 +58,13 @@ import LoadingScreen from './LoadingScreen';
 import DebugPanel from './DebugPanel';
 import { ConsentBannerHost } from '../../telemetry/ConsentBannerHost';
 import { TelemetryProvider } from '../../telemetry/TelemetryContext';
-import { getReporter } from '../../telemetry/host';
+import { appReporter } from '../../telemetry/host';
 import { ConnectionErrorBanner } from './ConnectionErrorBanner';
 import { SignedOutScreen } from './SignedOutScreen';
 import { AuthPhase } from '../../types/connection';
 import { isFramedShell, tabSession, updateTabSession } from '../../util/devGate';
 import { explainUnbuiltApp, type UnbuiltAppText } from '../../util/unbuiltApp';
+import { awaitsSubscription, checkoutFallback } from '../../util/appServing';
 
 /**
  * Whether the tab's auth phase demands the signed-out SURFACE instead of an
@@ -435,7 +437,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 		const ok = await retryApp(loadFailure.appId);
 		if (ok) {
 			dismissLoadFailure();
-			ConnectionManager.getInstance().emit('shell:switchApp', { appId: loadFailure.appId });
+			// With the parameters of the switch that failed: a retried agent
+			// launch opens its host app bound to the agent, not the bare host
+			ConnectionManager.getInstance().emit('shell:switchApp', { appId: loadFailure.appId, ...(loadFailure.params ? { params: loadFailure.params } : {}) });
 		}
 	};
 
@@ -527,6 +531,8 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 
 	// --- Auth gate: auto-trigger login for authenticated apps ----------------
 	const activeManifest = appManifest.find((m) => m.id === activeAppId);
+	// Every registered app id, so an app's telemetry alias cannot take another app's stamp.
+	const registeredAppIds = useMemo(() => appManifest.map((m) => m.id), [appManifest]);
 	const authGateTriggeredRef = useRef<string | null>(null);
 
 	// Remember the locked app's identity WHILE the manifest is in hand: the
@@ -569,15 +575,19 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 	}, [identity, activeAppId, activeManifest, defaultAppId]);
 
 	// --- Subscription gate: auto-trigger checkout for subscription apps ------
+	// Fires for EVERY status the server does not serve a subscription app
+	// under (never subscribed, past due, canceled, first payment not made):
+	// the bundle is withheld for all of them, so each leads to the one
+	// checkout path instead of a load that can only fail.
 	const subGateTriggeredRef = useRef<string | null>(null);
 	const subGateActive = identity
 		&& activeManifest
 		&& activeAppId !== defaultAppId
-		&& activeManifest.appStatus === 'unsubscribed';
+		&& awaitsSubscription(activeManifest);
 
 	useEffect(() => {
-		// When a logged-in user navigates to an app they haven't subscribed to,
-		// open the checkout flow automatically. Skip the default app (always accessible).
+		// When a logged-in user navigates to an app their organization is not
+		// subscribed to, open the checkout flow automatically. Skip the default app (always accessible).
 		if (subGateActive && activeManifest) {
 			if (subGateTriggeredRef.current === activeAppId) return;
 			subGateTriggeredRef.current = activeAppId;
@@ -588,6 +598,23 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 			subGateTriggeredRef.current = null;
 		}
 	}, [subGateActive, activeAppId, activeManifest]);
+
+	// A dismissed checkout must not leave the user on an app that has no
+	// bundle to show. The last active app that WAS served is remembered; when
+	// the checkout of the active, still-withheld app is closed without a
+	// purchase, the shell switches back to it while it is another app and is
+	// still served, else home (checkoutFallback).
+	const lastServedAppRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (activeManifest && !awaitsSubscription(activeManifest)) lastServedAppRef.current = activeAppId;
+	}, [activeAppId, activeManifest]);
+	useEffect(() => {
+		const cm = ConnectionManager.getInstance();
+		return cm.on('shell:checkoutDismissed', ({ appId }: { appId: string }) => {
+			if (appId !== activeAppId || !awaitsSubscription(activeManifest)) return;
+			cm.emit('shell:switchApp', { appId: checkoutFallback(lastServedAppRef.current, activeAppId, appManifest) });
+		});
+	}, [activeAppId, activeManifest, appManifest]);
 
 	// --- Boot watchdog -------------------------------------------------------
 	// The client area must always resolve to SOMETHING — a mounted app, a load
@@ -723,8 +750,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 				    the shell's cookieless telemetry already captures on it — so
 				    the visitor is asked here too, and a "Privacy settings"
 				    request (openConsentBanner) reopens the banner for a
-				    withdrawal. The host itself renders nothing when telemetry
-				    is off or the embedding host owns the switch. */}
+				    withdrawal. The host renders nothing with no key or when the
+				    embedding host owns the switch. Under a privacy signal it
+				    mounts only when Privacy settings asks for it. */}
 				<ConsentBannerHost signedOut />
 				<SignedOutScreen
 					appName={activeManifest?.name ?? remembered?.appName ?? activeAppId}
@@ -782,9 +810,11 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 		<CompactNavProvider value={compactNav}>
 		<div style={styles.shell}>
 			<ConnectionErrorBanner />
-			{/* The consent banner, shell-owned: renders nothing when telemetry is
-			    off (no probe key), in VS Code (the editor's telemetry setting is
-			    the one switch), or until the page settles. The footer's "Privacy
+			{/* The consent banner, shell-owned: renders nothing with no key (no
+			    probe key) or when the embedding host owns the switch (VS Code,
+			    where the editor's telemetry setting governs), and waits for the
+			    page to settle. Under a privacy signal it mounts only when
+			    Privacy settings asks for it. The footer's "Privacy
 			    settings" link reopens it on any surface, signed in too. */}
 			<ConsentBannerHost signedOut={identity === null} />
 			{/* The way to the navigation once it is a drawer. Renders nothing for
@@ -811,15 +841,28 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 						{hasAppUi && activeApp ? (
 							// The framing control mounts the descriptor's `app`
 							// component raw; the app declares its layout inside.
-							// The reporter is bound to the DESCRIPTOR's id — a late
+							// The reporter is bound to the DESCRIPTOR via appReporter
+							// (a first-party telemetryId alias, else its id), so a late
 							// event from a backgrounded app stamps its true emitter.
+							// The app scope is keyed by the id the app was LOADED under
+							// (its registry name for a deployed app): the descriptor
+							// carries only the slug. Inside it the shell client stamps
+							// that id on the app's spec runs, and the id and the
+							// registry version its LOADED descriptor came from on a
+							// run of the app's own pipe by reference (appClient.tsx):
+							// not the manifest entry's, which an override of an
+							// unloaded app or a refused repoint can move ahead of
+							// the code running. None (a local or dev build) stamps
+							// none, and the client refuses such a call.
 							<AppErrorBoundary key={activeAppId} appName={appName}>
-								<TelemetryProvider reporter={getReporter(activeAppId)}>
-									<AppFrame
-										app={activeApp}
-										isConnected={isConnected}
-										identity={identity}
-									/>
+								<TelemetryProvider reporter={appReporter(activeAppId, activeApp, registeredAppIds)}>
+									<AppClientScope appId={activeAppId} version={loadedRegistryVersion(activeAppId)}>
+										<AppFrame
+											app={activeApp}
+											isConnected={isConnected}
+											identity={identity}
+										/>
+									</AppClientScope>
 								</TelemetryProvider>
 							</AppErrorBoundary>
 					) : devPending ? (

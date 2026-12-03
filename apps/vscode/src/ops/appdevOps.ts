@@ -42,16 +42,17 @@ interface IAppDevOpsDeps {
 export function registerVscodeAppDevOps(bus: IOpBus, deps: IAppDevOpsDeps): void {
 	const { context, connectionManager, broadcast, closeWizard } = deps;
 
-	/** Resolves and claims the org's developer id (see appdev/developerIdentity). */
 	/** Logs an appdev failure to the RocketRide output channel. */
 	const logError = (message: string): void => {
 		getLogger().error(`[appdev] ${message}`);
 	};
+	/** Resolves and claims the org's developer id (see appdev/developerIdentity). */
 	const developer = new DeveloperIdentity(connectionManager, STATUS_TIMEOUT_MS, logError);
 
 	const buildIdentity = async (): Promise<NewAppIdentity> => {
-		// Same resolution scaffolding acts on (resolveForScaffold), so the form
-		// shows what Create will do, including a failed lookup.
+		// For the wizard's registry-name preview and its Register field only:
+		// the files carry the slug, and the deploy door attaches whatever id
+		// the organization holds then.
 		return toWizardIdentity(await developer.resolve(), {
 			workspaceOpen: (vscode.workspace.workspaceFolders?.length ?? 0) > 0,
 			existingFolders: await listAppFolders(),
@@ -64,13 +65,11 @@ export function registerVscodeAppDevOps(bus: IOpBus, deps: IAppDevOpsDeps): void
 	const impls: OpImplTable<AppDevOpMap> = {
 		'host.appdev.identity': () => feed.refresh(false),
 		'host.appdev.scaffold': async (p) => {
-			// Resolve the developer id NOW — the wizard is modeless, so the
-			// form may have been open across a login/logout. scaffoldApp
-			// re-validates the id + folder and opens the App Builder itself.
-			// A failed live lookup rejects here rather than creating local.<name>.
-			const developerId = await developer.resolveForScaffold();
+			// The files carry the SLUG only; scaffoldApp re-validates it and
+			// the folder and opens the App Builder itself. The developer id is
+			// not needed here: the deploy door attaches it.
 			await scaffoldApp({
-				appId: `${developerId}.${p.appName}`,
+				appId: p.appName,
 				appName: p.displayName,
 				frame: p.frame,
 			});

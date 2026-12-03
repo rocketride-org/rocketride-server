@@ -20,11 +20,11 @@ registry add and pointer change lands in an immutable audit history
 
 ```python
 result = await client.deploy.add(my_pipeline, comment='v2 prompt fix')
-await client.deploy.deploy('proj-1', result['artifact']['version'], 'team-staging')
-await client.deploy.set_schedule('proj-1', 'webhook_1', '*/15 * * * *', 'team-staging')
+await client.deploy.deploy('proj-1', result['artifact']['version'], '@Staging')
+await client.deploy.set_schedule('proj-1', 'files_1', '*/15 * * * *', '@Staging')
 
 # Promote the same version to Production later — the identical gesture.
-await client.deploy.deploy('proj-1', result['artifact']['version'], 'team-prod')
+await client.deploy.deploy('proj-1', result['artifact']['version'], '@Production')
 
 live = await client.deploy.list()
 for dep in live['rows']:
@@ -46,6 +46,16 @@ clears with `None`/`'manual'`) one source's 5-field cron schedule.
 touching its cron. `deploy.preview(schedule, count=None)` is **the** single cron
 evaluator — validity plus next occurrences; never parse cron client-side.
 
+What a source takes depends on its kind. A **request** source (webhook, chat,
+dropper, tools) takes no schedule and no run-now: its callers start it, so
+`set_schedule`, `resume_schedule` and `run` refuse it by name (clearing or pausing
+a stored schedule is always allowed). A **listener** (Telegram, Discord) never
+ends by itself, so its schedule needs a run window (`ttl`); its run-now runs
+until stopped. A **scan** source (file system, object store, …) takes both, and
+so does a provider that declares no kind. A scan that finishes cleanly before
+it is seen running (a small folder) counts as a run that started, scheduled or
+run-now, not as a failure; a run that fails is reported as one.
+
 Scheduled runs execute **as the team** (no stored user credential); their logs land
 in the team's [run-log continuum](/clients/python/logs), readable by teammates via
 `client.log` with `team_id`. `deploy.run(project_id, source_id, team_id)` triggers
@@ -64,6 +74,19 @@ runs until the pipeline finishes or its token is terminated.
 | `errored` | A scheduled dispatch failed — on permissions, or on an unusable artifact (missing or sha256-tampered) — and the scheduler stopped retrying. |
 | `removed` | Soft delete (`deploy.remove`): hidden from listings, history and artifacts survive; re-deploying revives it. |
 
+## Deleting a version
+
+`deploy.delete(project_id, version)` removes one deployed version from the
+server, apps and pipes alike, but only while nothing points at it: the call is
+refused by name when any rung pins the version (unpublish it first), when it is
+in the review queue (withdraw it first), or while its build is queued or
+running. Every `deploy.versions` row carries `deletable`, the same check
+evaluated for you. What goes is all of the version's server storage; the history
+keeps the deploy line and gains a `delete` line (who, when), and the version
+number is never reused, so a later deploy can never be mistaken for the deleted
+one. The CLI form is `rocketride deploy delete <project> <version>`, confirmed on
+a terminal and `--yes` in scripts.
+
 ## Permissions
 
 Mutations require `task.control` on the TARGET team. Reads follow the visibility model: an org admin sees every team and every personal space; a user sees their own personal space and the teams they are a member of.
@@ -74,7 +97,9 @@ Typed wrappers over `rrext_deploy_app` — the publish ladder for RocketRide app
 **Deploy** copies code to the server as the next immutable registry version
 (`client.deploy.add`); a deployment carries the review lifecycle in its own `state`
 (`private` → `submit` → `ready` | `rejected`). **Publish** binds a deployment to
-an audience — `@me`, `@team/<name>`, or `@public` — as a pure pointer (`@user` is a legacy input alias for `@me`, never displayed);
+an audience — `@me`, `@<team>` (a team by name) or `=team/<tid>`, or `@public` — as a pure pointer
+(a pin's `audience` is a valid target too: pass it back unchanged; the retired `@team/<name>` and
+`@user` are refused, naming their replacement);
 repointing it covers first publish, update, promote, and rollback alike.
 
 The review state lives on the **deployment**, not the binding: an app deploys
@@ -101,6 +126,20 @@ an audience with `publish_app`. `where_app` shows which audiences serve which
 version. `disable_app_publish` pauses a binding (its row stays visible, marked
 disabled) and `remove_app_publish` drops it; both are soft, and publishing to the
 audience again restores it.
+
+The server holds the `appManifest` fields every caller's app entry carries
+(`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`,
+`requiredPermissions`, `authenticated`, `public`, and `configuration`, read from
+`contributes.configuration` when the manifest has a `contributes` block) to their
+declared types, strictly: a list of strings is a JSON list of strings, a flag is
+`true` or `false`, and `mode` is `free`, `paywall` or `subscription`; a field set
+to `null` counts as left out. `deploy.add_app` is refused with
+`package.json appManifest cannot be deployed: appManifest.<field>: <why>`, and
+`publish_app` of a version deployed before the check with
+`Version <n> of <appId> cannot be published: ...`, each naming every field that
+does not fit. An entry already stored that the type cannot carry is left out of
+the sign-in of the users it reaches, with a server warning, rather than failing
+their sign-in: publish a corrected version.
 
 The four `deploy.`-prefixed verbs live on `client.deploy`; every other verb is a
 method on the client itself (`client.list_deployments(...)`,

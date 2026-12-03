@@ -14,6 +14,7 @@ popped afterwards, so nothing leaks into other nodes' tests under a full
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import sys
@@ -133,9 +134,55 @@ class _ReadTimeout(_RequestException):
     pass
 
 
+class _StubInstanceBase:
+    """Stand-in for IInstanceBase: the call's ``settings`` and the node's ``state``, as a test sets them."""
+
+    @property
+    def settings(self):
+        """The call's settings, as the real IInstanceBase serves them."""
+        return self._settings
+
+    @property
+    def state(self):
+        """The node's state door, as the real IInstanceBase serves it."""
+        return self._state
+
+
+class _FakeState:
+    """The node's ``self.state`` (plan 5.7) in memory: one store every instance of a control shares.
+
+    Values pass through JSON, as the server stores them, and ``lock`` serializes
+    a read-modify-write the way the server's lease does.
+    """
+
+    def __init__(self):
+        self.values = {}
+        self.ttls = {}
+        self._locks = {}
+        self._guard = threading.Lock()
+
+    def get(self, key):
+        raw = self.values.get(key)
+        return None if raw is None else json.loads(raw)
+
+    def put(self, key, value, ttl=None):
+        self.values[key] = json.dumps(value)
+        self.ttls[key] = ttl
+
+    def delete(self, key):
+        self.values.pop(key, None)
+
+    @contextlib.contextmanager
+    def lock(self, key):
+        with self._guard:
+            held = self._locks.setdefault(key, threading.RLock())
+        with held:
+            yield
+
+
 def _build_import_stubs() -> dict:
     rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IInstanceBase = object
+    rocketlib.IInstanceBase = _StubInstanceBase
     rocketlib.IGlobalBase = object
     rocketlib.tool_function = lambda *_a, **_k: lambda fn: fn
     rocketlib.warning = _stub_warning
@@ -265,6 +312,37 @@ class _Recorder:
         return outcome
 
 
+class _ArrivalLock:
+    """A lock that counts the threads that have come to take it, so a test can hold one until the rest wait on it."""
+
+    def __init__(self):
+        """An unlocked lock no thread has come to yet."""
+        self._lock = threading.Lock()
+        self._arrived = 0
+        self._changed = threading.Condition()
+
+    def __enter__(self):
+        """Count this thread as arrived, then take the lock."""
+        # Step 1: count the arrival before blocking, so a holder waiting for it sees this thread at the lock
+        with self._changed:
+            self._arrived += 1
+            self._changed.notify_all()
+
+        # Step 2: take the lock, blocking while another thread holds it
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc_info):
+        """Release the lock; an exception raised in the block propagates."""
+        self._lock.release()
+        return False
+
+    def wait_for_arrivals(self, count, timeout):
+        """True once ``count`` threads have come to take the lock; False if ``timeout`` seconds pass first."""
+        with self._changed:
+            return self._changed.wait_for(lambda: self._arrived >= count, timeout=timeout)
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     _reset_logs()
@@ -279,28 +357,64 @@ def _client(outcomes):
     return c, recorder
 
 
+# The node's per-call params at the values these tests assume
+_CALL_DEFAULTS = {
+    'table': 'pipeline_data',
+    'db_description': '',
+    'max_attempts': 3,
+    'max_execute_rows': 25000,
+    'allow_execute': True,
+    'allow_destructive_load': False,
+    'job_timeout_secs': 30,
+    'async_after_ms': 5000,
+}
+
+
 def _global(**overrides):
+    """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it."""
     g = iglobal_mod.IGlobal()
-    g._db_lock = threading.Lock()
-    g.database = None
     g.client = SimpleNamespace()
     g.apikey = 'sk-secret-key'
     g.workspace_id = 'ws-1'
     g.database_id = ''
     g.attached = False
     g.ttl = '24h'
-    g.max_execute_rows = 25000
-    g.allow_execute = True
-    g.job_timeout_secs = 30
-    g.async_after_ms = 5000
+    g.area = 'area-1'
+    # Test input carried beside the global, NOT global state: the settings the
+    # next call carries and the state store the server keeps for the caller
+    g.call = dict(_CALL_DEFAULTS)
+    g.node_state = _FakeState()
     for k, v in overrides.items():
-        setattr(g, k, v)
+        if k in _CALL_DEFAULTS:
+            g.call[k] = v
+        else:
+            setattr(g, k, v)
     return g
 
 
-def _instance(glb):
+def _database_key(g):
+    """The caller's state key that holds ``g``'s scratch database."""
+    return f'db_hotdata.database.{g.area}'
+
+
+def _save_database(g, record):
+    """Make ``record`` the caller's saved scratch database, as an earlier request leaves it.
+
+    Stored directly, not through ``put``, so a store that counts its writes
+    counts only the ones the call under test makes.
+    """
+    g.node_state.values[_database_key(g)] = json.dumps(record)
+
+
+def _instance(glb, state=None):
+    """One request's instance on ``glb``, with the caller's state (``glb.node_state`` unless another is given)."""
     inst = iinstance_mod.IInstance()
     inst.IGlobal = glb
+    inst._settings = glb.call
+    inst._state = glb.node_state if state is None else state
+    # The call's client view; the fakes stand in for the whole client
+    inst._client = lambda: glb.client
+    inst.beginInstance()
     return inst
 
 
@@ -497,142 +611,236 @@ def test_create_database_refuses_empty_ttl():
 # ---------------------------------------------------------------------------
 
 
-def test_concurrent_get_database_creates_exactly_one():
-    """The tool_daytona failure: unguarded check-then-act billed two databases."""
-    created = []
+def test_concurrent_first_calls_of_one_request_create_exactly_one():
+    """The tool_daytona failure: unguarded check-then-act billed two databases.
 
-    def _slow_create(name, expires_at, schemas=None):
-        time.sleep(0.02)  # widen the race window
+    The first create is held until every call has come to find or create the
+    database, so the calls race for it while the first is still creating.
+    """
+    # Step 1: eight calls of one request, the request's database lock counting the calls that reach it
+    created = []
+    workers = 8
+    g = _global()
+    inst = _instance(g)
+    inst._database_lock = gate = _ArrivalLock()
+
+    def _held_create(name, expires_at, schemas=None):
+        """Create a database; the first create waits until every other call has come to the database lock."""
+        # Step 1: record the create, then hold the first one; one that never sees the others raises, failing its call
         created.append(name)
+        if len(created) == 1 and not gate.wait_for_arrivals(workers, timeout=5):
+            raise AssertionError('the other calls never reached the database lock during the first create')
         return {'id': f'db-{len(created)}'}
 
-    g = _global()
-    g.client = SimpleNamespace(create_database=_slow_create)
+    # Step 2: the race is forced: the other seven calls reach the lock while the first is still creating
+    g.client = SimpleNamespace(create_database=_held_create)
+    results, errors = [], []
 
-    results = []
-    threads = [threading.Thread(target=lambda: results.append(g.get_database())) for _ in range(8)]
+    def call():
+        """One tool call's lookup of the request's database, keeping what it returned or what it raised."""
+        try:
+            results.append(inst._database())
+        except Exception as e:  # noqa: BLE001 - every failure is asserted below
+            errors.append(e)
+
+    # Step 3: the eight calls at once
+    threads = [threading.Thread(target=call) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(timeout=10)
 
+    # Step 4: every call finished and returned, all with the one database
+    assert not any(t.is_alive() for t in threads)
+    assert errors == [] and len(results) == workers
     assert len(created) == 1, f'expected exactly one database, got {len(created)}'
     assert all(r is results[0] for r in results)
 
 
-def test_attached_get_database_does_not_create_database():
+def test_an_attached_database_is_the_configurations_and_creates_nothing():
     created = []
-    g = _global(database_id='db-shared')
+    g = _global(database_id='db-shared', attached=True)
     g.client = SimpleNamespace(create_database=lambda **kw: created.append(kw))
 
-    assert g.get_database() == {
-        'id': 'db-shared',
-        'default_schema': 'main',
-        'attached': True,
-    }
-    assert created == []
-    assert g.attached is True
+    assert _instance(g)._database() == {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
+    assert created == [] and g.node_state.values == {}
 
 
-def test_non_attached_get_database_still_creates_database():
+def test_a_scratch_database_is_created_with_the_configured_ttl_and_saved_for_the_caller():
     created = []
-    g = _global()
-    g.client = SimpleNamespace(create_database=lambda **kw: created.append(kw) or {'id': 'db-created'})
-
-    assert g.get_database() == {'id': 'db-created'}
-    assert len(created) == 1
-    assert g.attached is False
-
-
-def test_drop_database_clears_only_the_matching_handle():
-    g = _global()
-    handle = {'id': 'db-1'}
-    g.database = handle
-    g.drop_database({'id': 'other'})
-    assert g.database is handle
-    g.drop_database(handle)
-    assert g.database is None
-
-
-def test_drop_database_keeps_an_attached_handle():
-    g = _global(database_id='db-shared', attached=True)
-    handle = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
-    g.database = handle
-
-    g.drop_database(handle)
-
-    assert g.database is handle
-
-
-def test_end_global_deletes_and_clears_secrets():
-    deleted = []
-    g = _global()
-    g.database = {'id': 'db-1'}
-    g.client = SimpleNamespace(delete_database=lambda i: deleted.append(i))
-    g.endGlobal()
-    assert deleted == ['db-1']
-    assert g.database is None and g.client is None
-    assert g.apikey == '' and g.workspace_id == ''
-
-
-def test_end_global_does_not_delete_attached_database():
-    """Only the remote delete is skipped. The local handle is dropped either way.
-
-    Keeping it would let a second beginGlobal on the same object - which resets
-    `attached` to False - inherit a database it does not own and delete it at the
-    next teardown.
-    """
-    deleted = []
-    g = _global(database_id='db-shared', attached=True)
-    g.database = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
-    g.client = SimpleNamespace(delete_database=lambda i: deleted.append(i))
-
-    g.endGlobal()
-
-    assert deleted == [], 'an attached database must never be deleted'
-    assert g.database is None and g.attached is False
-    assert any('left in place' in message for message in _DEBUG_CALLS)
-
-
-def test_a_reopened_global_cannot_inherit_an_attached_database():
-    """The stale-handle path, end to end: attach, tear down, reopen without
-    database_id, and confirm the second run creates its own database instead of
-    adopting - and then deleting - the shared one.
-    """
-    deleted = []
-    g = _global(database_id='db-shared', attached=True)
-    g.database = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
-    g.client = SimpleNamespace(delete_database=lambda i: deleted.append(i))
-    g.endGlobal()
-
-    # Reopen with no database_id: this run owns whatever it creates.
-    g.database_id = ''
-    g.attached = False
+    g = _global(ttl='1h')
     g.client = SimpleNamespace(
-        create_database=lambda **_kw: {'id': 'db-own'},
-        delete_database=lambda i: deleted.append(i),
+        create_database=lambda **kw: created.append(kw) or {'id': 'db-created', 'default_connection_id': 'conn-1'}
     )
-    assert g.get_database()['id'] == 'db-own'
-    g.endGlobal()
-    assert deleted == ['db-own'], f'must delete only its own database, deleted={deleted}'
+
+    assert _instance(g)._database() == {'id': 'db-created', 'default_connection_id': 'conn-1'}
+    assert [kw['expires_at'] for kw in created] == ['1h']
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-created', 'default_connection_id': 'conn-1'}
+    # Kept ten minutes short of the database's own expiry, so no request starts on a dying database
+    assert g.node_state.ttls[_database_key(g)] == 3600 - 600
 
 
-def test_end_global_warns_but_does_not_raise_on_delete_failure():
-    def _boom(_i):
-        raise RuntimeError('gone')
-
+def test_two_callers_on_one_global_get_two_databases_and_never_each_others():
+    """Two callers of one IGlobal each get a scratch database of their own, kept in their own state."""
+    # Step 1: one IGlobal, two callers, each with the state the server keeps for them
+    created = iter([{'id': 'db-alice'}, {'id': 'db-bob'}])
+    queried = []
     g = _global()
-    g.database = {'id': 'db-1'}
-    g.client = SimpleNamespace(delete_database=_boom)
-    g.endGlobal()  # must not raise
-    assert any('delete failed' in m for m in _WARNING_CALLS)
-    assert g.database is None
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: next(created),
+        query=lambda **kw: queried.append(kw['database_id']) or {'rows': [], 'columns': []},
+    )
+    alice_state, bob_state = _FakeState(), _FakeState()
+
+    # Step 2: each runs a query; each query goes to that caller's database
+    _instance(g, alice_state)._run_sql('SELECT 1', 10)
+    _instance(g, bob_state)._run_sql('SELECT 1', 10)
+    assert queried == ['db-alice', 'db-bob']
+    assert alice_state.get(_database_key(g))['id'] == 'db-alice'
+    assert bob_state.get(_database_key(g))['id'] == 'db-bob'
+
+
+def test_a_second_request_reuses_the_saved_database_and_creates_nothing():
+    """A caller's next request finds its database by the record in state and creates nothing."""
+    created, queried = [], []
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-1'},
+        query=lambda **kw: queried.append(kw['database_id']) or {'rows': [], 'columns': []},
+    )
+    _instance(g)._run_sql('SELECT 1', 10)
+    _instance(g)._run_sql('SELECT 2', 10)
+    assert created == [1] and queried == ['db-1', 'db-1']
+
+
+def test_an_expired_database_is_recreated_and_the_new_one_saved():
+    """Once the saved record has expired with its database, the next request creates and saves a new one."""
+    created = iter([{'id': 'db-1'}, {'id': 'db-2'}])
+    g = _global()
+    g.client = SimpleNamespace(create_database=lambda **_kw: next(created))
+    assert _instance(g)._database()['id'] == 'db-1'
+
+    # The record's TTL ran out: the state no longer holds it
+    g.node_state.delete(_database_key(g))
+    assert _instance(g)._database()['id'] == 'db-2'
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-2'}
+
+
+def test_two_first_requests_of_one_caller_keep_one_database():
+    """A caller whose two first requests each create a database ends with one: the first saved wins."""
+    deleted = []
+    g = _global()
+
+    def created_while_another_request_saved_first(**_kw):
+        """Another request of the caller saves its database while this one is being created."""
+        _save_database(g, {'id': 'db-other'})
+        return {'id': 'db-mine'}
+
+    g.client = SimpleNamespace(
+        create_database=created_while_another_request_saved_first,
+        delete_database=lambda database_id: deleted.append(database_id),
+    )
+    assert _instance(g)._database() == {'id': 'db-other'}
+    assert deleted == ['db-mine'] and g.node_state.get(_database_key(g)) == {'id': 'db-other'}
+
+
+class _RefusingState(_FakeState):
+    """A caller's state whose save of the database record fails, after storing it or before."""
+
+    def __init__(self, *, stores: bool):
+        """Fail every put; ``stores`` says whether the value lands first (an answer lost after the write)."""
+        super().__init__()
+        self.stores = stores
+
+    def put(self, key, value, ttl=None):
+        """Store the value only when the failure comes after the write, then fail."""
+        if self.stores:
+            super().put(key, value, ttl)
+        raise RuntimeError('state.put: the server did not answer')
+
+
+@pytest.mark.parametrize('stores', [False, True])
+def test_a_database_whose_save_failed_is_deleted_unless_the_save_landed(stores):
+    """A created database the caller's state never names is deleted; one the failed save stored after all stays."""
+    # Step 1: a first request whose save of the new database raises
+    deleted = []
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: {'id': 'db-new'}, delete_database=lambda database_id: deleted.append(database_id)
+    )
+    state = _RefusingState(stores=stores)
+
+    # Step 2: the request fails with the save's error, and nothing of it stays on the instance
+    inst = _instance(g, state)
+    with pytest.raises(RuntimeError, match='did not answer'):
+        inst._database()
+    assert inst._database_record is None
+
+    # Step 3: a database no record names is deleted and no record is left; one the save stored is the
+    # caller's, stays, and its record stays saved, so the caller's next request finds it again
+    assert deleted == ([] if stores else ['db-new'])
+    assert state.get(_database_key(g)) == ({'id': 'db-new'} if stores else None)
+
+
+def test_nothing_of_a_caller_is_left_on_the_global():
+    """After two callers' calls, the IGlobal holds only what its configuration determines."""
+    created = iter([{'id': 'db-a'}, {'id': 'db-b'}])
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: next(created), query=lambda **_kw: {'rows': [], 'columns': []}
+    )
+    before = dict(vars(g))
+    for state in (_FakeState(), _FakeState()):
+        _instance(g, state)._run_sql('SELECT 1', 10)
+    assert vars(g) == before
+    assert not any(isinstance(value, dict) and value.get('id', '').startswith('db-') for value in vars(g).values())
+
+
+def test_end_global_deletes_no_callers_database_and_clears_secrets():
+    """A caller's scratch database outlives the IGlobal: its own TTL deletes it."""
+    deleted = []
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: {'id': 'db-1'}, delete_database=lambda i: deleted.append(i)
+    )
+    _instance(g)._database()
+    g.endGlobal()
+    assert deleted == [] and g.client is None
+    assert g.apikey == '' and g.workspace_id == ''
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-1'}
+
+
+def test_different_settings_keep_different_databases(monkeypatch):
+    """A caller's database is named by the account and lifetime, so different settings never share one."""
+    monkeypatch.setattr(iglobal_mod, 'HotdataClient', lambda **_kw: SimpleNamespace())
+
+    def begun(**cfg):
+        """An IGlobal after beginGlobal over ``cfg``."""
+        g = type('_Global', (iglobal_mod.IGlobal,), {'config': None})()
+        g.config = SimpleNamespace(
+            **{'apikey': 'k', 'workspace_id': 'ws', 'database_id': '', 'ttl': '24h', 'api_url': '', **cfg}
+        )
+        g.beginGlobal()
+        return g
+
+    assert begun().area == begun().area
+    assert begun().area != begun(ttl='1h').area and begun().area != begun(workspace_id='ws-2').area
+    assert begun(database_id='db-x').attached is True and begun().attached is False
+
+
+def test_the_node_passes_its_lints():
+    """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
+    lint_script = Path(__file__).resolve().parents[2] / 'scripts' / 'lint-node-code.py'
+    spec = importlib.util.spec_from_file_location('_lint_node_code_for_hotdata', lint_script)
+    lint = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lint)
+    assert [str(finding) for finding in lint.lint_node(_NODE_DIR)] == []
 
 
 def test_secrets_never_reach_the_logs():
     g = _global()
-    g.database = {'id': 'db-1'}
-    g.client = SimpleNamespace(delete_database=lambda _i: None)
+    g.client = SimpleNamespace(create_database=lambda **_kw: {'id': 'db-1'})
+    _instance(g)._database()
     g.endGlobal()
     joined = ' '.join(_WARNING_CALLS + _DEBUG_CALLS)
     assert 'sk-secret-key' not in joined
@@ -808,7 +1016,7 @@ def test_dialect_returns_the_full_briefing_not_a_bare_string():
 
 def test_generated_prompt_carries_dialect_and_schema():
     g = _loaded_global()
-    g.db_description = 'Sales data for EMEA'
+    g.call['db_description'] = 'Sales data for EMEA'
     g.client = SimpleNamespace(
         information_schema=lambda **_kw: {
             'tables': [{'name': 'sales', 'columns': [{'name': 'units', 'type': 'Int64'}]}]
@@ -921,14 +1129,17 @@ def test_schema_formatting_handles_empty_and_flat_shapes():
 
 
 def _loaded_global(**overrides):
-    """A global whose database already exists, with the fields loads/indexes need."""
+    """A global whose caller's database already exists, with the fields loads/indexes need."""
     g = _global(**overrides)
-    g.database = {
-        'id': 'db-1',
-        'default_schema': 'main',
-        'default_catalog': 'default',
-        'default_connection_id': 'conn-1',
-    }
+    _save_database(
+        g,
+        {
+            'id': 'db-1',
+            'default_schema': 'main',
+            'default_catalog': 'default',
+            'default_connection_id': 'conn-1',
+        },
+    )
     return g
 
 
@@ -1139,8 +1350,7 @@ def test_build_index_validates_type_and_required_args():
 
 
 def test_build_index_on_an_attached_database_names_the_owning_run():
-    g = _loaded_global(attached=True)
-    g.database = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
+    g = _loaded_global(database_id='db-shared', attached=True)
     g.client = SimpleNamespace(create_index=lambda **_kw: {})
     inst = _instance(g)
     with pytest.raises(ValueError, match='run that created the database'):
@@ -1153,7 +1363,7 @@ def test_build_index_on_an_owned_database_reports_the_real_symptom():
     attachment would send the caller looking in the wrong place.
     """
     g = _loaded_global(attached=False)
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     g.client = SimpleNamespace(create_index=lambda **_kw: {})
     inst = _instance(g)
     with pytest.raises(RuntimeError, match='no default_connection_id'):
@@ -1203,7 +1413,6 @@ def test_get_schema_falls_back_to_sql_without_connection_id():
         }
 
     g = _global(database_id='db-shared', attached=True)
-    g.database = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
     g.client = SimpleNamespace(query=_query)
 
     out = _instance(g).get_schema({})
@@ -1905,7 +2114,6 @@ def test_get_data_retries_after_a_rejected_write_and_succeeds():
 
 def _load_global(uploads, *, destructive=False):
     g = _global(allow_destructive_load=destructive)
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         upload_bytes=lambda payload, **_kw: uploads.append(payload) or f'upl-{len(uploads)}',
@@ -1913,7 +2121,7 @@ def _load_global(uploads, *, destructive=False):
         create_table=lambda **_kw: {},
         information_schema=lambda **_kw: {'tables': []},
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     return g
 
 
@@ -1962,9 +2170,9 @@ def test_replace_is_never_deduplicated():
 def test_get_schema_includes_a_flat_summary_line():
     """Small models miscount columns walking nested JSON; the summary is flat."""
     g = _global()
-    g.database = {'id': 'db-1', 'default_connection_id': 'conn-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_connection_id': 'conn-1', 'default_schema': 'main'})
     g.client = SimpleNamespace(
-        create_database=lambda **_kw: g.database,
+        create_database=lambda **_kw: {'id': 'db-1', 'default_connection_id': 'conn-1', 'default_schema': 'main'},
         information_schema=lambda **_kw: {
             'tables': [
                 {
@@ -2042,7 +2250,6 @@ def test_execute_still_blocks_sql_writes_regardless_of_the_load_gate():
 
 def _failing_load_global(calls, fail_times):
     g = _global()
-    g._loaded = {}
     state = {'n': 0}
 
     def _load(**_kw):
@@ -2059,7 +2266,7 @@ def _failing_load_global(calls, fail_times):
         create_table=lambda **_kw: {},
         information_schema=lambda **_kw: {'tables': []},
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     return g
 
 
@@ -2092,14 +2299,13 @@ def test_result_id_load_failure_propagates_without_nameerror():
     never creates one, so the name must still be bound. This regressed once.
     """
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
         information_schema=lambda **_kw: {'tables': []},
         load_table=lambda **_kw: (_ for _ in ()).throw(RuntimeError('load failed')),
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     inst = _instance(g)
     with pytest.raises(RuntimeError, match='load failed'):
         inst.load_data({'table': 't', 'result_id': 'res-1', 'mode': 'append'})
@@ -2123,21 +2329,123 @@ def test_retry_after_zero_does_not_spin(monkeypatch):
     assert min(slept) >= client_mod.BASE_BACKOFF_S
 
 
-def test_drop_database_clears_the_dedup_fingerprints():
-    """Fingerprints describe one specific database. Keeping them across a drop
-    would make an identical append to the replacement report deduplicated
-    without loading anything.
+def test_a_replacement_database_is_not_deduplicated_against_the_expired_one():
+    """Fingerprints name the database they were loaded into. Once the saved
+    database expired, the replacement has another id, so an identical append to it loads.
     """
+    uploads = []
+    g = _load_global(uploads)
+    created = iter([{'id': 'db-2', 'default_schema': 'main'}])
+    g.client.create_database = lambda **_kw: next(created)
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    g.node_state.delete(_database_key(g))
+    out = _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+
+    assert not out.get('deduplicated')
+    assert len(uploads) == 2
+
+
+def test_the_registry_is_one_state_key_shared_by_every_call():
+    """Two requests of one caller (two instances, as on two replicas) share the record."""
+    uploads = []
+    g = _load_global(uploads)
+    rows = [{'a': 1}]
+
+    _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    out = _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+
+    assert out.get('deduplicated') is True
+    assert len(uploads) == 1
+    assert sorted(g.node_state.values) == ['db_hotdata.database.area-1', 'db_hotdata.loads']
+    assert list(g.node_state.get('db_hotdata.loads').values())[0][0] == 'complete'
+
+
+def test_a_pending_reservation_is_never_taken_over_by_another_call(monkeypatch):
+    """A long load keeps its reservation: a later call with a short timeout cannot append the same rows."""
+    g = _global(job_timeout_secs=300)
+    owner = _instance(g)
+    clock = [1000.0]
+    monkeypatch.setattr(iinstance_mod.time, 'time', lambda: clock[0])
+    assert owner._seen_load('fp-1') is None
+
+    hasty = _instance(g)
+    hasty._settings = dict(g.call, job_timeout_secs=10)
+    clock[0] += 7 * 24 * 3600
+    assert hasty._seen_load('fp-1') == 'pending'
+    assert g.node_state.get('db_hotdata.loads')['fp-1'][0] == 'pending'
+
+    owner._record_load('fp-1', 'complete')
+    assert hasty._seen_load('fp-1') == 'complete'
+
+
+def test_the_registry_stays_bounded():
     g = _global()
-    handle = {'id': 'db-1'}
-    g.database = handle
-    g._loaded = {}
-    assert g.seen_load('fp-1') is None, 'first sight of a payload reserves it'
-    g.record_load('fp-1', 'complete')
-    assert g.seen_load('fp-1') == 'complete'
-    g.drop_database(handle)
-    assert g.database is None
-    assert g.seen_load('fp-1') is None, 'the fingerprint should not survive the drop'
+    inst = _instance(g)
+    for i in range(iinstance_mod._LOADS_MAX + 5):
+        assert inst._seen_load(f'fp-{i}') is None
+        inst._record_load(f'fp-{i}', 'complete')
+
+    loads = g.node_state.get('db_hotdata.loads')
+    assert len(loads) == iinstance_mod._LOADS_MAX
+    assert 'fp-0' not in loads and f'fp-{iinstance_mod._LOADS_MAX + 4}' in loads
+
+
+def test_the_bound_evicts_settled_entries_and_never_a_pending_one(monkeypatch):
+    """Past the bound the oldest settled entries go, even when the oldest entry overall is pending."""
+    g = _global()
+    inst = _instance(g)
+    clock = [1000.0]
+    monkeypatch.setattr(iinstance_mod.time, 'time', lambda: clock[0])
+    assert inst._seen_load('in-flight') is None
+    for i in range(iinstance_mod._LOADS_MAX):
+        clock[0] += 1
+        assert inst._seen_load(f'fp-{i}') is None
+        inst._record_load(f'fp-{i}', 'complete')
+
+    loads = g.node_state.get('db_hotdata.loads')
+    assert len(loads) == iinstance_mod._LOADS_MAX
+    assert loads['in-flight'][0] == 'pending'
+    assert 'fp-0' not in loads
+
+
+def test_a_registry_full_of_pending_loads_refuses_a_new_reservation():
+    """When every slot is in flight, a new append is refused and every reservation stays."""
+    g = _global()
+    inst = _instance(g)
+    for i in range(iinstance_mod._LOADS_MAX):
+        assert inst._seen_load(f'fp-{i}') is None
+
+    with pytest.raises(RuntimeError, match='in flight'):
+        inst._seen_load('fp-new')
+
+    loads = g.node_state.get('db_hotdata.loads')
+    assert len(loads) == iinstance_mod._LOADS_MAX
+    assert all(entry[0] == 'pending' for entry in loads.values())
+    assert 'fp-new' not in loads
+
+    inst._record_load('fp-0', 'complete')
+    assert inst._seen_load('fp-new') is None
+    assert 'fp-0' not in g.node_state.get('db_hotdata.loads')
+
+
+def test_two_calls_on_one_global_carry_their_own_gates_and_tables():
+    """One control: the destructive-load gate and the target table are each call's own."""
+    uploads = []
+    g = _load_global(uploads)
+    tables = []
+    g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
+    first = _instance(g)
+    first._settings = dict(g.call, allow_destructive_load=True)
+    second = _instance(g)
+
+    first.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
+    with pytest.raises(Exception, match='allow_destructive_load|destructive'):
+        second.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
+    assert tables == ['orders']
+    assert first.IGlobal is second.IGlobal
 
 
 def test_pending_envelope_is_matched_case_insensitively():
@@ -2158,7 +2466,6 @@ def test_partial_append_keeps_its_reservation_and_warns_against_retry():
     jobs = [{'status': 'partially_succeeded', 'id': 'job-1'}]
     calls = []
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
@@ -2168,7 +2475,7 @@ def test_partial_append_keeps_its_reservation_and_warns_against_retry():
         load_table=lambda **_kw: calls.append(1) or {'status': 'pending', 'id': 'job-1'},
         get_job=lambda _i: jobs.pop(0),
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     inst = _instance(g)
     rows = [{'a': 1}]
 
@@ -2186,14 +2493,13 @@ def test_result_id_load_does_not_claim_zero_rows():
     load that may well have inserted rows.
     """
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
         information_schema=lambda **_kw: {'tables': []},
         load_table=lambda **_kw: {'status': 'succeeded'},
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     out = _instance(g).load_data({'table': 'orders', 'result_id': 'res-1', 'mode': 'append'})
     assert 'row_count' not in out, f'unknown count must be omitted, got {out.get("row_count")!r}'
 
@@ -2275,7 +2581,6 @@ def test_a_repeated_partial_append_keeps_reporting_partial():
     jobs = [{'status': 'partially_succeeded', 'id': 'job-1'}]
     calls = []
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
@@ -2284,7 +2589,7 @@ def test_a_repeated_partial_append_keeps_reporting_partial():
         load_table=lambda **_kw: calls.append(1) or {'status': 'pending', 'id': 'job-1'},
         get_job=lambda _i: jobs.pop(0),
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     inst = _instance(g)
     rows = [{'a': 1}]
 
@@ -2302,7 +2607,7 @@ def test_a_repeated_partial_append_keeps_reporting_partial():
 # ---------------------------------------------------------------------------
 # Reservation states must stay distinct
 #
-# seen_load() returns 'pending' while a load is still in flight. Treating that
+# _seen_load() returns 'pending' while a load is still in flight. Treating that
 # as a completed dedup told a concurrent caller the rows were already present
 # before the original load had finished - and if that original then failed and
 # released the reservation, the rows never landed at all.
@@ -2311,7 +2616,6 @@ def test_a_repeated_partial_append_keeps_reporting_partial():
 
 def _blocking_load_global(gate, calls):
     g = _global()
-    g._loaded = {}
 
     def _load(**_kw):
         calls.append(1)
@@ -2325,7 +2629,7 @@ def _blocking_load_global(gate, calls):
         upload_bytes=lambda *_a, **_k: 'upl-1',
         load_table=_load,
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     return g
 
 
@@ -2375,7 +2679,6 @@ def test_pending_then_failure_lets_a_retry_through():
         raise RuntimeError('hotdata: POST /loads failed with HTTP 503')
 
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
@@ -2383,17 +2686,153 @@ def test_pending_then_failure_lets_a_retry_through():
         upload_bytes=lambda *_a, **_k: 'upl-1',
         load_table=_load,
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     inst = _instance(g)
     rows = [{'a': 1}]
 
     with pytest.raises(RuntimeError):
         inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
-    assert g._loaded == {}, 'a failed load must not leave a reservation behind'
+    assert g.node_state.get('db_hotdata.loads') == {}, 'a failed load must not leave a reservation behind'
 
     with pytest.raises(RuntimeError):
         inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
     assert len(calls) == 2, 'the retry must reach the server, not be swallowed as a duplicate'
+
+
+# ---------------------------------------------------------------------------
+# The reservation is released only when no row can have landed
+#
+# A failed upload sent no load, and a job that ended failed landed nothing:
+# both release it. A job this call never saw end (the poll ran out of time, or
+# reading its status failed) may still be landing rows, and a load that landed
+# but could not be recorded has its rows in the table: both keep it pending.
+# ---------------------------------------------------------------------------
+
+
+def _job_global(calls, *, upload=None, get_job=None, state=None):
+    """A global whose load is accepted as a job (a 202 envelope) and followed through ``get_job``."""
+    g = _global()
+    if state is not None:
+        g.node_state = state
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
+        create_table=lambda **_kw: {},
+        information_schema=lambda **_kw: {'tables': []},
+        upload_bytes=upload or (lambda *_a, **_k: 'upl-1'),
+        load_table=lambda **_kw: calls.append(1) or {'status': 'pending', 'id': 'job-1'},
+        get_job=get_job or (lambda _i: {'status': 'succeeded', 'row_count': 1}),
+    )
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
+    return g
+
+
+def _stalled_poll(monkeypatch):
+    """A job that never ends, on a clock each poll's sleep advances, so it outlives the call's timeout at once."""
+    clock = [0.0]
+    monkeypatch.setattr(iinstance_mod.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(iinstance_mod.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    return lambda _i: {'status': 'running'}
+
+
+def _lost_poll(_monkeypatch):
+    """A job whose status cannot be read after the server accepted it."""
+
+    def _get_job(_i):
+        raise RuntimeError('hotdata: GET /v1/jobs/job-1 failed with HTTP 503')
+
+    return _get_job
+
+
+class _OnePutFails(_FakeState):
+    """A state store whose ``put`` fails once, on the write numbered ``fail_on``."""
+
+    def __init__(self, fail_on):
+        super().__init__()
+        self.puts = 0
+        self.fail_on = fail_on
+
+    def put(self, key, value, ttl=None):
+        self.puts += 1
+        if self.puts == self.fail_on:
+            raise RuntimeError('state: put failed')
+        super().put(key, value, ttl)
+
+
+def test_a_failed_upload_releases_its_reservation():
+    """The upload failed, so no load was sent: an identical retry is sent, not reported in progress."""
+    calls = []
+    uploads = []
+
+    def _upload(*_a, **_k):
+        uploads.append(1)
+        if len(uploads) == 1:
+            raise RuntimeError('hotdata: upload PUT failed with HTTP 503')
+        return 'upl-2'
+
+    g = _job_global(calls, upload=_upload)
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    with pytest.raises(RuntimeError, match='upload PUT failed'):
+        inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert g.node_state.get('db_hotdata.loads') == {}, 'a failed upload must not leave a reservation behind'
+
+    out = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert 'in_progress' not in out
+    assert out['row_count'] == 1
+    assert len(uploads) == 2 and len(calls) == 1, 'the retry must upload and load the rows'
+
+
+@pytest.mark.parametrize('poll', [_stalled_poll, _lost_poll], ids=['poll-timeout', 'status-read-failed'])
+def test_an_accepted_load_whose_end_was_not_seen_keeps_its_reservation(monkeypatch, poll):
+    """The job may still be landing rows, so an identical retry reports in_progress and sends nothing."""
+    calls = []
+    g = _job_global(calls, get_job=poll(monkeypatch))
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    with pytest.raises(iinstance_mod.JobUnsettled, match='in_progress'):
+        inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert [entry[0] for entry in g.node_state.get('db_hotdata.loads').values()] == ['pending']
+
+    again = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert again.get('in_progress') is True
+    assert len(calls) == 1, 'the retry must not append the rows while the first load may still land them'
+
+
+def test_a_job_that_ended_failed_still_releases_its_reservation():
+    """A job the server reports failed landed nothing, so the identical retry is sent."""
+    calls = []
+    jobs = [{'status': 'failed', 'error_message': 'bad ndjson'}, {'status': 'succeeded', 'row_count': 1}]
+    g = _job_global(calls, get_job=lambda _i: jobs.pop(0))
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    with pytest.raises(RuntimeError, match='bad ndjson') as raised:
+        inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert not isinstance(raised.value, iinstance_mod.JobUnsettled)
+    assert g.node_state.get('db_hotdata.loads') == {}
+
+    out = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert out['row_count'] == 1
+    assert len(calls) == 2
+
+
+def test_a_landed_append_that_cannot_be_recorded_keeps_its_reservation():
+    """The rows are in the table, so a failure to record that must not free them for a second append."""
+    calls = []
+    # Write 1 reserves the payload; write 2 records the finished load, and fails
+    g = _job_global(calls, state=_OnePutFails(fail_on=2))
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    with pytest.raises(RuntimeError, match='put failed'):
+        inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert [entry[0] for entry in g.node_state.get('db_hotdata.loads').values()] == ['pending']
+
+    again = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert again.get('in_progress') is True
+    assert len(calls) == 1, 'the landed rows must not be appended a second time'
 
 
 # ---------------------------------------------------------------------------
@@ -2457,7 +2896,6 @@ def test_all_three_sql_paths_share_one_validator():
 
 def _swappable_db_global(calls):
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
@@ -2465,7 +2903,7 @@ def _swappable_db_global(calls):
         upload_bytes=lambda *_a, **_k: 'upl-1',
         load_table=lambda **_kw: calls.append(1) or {'row_count': 1},
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     return g
 
 
@@ -2478,9 +2916,9 @@ def test_a_new_database_does_not_inherit_the_previous_dedup_records():
     inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
     assert len(calls) == 1
 
-    # the run moves to a different database; the payload has never been loaded there
-    g.database = {'id': 'db-2', 'default_schema': 'main'}
-    out = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    # the caller's next request is on a different database; the payload has never been loaded there
+    _save_database(g, {'id': 'db-2', 'default_schema': 'main'})
+    out = _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
 
     assert not out.get('deduplicated'), 'a different database must not reuse the old fingerprint'
     assert len(calls) == 2, 'the load must actually run against the new database'
@@ -2796,9 +3234,14 @@ def test_the_config_schema_advertises_the_floor_the_node_enforces():
     """The form must not accept a value the node silently overrides, and neither
     may drift from what the API accepts.
     """
-    services = json.loads((_NODE_DIR / 'services.json').read_text(encoding='utf-8'))
-    field = services['fields']['hotdata.async_after_ms']
-    assert field['minimum'] == iglobal_mod.ASYNC_AFTER_MS_MIN == 1000
+    from .framework.discovery import _parse_service_json
+
+    services = _parse_service_json(str(_NODE_DIR / 'services.json'))
+    field = services['propertyDefinitions']['hotdata.async_after_ms']
+    # 1000 is the API's floor: anything lower is answered with 400
+    # "async_after_ms must be at least 1000". The resolver enforces the
+    # schema, so the node no longer clamps.
+    assert field['minimum'] == 1000
     assert field['default'] >= field['minimum']
 
 

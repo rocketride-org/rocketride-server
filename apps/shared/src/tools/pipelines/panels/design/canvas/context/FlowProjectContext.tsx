@@ -40,6 +40,8 @@
  */
 
 import { createContext, ReactElement, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
+import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
 
 import { IProject, IToolchainState, IValidatePipelinePayload, IValidateResponse, IServiceCatalog, ITaskStatus, ITaskState, DEFAULT_TOOLCHAIN_STATE } from '../types';
 
@@ -161,8 +163,8 @@ export interface IFlowProjectContext {
 
 	// --- Pipeline execution callbacks --------------------------------------
 
-	/** Runs a pipeline: host saves to disk then executes. */
-	onRunPipeline?: (source: string, project: IProject) => void;
+	/** Runs a pipeline: host saves to disk then executes; resolves whether a run was started, when the host can tell (false: a prompt declined, a save cancelled or failed, a start refused). */
+	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 
 	/** Stops a running pipeline for the given source node. */
 	onStopPipeline?: (source: string) => void;
@@ -172,6 +174,10 @@ export interface IFlowProjectContext {
 
 	/** Server host URL for replacing {host} placeholders in endpoint URLs. */
 	serverHost?: string;
+	/** Mints the owner's scoped key for one endpoint address (the endpoint modal's Create API key; plan 2.4). */
+	onCreateEndpointKey?: EndpointKeyMinter;
+	/** Opens a node's front end for its `open-tool` note (plan 3.6). */
+	onOpenTool?: OpenToolHandler;
 
 	/** Whether the host is connected to the server. Controls run/stop button availability. */
 	isConnected?: boolean;
@@ -196,6 +202,15 @@ export interface IFlowProjectContext {
 
 	/** Available ROCKETRIDE_* environment variable key names for autocomplete in config fields. */
 	envKeys?: string[];
+
+	/** The canvas found nodes whose stored config carries keys their schema
+	 *  does not declare (the pre-format-switch shape, plan §5.6.8); called
+	 *  with the current list whenever it changes, [] once none remain. */
+	onUnknownConfigKeys?: (nodeIds: string[]) => void;
+
+	/** What the red gear says per node id: the converter's refusal, or
+	 *  "connect to convert" while no server can be asked (plan §5.6.8). */
+	configMessages?: Record<string, string>;
 }
 
 const FlowProjectContext = createContext<IFlowProjectContext | null>(null);
@@ -252,10 +267,14 @@ export interface IFlowProjectProviderProps {
 	googlePickerClientId?: string;
 
 	// --- Pipeline execution callbacks --------------------------------------
-	onRunPipeline?: (source: string, project: IProject) => void;
+	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 	onStopPipeline?: (source: string) => void;
 	onOpenStatus?: (source: string) => void;
 	serverHost?: string;
+	/** Mints the owner's scoped key for one endpoint address (the endpoint modal's Create API key; plan 2.4). */
+	onCreateEndpointKey?: EndpointKeyMinter;
+	/** Opens a node's front end for its `open-tool` note (plan 3.6). */
+	onOpenTool?: OpenToolHandler;
 	isConnected?: boolean;
 	cloudConnectionConfigured?: boolean;
 	isSubscribed?: boolean;
@@ -271,6 +290,15 @@ export interface IFlowProjectProviderProps {
 
 	/** Available ROCKETRIDE_* environment variable key names for autocomplete in config fields. */
 	envKeys?: string[];
+
+	/** The canvas found nodes whose stored config carries keys their schema
+	 *  does not declare (the pre-format-switch shape, plan §5.6.8); called
+	 *  with the current list whenever it changes, [] once none remain. */
+	onUnknownConfigKeys?: (nodeIds: string[]) => void;
+
+	/** What the red gear says per node id: the converter's refusal, or
+	 *  "connect to convert" while no server can be asked (plan §5.6.8). */
+	configMessages?: Record<string, string>;
 }
 
 // =============================================================================
@@ -284,7 +312,7 @@ export interface IFlowProjectProviderProps {
  * The host application passes props that are tunneled through this context
  * so deeply nested components can access them without prop drilling.
  */
-export function FlowProjectProvider({ children, project: currentProject, isReadonly = false, taskStatuses, componentPipeCounts, totalPipes, servicesJson: rawServicesJson, servicesJsonError, getNodeSchema, inventory, inventoryConnectorTitleMap, handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo, oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onOpenLink, googlePickerDeveloperKey, googlePickerClientId, onRunPipeline, onStopPipeline, onOpenStatus, serverHost, isConnected, cloudConnectionConfigured, isSubscribed, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport, envKeys }: IFlowProjectProviderProps): ReactElement {
+export function FlowProjectProvider({ children, project: currentProject, isReadonly = false, taskStatuses, componentPipeCounts, totalPipes, servicesJson: rawServicesJson, servicesJsonError, getNodeSchema, inventory, inventoryConnectorTitleMap, handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo, oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens, onOpenLink, googlePickerDeveloperKey, googlePickerClientId, onRunPipeline, onStopPipeline, onOpenStatus, serverHost, onCreateEndpointKey, onOpenTool, isConnected, cloudConnectionConfigured, isSubscribed, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport, envKeys, onUnknownConfigKeys, configMessages }: IFlowProjectProviderProps): ReactElement {
 	// --- Toolchain state ---------------------------------------------------
 
 	const [toolchainState, setToolchainState] = useState<IToolchainState>(DEFAULT_TOOLCHAIN_STATE);
@@ -413,6 +441,8 @@ export function FlowProjectProvider({ children, project: currentProject, isReado
 		onStopPipeline,
 		onOpenStatus,
 		serverHost,
+		onCreateEndpointKey,
+		onOpenTool,
 		isConnected,
 		cloudConnectionConfigured,
 		isSubscribed,
@@ -423,6 +453,8 @@ export function FlowProjectProvider({ children, project: currentProject, isReado
 		onOpenCloudSetup,
 		onExport,
 		envKeys,
+		onUnknownConfigKeys,
+		configMessages,
 	}), [
 		currentProject, toolchainState, patchToolchainState, toggleDevMode,
 		isPipelineRunning, isReadonly, taskStatuses, componentPipeCounts, totalPipes,
@@ -430,8 +462,9 @@ export function FlowProjectProvider({ children, project: currentProject, isReado
 		handleValidatePipeline, onContentChanged, onViewportChange, onUndo, onRedo,
 		oauth2RootUrl, oauthReturnUrl, onOpenExternal, pendingOAuthTokens, clearPendingOAuthTokens,
 		onOpenLink, googlePickerDeveloperKey, googlePickerClientId,
-		onRunPipeline, onStopPipeline, onOpenStatus, serverHost, isConnected,
+		onRunPipeline, onStopPipeline, onOpenStatus, serverHost, onCreateEndpointKey, onOpenTool, isConnected,
 		cloudConnectionConfigured, isSubscribed, initialViewport, isDirty, isNew, onSave, onOpenCloudSetup, onExport, envKeys,
+		onUnknownConfigKeys, configMessages,
 	]);
 
 	return <FlowProjectContext.Provider value={value}>{children}</FlowProjectContext.Provider>;

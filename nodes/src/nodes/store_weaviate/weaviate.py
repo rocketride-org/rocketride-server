@@ -32,7 +32,7 @@ from depends import depends
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import List, Callable, Dict, Any, cast
+from typing import List, Callable, Dict, Any, Mapping, cast
 import numpy as np
 import re
 import time
@@ -50,7 +50,6 @@ from weaviate.exceptions import UnexpectedStatusCodeError, WeaviateBaseError
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from ai.common.config import Config
 
 
 # How long a trash update pauses after a page that left the number of pending
@@ -89,43 +88,35 @@ class Store(DocumentStoreBase):
         }
     )
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
         """
         Initialize the weaviate vector store.
+
+        Args:
+            provider: The node's logical type.
+            config: The resolved node config (defaults applied, active branch flattened).
+            bag: The endpoint's shared bag.
         """
         # Init the base
-        super().__init__(provider, connConfig, bag)
-
-        # Get our configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        super().__init__(provider, config, bag)
 
         # Save our parameters
-        self.collection = config.get('collection')
+        self.collection = config['collection']
 
         # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-        self.host = re.sub(r'^https?://', '', config.get('host').strip()).rstrip('/')
-        self.port = config.get('port', None)
-        self.grpc_port = config.get('grpc_port', None)
-
-        # Strip API key also
-        self.apikey = config.get('apikey', None)
+        self.host = re.sub(r'^https?://', '', (config['host'] or '').strip()).rstrip('/')
+        # The ports exist on the local branch, the key on the cloud branch
+        self.port = config.get('port')
+        self.grpc_port = config.get('grpc_port')
+        self.apikey = config.get('apikey')
         if self.apikey is not None:
             self.apikey = self.apikey.strip()
 
-        self.renderChunkSize = config.get('renderChunkSize', self.renderChunkSize)
-        self.threshold_search = config.get('score', 0.5)
+        self.threshold_search = config['score']
 
-        profile = config.get('mode')
+        profile = config['profile']
 
-        # check if the similarity matches milvus configuration options
-        similarity = config.get('similarity', 'cosine')
-        supported = tuple(self.similarityDict)
-        if similarity in supported:
-            self.similarity = self.similarityDict[similarity]
-        else:
-            raise Exception(
-                f'Weaviate: unsupported similarity {similarity!r}. Set "similarity" to: {", ".join(supported)}.'
-            )
+        self.similarity = self.similarityDict['cosine']
 
         if profile == 'cloud':
             self.client = weaviate.connect_to_weaviate_cloud(
@@ -327,8 +318,11 @@ class Store(DocumentStoreBase):
             content = point.properties.get('content')
 
             if point.metadata.distance is not None:
-                if self.similarity == 'cosine':
-                    score = (point.metadata.distance + 1) / 2
+                if self.similarity == VectorDistances.COSINE:
+                    # Weaviate answers a cosine DISTANCE: 1 - cos(a, b), 0 for an identical
+                    # vector and 2 for an opposite one. Rescaled to [0, 1] with 1 as the
+                    # best match, the space the retrieval score threshold is set in.
+                    score = 1.0 - point.metadata.distance / 2
                 else:
                     score = float(1.0 / (1.0 + np.exp(point.metadata.distance / -100)))
 

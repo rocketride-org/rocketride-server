@@ -51,7 +51,7 @@ Quick Start:
     finally:
         await client.disconnect()
 
-For more information, see the documentation at https://docs.rocketride.org
+For more information, see the documentation at https://docs.rocketride.ai
 """
 
 # Package metadata — __version__ is populated at runtime from the installed
@@ -167,10 +167,12 @@ from .types.client import TeamInfo, OrgInfo, ConnectResult, ServerInfoResult
 
 # Pure deploy/publish helpers shared by every host (teams, versions, names)
 from .deploy_helpers import (
+    LOCAL_DEVELOPER_ID,
     DeployTeamRef,
     parse_registry_version,
     pick_publish_version,
     pipeline_name_from_path,
+    registry_id_of,
     resolve_deploy_teams,
     resolve_team_arg,
     team_name_of,
@@ -194,6 +196,7 @@ from .core.constants import (
     CONST_SOCKET_TIMEOUT,
     CONST_WS_PING_INTERVAL,
     CONST_WS_PING_TIMEOUT,
+    SUBMIT_INLINE_MAX,
     PROJECT_DIR,
 )
 
@@ -209,10 +212,12 @@ __all__ = [
     'RocketRideClientConfig',
     'RocketRideException',
     'LogEventStream',
+    'LOCAL_DEVELOPER_ID',
     'DeployTeamRef',
     'parse_registry_version',
     'pick_publish_version',
     'pipeline_name_from_path',
+    'registry_id_of',
     'resolve_deploy_teams',
     'resolve_team_arg',
     'team_name_of',
@@ -227,6 +232,7 @@ __all__ = [
     'CONST_ENV_MASK',
     'CONST_SOCKET_TIMEOUT',
     'CONST_WS_PING_INTERVAL',
+    'SUBMIT_INLINE_MAX',
     'CONST_WS_PING_TIMEOUT',
     'PROJECT_DIR',
     'ConnectCallback',

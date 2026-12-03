@@ -21,84 +21,87 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Mistral AI vision binding for the ChatLLM.
+
+The node reaches Mistral AI through the egress proxy, on the connection its
+caller's levels chose (its service declares a ``mistral`` credential): the
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
+"""
+
 import os
 import time
-import base64
 from depends import depends  # type: ignore
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-import httpx
-
-try:
-    from mistralai.client import Mistral  # 2.x layout
-except ImportError:
-    from mistralai import Mistral  # 1.x layout
+from mistralai.client import Mistral
 from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
 
 
-class Chat(ChatBase):
-    """Mistral Vision AI chat bot."""
+class Chat(EgressChat, ChatBase):
+    """
+    Mistral Vision AI chat bot.
 
-    _model: str = ''
+    The model and its context window are the call's (``self.call``, which
+    ``ChatBase.calling`` publishes for the request): one chat serves every
+    call of its control. The SDK client is model-agnostic; the tokenizer of
+    each model is built once, in the chat's bounded keyed cache.
+    """
+
     _client: Mistral
-    _system_prompt: str = ''
-    _prompt: str = ''
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Initialize the Mistral Vision chat instance."""
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+        """
+        Initialize the Mistral Vision chat instance.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
+        """
         super().__init__(provider, connConfig, bag)
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
-        # Get the model
-        self._model = config.get('model')
+
+        # The client sends to the proxy's URL for the connection; the type has
+        # no clientBase, so the URL is the origin's root and the SDK's own
+        # paths (/v1/chat/completions) follow it. The SDK requires a key, so
+        # it gets a placeholder, which the proxy replaces with the
+        # connection's own. mistralai 3 is built on httpx2. No timeout is set
+        # on the clients: the SDK sends its own with each request (300 s
+        # unless a call names one), which also overrode the 120 s of the
+        # client this node built before
+        self._egress_begin(credential, http2=True)
         try:
-            self._tokenizer = MistralTokenizer.from_model(self._model, strict=True)
-        except Exception:
-            self._tokenizer = MistralTokenizer.v3()
-        api_key = config.get('apikey')
-        # Get vision-specific configuration
-        self._system_prompt = config.get('vision.systemPrompt') or config.get('systemPrompt')
-        self._prompt = config.get('vision.prompt') or config.get('prompt')
-        # API key validation with specific error messages
-        if not api_key:
-            raise ValueError('Missing Mistral AI API key. Please check your configuration.')
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using an OpenAI API key. Please provide a Mistral AI API key.'
+            self._client = Mistral(
+                api_key=PLACEHOLDER_KEY,
+                server_url=credential.url,
+                client=self._http_client,
+                async_client=self._http_async_client,
             )
-        if api_key.startswith('AI'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using a Google AI/Gemini API key. Please provide a Mistral AI API key.'
-            )
-        # Initialize the client with a custom httpx client to handle large image payloads
-        try:
-            http_client = httpx.Client(follow_redirects=True, timeout=120.0)
-            self._client = Mistral(api_key=api_key, client=http_client)
         except Exception as e:
             raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
-        # Get model-specific token limit
-        self._modelTotalTokens = self._getModelTokens(config.get('modelTotalTokens', None))
-        # Save our chat class into the bag
-        bag['chat'] = self
 
-    def _getModelTokens(self, configured_tokens: int | None) -> int:
-        """Get the maximum token count for the specified vision model."""
-        model_tokens = {
-            'pixtral-12b-latest': 4096,
-            'pixtral-large-latest': 4096,
-            'mistral-medium-latest': 3025,
-            'mistral-small-latest': 3025,
-        }
-        if configured_tokens is not None:
-            return configured_tokens
-        return model_tokens.get(self._model, 4096)
+    def _tokenizer(self) -> MistralTokenizer:
+        """Return the tokenizer of the call's model, built once per model."""
+        model = self.call.model
+
+        def build() -> MistralTokenizer:
+            try:
+                return MistralTokenizer.from_model(model, strict=True)
+            except Exception:
+                return MistralTokenizer.v3()
+
+        return self._keyed_handle(('tokenizer', model), build)
 
     def _getModelTimeout(self, model: str) -> int:
         """Get the appropriate timeout for the specified vision model."""
@@ -110,56 +113,51 @@ class Chat(ChatBase):
             return 60
 
     def _validateImageInput(self, image_data: str) -> bool:
-        """Validate image input format and size."""
+        """
+        Tell whether an image input is one the node sends to Mistral.
+
+        Only two forms are accepted: an ``http://`` or ``https://`` URL, which
+        Mistral fetches (the engine never does), and a ``data:image/...`` or
+        ``data:application/...`` URI. Anything else, a local file path or a
+        ``file://`` URL included, is refused here, before any file-system
+        call: whoever controls the input must not get the node to read a file
+        the engine can read and upload it.
+        """
         if not image_data or not image_data.strip():
             return False
         if image_data.startswith(('http://', 'https://')):
             return True
         if image_data.startswith('data:image/') or image_data.startswith('data:application/'):
             return True
-        if os.path.exists(image_data):
-            file_size = os.path.getsize(image_data)
-            if file_size > 10 * 1024 * 1024:
-                return False
-            return True
         return False
 
     def _processImageInput(self, image_data: str) -> Dict[str, Any]:
-        """Process image input and return the appropriate format for Mistral API."""
-        if image_data.startswith(('http://', 'https://')):
-            return {'type': 'image_url', 'image_url': image_data}
-        if image_data.startswith('data:image/') or image_data.startswith('data:application/'):
-            return {'type': 'image_url', 'image_url': image_data}
-        if os.path.exists(image_data):
-            with open(image_data, 'rb') as image_file:
-                image_bytes = image_file.read()
-                ext = os.path.splitext(image_data)[1].lower()
-                mime_type = {
-                    '.jpg': 'image/jpeg',
-                    '.jpeg': 'image/jpeg',
-                    '.png': 'image/png',
-                    '.gif': 'image/gif',
-                    '.webp': 'image/webp',
-                }.get(ext, 'image/jpeg')
-                base64_image = base64.b64encode(image_bytes).decode('utf-8')
-                return {'type': 'image_url', 'image_url': f'data:{mime_type};base64,{base64_image}'}
-        raise ValueError('Invalid image input format. Please provide a valid URL, base64 encoded image, or file path.')
+        """
+        Return the image input as Mistral's image part, passed through unchanged.
 
-    def getTotalTokens(self) -> int:
-        """Get the total token limit for the current vision model."""
-        return self._modelTotalTokens
+        Raises:
+            ValueError: The input is not an http(s) URL or a data: URI. A
+                local file path is not accepted, and is refused before any
+                file-system call.
+        """
+        if not self._validateImageInput(image_data):
+            raise ValueError(
+                'Invalid image input: the image must be an http(s) URL or a data: URI; '
+                'a local file path is not accepted.'
+            )
+        return {'type': 'image_url', 'image_url': image_data}
 
     def getTokens(self, value: str) -> int:
-        """Count tokens using the official Mistral tokenizer SDK."""
+        """Count tokens using the official Mistral tokenizer SDK, for the call's model."""
         if not value.strip():
             return 0
-        return len(self._tokenizer.encode(value))
+        return len(self._tokenizer().encode(value))
 
     def _format_user_error(self, error_msg: str) -> str:
         """Convert API error messages to user-friendly format."""
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
-            return 'Authentication failed. Please check your Mistral AI API key.'
+            return "Authentication failed. Please check the Mistral AI API key of the node's Mistral connection."
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(phrase in error_lower for phrase in ['quota', 'billing', 'insufficient', 'credits']):
@@ -167,7 +165,7 @@ class Chat(ChatBase):
         if any(phrase in error_lower for phrase in ['invalid input', 'bad request', '400']):
             return 'Invalid input provided. Please check your image format and prompt.'
         if any(phrase in error_lower for phrase in ['model not found', 'unavailable']):
-            return f"The vision model '{self._model}' is currently unavailable. Please try a different model."
+            return f"The vision model '{self.call.model}' is currently unavailable. Please try a different model."
         if any(phrase in error_lower for phrase in ['image', 'vision', 'multimodal']):
             return 'Image processing error. Please check that your image is in a supported format (JPEG, PNG, GIF, WEBP) and under 10MB.'
         if any(phrase in error_lower for phrase in ['internal server error', '500', 'service unavailable']):
@@ -175,7 +173,7 @@ class Chat(ChatBase):
         if any(phrase in error_lower for phrase in ['content policy', 'violation', 'inappropriate']):
             return "Image content violates Mistral AI's usage policies. Please use a different image."
         if any(phrase in error_lower for phrase in ['timeout', 'timed out']):
-            return f'Vision request timed out. The {self._model} model may need more time - please try again.'
+            return f'Vision request timed out. The {self.call.model} model may need more time - please try again.'
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
             return 'Network connection issue. Please check your internet connection.'
         return f'Mistral Vision API error: {error_msg}'
@@ -209,13 +207,27 @@ class Chat(ChatBase):
             return (3, 1.0)
 
     def chat(self, question: Question) -> Answer:
-        """Send a vision request to Mistral AI and get the response."""
-        # Get retry configuration for this model
-        max_retries, base_delay = self._getRetryConfig(self._model)
+        """Send a vision request to Mistral AI and get the response.
+
+        Args:
+            question: The call's question: its first question is the prompt (the call's
+                ``settings.prompt``), its context carries the image.
+
+        Returns:
+            The model's answer.
+        """
+        # The call's system prompt: every path into this chat (the lanes, ``ask``,
+        # ``writeQuestions``) runs under ``calling``, so the call carries it
+        system_prompt = self.call.settings.get('systemPrompt') or ''
+
+        # The call's model, its output cap and its retry configuration
+        model = self.call.model
+        max_tokens = self.call.output_tokens
+        max_retries, base_delay = self._getRetryConfig(model)
         last_error = None
         # Extract image data from context and prompt from questions
         image_data = None
-        prompt_text = self._prompt
+        prompt_text = ''
         for context_item in question.context:
             if context_item.startswith('data:image/') or context_item.startswith('data:application/'):
                 image_data = context_item
@@ -227,7 +239,8 @@ class Chat(ChatBase):
         # Validate image input
         if not image_data or not self._validateImageInput(image_data):
             raise ValueError(
-                'Invalid image input. Please provide a valid image URL, base64 encoded image, or file path.'
+                'Invalid image input: the image must be an http(s) URL or a data: URI; '
+                'a local file path is not accepted.'
             )
         for attempt in range(max_retries + 1):
             try:
@@ -235,14 +248,14 @@ class Chat(ChatBase):
                 image_content = self._processImageInput(image_data)
                 # Create the messages with system role, user prompt, and image content
                 messages = [
-                    {'role': 'system', 'content': [{'type': 'text', 'text': self._system_prompt}]},
+                    {'role': 'system', 'content': [{'type': 'text', 'text': system_prompt}]},
                     {'role': 'user', 'content': [{'type': 'text', 'text': prompt_text}, image_content]},
                 ]
                 api_params = {
-                    'model': self._model,
+                    'model': model,
                     'messages': messages,
                     'temperature': 0.0,
-                    'max_tokens': None,
+                    'max_tokens': max_tokens,
                 }
                 chat_response = self._client.chat.complete(**api_params)
                 # Create and return the answer

@@ -20,6 +20,9 @@
 
 import React, { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { X } from 'lucide-react';
+import { AGENT_LABEL, isAgent } from './launch';
+import { formatCategory } from './formatCategory';
+import { tileActions } from './tileActions';
 import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
 
 // =============================================================================
@@ -31,27 +34,12 @@ const REDUCE_MOTION =
 	typeof window !== 'undefined' &&
 	window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** Category ids whose display label is not a simple capitalisation. */
-const CATEGORY_LABELS: Record<string, string> = {
-	ai: 'AI',
-	devtool: 'Dev Tool',
-};
-
 /** Tallest the version drop list gets before it scrolls (about ten rows). */
 const VERSION_LIST_MAX_HEIGHT = 360;
 /** Shortest cap worth showing; below this the list scrolls in a tiny box. */
 const VERSION_LIST_MIN_HEIGHT = 140;
 /** Breathing room kept between the list's edge and the sticky nav or viewport. */
 const VERSION_LIST_GAP = 12;
-
-/**
- * Format a manifest category id for display.
- *
- * @param cat - Raw category id from the app manifest (e.g. "tools").
- * @returns Display label (e.g. "Tools").
- */
-const formatCategory = (cat: string): string =>
-	CATEGORY_LABELS[cat.toLowerCase()] ?? cat.charAt(0).toUpperCase() + cat.slice(1);
 
 /** Where the version drop list opens and how tall it may get. */
 interface VersionListPlacement {
@@ -94,8 +82,8 @@ function measureVersionList(chip: HTMLElement | null, boundarySelector?: string)
 
 /** Props for one desktop app card. */
 export interface DesktopAppCardProps {
-	/** App facts to render. */
-	app: DesktopApp;
+	/** App facts to render; `public` is the manifest entry's audience flag (false on a tile listed by pin). */
+	app: DesktopApp & { public?: boolean };
 	/** Called when the user activates the card. */
 	onLaunch: (appId: string) => void;
 	/** Server adapter (the view always supplies one). */
@@ -144,9 +132,11 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	const iconRef = useRef<HTMLImageElement | null>(null);
 
 	// Both or neither: reading an override we could never clear would strand
-	// the user — without the pair the version is a plain label.
+	// the user — without the pair the version is a plain label. An agent's
+	// version is always a plain label: the switcher repoints an app's bundle,
+	// and an agent has none of its own (it opens its host).
 	const versionOverridesSupported =
-		typeof adapter.getVersionOverride === 'function' && typeof adapter.applyVersionOverride === 'function';
+		!isAgent(app) && typeof adapter.getVersionOverride === 'function' && typeof adapter.applyVersionOverride === 'function';
 
 	// Browser-cached images may not fire onLoad; mark loaded if already complete.
 	useEffect(() => {
@@ -207,10 +197,19 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	// Subscription state
 	const blocked = status === 'past_due';
 	const isPastDue = status === 'past_due';
-	const isSubscribed = status === 'subscribed' || status === 'trialing';
-	const canRemove = allowRemove && (typeof adapter.removeApp === 'function' || typeof adapter.unsubscribeApp === 'function');
+	// What the ✕ offers: Remove only where the desktop row governs the tile (not a tile listed by pin, an
+	// @me/@team deploy or a local dev registration), Cancel on a held subscription; the ✕ shows while one remains
+	const actions = tileActions(
+		app,
+		status,
+		{ remove: typeof adapter.removeApp === 'function', unsubscribe: typeof adapter.unsubscribeApp === 'function' },
+		allowRemove,
+	);
+	const canRemove = actions.any;
 
-	const category = app.categories?.[0] ? formatCategory(app.categories[0]) : null;
+	// An agent (a published pipeline) reads as one, whatever its categories
+	// say: the external naming rule (plan 9.1).
+	const category = isAgent(app) ? AGENT_LABEL : app.categories?.[0] ? formatCategory(app.categories[0]) : null;
 
 	// Effective source — an explicit session override outranks the dev
 	// overlay (matching resolveServerEntry's precedence): the user picked a
@@ -414,10 +413,12 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 				)}
 			</div>
 
-			{/* Description — full width below */}
-			<div style={{ fontSize: 14, lineHeight: 1.45, color: 'var(--rr-text-secondary)', ...clamp2 }}>
-				{app.description || 'No description'}
-			</div>
+			{/* Description — full width below; a blank one shows nothing */}
+			{app.description?.trim() && (
+				<div style={{ fontSize: 14, lineHeight: 1.45, color: 'var(--rr-text-secondary)', ...clamp2 }}>
+					{app.description}
+				</div>
+			)}
 
 			{/* Version chip — bottom-left, faint; opens the drop list. Raised
 			    above the launch overlay so the chip takes its own clicks. */}
@@ -590,7 +591,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					onClick={(e) => e.stopPropagation()}
 				>
 					{/* Remove from desktop — hidden for past_due (must cancel instead) */}
-					{!isPastDue && typeof adapter.removeApp === 'function' && (
+					{actions.remove && (
 						<button
 							style={{
 								display: 'block', width: '100%', textAlign: 'left',
@@ -607,7 +608,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					)}
 
 					{/* Cancel subscription — for subscribed, trialing, or past_due */}
-					{(isSubscribed || isPastDue) && typeof adapter.unsubscribeApp === 'function' && (
+					{actions.unsubscribe && (
 						<button
 							style={{
 								display: 'block', width: '100%', textAlign: 'left',

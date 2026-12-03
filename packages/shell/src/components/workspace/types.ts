@@ -300,6 +300,23 @@ export interface AppManifestEntry {
 	/** Whether this app is on the user's desktop. */
 	onDesktop?: boolean;
 	/**
+	 * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
+	 * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
+	 * bound to `pipe`. Absent on an app.
+	 */
+	kind?: 'app' | 'pipe';
+	/** An agent entry's address `developerId.pipeId` (`id` carries the same name). */
+	pipe?: string;
+	/** The app an agent entry opens with `?pipe=<address>`; `moduleId` is that app's module. */
+	hostAppId?: string;
+	/**
+	 * What 1,000 requests cost on average across every customer in the last
+	 * full month (`period`, `YYYYMM`): `tokens`, and `cents` at the floor price
+	 * of a token. The catalog sends it only above its usage thresholds (100
+	 * requests from 3 customers); absent otherwise, and the stat is left out.
+	 */
+	costPer1k?: { tokens: number; cents: number; period?: number };
+	/**
 	 * The shell-api contract version this app was built against (stamped into
 	 * apps.json by the registration step from shell's apiver.ts). The lowest
 	 * value across all registered apps is the oldest frozen version still in use,
@@ -325,6 +342,17 @@ export interface AppDescriptor {
 	id: string;
 	/** Display name shown in the app switcher. */
 	name: string;
+	/**
+	 * The app value stamped on this app's events; defaults to `id`. For apps
+	 * whose dashboards predate the descriptor id. Chosen once here: the shell
+	 * binds the app's reporter to it, so it is fixed for the reporter's
+	 * lifetime and per-event props still cannot overwrite it. Honoured only
+	 * for first-party apps (`rocketride` or `rocketride.*` ids); the value must
+	 * match the events contract's `app` pattern (`^[A-Za-z0-9._-]{1,128}$`),
+	 * must not be the reserved stamp 'shell', and must not be another
+	 * registered app's id. Anything else falls back to `id`.
+	 */
+	telemetryId?: string;
 	/** Optional icon shown in the app switcher list. */
 	icon?: React.ReactNode;
 	/** Branding tokens (logo, welcome text) for the app. */

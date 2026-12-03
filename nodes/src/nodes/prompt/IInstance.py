@@ -34,37 +34,20 @@ class IInstance(IInstanceBase):
         """Initialize the prompt node instance state."""
         super().__init__()
         self.has_output = False
-        self._reset()
-
-    def _reset(self):
-        """
-        A fresh question for a fresh turn.
-
-        THE INSTANCE OUTLIVES THE TURN. A resident task keeps this object between
-        turns, so a question that is merged but never replaced accumulates: every
-        `addContext` from every turn stays on it, and `closing` re-adds the
-        configured instructions on top of the ones it added last time. Left alone
-        it grows without bound - and because a chat is not part of a task's
-        identity, the turns it gathers are not even all from the same conversation.
-
-        That is worse than noise. Context carries what the person said, so a
-        request they made and that was answered turns ago is still sitting there
-        in the imperative, indistinguishable from the one they just made. The
-        agent reads it as live and does it again.
-
-        Only the question: `has_output` is the turn's RESULT, and `closing` runs
-        this on its way out, after setting it.
-        """
+        # A fresh question for a fresh turn: the instance lives exactly one
+        # binding (plan 4.1 rule 2), so nothing from an earlier turn can be here
         self.question = Question()
 
     def open(self, entry: Entry):
-        # The turn starts here, so the question does too.
+        # The turn starts here. One binding may open several objects before it
+        # is returned (a source pipe does), so the question is per OBJECT: what
+        # an earlier object collected must not ride the next one
         self.has_output = False
-        self._reset()
+        self.question = Question()
 
     # The engine forwards a handler's raw input unless preventDefault() raises, so
     # each collector ends with it, after the input is stored. Only the merged
-    # question from closing() goes downstream.
+    # question from flush() goes downstream.
 
     def writeQuestions(self, question: Question):
         """
@@ -79,7 +62,7 @@ class IInstance(IInstanceBase):
             for item in question.history or []:
                 self.question.addHistory(item)
         # A turn-mode question carries its conversation and tools instead, under the same
-        # rule. The configured instructions added in closing become its system prompt.
+        # rule. The configured instructions added in flush become its system prompt.
         if question.messages and not self.question.messages:
             self.question.messages = list(question.messages)
             self.question.tools = list(question.tools)
@@ -114,33 +97,31 @@ class IInstance(IInstanceBase):
         """Whether anything at all was written to this node during the turn."""
         return any(getattr(self.question, lane, None) for lane in ('context', 'questions', 'documents', 'messages'))
 
-    def closing(self):
+    def flush(self):
         """
-        When the node is closing, merge all collected inputs into one question.
+        When the node is flushed, merge all inputs collected since the last flush into one question.
 
         SILENCE WHEN NOTHING ARRIVED. A pipe can hold several prompt nodes - one
         per intake lane - and a turn reaches exactly one of them. The others were
-        still emitting, because closing does not otherwise ask whether anything
+        still emitting, because the flush does not otherwise ask whether anything
         was written, and a question carrying nothing but its own instructions is
         still a question: downstream an agent answers it, so one turn drew two
         answers, and whatever the empty lane produced was recorded as what the
         person asked. A node that heard nothing has nothing to ask.
+
+        A flush may run more than once per object: each one starts the next
+        question fresh, so a second flush in a row hears nothing and emits
+        nothing, and input after it becomes a question of its own.
         """
-        # Decided by THIS close alone, even one driven without a matching open.
+        # Decided by THIS flush alone, even one driven without a matching open.
         self.has_output = False
         try:
             if not self._received_input():
                 return
 
-            # Get the instructions from configuration via IGlobal
-            config = self.IGlobal.config
-            instructions = config.get(
-                'instructions', ['Please provide a detailed and helpful response to the following question:']
-            )
-
-            # Ensure instructions is a list
-            if isinstance(instructions, str):
-                instructions = [instructions]
+            # The instructions for THIS call (the schema supplies the default; a
+            # caller's parameter or environment may set them per call)
+            instructions = list(self.settings.instructions)
 
             # Add each instruction to the question
             for i, instruction in enumerate(instructions):
@@ -168,8 +149,9 @@ class IInstance(IInstanceBase):
             # named — a bare message reads the same for a missing config key as
             # for a broken collaborator.
             error(f'prompt node dropped a turn: {type(e).__name__}: {e}')
+
         finally:
-            # Belt and braces with `open`: the next turn starts clean even if this
-            # one raised on its way out, and even if the node is driven to close
-            # without a matching open.
-            self._reset()
+            # The question is answered, dropped or empty: the next flush merges only
+            # what arrives after this one, and never adds the instructions twice. A
+            # new question, so the one handed downstream is never changed under it
+            self.question = Question()

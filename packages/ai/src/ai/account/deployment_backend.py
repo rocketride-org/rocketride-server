@@ -41,32 +41,46 @@ Storage layout, one directory per project under the org's system-owned
 ``.deployments`` tree (raw file access is internal/sys.admin only — the
 store's system-tree rule — while this backend is the domain API):
     <project_id>/v000001-<sha8>.json   immutable artifact (never overwritten)
-    <project_id>/meta.json             registry index + per-team deployments +
-                                       history + schedules (CAS-guarded)
+    <project_id>/meta.json             the NAME row (kind, nextVersion) +
+                                       registry index + ONE publish map
+                                       (team, personal and public rows alike,
+                                       schedules inline) + history (CAS-guarded)
 
 Uses IStore directly (the trusted, in-server layer): paths are constructed
 here from validated ids, never from caller-supplied path strings.
 """
 
+import asyncio
 import hashlib
 import json
 import time
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
 from rocketlib import error
 
 from ai.common.list_rows import paginate_rows
 
-from .store import IStore, StorageError, VersionMismatchError
+from .audience import audience_fields, audience_of_fields, compose_handle, is_audience, normalize_audience
+from .legacy_audience import translate_legacy_audience
+from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError
 
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
 _CAS_ATTEMPTS = 5
 
+# The restart-recovery scan's retries of an org whose tree could not be read:
+# the seconds to wait before each further pass over the failed orgs. The
+# startup sweep is the build worker's only scan, so a transient outage on one
+# org is retried here, in the same process, a bounded number of times.
+_SCAN_RETRY_DELAYS = (2.0, 10.0)
+
 # Deployment states a team pointer can be in. 'disabled' is the user's
 # whole-deployment kill switch (nothing runs); 'removed' is the soft-delete
 # terminal state: invisible in listings, history retained forever.
 _STATES = ('enabled', 'disabled', 'errored', 'removed')
+
+#: The kinds a name can be (plan 2.3): fixed at the first deploy.
+_KINDS = ('pipe', 'app', 'node')
 
 
 def _safe_id(value: str, what: str) -> str:
@@ -126,34 +140,60 @@ def _actor_record(actor: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def audience_display(audience: Dict[str, str]) -> Dict[str, str]:
-    """The self-describing audience payload for a history row.
+    """The self-describing audience payload a history row stores.
 
     History rows are rendered without a second lookup — every id they carry
     must ride with its dereferenced display form (the same denormalization
-    rule as the actor identity above). Command-layer callers resolve the
-    real display facts before the write (team names live in their session);
-    this fallback composes the handle from the audience type alone so a
-    bare ``{'type','id'}`` dict — the seeder, a legacy caller — still
-    yields a readable row instead of a raw id.
+    rule as the actor identity above). The pair goes through ``audience.py``
+    (an unknown type raises, the store's id is dropped) and keeps the
+    display ``name`` the resolver stamped ('' when none). No handle is
+    stored: a handle depends on its reader (``@me`` for the owner,
+    ``Personal`` for an org admin), so it is composed when the row is read
+    (``audience_handle``), and a handle an older row stored is dropped here.
 
     Args:
-        audience: ``{'type','id'}`` plus optional ``name``/``handle``
-                  display keys stamped by the resolver.
+        audience: ``{'type','id'}`` plus an optional ``name`` display key
+                  stamped by the resolver.
 
     Returns:
-        A copy with ``handle`` guaranteed present ('@me' | '@public' |
-        '@team/<name-or-id>'); resolver-stamped keys pass through verbatim.
+        ``{'type', 'id', 'name'}``.
+
+    Raises:
+        AudienceError: The pair names no audience.
     """
-    out = dict(audience)
-    if not out.get('handle'):
-        kind = out.get('type')
-        if kind == 'user':
-            out['handle'] = '@me'
-        elif kind == 'public':
-            out['handle'] = '@public'
-        else:
-            out['handle'] = f'@team/{out.get("name") or out.get("id", "")}'
-    return out
+    return {**audience_fields(audience_of_fields(audience)), 'name': str(audience.get('name') or '')}
+
+
+def audience_handle(
+    audience: Dict[str, str],
+    caller_id: str = '',
+    team_names: Optional[Dict[str, str]] = None,
+    org_id: str = '',
+) -> str:
+    """
+    The handle of a stored audience pair for one reader (``audience.compose_handle``).
+
+    A handle an older row stored is ignored. A team the reader cannot name
+    is named by the display name the row stored, else by ``=team/<tid>``.
+    With no reader (a backend's own refusal message) a personal space reads
+    ``Personal``.
+
+    Args:
+        audience: ``{'type','id'}`` plus an optional ``name``.
+        caller_id: The reader's user id ('' for no reader).
+        team_names: The team names the reader can see, by team id.
+        org_id: The reader's active org.
+
+    Returns:
+        The handle.
+
+    Raises:
+        AudienceError: The pair names no audience.
+    """
+    names = dict(team_names or {})
+    if audience.get('type') == 'team' and audience.get('name') and str(audience.get('id')) not in names:
+        names[str(audience.get('id'))] = str(audience['name'])
+    return compose_handle(audience_of_fields(audience), caller_id, names, org_id)
 
 
 # The app review lifecycle on the DEPLOYMENT (deployment_artifacts.state).
@@ -178,6 +218,12 @@ _REVIEW_TRANSITIONS = {
     ('submit', 'ready'),
     ('submit', 'rejected'),
     ('submit', 'private'),
+    # The ladder-less promotion (OSS, no reviewer exists): a version is born
+    # 'private' so a failed content write can still land on 'failed', and
+    # the deploy door promotes it once its bytes are stored. On a
+    # review-ladder server nothing takes this edge: 'ready' is reached from
+    # 'submit' by an admin.
+    ('private', 'ready'),
     # Content-write compensation: a version whose bytes never fully landed
     # is dead on arrival — 'failed' is terminal (re-deploying allocates a
     # NEW version), so no exit edges exist.
@@ -225,6 +271,58 @@ def artifact_sha256(data: str) -> str:
     return hashlib.sha256(data.encode('utf-8')).hexdigest()
 
 
+def _assert_file_id_matches(pipeline: Dict[str, Any], pipe_id: str) -> None:
+    """
+    Require the artifact's own ``project_id`` to be the registry name's pipe segment.
+
+    The ``.pipe`` file carries the SHORT id and the registry name is that id
+    inside the publisher's namespace; a file whose id is dotted, or differs
+    from the name it is being registered under, would be addressable under
+    one name and run under another.
+
+    Args:
+        pipeline: The artifact dict.
+        pipe_id: The pipe segment of the registry name.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` when the file's id breaks the grammar.
+        ValueError: The file's id is not ``pipe_id``.
+    """
+    from ai.modules.task.address import validate_segment
+
+    file_id = pipeline.get('project_id')
+    if file_id is None:
+        return
+    if validate_segment(file_id, 'pipeline.project_id') != pipe_id:
+        raise ValueError(f'pipeline.project_id {file_id!r} does not match the registry name (expected {pipe_id!r})')
+
+
+def kind_mismatch_message(project_id: str, existing_kind: str, wanted_kind: str) -> str:
+    """The refusal when a name already belongs to another kind in the org (plan 2.3, B37).
+
+    One namespace per developer id across apps, pipes and nodes: the first
+    deploy of a name fixes its kind, and the other kinds are refused under
+    that name forever after. Both backends raise this exact text.
+
+    Args:
+        project_id: The short id being deployed.
+        existing_kind: The kind the name already is.
+        wanted_kind: The kind the caller tried to deploy.
+
+    Returns:
+        The message for the ValueError.
+    """
+    return (
+        f"'{project_id}' is already {_an(existing_kind)} in this organization; "
+        f'{_an(wanted_kind)} may not share a short id with it under one developer id — choose another name'
+    )
+
+
+def _an(kind: str) -> str:
+    """'an app', 'a pipe', 'a node' — the kind with its article."""
+    return f'an {kind}' if kind[:1] in 'aeiou' else f'a {kind}'
+
+
 def artifact_content_dir(artifact_path: str) -> str:
     """The store home of one registry version's CONTENT, from its artifact path.
 
@@ -265,6 +363,46 @@ def artifact_metadata(artifact: Dict[str, Any], metadata: Optional[Dict[str, Any
     return meta
 
 
+# Build statuses under which a version is still the build worker's: its
+# content dir is being written, so it cannot be deleted from under the job.
+_BUILD_IN_FLIGHT = ('queued', 'building')
+
+
+def delete_block_of(entry: Dict[str, Any], pins: List[Dict[str, Any]]) -> str:
+    """Why one registry version cannot be deleted right now ('' when it can).
+
+    THE refusal rule of ``deploy delete`` (plan 2.3), shared by both
+    editions: the file backend and the saas DB backend compute the
+    versions row's ``deletable`` flag and refuse a delete through this one
+    function, so the card's &#10005; and the verb can never disagree. A
+    version is deletable only while nothing points at it:
+
+    - no publish row pins it (``pins`` — the rows bound to this version
+      that are not soft-removed; the message names each rung's handle),
+    - it is not in the review queue (``state == 'submit'``),
+    - its build is not queued or running (``metadata.build.status``).
+
+    Args:
+        entry: The registry version row.
+        pins: The live publish rows pointing at it (``{'audience': ...}``
+              dicts; the audience may carry its stored display name).
+
+    Returns:
+        The refusal sentence, or '' when the version may be deleted.
+    """
+    version = int(entry.get('version', 0))
+    if pins:
+        handles = sorted({audience_handle(dict(pin.get('audience') or {})) for pin in pins})
+        return f'v{version} is published to {", ".join(handles)}; unpublish it first'
+    if str(entry.get('state') or DEFAULT_REVIEW_STATE) == 'submit':
+        return f'v{version} is in review; withdraw it first'
+    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+    if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
+        return f'v{version} is still building; wait for the build to finish'
+    return ''
+
+
 class FileDeploymentBackend:
     """The ``deployments_*`` operations over IStore-backed JSON files.
 
@@ -297,7 +435,7 @@ class FileDeploymentBackend:
         entry's ``kind`` comes from the artifact dict (app artifacts carry
         kind:'app'; plain pipeline JSON defaults to 'pipe'), ``state`` is
         stamped by kind (app -> 'private' — internal-eligible, the developer
-        submits it for review; pipe -> 'ready') unless the caller overrides
+        submits it for review; a pipe the same since C.17, plan S8) unless the caller overrides
         it, and ``metadata`` carries the manifest/build blob (a minimal
         manifest.name is synthesized so display names never depend on the
         legacy pipelineName key).
@@ -322,26 +460,67 @@ class FileDeploymentBackend:
             raise ValueError('pipeline must be a non-empty object')
         if state is not None and state not in ('private', 'submit', 'ready', 'rejected', 'failed'):
             raise ValueError(f'Unknown artifact state: {state!r}')
+        # A PIPE artifact must satisfy the address grammar at publish exactly
+        # as at execute: the registry name is ``developerId.pipeId`` (the
+        # short id the file carries inside the publisher's namespace, composed
+        # by the deploy door) and dot-free component ids are what make
+        # ``developerId.pipelineId.source`` unambiguous. (Deferred import:
+        # ai.modules.task's package init pulls the task server, which imports
+        # this account layer.)
+        if str(pipeline.get('kind') or 'pipe') == 'pipe':
+            from ai.common.parameters import validate_parameters
+            from ai.modules.task.address import validate_component_ids, validate_pipe_name
+            from ai.modules.task.task_convert import convert_pipeline
+
+            name = validate_pipe_name(project_id, 'project_id')
+            _assert_file_id_matches(pipeline, name.pipe_id)
+            validate_component_ids(pipeline)
+            # Old-format node config is converted before it is frozen into an
+            # artifact (plan 5.6.8), so no old-shape artifact is created again
+            conversion = convert_pipeline(pipeline)
+            if conversion.errors:
+                raise ValueError('conversion: ' + '; '.join(e['message'] for e in conversion.errors))
+            if conversion.touched:
+                pipeline = conversion.pipeline
+            # The parameters map is frozen into the artifact: it must be valid
+            # against the nodes it names (plan 5.4 item 4)
+            parameter_errors = validate_parameters(pipeline)
+            if parameter_errors:
+                raise ValueError('parameters: ' + '; '.join(e['message'] for e in parameter_errors))
         who = _actor_record(actor)
 
         # The artifact bytes are canonical: stable key order so the sha256 is
         # reproducible from the semantic pipeline, not dict ordering.
         data = json.dumps(pipeline, sort_keys=True, indent=1)
         sha = artifact_sha256(data)
-        # Kind rides the artifact dict itself; state is stamped by kind (apps
-        # deploy 'private' — internal-eligible, submitted for review
-        # separately; pipes are servable immediately).
+        # Kind rides the artifact dict itself; every kind is born 'private'
+        # (internal-eligible, submitted for review separately, plan S8)
+        # unless the caller overrides it.
         kind = str(pipeline.get('kind') or 'pipe')
+        if kind not in _KINDS:
+            raise ValueError(f'Unknown artifact kind: {kind!r}')
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
-            """Allocate the next version and append the registry entry."""
-            version = 1 + max((v['version'] for v in meta['versions']), default=0)
+            """Fix the name's kind, allocate the next version and append the registry entry."""
+            # The NAME row (plan 2.3): the meta IS the project row. Its kind
+            # is fixed at the first deploy (B37) and its nextVersion hands
+            # out numbers that are never reused (a legacy meta without one
+            # starts past its highest version).
+            # A pre-C.17 meta carries no kind: its versions say what the name is
+            existing_kind = str(meta.get('kind') or '')
+            if not existing_kind and meta['versions']:
+                existing_kind = str(meta['versions'][-1].get('kind') or 'pipe')
+            if existing_kind and existing_kind != kind:
+                raise ValueError(kind_mismatch_message(project_id, existing_kind, kind))
+            meta['kind'] = kind
+            version = int(meta.get('nextVersion') or (1 + max((v['version'] for v in meta['versions']), default=0)))
+            meta['nextVersion'] = version + 1
             entry = {
                 'version': version,
                 'sha256': sha,
                 'bytes': len(data.encode('utf-8')),
                 'kind': kind,
-                'state': state or ('private' if kind == 'app' else 'ready'),
+                'state': state or 'private',
                 'metadata': artifact_metadata(pipeline, metadata),
                 'pipelineName': str(pipeline.get('name') or ''),
                 'publishedBy': who,
@@ -375,6 +554,155 @@ class FileDeploymentBackend:
         return await self._mutate_meta(org_id, project_id, mutate)
 
     # =========================================================================
+    # DELETE — remove one version's storage while nothing points at it
+    # =========================================================================
+
+    async def delete_version(
+        self,
+        org_id: str,
+        project_id: str,
+        version: int,
+        actor: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Delete ONE registry version from the server (plan 2.3, ``deploy delete``).
+
+        Refused, with the sentence ``delete_block_of`` composes, while any
+        publish row pins the version, while it is in review, or while its
+        build is queued or running. Otherwise ALL of the version's storage
+        goes and nothing is retained but the history lines: the registry
+        JSON (``artifactPath``), its sibling content dir whole (``bundle/``,
+        ``source/``, ``dist/``, the build log), and the version's entry in
+        the project's meta (the OSS build record rides that entry). The
+        history keeps the deploy line and gains a ``delete`` line (who,
+        when). ``nextVersion`` is untouched, so the number is never reused.
+
+        Two steps, the same shape as the saas twin. FIRST the meta commits
+        inside the project's CAS mutate under the per-project lock: the pin
+        check and the entry's removal are one step (a publish racing this
+        call either lands before the check and refuses it, or after the
+        version is gone and is refused itself), the history gains the delete
+        line, and a legacy meta without a top-level ``kind`` has it persisted
+        from its versions before the last one can disappear (B37). THEN the
+        bytes go: the content tree first, the registry JSON last (the
+        marker). A store failure after the commit is logged and re-raised
+        naming the leftover path; calling again finishes the job — the
+        history's delete line rebuilds the paths — and answers
+        ``deleted: True`` without a second history line (idempotent).
+
+        Args:
+            org_id:     Owning organisation.
+            project_id: The registry name (``developerId.id``).
+            version:    The registry version to delete.
+            actor:      Who is deleting ({'userId', 'display', 'email'}).
+
+        Returns:
+            ``{'projectId', 'version', 'kind', 'sha256', 'deleted': True}``.
+
+        Raises:
+            StorageError: The project or version is not in the registry.
+            ValueError: The version is pinned, in review, or building.
+        """
+        _safe_id(org_id, 'org_id')
+        _safe_id(project_id, 'project_id')
+        if not isinstance(version, int) or version < 1:
+            raise ValueError('version must be a positive integer')
+        who = _actor_record(actor)
+
+        async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
+            """Refuse while pinned/in review/building; else forget the version in the meta (bytes go after the commit)."""
+            entry = next((v for v in meta['versions'] if int(v.get('version', 0)) == version), None)
+            if entry is None:
+                # The RETRY path: the registry already forgot the version (an
+                # earlier call committed the meta, then a store failure left
+                # bytes behind). The history's delete line is all that is
+                # left of it, and it carries what the paths need (the sha);
+                # no second history line is written.
+                deleted = next(
+                    (
+                        row
+                        for row in reversed(meta['history'])
+                        if row.get('action') == 'delete' and int(row.get('version') or 0) == version
+                    ),
+                    None,
+                )
+                if deleted is None:
+                    raise StorageError(f'{project_id} v{version}: not in the registry')
+                data = deleted.get('data') if isinstance(deleted.get('data'), dict) else {}
+                sha = str(data.get('sha256') or '')
+                return {
+                    'projectId': project_id,
+                    'version': version,
+                    'kind': str(data.get('kind') or 'pipe'),
+                    'sha256': sha,
+                    'deleted': True,
+                    'deletedAt': deleted.get('at'),
+                    '_artifactPath': artifact_path(org_id, project_id, version, sha) if sha else '',
+                }
+            block = delete_block_of(entry, self._pins_of(meta, version))
+            if block:
+                raise ValueError(f'{project_id} {block}')
+            # The NAME row keeps its kind (B37): a pre-C.17 meta carries none
+            # and publish() infers it from the versions — once the last
+            # version is gone there is nothing left to infer from, and
+            # another kind could claim the name. Persist the same inference
+            # before the entry goes.
+            if not meta.get('kind'):
+                meta['kind'] = str(meta['versions'][-1].get('kind') or 'pipe')
+            # The entry (and with it the OSS build record, metadata.build).
+            meta['versions'] = [v for v in meta['versions'] if int(v.get('version', 0)) != version]
+            now = time.time()
+            meta['history'].append(
+                {
+                    'at': now,
+                    'action': 'delete',
+                    'teamId': '',
+                    'version': version,
+                    'actor': who,
+                    # What was deleted rides the row: the history is all that
+                    # remains of the version, so it must describe it alone
+                    # (the sha also rebuilds the paths on a retry).
+                    'data': {'sha256': str(entry.get('sha256') or ''), 'kind': str(entry.get('kind') or 'pipe')},
+                }
+            )
+            return {
+                'projectId': project_id,
+                'version': version,
+                'kind': str(entry.get('kind') or 'pipe'),
+                'sha256': str(entry.get('sha256') or ''),
+                'deleted': True,
+                'deletedAt': now,
+                '_artifactPath': str(entry.get('artifactPath') or ''),
+            }
+
+        # The META commits first (the registry forgets the version; the
+        # history says so), the bytes go AFTER — the same shape as the saas
+        # twin, so a crash between the two leaves a registry that is already
+        # right and files a retry finishes. Content tree first, the registry
+        # JSON last: the JSON is the marker a retry finds or finds gone.
+        result = await self._mutate_meta(org_id, project_id, mutate)
+        artifact_file = str(result.pop('_artifactPath', '') or '')
+        if artifact_file:
+            content_dir = artifact_content_dir(artifact_file)
+            leftover = content_dir
+            try:
+                await self._store.delete_tree(content_dir)
+                leftover = artifact_file
+                try:
+                    await self._store.delete_file(artifact_file)
+                except StorageNotFoundError:
+                    pass
+            except StorageError as exc:
+                error(
+                    f'deployments: {project_id} v{version} left the registry but its storage remains at '
+                    f'{leftover}: {exc} — run deploy delete again'
+                )
+                raise StorageError(
+                    f'{project_id} v{version} was removed from the registry but its storage could not be '
+                    f'deleted ({leftover}): {exc}; run deploy delete again'
+                ) from exc
+        return result
+
+    # =========================================================================
     # DEPLOY — point a team at a version (promotion and rollback alike)
     # =========================================================================
 
@@ -400,7 +728,7 @@ class FileDeploymentBackend:
             The team's deployment record after the move.
         """
         _safe_id(org_id, 'org_id')
-        _safe_id(team_id, 'team_id')
+        team_id = normalize_audience(team_id)
         _safe_id(project_id, 'project_id')
         if billing_team_id:
             _safe_id(billing_team_id, 'billing_team_id')
@@ -409,25 +737,29 @@ class FileDeploymentBackend:
             raise ValueError('version must be a positive integer')
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
-            """Validate the target version and move the team pointer."""
-            if not any(v['version'] == version for v in meta['versions']):
+            """Validate the target version and move the slot's pointer."""
+            entry = self._artifact_entry_of(meta, version)
+            if not entry:
                 raise ValueError(f'version {version} is not published for {project_id}')
             now = time.time()
-            dep = meta['deployments'].get(team_id)
+            publishes = self._publishes_of(meta)
+            key = team_id
+            dep = publishes.get(key)
             if dep is None:
                 dep = {
-                    'teamId': team_id,
+                    'kind': str(entry.get('kind') or 'pipe'),
                     'version': version,
                     'state': 'enabled',
                     'billingTeamId': billing_team_id,
+                    'schedules': {},
+                    'snapshot': {'name': str(entry.get('pipelineName') or '')},
                     'createdAt': now,
                     'createdBy': who,
-                    'schedules': {},
                 }
-                meta['deployments'][team_id] = dep
+                publishes[key] = dep
                 action = 'deploy'
             else:
-                action = 'rollback' if version < dep['version'] else 'deploy'
+                action = 'rollback' if version < int(dep.get('version') or 0) else 'deploy'
                 dep['version'] = version
                 # A pointer move revives a removed/errored deployment — and
                 # RE-STAMPS the billing team: each pointer move re-decides.
@@ -435,11 +767,11 @@ class FileDeploymentBackend:
                 dep['state'] = 'enabled'
             dep['updatedAt'] = now
             dep['updatedBy'] = who
-            # The pointer-move stamp: "deployed on". Only deploy() writes it —
+            # The pointer-move stamp: "published on". Only deploy() writes it —
             # disable/enable and schedule edits bump updatedAt, never this.
-            dep['deployedAt'] = now
+            dep['publishedAt'] = now
             meta['history'].append({'at': now, 'action': action, 'teamId': team_id, 'version': version, 'actor': who})
-            return self._joined(meta, project_id, dep)
+            return self._joined(meta, project_id, team_id, dep)
 
         return await self._mutate_meta(org_id, project_id, mutate)
 
@@ -461,7 +793,7 @@ class FileDeploymentBackend:
         registry keep everything.
         """
         _safe_id(org_id, 'org_id')
-        _safe_id(team_id, 'team_id')
+        team_id = normalize_audience(team_id)
         _safe_id(project_id, 'project_id')
         who = _actor_record(actor)
         if state not in _STATES:
@@ -472,7 +804,7 @@ class FileDeploymentBackend:
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
             """Flip the state and record the action."""
-            dep = meta['deployments'].get(team_id)
+            dep = self._pointer_of(meta, team_id)
             if dep is None or dep.get('state') == 'removed':
                 raise StorageError(f'No deployment of {project_id} for team {team_id}')
             now = time.time()
@@ -482,7 +814,7 @@ class FileDeploymentBackend:
             meta['history'].append(
                 {'at': now, 'action': action, 'teamId': team_id, 'version': dep['version'], 'actor': who}
             )
-            return self._joined(meta, project_id, dep)
+            return self._joined(meta, project_id, team_id, dep)
 
         return await self._mutate_meta(org_id, project_id, mutate)
 
@@ -508,17 +840,18 @@ class FileDeploymentBackend:
         this layer just persists what it is given.
         """
         _safe_id(org_id, 'org_id')
-        _safe_id(team_id, 'team_id')
+        team_id = normalize_audience(team_id)
         _safe_id(project_id, 'project_id')
         _safe_id(source_id, 'source_id')
         who = _actor_record(actor)
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
             """Upsert or remove the schedule row on the team deployment."""
-            dep = meta['deployments'].get(team_id)
+            dep = self._pointer_of(meta, team_id)
             if dep is None or dep.get('state') == 'removed':
                 raise StorageError(f'No deployment of {project_id} for team {team_id}')
             now = time.time()
+            dep.setdefault('schedules', {})
             existing = dep['schedules'].get(source_id) or {}
             if cron is None:
                 # Clearing the SCHEDULE keeps the row when it still carries
@@ -543,7 +876,7 @@ class FileDeploymentBackend:
                 }
             dep['updatedAt'] = now
             dep['updatedBy'] = who
-            return self._joined(meta, project_id, dep)
+            return self._joined(meta, project_id, team_id, dep)
 
         return await self._mutate_meta(org_id, project_id, mutate)
 
@@ -564,23 +897,24 @@ class FileDeploymentBackend:
         wire semantic). Validity of trace_level is the COMMAND layer's job.
         """
         _safe_id(org_id, 'org_id')
-        _safe_id(team_id, 'team_id')
+        team_id = normalize_audience(team_id)
         _safe_id(project_id, 'project_id')
         _safe_id(source_id, 'source_id')
         who = _actor_record(actor)
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
             """Upsert the config fields on the (possibly new) row."""
-            dep = meta['deployments'].get(team_id)
+            dep = self._pointer_of(meta, team_id)
             if dep is None or dep.get('state') == 'removed':
                 raise StorageError(f'No deployment of {project_id} for team {team_id}')
+            dep.setdefault('schedules', {})
             existing = dep['schedules'].get(source_id) or {'cron': '', 'paused': False, 'ttl': None, 'lastRunAt': None}
             existing['traceLevel'] = trace_level
             existing['debugOut'] = bool(debug_out)
             dep['schedules'][source_id] = existing
             dep['updatedAt'] = time.time()
             dep['updatedBy'] = who
-            return self._joined(meta, project_id, dep)
+            return self._joined(meta, project_id, team_id, dep)
 
         return await self._mutate_meta(org_id, project_id, mutate)
 
@@ -600,23 +934,23 @@ class FileDeploymentBackend:
                 has no schedule to pause.
         """
         _safe_id(org_id, 'org_id')
-        _safe_id(team_id, 'team_id')
+        team_id = normalize_audience(team_id)
         _safe_id(project_id, 'project_id')
         _safe_id(source_id, 'source_id')
         who = _actor_record(actor)
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
             """Flip the paused flag on the existing schedule row."""
-            dep = meta['deployments'].get(team_id)
+            dep = self._pointer_of(meta, team_id)
             if dep is None or dep.get('state') == 'removed':
                 raise StorageError(f'No deployment of {project_id} for team {team_id}')
-            sched = dep['schedules'].get(source_id)
+            sched = (dep.get('schedules') or {}).get(source_id)
             if sched is None:
                 raise StorageError(f'No schedule for source {source_id} on {project_id} for team {team_id}')
             sched['paused'] = bool(paused)
             dep['updatedAt'] = time.time()
             dep['updatedBy'] = who
-            return self._joined(meta, project_id, dep)
+            return self._joined(meta, project_id, team_id, dep)
 
         return await self._mutate_meta(org_id, project_id, mutate)
 
@@ -626,11 +960,12 @@ class FileDeploymentBackend:
         Best-effort — a lost stamp only ages the "last fired" display.
         """
         try:
+            team_id = normalize_audience(team_id)
 
             async def mutate(meta: Dict[str, Any]) -> None:
                 """Set the fired timestamp when the schedule still exists."""
-                dep = meta['deployments'].get(team_id)
-                if dep and source_id in dep.get('schedules', {}):
+                dep = self._pointer_of(meta, team_id)
+                if dep and source_id in (dep.get('schedules') or {}):
                     dep['schedules'][source_id]['lastRunAt'] = time.time()
 
             await self._mutate_meta(org_id, project_id, mutate)
@@ -644,38 +979,43 @@ class FileDeploymentBackend:
     async def list_team(self, org_id: str, team_id: 'Optional[str]' = None) -> List[Dict[str, Any]]:
         """Non-removed deployments joined with registry info.
 
-        ``team_id`` scopes to one team (or ``user~`` personal space); None
+        ``team_id`` scopes to one audience (a team, a personal space, the store); None
         returns the WHOLE org — every team and every personal space. The
         backend is mechanical: who may see which rows is the COMMAND
         layer's visibility model, which slices this list.
         """
         _safe_id(org_id, 'org_id')
         if team_id is not None:
-            _safe_id(team_id, 'team_id')
+            team_id = normalize_audience(team_id)
         out: List[Dict[str, Any]] = []
         for project_id in await self._project_ids(org_id):
             meta = await self._read_meta(org_id, project_id)
             if meta is None:
                 continue
-            deps = [meta['deployments'].get(team_id)] if team_id is not None else list(meta['deployments'].values())
-            for dep in deps:
-                if not dep or dep.get('state') == 'removed':
+            # Pipe pointer rows only: a team, personal or store slot (the
+            # store is a pipe's audience like any other), never an app's publish.
+            for key, dep in self._publishes_of(meta).items():
+                if dep.get('state') == 'removed':
                     continue
-                out.append(self._joined(meta, project_id, dep))
+                if team_id is not None and key != team_id:
+                    continue
+                if self._row_kind(meta, dep) != 'pipe':
+                    continue
+                out.append(self._joined(meta, project_id, key, dep))
         return out
 
     async def get(self, org_id: str, team_id: str, project_id: str) -> Optional[Dict[str, Any]]:
         """One team deployment (joined with registry info), or None."""
         _safe_id(org_id, 'org_id')
-        _safe_id(team_id, 'team_id')
+        team_id = normalize_audience(team_id)
         _safe_id(project_id, 'project_id')
         meta = await self._read_meta(org_id, project_id)
         if meta is None:
             return None
-        dep = meta['deployments'].get(team_id)
+        dep = self._pointer_of(meta, team_id)
         if not dep or dep.get('state') == 'removed':
             return None
-        return self._joined(meta, project_id, dep)
+        return self._joined(meta, project_id, team_id, dep)
 
     async def versions(self, org_id: str, project_id: str) -> List[Dict[str, Any]]:
         """The registry entries for a project, newest first (version strip)."""
@@ -684,28 +1024,106 @@ class FileDeploymentBackend:
         meta = await self._read_meta(org_id, project_id)
         if meta is None:
             return []
-        return sorted(meta['versions'], key=lambda v: v['version'], reverse=True)
+        # ``deletable`` is computed here, never stored: it is the delete
+        # verb's own refusal check (plan 2.3), evaluated on the same pins
+        # and build state the verb would see — the card draws its mark from
+        # this flag alone.
+        rows = []
+        for entry in sorted(meta['versions'], key=lambda v: v['version'], reverse=True):
+            row = dict(entry)
+            row['deletable'] = not delete_block_of(entry, self._pins_of(meta, int(entry.get('version', 0))))
+            rows.append(row)
+        return rows
+
+    async def version_entries(
+        self, wanted: Sequence[Tuple[str, str, int]]
+    ) -> Dict[Tuple[str, str, int], Dict[str, Any]]:
+        """The registry entries of many versions in one read: the Catalog's listing (R16).
+
+        Each named project's meta is read once, however many of its versions
+        are asked for.
+
+        Args:
+            wanted: ``(org_id, project_id, version)`` triples.
+
+        Returns:
+            ``{(org_id, project_id, version): entry}`` for the versions the
+            registry holds; one it does not hold (or a project with no meta)
+            is absent.
+
+        Raises:
+            Exception: A storage failure, as :meth:`versions` raises it.
+        """
+        found: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
+        metas: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+        for org_id, project_id, version in wanted:
+            # Step 1: each project's meta once
+            _safe_id(org_id, 'org_id')
+            _safe_id(project_id, 'project_id')
+            if (org_id, project_id) not in metas:
+                metas[(org_id, project_id)] = await self._read_meta(org_id, project_id)
+            meta = metas[(org_id, project_id)]
+            if meta is None:
+                continue
+
+            # Step 2: the asked version's entry, when the registry holds it
+            for entry in meta['versions']:
+                if entry.get('version') == version:
+                    found[(org_id, project_id, version)] = dict(entry)
+                    break
+        return found
+
+    async def kinds_of(self, org_id: str, project_ids: List[str]) -> Dict[str, str]:
+        """The registry kind of each name that has a name row (plan 9.1, G2).
+
+        The meta IS the name row: its ``kind`` was fixed at the first deploy
+        (B37); a pre-C.17 meta without one reads as its newest version's
+        kind, the rule ``publish`` applies. A name with no meta, or one that
+        is no valid registry name, has no row and is absent from the answer
+        (a desktop entry with no row is an app). A storage failure raises:
+        a pipe is never read as an app because the store was down.
+
+        Args:
+            org_id: The org whose registry is read (the caller's org; the
+                DB edition reads every org's name rows).
+            project_ids: The registry names to look up.
+
+        Returns:
+            ``{name: kind}`` for the names that have a row.
+        """
+        _safe_id(org_id, 'org_id')
+        kinds: Dict[str, str] = {}
+        for project_id in dict.fromkeys(project_ids):
+            try:
+                _safe_id(project_id, 'project_id')
+            except ValueError:
+                continue
+            meta = await self._read_meta(org_id, project_id)
+            if meta is None:
+                continue
+            kind = str(meta.get('kind') or '')
+            if not kind and meta['versions']:
+                kind = str(meta['versions'][-1].get('kind') or 'pipe')
+            if kind:
+                kinds[project_id] = kind
+        return kinds
 
     # =========================================================================
     # PUBLISHES — audience pointers (PUBLISH = bind a deployment to an audience)
     # =========================================================================
     #
-    # meta['publishes'] = {audience_key: row}; audience_key is the file-format
-    # encoding 'user~<id>' | 'team~<id>' | '~public' (never on the wire — the
-    # contract carries {'type','id'} audience dicts). Only kind='app' exists
-    # today; published_pipes joins in its own phase.
+    # meta['publishes'] = {audience: row}; the key is the audience string of
+    # plan 2.5 ('=user/<uid>' | '=team/<tid>' | '=org/<oid>' | '@public'),
+    # composed and decoded by audience.py alone. The publish verbs take and
+    # return it as a {'type','id'} pair, the pointer verbs as the string
+    # itself (their ``team_id`` and the rows' ``teamId``). ONE map for every kind
+    # (plan 10.1): a pipe's team and personal pointers (schedules and the
+    # billing team inline) and an app's audience rows are rows of it alike.
 
     @staticmethod
     def _audience_key(audience: Dict[str, str]) -> str:
-        """The storage key of one audience ({'type','id'} -> file encoding)."""
-        kind = audience.get('type')
-        if kind == 'user':
-            return f'user~{audience.get("id", "")}'
-        if kind == 'team':
-            return f'team~{audience.get("id", "")}'
-        if kind == 'public':
-            return '~public'
-        raise ValueError(f'Unknown audience type: {kind!r}')
+        """The storage key of one audience ({'type','id'} -> the audience string)."""
+        return audience_of_fields(audience)
 
     @staticmethod
     def _publish_row(
@@ -727,19 +1145,21 @@ class FileDeploymentBackend:
         meta['versions'] so the scope walk can gate serving and mint entry
         URLs without a second registry read.
         """
-        if key == '~public':
-            audience = {'type': 'public', 'id': ''}
-        elif key.startswith('user~'):
-            audience = {'type': 'user', 'id': key[len('user~') :]}
-        else:
-            audience = {'type': 'team', 'id': key[len('team~') :]}
+        audience = audience_fields(key)
         return {
             'orgId': org_id,
+            # The id under both spellings: 'appId' is the shipped key every
+            # app reader uses; 'projectId' is the kind-neutral one.
             'appId': project_id,
+            'projectId': project_id,
             'audience': audience,
             'artifactState': artifact_state,
             'artifactPath': artifact_path,
             'artifactBuild': artifact_build,
+            'kind': 'pipe',
+            'billingTeamId': '',
+            'schedules': {},
+            'snapshot': {},
             **row,
         }
 
@@ -773,9 +1193,39 @@ class FileDeploymentBackend:
         return str(ver.get('state') or DEFAULT_REVIEW_STATE)
 
     def _publishes_of(self, meta: Dict[str, Any]) -> Dict[str, Any]:
-        """The meta's publishes dict (container-tolerant on old files)."""
+        """The meta's publish map, created on the meta when absent (so writers may add rows)."""
         publishes = meta.get('publishes')
-        return publishes if isinstance(publishes, dict) else {}
+        if not isinstance(publishes, dict):
+            publishes = {}
+            meta['publishes'] = publishes
+        return publishes
+
+    def _row_kind(self, meta: Dict[str, Any], row: Dict[str, Any]) -> str:
+        """A publish row's kind: its own stamp, else the kind of the version it points at."""
+        kind = row.get('kind')
+        if kind:
+            return str(kind)
+        return str(self._artifact_entry_of(meta, int(row.get('version') or 0)).get('kind') or 'pipe')
+
+    def _pointer_of(self, meta: Dict[str, Any], team_id: str) -> Optional[Dict[str, Any]]:
+        """The pointer row of an audience (``team_id`` is the normalized audience string), or None."""
+        return self._publishes_of(meta).get(team_id)
+
+    def _pins_of(self, meta: Dict[str, Any], version: int) -> List[Dict[str, Any]]:
+        """Every live publish row (any audience, any kind) pointing at ``version``.
+
+        A soft-removed row points at nothing; a disabled row still pins
+        (re-enabling must find its version). The rows carry their decoded
+        audience so ``delete_block_of`` can name the rung.
+        """
+        pins: List[Dict[str, Any]] = []
+        for key, row in self._publishes_of(meta).items():
+            if not isinstance(row, dict) or row.get('state') == 'removed':
+                continue
+            if int(row.get('version') or 0) != int(version):
+                continue
+            pins.append(self._publish_row(key, row, str(meta.get('orgId') or ''), str(meta.get('projectId') or '')))
+        return pins
 
     async def publish_set(
         self,
@@ -786,32 +1236,45 @@ class FileDeploymentBackend:
         version: int,
         snapshot: Dict[str, Any],
         actor: Dict[str, Any],
+        state: str = 'enabled',
     ) -> Dict[str, Any]:
         """Create or repoint one audience's binding (upsert-in-place).
 
-        The binding is a pure pointer born 'enabled' — the REVIEW state lives
-        on the deployment, not here (the caller has already gated the audience
+        The binding is a pure pointer — the REVIEW state lives on the
+        deployment, not here (the caller has already gated the audience
         against the deployment's state). Repointing updates the target version
-        + manifest snapshot and re-enables the binding.
+        + manifest snapshot and lands the binding in `state`: 'enabled' by
+        default (a repoint re-enables), or 'disabled' when the caller carries a
+        prior disabled state through the bump in the same write (the reseed).
         """
         _safe_id(org_id, 'org_id')
         _safe_id(app_id, 'app_id')
-        if kind != 'app':
+        if kind not in _KINDS:
             raise ValueError(f'publish_set: unsupported kind {kind!r}')
+        if state not in ('enabled', 'disabled'):
+            raise ValueError(f'publish_set: unsupported state {state!r}')
         who = _actor_record(actor)
         key = self._audience_key(audience)
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
-            """Verify the version exists, then upsert the audience row."""
-            if not any(int(v.get('version', 0)) == version for v in meta['versions']):
+            """Verify the version exists and is of the kind, then upsert the audience row."""
+            entry = self._artifact_entry_of(meta, version)
+            if not entry:
                 raise StorageError(f'{app_id} v{version}: not in the registry')
-            publishes = meta.setdefault('publishes', {})
+            if str(entry.get('kind') or 'pipe') != kind:
+                raise ValueError(f'{app_id} v{version} is a {entry.get("kind") or "pipe"}, not a {kind}')
+            publishes = self._publishes_of(meta)
             existing = publishes.get(key) or {}
             now = time.time()
+            # A pipe pointer repointed here keeps what the pointer verbs
+            # stamped: its schedules and its billing team.
             row = {
+                'kind': kind,
                 'version': version,
-                'state': 'enabled',
+                'state': state,
                 'snapshot': dict(snapshot or {}),
+                'billingTeamId': existing.get('billingTeamId', ''),
+                'schedules': existing.get('schedules', {}),
                 'createdAt': existing.get('createdAt', now),
                 'createdBy': existing.get('createdBy', who),
                 'updatedAt': now,
@@ -856,14 +1319,14 @@ class FileDeploymentBackend:
         """One audience's publish row of one app, or None (removed = None)."""
         _safe_id(org_id, 'org_id')
         _safe_id(app_id, 'app_id')
-        if kind != 'app':
+        if kind not in _KINDS:
             raise ValueError(f'publish_get: unsupported kind {kind!r}')
         meta = await self._read_meta(org_id, app_id)
         if meta is None:
             return None
         key = self._audience_key(audience)
         row = self._publishes_of(meta).get(key)
-        if not row or row.get('state') == 'removed':
+        if not row or row.get('state') == 'removed' or self._row_kind(meta, row) != kind:
             return None
         ver = self._artifact_entry_of(meta, row.get('version', 0))
         return self._publish_row(
@@ -880,14 +1343,14 @@ class FileDeploymentBackend:
         """Every live publish row of one app (the where/reverse index feed)."""
         _safe_id(org_id, 'org_id')
         _safe_id(app_id, 'app_id')
-        if kind != 'app':
+        if kind not in _KINDS:
             raise ValueError(f'publish_of_app: unsupported kind {kind!r}')
         meta = await self._read_meta(org_id, app_id)
         if meta is None:
             return []
         out: List[Dict[str, Any]] = []
         for key, row in self._publishes_of(meta).items():
-            if row.get('state') == 'removed':
+            if row.get('state') == 'removed' or self._row_kind(meta, row) != kind:
                 continue
             ver = self._artifact_entry_of(meta, row.get('version', 0))
             out.append(
@@ -911,7 +1374,7 @@ class FileDeploymentBackend:
         one indexed query instead.
         """
         _safe_id(org_id, 'org_id')
-        if kind != 'app':
+        if kind not in _KINDS:
             raise ValueError(f'publish_list: unsupported kind {kind!r}')
         keys = {self._audience_key(a) for a in audiences}
         out: List[Dict[str, Any]] = []
@@ -920,7 +1383,7 @@ class FileDeploymentBackend:
             if meta is None:
                 continue
             for key, row in self._publishes_of(meta).items():
-                if key in keys and row.get('state') != 'removed':
+                if key in keys and row.get('state') != 'removed' and self._row_kind(meta, row) == kind:
                     ver = self._artifact_entry_of(meta, row.get('version', 0))
                     out.append(
                         self._publish_row(
@@ -941,7 +1404,7 @@ class FileDeploymentBackend:
         """Flip one binding's lifecycle state (disable/remove/re-enable)."""
         _safe_id(org_id, 'org_id')
         _safe_id(app_id, 'app_id')
-        if kind != 'app':
+        if kind not in _KINDS:
             raise ValueError(f'publish_set_state: unsupported kind {kind!r}')
         if state not in ('enabled', 'disabled', 'removed'):
             raise ValueError(f'Unknown binding state: {state!r}')
@@ -952,7 +1415,7 @@ class FileDeploymentBackend:
             """Update the binding's state in place."""
             publishes = self._publishes_of(meta)
             row = publishes.get(key)
-            if not row:
+            if not row or self._row_kind(meta, row) != kind:
                 raise StorageError(f'{app_id}: no publish for that audience')
             now = time.time()
             row['state'] = state
@@ -1072,27 +1535,63 @@ class FileDeploymentBackend:
         org trees is acceptable here — this runs once at startup, never on a
         request path.
 
+        One org's unreadable tree never costs the others their recovery: the
+        failure is logged by org and cause, the walk goes on, and the failed
+        orgs get a bounded number of further passes (``_SCAN_RETRY_DELAYS``)
+        in this process, because the startup sweep is the build worker's
+        only scan. An org still failing after the last pass is logged as
+        not recovered; what the other orgs yielded is returned either way.
+        The request-path listings (``publish_list``, ``list_team``) keep
+        raising: there a failure must not read as "nothing".
+
         Returns:
             ``[{'orgId', 'projectId', 'version'}]`` for each match.
         """
-        out: List[Dict[str, Any]] = []
+        # Step 1: the orgs present (none on a fresh store)
         try:
             orgs = await self._store.list_entries('orgs/', recursive=False, include_files=False)
-        except StorageError:
-            return out
-        for org_prefix in orgs:
-            org_id = org_prefix.rstrip('/').rsplit('/', 1)[-1]
-            for project_id in await self._project_ids(org_id):
-                meta = await self._read_meta(org_id, project_id)
-                if meta is None:
+        except StorageNotFoundError:
+            return []
+        except StorageError as exc:
+            error(f'deployments: build recovery could not list the orgs: {exc}')
+            return []
+        pending = [org_prefix.rstrip('/').rsplit('/', 1)[-1] for org_prefix in orgs]
+
+        # Step 2: every org once, then the failed ones again, a bounded number of times
+        out: List[Dict[str, Any]] = []
+        for attempt, delay in enumerate((0.0,) + tuple(_SCAN_RETRY_DELAYS)):
+            if not pending:
+                break
+            if delay:
+                await asyncio.sleep(delay)
+            failed: List[str] = []
+            for org_id in pending:
+                try:
+                    out.extend(await self._scan_org_builds(org_id, statuses))
+                except Exception as exc:
+                    error(f'deployments: build recovery could not read org {org_id} (pass {attempt + 1}): {exc}')
+                    failed.append(org_id)
+            pending = failed
+        for org_id in pending:
+            error(
+                f'deployments: build recovery gave up on org {org_id}; its interrupted builds stay queued until restart'
+            )
+        return out
+
+    async def _scan_org_builds(self, org_id: str, statuses: 'tuple[str, ...]') -> List[Dict[str, Any]]:
+        """One org's app versions whose build status matches (raises on a storage failure)."""
+        out: List[Dict[str, Any]] = []
+        for project_id in await self._project_ids(org_id):
+            meta = await self._read_meta(org_id, project_id)
+            if meta is None:
+                continue
+            for entry in meta['versions']:
+                if str(entry.get('kind') or 'pipe') != 'app':
                     continue
-                for entry in meta['versions']:
-                    if str(entry.get('kind') or 'pipe') != 'app':
-                        continue
-                    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
-                    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-                    if str(build.get('status') or '') in statuses:
-                        out.append({'orgId': org_id, 'projectId': project_id, 'version': int(entry.get('version', 0))})
+                metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+                build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+                if str(build.get('status') or '') in statuses:
+                    out.append({'orgId': org_id, 'projectId': project_id, 'version': int(entry.get('version', 0))})
         return out
 
     async def history_append(
@@ -1155,6 +1654,7 @@ class FileDeploymentBackend:
             # The DB backend exposes its row id under the same key.
             rows = [{'seq': i, **r} for i, r in enumerate(meta['history'])]
             if team_id is not None:
+                team_id = normalize_audience(team_id)
                 rows = [r for r in rows if r['teamId'] in ('', team_id)]
         return paginate_rows(
             rows,
@@ -1191,9 +1691,11 @@ class FileDeploymentBackend:
         return artifact
 
     async def iter_enabled(self) -> 'AsyncGenerator[Dict[str, Any], None]':
-        """Yield every ENABLED team deployment across all orgs (scheduler feed).
+        """Yield every ENABLED pipe deployment across all orgs (scheduler feed).
 
-        Each item: {orgId, teamId, projectId, version, state, schedules}.
+        Every slot, the store's included: a schedule may sit on any
+        publication of a pipe. Each item: {orgId, teamId, projectId, version,
+        state, schedules}.
         """
         # Same guard as _project_ids: a fresh store has no orgs/ tree yet —
         # the scheduler feed yields nothing rather than raising.
@@ -1207,12 +1709,12 @@ class FileDeploymentBackend:
                 meta = await self._read_meta(org_id, project_id)
                 if meta is None:
                     continue
-                for team_id, dep in meta['deployments'].items():
-                    if dep.get('state') != 'enabled':
+                for key, dep in self._publishes_of(meta).items():
+                    if dep.get('state') != 'enabled' or self._row_kind(meta, dep) != 'pipe':
                         continue
                     yield {
                         'orgId': org_id,
-                        'teamId': team_id,
+                        'teamId': key,
                         'projectId': project_id,
                         'version': dep['version'],
                         'state': dep['state'],
@@ -1232,38 +1734,118 @@ class FileDeploymentBackend:
         return f'orgs/{org_id}/files/.deployments/'
 
     async def _project_ids(self, org_id: str) -> List[str]:
-        """Project directories present in an org's deployments tree."""
+        """Project directories present in an org's deployments tree.
+
+        Only a MISSING deployments tree is 'no projects' (a fresh store, an
+        org that never deployed); any other storage failure propagates, so a
+        listing is never reported empty because the store was down, the same
+        rule ``_read_meta`` keeps for one project.
+        """
         try:
             dirs = await self._store.list_entries(
                 self._deployments_prefix(org_id), recursive=False, include_files=False
             )
-        except StorageError:
+        except StorageNotFoundError:
             return []
         return [d.rstrip('/').rsplit('/', 1)[-1] for d in dirs]
 
     async def _read_meta(self, org_id: str, project_id: str) -> Optional[Dict[str, Any]]:
         """Load and shape-check a project's meta.json; None when absent."""
+        # Only a MISSING file is 'no project'; any other storage failure
+        # propagates, so a name is never reported unpublished because the
+        # store was down (the resolver's row source reads through here)
         try:
             data = await self._store.read_file(self._meta_path(org_id, project_id))
-        except StorageError:
+        except StorageNotFoundError:
             return None
         try:
-            meta = json.loads(data)
-            meta.setdefault('versions', [])
-            meta.setdefault('deployments', {})
-            meta.setdefault('history', [])
-            return meta
+            return self._normalize_meta(json.loads(data), org_id, project_id)
         except Exception as e:
             error(f'deployments: corrupt meta for {org_id}/{project_id}: {e}')
             return None
 
+    def _normalize_meta(self, meta: Dict[str, Any], org_id: str, project_id: str) -> Dict[str, Any]:
+        """Shape a meta for this backend, folding a pre-C.17 file's team pointers into the publish map.
+
+        Before C.17 the file kept team pointers in ``deployments`` (keyed by
+        slot) beside the app publishes in ``publishes``; now there is ONE
+        map (plan 10.1). A legacy ``deployments`` entry becomes the publish
+        row under its audience, carrying what the pointer carried (version,
+        state, billing team, schedules); the fold is written back on the
+        next mutate. ``kind`` and ``nextVersion`` (the name row) are stamped
+        on the first publish after the upgrade.
+
+        A file written before the one audience grammar (plan 2.5) spells its
+        audiences the retired way, as publish-map keys and as the history
+        rows' ``teamId``. They are translated HERE, at read time, by the one
+        function that knows them (``translate_legacy_audience``), and the
+        next mutate writes the file back in the new form.
+        """
+        meta.setdefault('projectId', project_id)
+        meta.setdefault('orgId', org_id)
+        meta.setdefault('versions', [])
+        meta.setdefault('history', [])
+        publishes = self._publishes_of(meta)
+        # Retired audience spellings: re-key the publish map (a row already
+        # under the new key wins) and restamp the history rows
+        for key in [k for k in publishes if not is_audience(k)]:
+            row = publishes.pop(key)
+            publishes.setdefault(translate_legacy_audience(key), row)
+        for event in meta['history']:
+            if isinstance(event, dict) and event.get('teamId') and not is_audience(event['teamId']):
+                event['teamId'] = translate_legacy_audience(event['teamId'])
+        # A pre-C.17 publish row carries no kind: stamp the kind of the version
+        # it points at, so every reader and every row returned agree
+        for row in publishes.values():
+            if isinstance(row, dict) and not row.get('kind'):
+                row['kind'] = str(self._artifact_entry_of(meta, int(row.get('version') or 0)).get('kind') or 'pipe')
+        legacy = meta.pop('deployments', None)
+        if isinstance(legacy, dict):
+            for team_id, dep in legacy.items():
+                key = translate_legacy_audience(str(team_id))
+                if key in publishes or not isinstance(dep, dict):
+                    continue
+                publishes[key] = {
+                    'kind': str(self._artifact_entry_of(meta, int(dep.get('version') or 0)).get('kind') or 'pipe'),
+                    'version': dep.get('version'),
+                    'state': dep.get('state', 'enabled'),
+                    'billingTeamId': dep.get('billingTeamId', ''),
+                    'schedules': dep.get('schedules', {}),
+                    'snapshot': {},
+                    'createdAt': dep.get('createdAt'),
+                    'createdBy': dep.get('createdBy'),
+                    'updatedAt': dep.get('updatedAt'),
+                    'updatedBy': dep.get('updatedBy'),
+                    'publishedAt': dep.get('deployedAt', dep.get('updatedAt')),
+                }
+        return meta
+
     async def _mutate_meta(self, org_id: str, project_id: str, mutate) -> Any:
-        """CAS read-modify-write of meta.json with bounded retries.
+        """Read-modify-write of meta.json, one mutate at a time per project.
 
         ``mutate(meta)`` edits the dict in place and returns the caller's
-        result. On version conflict the whole cycle re-runs against fresh
-        state, so concurrent publish/deploy/schedule calls serialize
-        correctly on any backend that honors expected_version.
+        result. Mutates of one project are serialized in this process by a
+        per-project lock: the CREATE path has no store precondition (the
+        store contract has no create-if-absent), so two first publishes of
+        one name could otherwise both accept their kind and both take
+        version 1 (plan 2.3). The CAS cycle inside still guards the update
+        path against writers outside this process.
+        """
+        locks = self.__dict__.setdefault('_meta_locks', {})
+        key = f'{org_id}/{project_id}'
+        lock = locks.get(key)
+        if lock is None:
+            lock = locks[key] = asyncio.Lock()
+        async with lock:
+            return await self._mutate_meta_unlocked(org_id, project_id, mutate)
+
+    async def _mutate_meta_unlocked(self, org_id: str, project_id: str, mutate) -> Any:
+        """The CAS read-modify-write cycle of meta.json with bounded retries.
+
+        On version conflict the whole cycle re-runs against fresh state, so
+        concurrent publish/deploy/schedule calls serialize correctly on any
+        backend that honors expected_version. Only a MISSING meta is a new
+        project; any other storage failure propagates.
         """
         last: Exception | None = None
         for _ in range(_CAS_ATTEMPTS):
@@ -1271,14 +1853,12 @@ class FileDeploymentBackend:
             try:
                 data, cas_version = await self._store.read_file_with_metadata(path)
                 meta = json.loads(data)
-            except StorageError:
+            except StorageNotFoundError:
                 meta, cas_version = None, None
             if meta is None:
-                meta = {'projectId': project_id, 'orgId': org_id, 'versions': [], 'deployments': {}, 'history': []}
+                meta = {'projectId': project_id, 'orgId': org_id, 'versions': [], 'publishes': {}, 'history': []}
             else:
-                meta.setdefault('versions', [])
-                meta.setdefault('deployments', {})
-                meta.setdefault('history', [])
+                meta = self._normalize_meta(meta, org_id, project_id)
 
             result = await mutate(meta)
 
@@ -1298,12 +1878,17 @@ class FileDeploymentBackend:
                 continue
         raise StorageError(f'deployments: meta update contention for {org_id}/{project_id}: {last}')
 
-    def _joined(self, meta: Dict[str, Any], project_id: str, dep: Dict[str, Any]) -> Dict[str, Any]:
-        """A client-facing deployment record: pointer + its registry entry."""
+    def _joined(self, meta: Dict[str, Any], project_id: str, team_id: str, dep: Dict[str, Any]) -> Dict[str, Any]:
+        """A client-facing deployment record: a slot's publish row + its registry entry."""
         entry = next((v for v in meta['versions'] if v['version'] == dep['version']), {})
         return {
             'projectId': project_id,
-            'teamId': dep['teamId'],
+            # teamId keeps its wire name and carries the publication's
+            # audience (plan 2.5: '=user/<uid>', '=team/<tid>', '=org/<oid>'
+            # or '@public'); 'audience' is the same string under its own
+            # name. The command layer adds the reader's 'rung' and 'handle'.
+            'teamId': team_id,
+            'audience': team_id,
             'version': dep['version'],
             'state': dep['state'],
             # The absolute billing/secrets stamp — runs read this, never
@@ -1314,9 +1899,10 @@ class FileDeploymentBackend:
             'createdBy': dep.get('createdBy'),
             'updatedAt': dep.get('updatedAt'),
             'updatedBy': dep.get('updatedBy'),
-            # Stamped by deploy() on every pointer move; records from before
-            # the field existed fall back to updatedAt.
-            'deployedAt': dep.get('deployedAt', dep.get('updatedAt')),
+            # Stamped by deploy() on every pointer move (the wire keeps the
+            # shipped 'deployedAt' spelling); records from before the field
+            # existed fall back to updatedAt.
+            'deployedAt': dep.get('publishedAt', dep.get('updatedAt')),
             'pipelineName': entry.get('pipelineName', ''),
             'sha256': entry.get('sha256', ''),
             'publishedAt': entry.get('publishedAt'),
@@ -1324,4 +1910,11 @@ class FileDeploymentBackend:
         }
 
 
-__all__ = ['FileDeploymentBackend', 'artifact_path', 'artifact_sha256']
+__all__ = [
+    'FileDeploymentBackend',
+    'artifact_path',
+    'artifact_sha256',
+    'audience_display',
+    'audience_handle',
+    'delete_block_of',
+]

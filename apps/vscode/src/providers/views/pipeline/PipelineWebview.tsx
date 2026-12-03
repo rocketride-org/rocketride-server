@@ -23,20 +23,35 @@
  */
 
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import type { IMintedEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
+import type { NewPipelineIdentity } from 'shared/tools/pipelines/components/NewPipelineForm';
 
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
+import { pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
 import type { ViewState } from 'shared/tools/pipelines';
 import { CheckoutModal } from 'shell';
 import type { CheckoutPlan, PlanAction } from 'shell';
 import { createMirroredPrefsStore, useGridConfigAnswering, ConnectionManager } from 'shell';
 import { SHELL_PARTITION } from 'shell/src/workspace/workspaceStore';
 import { isAppSubscribed } from 'shared/utils/subscriptionGate';
+import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsModel';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { useMessaging } from '../hooks/useMessaging';
 import { useStripeKey } from '../hooks/useStripeKey';
 import { CheckoutUnavailableNotice } from '../components';
 import type { PipelineHostToWebview, PipelineWebviewToHost } from '../../types/pipelineTypes';
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/**
+ * How long a run's answer may take: the host saves first, and an untitled
+ * pipeline waits on the OS Save dialog, so the answer can follow a person,
+ * not a round trip. A slower answer reads as not started.
+ */
+const RUN_ANSWER_TIMEOUT_MS = 10 * 60_000;
 
 // =============================================================================
 // COMPONENT
@@ -66,6 +81,16 @@ const PipelineWebview: React.FC = () => {
 	// the readonly live-task viewer) — stamped into the served HTML, present
 	// before any script ran.
 	const docRef = useRef<string>(document.body.dataset.rrDoc ?? '');
+	// The document's file name without `.pipe`, from its URI (convert-on-open
+	// names a nameless pipeline after it); none for the live-task viewer's
+	// task:<pid>.<sid> identity or a URI that does not decode.
+	const fileStem = useMemo(() => {
+		try {
+			return pipeStemOf(decodeURIComponent(docRef.current)) ?? undefined;
+		} catch {
+			return undefined;
+		}
+	}, []);
 	// OAuth tokens were just applied: the next contentSet must reach disk
 	// without a manual save (the one-shot coupling, stamped realm-side).
 	const saveAfterOAuthRef = useRef(false);
@@ -202,8 +227,25 @@ const PipelineWebview: React.FC = () => {
 		[getState, setState]
 	);
 
+	// PACKAGE › Assets: the extension reads, writes, picks and opens beside
+	// the document's .pipe; bytes cross the bridge as base64 strings. These
+	// depend on nothing reactive (docRef is a ref), so they live in their own
+	// memo: the pane re-reads the README whenever its host changes identity,
+	// and a dirty-state flip must not do that.
+	const assetOps = useMemo<Pick<IPipelineEditorHost, 'readFile' | 'readImageDataUri' | 'writeFile' | 'pickFile' | 'openFile'>>(
+		() => ({
+			readFile: (relPath) => (ConnectionManager.getInstance().request('host.pipeline.readFile', { doc: docRef.current, relPath } as never) as Promise<{ text: string | null }>).then((r) => r.text),
+			readImageDataUri: (relPath) => (ConnectionManager.getInstance().request('host.pipeline.readImageDataUri', { doc: docRef.current, relPath } as never) as Promise<{ dataUri: string | null }>).then((r) => r.dataUri),
+			writeFile: (relPath, data) => ConnectionManager.getInstance().request('host.pipeline.writeFile', { doc: docRef.current, relPath, ...(typeof data === 'string' ? { text: data } : { dataB64: bytesToBase64(data) }) } as never).then(() => undefined),
+			pickFile: (accept) => (ConnectionManager.getInstance().request('host.pipeline.pickFile', { doc: docRef.current, accept } as never) as Promise<{ name: string; dataB64: string } | null>).then((picked) => (picked ? { name: picked.name, data: base64ToBytes(picked.dataB64) } : null)),
+			openFile: (relPath) => ConnectionManager.getInstance().request('host.pipeline.openAsset', { doc: docRef.current, relPath } as never).then(() => undefined),
+		}),
+		[]
+	);
+
 	const editorHost = useMemo<IPipelineEditorHost>(
 		() => ({
+			...(fileStem ? { fileStem } : {}),
 			isDirty,
 			isNew,
 			isReadonly,
@@ -211,6 +253,7 @@ const PipelineWebview: React.FC = () => {
 			onViewStateChange: handleViewStateChange,
 			onContentChanged: handleContentChanged,
 			save: () => ConnectionManager.getInstance().emitOp('host.pipeline.save', { doc: docRef.current }),
+			revert: () => ConnectionManager.getInstance().request('host.pipeline.revert', { doc: docRef.current } as never).then(() => undefined),
 			/** The provider owns the TextDocument; publish saves host-side —
 			 *  the panel just needs a resolvable save step for its flow. */
 			saveDocument: async () => {},
@@ -225,13 +268,36 @@ const PipelineWebview: React.FC = () => {
 					if (source) cm.emitOp('host.pipeline.stop', { doc: docRef.current, source });
 					return;
 				}
-				cm.emitOp('host.pipeline.run', { doc: docRef.current, action, source });
+				// A request, so the host's answer (did a run start?) comes back:
+				// the canvas's Open in Playground stops waiting on a false. A
+				// failure or an answer slower than the save dialog allows reads
+				// as not started.
+				return cm.request('host.pipeline.run', { doc: docRef.current, action, source }, { timeoutMs: RUN_ANSWER_TIMEOUT_MS }).then(
+					(started) => started === true,
+					() => false
+				);
 			},
 			isSubscribed: subscribed,
 			// The host's run gate also signals the overlay; the lock icon's own
 			// click opens it directly.
 			promptSubscribe: () => setShowCheckout(true),
-			openLink: (url, displayName) => ConnectionManager.getInstance().emitOp('host.pipeline.openLink', { url, displayName }),
+			openLink: (url) => ConnectionManager.getInstance().emitOp('host.pipeline.openLink', { url }),
+			// A node's front end: the extension opens the dev-tool panel bound
+			// to the running control's address and the node (plan 3.6).
+			openTool: (appId, address, nodeId) => ConnectionManager.getInstance().emitOp('host.pipeline.openTool', { appId, address, nodeId }),
+			// The webview holds no client: the extension host mints the key.
+			createEndpointKey: (address) => ConnectionManager.getInstance().request('host.pipeline.createEndpointKey', { address } as never) as Promise<IMintedEndpointKey>,
+			// Developer-id onboarding: the webview has no shell identity, so the
+			// extension answers the org's id and performs the claim.
+			getDeveloperId: () => (ConnectionManager.getInstance().request('host.pipeline.developerId', {} as never) as Promise<{ developerId: string }>).then((r) => r.developerId),
+			// The New Pipeline form (an untitled document with no id yet): the
+			// extension lists the names in use, creates the bundle and swaps the
+			// documents; Cancel closes this untitled editor.
+			newPipelineIdentity: () => ConnectionManager.getInstance().request('host.pipeline.newIdentity', {} as never) as Promise<NewPipelineIdentity>,
+			createPipeline: (name, displayName, project) => ConnectionManager.getInstance().request('host.pipeline.create', { doc: docRef.current, name, displayName, project } as never).then(() => undefined),
+			cancelNew: () => ConnectionManager.getInstance().emitOp('host.pipeline.cancelNew', { doc: docRef.current }),
+			...assetOps,
+			registerDeveloper: (developerId) => (ConnectionManager.getInstance().request('host.pipeline.registerDeveloper', { developerId } as never) as Promise<{ developerId: string }>).then((r) => r.developerId),
 			openCloudSetup: () => {
 				// Focus the Development tab only — the prompt must not stage a
 				// connection-mode change the user never typed.
@@ -250,7 +316,7 @@ const PipelineWebview: React.FC = () => {
 				};
 			},
 		}),
-		[isDirty, isNew, isReadonly, viewState, subscribed, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange]
+		[fileStem, isDirty, isNew, isReadonly, viewState, subscribed, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange, assetOps]
 	);
 
 	// --- Checkout callbacks — the realm client's billing surface --------------
@@ -287,7 +353,7 @@ const PipelineWebview: React.FC = () => {
 	return (
 		<>
 			<PipelineEditor project={project} host={editorHost} />
-			{showCheckout && stripeKey && <CheckoutModal appName="RocketRide" appDescription="Visual AI pipeline editor: run and deploy pipelines on RocketRide Cloud." stripePublishableKey={stripeKey} onFetchPlans={handleFetchPlans} onCreateCheckout={handleCreateCheckout} onConfirmPending={handleConfirmPending} onSuccess={() => { setShowCheckout(false); setSubscribed(true); }} onClose={() => setShowCheckout(false)} onActionClick={(_plan: CheckoutPlan, action: PlanAction) => ConnectionManager.getInstance().emitOp('host.pipeline.openLink', { url: action.type === 'mailto' ? `mailto:${action.url}${action.subject ? `?subject=${encodeURIComponent(action.subject)}` : ''}` : action.url, browser: true })} />}
+			{showCheckout && stripeKey && <CheckoutModal appName="RocketRide" appDescription="Visual AI pipeline editor: run and deploy pipelines on RocketRide Cloud." stripePublishableKey={stripeKey} onFetchPlans={handleFetchPlans} onCreateCheckout={handleCreateCheckout} onConfirmPending={handleConfirmPending} onSuccess={() => { setShowCheckout(false); setSubscribed(true); }} onClose={() => setShowCheckout(false)} onActionClick={(_plan: CheckoutPlan, action: PlanAction) => ConnectionManager.getInstance().emitOp('host.pipeline.openLink', { url: action.type === 'mailto' ? `mailto:${action.url}${action.subject ? `?subject=${encodeURIComponent(action.subject)}` : ''}` : action.url })} />}
 			{showCheckout && !stripeKey && <CheckoutUnavailableNotice reason={stripeKeyReason} onClose={() => setShowCheckout(false)} />}
 		</>
 	);

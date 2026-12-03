@@ -172,6 +172,7 @@ const FILES = "the fs methods write the store directly, skipping the file tools'
 const ACCOUNT = 'ask the user to make account, team and member changes themselves';
 const BILLING = 'ask the user to go through billing themselves';
 const ACCOUNT_DETAILS = 'use getOrgId, account.getOrg or account.listTeams for account details';
+const CONNECTIONS = 'ask the user to change connections in Settings › Agent Connections';
 const MONITORS = 'monitors belong to the open app; poll getTaskStatus(token) instead';
 /** The methods rocketride_client refuses before this list runs (its NOT_JSON). */
 const NOT_JSON = "it can't work over JSON; rocketride_client's refusal names the JSON way to do the job";
@@ -285,8 +286,11 @@ const CLIENT_POLICY: ClientPolicy = {
 
 	// Pipelines: run, talk to, watch
 	validate: FREE,
+	convert: FREE,
+	interfaces: FREE,
 	// rocketride_client refuses a use or restart with an inline pipeline, so both run only workspace files
 	use: FREE,
+	submit: never('it can run an inline pipeline; run a workspace pipeline with use and send'),
 	send: onRun(
 		([token]) => byToken(token),
 		([, data], run) => ({ title: `Send data to the pipeline run ${run}`, detail: quoted(data) })
@@ -391,6 +395,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.updateTeamMemberPerms': never(ACCOUNT),
 	'account.removeTeamMember': never(ACCOUNT),
 	'account.setEnv': never(ACCOUNT),
+	'account.setTeamOrder': never(ACCOUNT),
 
 	'billing.getDetails': FREE,
 	'billing.getProductPrices': FREE,
@@ -401,6 +406,16 @@ const CLIENT_POLICY: ClientPolicy = {
 	'billing.getTransactionDistinct': FREE,
 	'billing.getUsageByUser': FREE,
 	'billing.getUsageByTeam': FREE,
+	'billing.getUsageByPublication': FREE,
+	'billing.getUsageDay': FREE,
+	'billing.getUsageDays': FREE,
+	'billing.getUsageMonth': FREE,
+	'billing.getHistory': FREE,
+	'billing.getLots': FREE,
+	'billing.getEarnings': FREE,
+	'billing.getPayouts': FREE,
+	'billing.getShares': FREE,
+	'billing.confirmPending': never(BILLING),
 	'billing.createCheckoutSession': never(BILLING),
 	'billing.createCreditCheckout': never(BILLING),
 	'billing.purchaseTopup': never(BILLING),
@@ -409,6 +424,18 @@ const CLIENT_POLICY: ClientPolicy = {
 	'billing.cancelSubscription': never(BILLING),
 	'billing.upgradeSubscription': never(BILLING),
 
+	// Agent Connections: the user's connections and which node uses which
+	'credentials.context': FREE,
+	'credentials.types': FREE,
+	'credentials.agents': FREE,
+	'credentials.list': FREE,
+	'credentials.test': FREE,
+	'credentials.create': never(CONNECTIONS),
+	'credentials.update': never(CONNECTIONS),
+	'credentials.delete': never(CONNECTIONS),
+	'credentials.allow': never(CONNECTIONS),
+	'credentials.choose': never(CONNECTIONS),
+
 	// database: SQL on a database node of a pipeline the agent runs
 	'database.query': ask(async ([o]) => ({ title: 'Run SQL on a pipeline database', detail: brief(field(o, 'sql')) }), { grant: 'sqlQueries' }),
 	'database.beginTransaction': FREE,
@@ -416,10 +443,13 @@ const CLIENT_POLICY: ClientPolicy = {
 	'database.rollback': FREE,
 	'database.dialect': FREE,
 	'database.sequelize': never(NOT_JSON),
+	'database.transaction': never(NOT_JSON),
 
 	'deploy.add': ask(deployToCard, { freeWhen: ([o]) => !isJsonObject(o) || o.deployTo === undefined }),
 	'deploy.addApp': FREE,
 	'deploy.createApp': FREE,
+	'deploy.addPipe': ask(async ([pipePath, o], n) => ({ title: `Deploy a new version of ${text(pipePath)} to team ${await n.team(isJsonObject(o) ? o.deployTo : undefined)}`, detail: 'That team runs this version from now on.' }), { freeWhen: ([, o]) => !isJsonObject(o) || o.deployTo === undefined }),
+	'deploy.createPipe': FREE,
 	'deploy.verifyApp': FREE,
 	'deploy.list': FREE,
 	'deploy.get': FREE,
@@ -428,6 +458,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.history': FREE,
 	'deploy.preview': FREE,
 	'deploy.deploy': ask(async ([projectId, version, teamId], n) => ({ title: `Point team ${await n.team(teamId)} at v${text(version)} of ${await n.deployment(projectId, teamId)}`, detail: 'That team runs this version from now on.' })),
+	'deploy.delete': ask(async ([projectId, version], n) => ({ title: `Delete v${text(version)} of ${await n.deployment(projectId, undefined)}`, detail: 'The version is gone from the server for good.' })),
 	'deploy.remove': ask(async ([projectId, teamId], n) => ({ title: `Remove ${await n.deployment(projectId, teamId)} from team ${await n.team(teamId)}`, detail: 'Its schedules stop and it no longer runs there.' })),
 	'deploy.enable': ask(async ([projectId, teamId], n) => ({ title: `Turn on ${await n.deployment(projectId, teamId)} for team ${await n.team(teamId)}` }), { grant: 'deploymentToggles' }),
 	'deploy.disable': ask(async ([projectId, teamId], n) => ({ title: `Turn off ${await n.deployment(projectId, teamId)} for team ${await n.team(teamId)}`, detail: 'Nothing runs there until it is turned on again.' }), { grant: 'deploymentToggles' }),

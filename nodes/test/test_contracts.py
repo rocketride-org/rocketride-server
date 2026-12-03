@@ -401,9 +401,10 @@ class NodeTestHarness:
             self.iinstance.open(entry)
 
     def close_object(self):
-        """Finish processing an object."""
-        if hasattr(self.iinstance, 'closing'):
-            self.iinstance.closing()
+        """Finish processing an object: the flush pass, then the close pass, as the engine runs them."""
+        # The node finishes its output, then releases what it holds
+        if hasattr(self.iinstance, 'flush'):
+            self.iinstance.flush()
         if hasattr(self.iinstance, 'close'):
             self.iinstance.close()
 
@@ -476,7 +477,7 @@ class MockIInstanceBase:
     def open(self, obj):
         pass
 
-    def closing(self):
+    def flush(self):
         pass
 
     def close(self):

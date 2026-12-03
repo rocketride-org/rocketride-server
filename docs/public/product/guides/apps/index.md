@@ -295,8 +295,9 @@ interface PublicPage {
 Rules, enforced when a version is published to the public store rung (the
 publish fails with a message naming the field):
 
-- Only platform apps (ids in the `rocketride` developer namespace) may declare
-  `publicPages`, and only a root app (`RR_PUBLIC_ROOT_APPS`, default
+- Only platform apps (ids in the `rocketride` developer namespace; on OSS
+  that is every app, since every OSS app id is `rocketride.<name>`) may
+  declare `publicPages`, and only a root app (`RR_PUBLIC_ROOT_APPS`, default
   `rocketride.home`) may declare pages. `site` goes with the `/` page: a
   platform app that declares `site` without declaring `/` is refused, and a
   third-party app's `site` is ignored, since it can never take effect.
@@ -404,13 +405,18 @@ nothing for an absent, empty or false value. Sections nest at most 16 deep.
 There is no `{{.}}`: a list item that is not an object adds no names, so a tag
 inside its section reads the enclosing values (`{{b}}` inside `{{#a}}` over
 `["x"]` renders the outer `b`).
-Any other tag renders nothing, as does a tag naming a value the server does
-not provide; a `{{` that does not form a tag stays as text. Escaping makes a
-value safe in HTML text and in quoted attributes that are not URLs; it does not
-make a value safe in a URL attribute (`href`, `src`), an event handler,
-`style`, `<script>` or an unquoted attribute, so only server-derived URLs such
-as `{{assets}}` belong there. `{{assets}}` is the URL of the version's build
-output, `/apps/<appId>/v<N>`, so a snapshot references its images as
+A tag has `{{` and `}}` on one line, with at most 128 content characters and
+no braces inside that content. Tags are recognized inside `<script>` and
+`<style>` too. An extra opening or closing brace on either side makes it an
+unsupported raw tag, so `{{{x}}}`, `{{{x}}` and `{{x}}}` all render nothing.
+An opening `{{` with no closing `}}` that meets these rules stays as text.
+Other unsupported tags and tags naming values the server does not provide
+render nothing. Escaping makes a value safe in HTML text and in quoted
+attributes that are not URLs. It does not make a value safe in a URL
+attribute (`href`, `src`), an event handler, `style`, `<script>` or an
+unquoted attribute, so only server-derived URLs such as `{{assets}}` belong
+there. `{{assets}}` is the URL of the version's build output,
+`/apps/<appId>/v<N>`, so a snapshot references its images as
 `{{assets}}/seo-assets/logo.svg`, served from the same version it was read
 from. The shell's own document is never treated as a template.
 
@@ -549,6 +555,10 @@ interface AppDescriptor {
       mount these directly instead of booting the full `app`. */
   devToolFrame?: React.ComponentType<DevToolProps>;
   devToolSidebar?: React.ComponentType<DevToolProps>;
+
+  /** First-party apps only: the `app` value stamped on telemetry instead of
+      `id`. See "Telemetry" below. */
+  telemetryId?: string;
 }
 ```
 
@@ -648,8 +658,8 @@ import { useShellConnection, useShellApiConfig, useWorkspace, connectionManager 
 
 ### Telemetry
 
-The shell owns the one product-telemetry transport (keys, consent, delivery —
-served to it at runtime by the platform; your app never carries any of it).
+The shell owns the one product-telemetry transport (keys, consent, delivery).
+The platform serves these to it at runtime; your app never carries any of them.
 Your app receives a bound reporter and simply calls it:
 
 ```typescript
@@ -659,8 +669,24 @@ const report = useReport();
 report('chat:message_sent', { length: 42 });
 ```
 
-The reporter is bound to YOUR app id by the shell — every event is stamped
-with its true emitter, and there is nothing to initialise or configure. Event
+The shell binds the reporter to your app. Every event is stamped with an `app`
+property, last, so your props cannot overwrite it. There is nothing to
+initialise or configure. The stamped value is your descriptor's `telemetryId`
+when the app is first-party (id `rocketride` or starting `rocketride.`) and the
+alias is valid. Otherwise it is your app's `id`. A valid alias matches
+`^[A-Za-z0-9._-]{1,128}$`, is not `shell` (reserved for the shell's own events)
+and is not another registered app's id. An alias that fails these checks falls
+back to the id with no warning. The alias is chosen once on the descriptor,
+never per event. Events the analytics SDK generates on its own (`$pageleave`,
+`$web_vitals`, `$autocapture`, `$exception` and the like) carry no `app`.
+`$host` and `$pathname` do not identify the app either, because the URL does
+not change on an app switch.
+
+Events sent through `getConsentedCapture(...).report` are tagged internally as
+attributed. A tagged event is dropped at send time unless consent is still
+accepted and no browser privacy signal (DNT or GPC) is on. Without consent (the
+cookieless instance) it is always dropped. Ordinary events are never dropped
+because of their property names, and an app cannot set the tag itself. Event
 names are your app's own taxonomy (`object:action` by convention); document
 them beside your call sites. `useConsent()` exposes the visitor's
 analytics-consent state read-only (plus `openSettings()` to the Privacy
@@ -777,7 +803,7 @@ useEffect(() => {
 | `shell:logout` | `{}` | Shell → Apps | User logged out |
 | `shell:loginRequest` | `{ appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties }` | Apps → Shell | Request OAuth login (optionally targeting an app); `register` marks a sign-up intent; `auto` is set only by the shell's own auth gate, apps leave it unset |
 | `shell:logoutRequest` | `{}` | Apps → Shell | Request logout |
-| `shell:switchApp` | `{ appId: string }` | Apps → Shell | Switch the active app |
+| `shell:switchApp` | `{ appId: string; params?: Record<string, string> }` | Apps → Shell | Switch the active app; `params` are written into the URL before the app mounts (an agent tile opens its host app as `{ appId: hostAppId, params: { pipe } }`) |
 | `shell:subscribe` | `{ app: AppManifestEntry, plan?: CheckoutPlan }` | Apps → Shell | Open subscription checkout for an app; optional `plan` preselects a tier and skips the picker (straight to payment) |
 | `shell:myApps` | `{}` | Apps → Shell | Navigate to My Apps |
 | `shell:accountUpdate` | `ConnectResult` | Server → Shell | Server-pushed account/subscription change |
@@ -796,7 +822,7 @@ The events marked **Shell-internal** exist only in the shell package's internal 
 
 ### Telemetry facts
 
-The shell reports its own product facts on its own reporter, stamped with app `shell`. No app forwards them. They are `auth:start`, when it starts the OAuth redirect, and `auth:complete`, when the callback resolves an identity, with the account's new-user flag `is_new`, its waitlist state `waitlisted`, and `duration_ms`, the OAuth round trip in milliseconds from the redirect to the callback (null when it is not known). The consent banner's `consent:shown`, `consent:decision` and `consent:handoff` events are the shell's too. A fact raised before the analytics SDK has started waits in the shell's queue, which is mirrored to the tab's sessionStorage, so it is replayed with its original time on the next page load (the OAuth callback, for `auth:start`) if this one ends first.
+The shell reports its own product facts on its own reporter, stamped with app `shell`. No app forwards them. They are `auth:start`, when it starts the OAuth redirect, and `auth:complete`, when the callback resolves an identity, with the account's new-user flag `is_new`, its waitlist state `waitlisted`, and `duration_ms`, the OAuth round trip in milliseconds from the redirect to the callback (null when it is not known). `auth:start` always carries `is_authed: false` and `auth:complete` always carries `is_authed: true`, whatever the state of the page load that sends them. The consent banner's `consent:shown`, `consent:decision` and `consent:handoff` events are the shell's too. A fact raised before the analytics SDK has started waits in the shell's queue, which is mirrored to the tab's sessionStorage, so it is replayed with its original time on the next page load (the OAuth callback, for `auth:start`) if this one ends first.
 
 `connectionManager.drainTelemetry()` and the `shell:telemetry` event are deprecated. Nothing feeds them any more: `drainTelemetry()` always returns an empty list and `shell:telemetry` is never emitted. They stay typed only for compatibility with the frozen v8/v9 floor. Do not subscribe to them or forward from them; your own events go through `useReport()` as described in [Telemetry](#telemetry).
 
@@ -1136,7 +1162,7 @@ Server interactions (version rails, session overrides, desktop remove, unsubscri
 
 | Prop | Purpose |
 |---|---|
-| `onLaunch` | Replace the default launch (`shell:switchApp`) |
+| `onLaunch` | Replace the default launch of an app tile (`shell:switchApp`); an agent tile always opens its host app bound to its pipe |
 | `greetingName` / `greetingOverride` | Personalize or pin the greeting |
 | `showQuote` | Hide the rotating quote column (default shown) |
 | `allowRemove` | Disable the hover X + remove/unsubscribe popover |

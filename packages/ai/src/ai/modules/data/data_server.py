@@ -17,9 +17,11 @@ Primary Responsibilities:
 Designed for integration with a FastAPI application and built on top of the ai.web debug server stack.
 """
 
+import json
+import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Sequence, Tuple
 import hashlib
 import hmac
 from fastapi import WebSocket
@@ -27,14 +29,16 @@ from dataclasses import dataclass
 import engLib
 from hosting import is_hosted
 from starlette.websockets import WebSocketState
-from rocketlib import IEndpointBase
+from rocketlib import IEndpointBase, debug, setNodeChannel, setNodeGateway, warning
 from ai.common.dap import DAPBase, TransportWebSocket
-from ai.account.base import OutOfCreditsError
-from ai.constants import CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
+from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+from ai.constants import CONST_CHANNEL_CHUNK, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
 from .channel import ChannelError, ChannelUnavailable, task_channel
+from .caller_context import pending_caller
 from .data_conn import DataConn
 
 if TYPE_CHECKING:
+    from ai.egress.client import NodeGateway
     from ai.web import WebServer
 
 # Close code for a refused connection; before accept the client sees HTTP 403
@@ -117,6 +121,14 @@ class DataServer(DAPBase):
         # A hosted task asks EaaS for credit before every getPipe()
         if is_hosted():
             engLib.setPipeGate(require_credit)
+
+        # A node's self.state and self.files ask EaaS over this channel, which
+        # decides whose state and files those are (plan 5.7)
+        setNodeChannel(node_request, CONST_CHANNEL_CHUNK)
+
+        # A node's self.server builds its clients from the egress section of
+        # the task file (egress proxy plan §2); without one every call raises
+        setNodeGateway(node_gateway())
 
         # Only the token's hash is known here; None fails closed
         self._token_sha256 = token_sha256
@@ -277,24 +289,143 @@ class DataServer(DAPBase):
             self._on_closed(channel_id)
 
 
-# Until when the last "allowed" answer stands, so a job asks once per window, not per object
+# Until when the last "allowed" answer stands for a binding WITHOUT a caller (a
+# scan source's own getPipe), so a job asks once per window, not per object
 _allowed_until = 0.0
+
+# The same, per PAYING UNIT (orgId, address) for the bindings the data path
+# opens (plan P9): an allow for one caller never answers for another, nor for
+# a paid pipe of identical content on the same engine
+_allowed_units: Dict[tuple, float] = {}
 
 # One question at a time: the threads that open pipes together wait for its answer
 _asking = threading.Lock()
 
 
 def require_credit() -> None:
-    """Engine pipe gate: raise OutOfCreditsError if this task's org may not open a pipe."""
+    """
+    Engine pipe gate: refuse the binding being opened when its paying unit may not open a pipe.
+
+    Raises:
+        OutOfCreditsError: The paying unit is out of credit.
+        SubscriptionRequiredError: The caller has no subscription to the
+            subscription-priced publication the binding serves (plan 8.4).
+        RuntimeError: Nobody answered the check.
+    """
     global _allowed_until
+    caller = pending_caller()
+    unit = (str(caller.get('orgId') or ''), str(caller.get('address') or '')) if caller else None
     with _asking:
-        if time.monotonic() < _allowed_until:
+        # Step 1: a recent allow for the same paying unit answers without asking
+        now = time.monotonic()
+        allowed_until = _allowed_units.get(unit, 0.0) if unit is not None else _allowed_until
+        if now < allowed_until:
             return
+        # Step 2: ask EaaS, naming the caller so the answer is about THEIR
+        # paying unit (plan 8.3), not the engine starter's; the binding's
+        # request id lets EaaS find the control it recorded for the binding
+        named = ('userId', 'orgId', 'address', 'rung', 'correlationId')
+        arguments = {'caller': {k: caller.get(k) for k in named}} if caller else None
         try:
-            reply = task_channel.request_sync('spend.check', timeout=CONST_SPEND_CHECK_TIMEOUT)
+            reply = task_channel.request_sync('spend.check', arguments, timeout=CONST_SPEND_CHECK_TIMEOUT)
         except (ChannelUnavailable, ChannelError) as e:
             # No answer, no pipe
             raise RuntimeError(f'No credit check answered: {getattr(e, "message", e)}') from None
         if reply.body.get('refusal'):
+            # The answer names which refusal it is; credit is the unnamed one
+            if reply.body.get('code') == SubscriptionRequiredError.code:
+                raise SubscriptionRequiredError(reply.body['refusal'], address=unit[1] if unit else '')
             raise OutOfCreditsError(reply.body['refusal'])
-        _allowed_until = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+        # Step 3: remember the allow for this unit only
+        if unit is not None:
+            _allowed_units[unit] = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+        else:
+            _allowed_until = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+
+
+def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes]) -> Tuple[Dict[str, Any], Any]:
+    """
+    One ``self.state`` / ``self.files`` request from a node, over the task channel (plan 5.7).
+
+    The node's door already put the binding (``traceId``) and its own key or
+    path in ``arguments``; EaaS decides whose state and files they are.
+
+    Args:
+        command: The channel command (``state.get``, ``fs_open``, ...).
+        arguments: The request arguments.
+        data: A binary payload of at most one channel chunk.
+
+    Returns:
+        ``(body, data)`` as EaaS answered.
+
+    Raises:
+        ChannelUnavailable: No channel, or it closed during the request.
+        ChannelError: EaaS refused, with its reason.
+    """
+    reply = task_channel.request_sync(command, arguments, data=data)
+    return reply.body, reply.data
+
+
+def task_file_path(argv: Sequence[str]) -> Optional[str]:
+    """
+    The task file this engine runs, found on the command line as the engine finds it.
+
+    The engine strips its own options before the script sees ``sys.argv`` and
+    runs every later argument that is not an option as a task file
+    (``executeArguments``). The server's comes first (``task_argv`` puts it
+    right after the script), ahead of anything a pipeline adds, so the first
+    one is taken.
+
+    Args:
+        argv: The command line, the script first.
+
+    Returns:
+        The path, or None when there is none.
+    """
+    for arg in argv[1:]:
+        if not arg.startswith('-'):
+            return arg
+    return None
+
+
+def node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
+    """
+    This engine's egress proxy, from the ``egress`` section of its task file (egress proxy plan §2).
+
+    The file is read here because nothing else has it yet: ``rocketlib.getTask()``
+    answers only on the engine's main task thread inside the task's window,
+    which opens when ``processArguments`` runs, after this server started.
+    Only the section is kept; the rest of the file is dropped at return.
+
+    Args:
+        argv: The command line; ``sys.argv`` when None.
+
+    Returns:
+        The gateway, or None when there is no readable task file, it names no
+        proxy (the proxy is off, or this runtime is not wired to it yet), or
+        its section is not usable (warned). Without one, ``self.server``
+        raises ``GatewayError``: a node fails closed, never around the proxy.
+    """
+    # Step 1: the task file, if this process was started with one
+    path = task_file_path(sys.argv if argv is None else argv)
+    if path is None:
+        return None
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            task = json.load(f)
+    except (OSError, ValueError) as e:
+        debug(f'egress: no task file to read the proxy from ({type(e).__name__})')
+        return None
+    if not isinstance(task, dict) or task.get('egress') is None:
+        return None
+
+    # Step 2: the gateway; imported only now, so an engine with no proxy never
+    # loads the egress client and its dependencies
+    from ai.egress.client import EgressConfigError, NodeGateway
+
+    try:
+        return NodeGateway.from_task(task)
+    except EgressConfigError as e:
+        # The messages name a field or a listener, never the token
+        warning(f'egress: the task file names a proxy this engine cannot use: {e}')
+        return None

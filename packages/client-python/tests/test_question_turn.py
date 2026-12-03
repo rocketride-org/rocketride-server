@@ -168,4 +168,4 @@ async def test_chat_refuses_a_broken_turn_rule_before_it_opens_a_pipe():
     q.addMessage(AssistantMessage(content='cut off at max_tokens'))
 
     with pytest.raises(ValueError, match='the last message must be a user message'):
-        await client.chat(token='tk_test', question=q)
+        await client.chat(token='acme.proj.chat', question=q)

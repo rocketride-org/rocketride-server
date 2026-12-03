@@ -225,13 +225,12 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		vfs: ws.view,
 		scopeKey: ws.scopeKey,
 		scopeName: (scopeKey) => (scopeKey.startsWith('team-') ? client.getAccountInfo()?.organization?.teams?.find((team) => team.id === scopeKey.slice('team-'.length))?.name : undefined),
-		// step: the New App wizard's publisher and starting frame
+		// step: the New App wizard's starting frame
 		scaffoldApp: ({ appName, displayName, template }) =>
 			scaffoldApp(
 				{
 					appName,
 					displayName,
-					publisher: client.getAccountInfo()?.organization?.developerId || 'local',
 					frame: WIZARD_FRAME,
 					template,
 				},

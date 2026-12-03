@@ -178,27 +178,25 @@ def test_services_declares_a_dual_data_tool_node():
     assert svc['lanes'], 'dual node must declare input lanes'
 
 
-def test_services_marks_both_credential_halves_secure():
-    fields = _services()['fields']
-    for key in ('tool_guild.apiKeyId', 'tool_guild.apiKeySecret'):
-        assert fields[key].get('secure') is True, f'{key} must be secure'
-        assert fields[key]['default'] == '', f'{key} must not ship a real default'
+def test_services_marks_both_credential_halves_secret():
+    fields = _services()['propertyDefinitions']
+    for key, env in (
+        ('tool_guild.apiKeyId', 'ROCKETRIDE_GUILD_KEY_ID'),
+        ('tool_guild.apiKeySecret', 'ROCKETRIDE_GUILD_KEY_SECRET'),
+    ):
+        assert fields[key].get('secret') is True, f'{key} must be secret'
+        assert fields[key]['required'] is True, f'{key} is one half of the Basic credential'
+        assert fields[key]['env'] == env, f'{key} names the account variable that supplies it'
+        assert 'default' not in fields[key], f'{key} must not ship a default'
 
 
-def test_services_profile_and_fields_stay_in_sync():
+def test_services_properties_list_only_declared_definitions():
     svc = _services()
-    profile = set(svc['preconfig']['profiles']['default']) - {'title'}
-    fields = {k.split('.', 1)[1] for k in svc['fields']}
-    assert profile == fields
-
-
-def test_services_shape_lists_only_real_fields():
-    svc = _services()
-    declared = set(svc['fields'])
-    for section in svc['shape']:
-        for prop in section['properties']:
-            if prop != 'type':
-                assert prop in declared, f'{prop} in shape but not in fields'
+    declared = set(svc['propertyDefinitions'])
+    for prop in svc['properties']:
+        if prop != 'type':
+            assert prop in declared, f'{prop} in properties but not in propertyDefinitions'
+    assert declared <= set(svc['properties']), 'every definition is shown'
 
 
 # ---------------------------------------------------------------------------
@@ -500,9 +498,15 @@ def test_timeout_message_carries_the_session_id(monkeypatch):
 
 
 def _build_engine_stubs():
+    # The real base: its ``config`` property resolves self.glb.connConfig against
+    # the engine's schema for tool_guild (rocketlib.filters is never stubbed).
+    from rocketlib.filters import IGlobalBase
+
     rl = types.ModuleType('rocketlib')
     rl.IInstanceBase = object
-    rl.IGlobalBase = object
+    rl.IGlobalBase = IGlobalBase
+    rl.engine = importlib.import_module('rocketlib.engine')
+    rl.config = importlib.import_module('rocketlib.config')
     rl.Entry = object
     rl.tool_function = lambda **kw: lambda f: setattr(f, '__tool_meta__', kw) or f
     rl.debug = rl.error = lambda *a, **k: None
@@ -525,23 +529,6 @@ def _build_engine_stubs():
 
     u.require_str = _require_str
     u.optional_int = lambda args, key, default=None, **k: int(args[key]) if args.get(key) is not None else default
-    u.parse_bool = lambda v, d: bool(v) if v is not None else d
-
-    def _config_int(cfg, key, default, *, min_value=None, max_value=None):
-        try:
-            val = int(cfg.get(key))
-        except (TypeError, ValueError):
-            return default
-        if val <= 0:  # <= 0 means "unspecified" -> default (matches config_int)
-            return default
-        if min_value is not None:
-            val = max(min_value, val)
-        if max_value is not None:
-            val = min(max_value, val)
-        return val
-
-    u.config_int = _config_int
-
     sch = types.ModuleType('ai.common.schema')
 
     class _Answer:
@@ -558,19 +545,6 @@ def _build_engine_stubs():
     sch.Answer = _Answer
     sch.Doc = _Doc
 
-    cfg = types.ModuleType('ai.common.config')
-
-    # A real class, not a MagicMock: since pytest 9.2, monkeypatch reads the
-    # value to restore from the instance __dict__, where a MagicMock's lazily
-    # created attributes never live, so undo() deletes them and every later
-    # patch of getNodeConfig fails with AttributeError.
-    class _Config:
-        @staticmethod
-        def getNodeConfig(*_a, **_k):
-            return {}
-
-    cfg.Config = _Config
-
     ai = types.ModuleType('ai')
     ai_common = types.ModuleType('ai.common')
 
@@ -583,7 +557,6 @@ def _build_engine_stubs():
         'ai.common': ai_common,
         'ai.common.utils': u,
         'ai.common.schema': sch,
-        'ai.common.config': cfg,
         'requests': req,
         'requests.status_codes': types.SimpleNamespace(codes=_Codes()),
     }, rl
@@ -629,37 +602,32 @@ def test_engine_modules_import_and_register_tools():
 
 
 def test_iglobal_defaults_match_services_profile():
-    g = _gmod.IGlobal
-    assert g.base_url == 'https://app.guild.ai'
-    assert g.timeout == 300
-    assert g.max_sessions == 10
-    assert g.result_mode == 'wait'
+    assert _gmod.IGlobal.base_url == 'https://app.guild.ai'
+    # The per-call knobs default from the schema, on the call's settings
+    settings = _run_begin_global(_FULL_CONFIG).config.overlay(None)
+    assert (settings.timeout, settings.maxSessions, settings.resultMode) == (300, 10, 'wait')
 
 
 def _make_global(**over):
-    """An IGlobal instance with the budget lock initialised, bypassing beginGlobal."""
-    g = _gmod.IGlobal()
-    g.max_sessions = over.get('max_sessions', 10)
-    import threading
-
-    g._session_lock = threading.Lock()
-    g._sessions_started = 0
-    return g
+    """An IGlobal instance with the endpoint and key the instances read, bypassing beginGlobal."""
+    return _gmod.IGlobal()
 
 
-def test_claim_session_slot_enforces_the_budget():
-    g = _make_global(max_sessions=2)
-    g.claim_session_slot()
-    g.claim_session_slot()
+def test_the_session_budget_is_the_requests(monkeypatch):
+    """Each request (instance) has its own budget: two claims pass, the third is refused and not counted."""
+    inst = _make_instance(monkeypatch, _StubClient(), max_sessions=2)
+    inst._claim_session_slot()
+    inst._claim_session_slot()
     with pytest.raises(ValueError, match='budget exhausted'):
-        g.claim_session_slot()
-    assert g._sessions_started == 2  # the rejected claim did not increment
-
-
-def test_claim_session_slot_no_lock_is_a_noop():
-    """A config-mode instance never built the lock; claiming must not crash."""
-    g = _gmod.IGlobal()
-    g.claim_session_slot()  # no _session_lock attribute -> early return
+        inst._claim_session_slot()
+    assert inst._sessions_started == 2  # the rejected claim did not increment
+    # Another request on the SAME engine (one shared global) starts from zero and claims its full budget
+    second = _make_instance(monkeypatch, _StubClient(), max_sessions=2)
+    second.IGlobal = inst.IGlobal
+    assert second._sessions_started == 0
+    second._claim_session_slot()
+    second._claim_session_slot()
+    assert (inst._sessions_started, second._sessions_started) == (2, 2)
 
 
 class _FakeInstance:
@@ -697,11 +665,15 @@ def _make_instance(monkeypatch, gclient, **global_over):
     g.key_secret = 'ksec'
     g.owner = 'acme'
     g.workspace = 'ws'
-    g.default_agent = global_over.get('default_agent', 'hello-agent')
-    g.result_mode = 'wait'
-    g.timeout = 300
-    g.verify_tls = True
     inst.IGlobal = g
+    # The agent, result mode, timeout, budget and TLS switch are this call's settings
+    inst.settings = types.SimpleNamespace(
+        agent=global_over.get('default_agent', 'hello-agent'),
+        resultMode='wait',
+        timeout=300,
+        maxSessions=global_over.get('max_sessions', 10),
+        verifyTls=True,
+    )
     inst._text_parts = []
     inst._documents = []
     # Swap the module-level guild_client the instance calls into; monkeypatch
@@ -754,7 +726,7 @@ def test_run_agent_claims_budget_before_starting_the_session(monkeypatch):
     assert client.calls == [], 'no Guild call may fire once the budget is exhausted'
 
 
-def test_pipeline_closing_emits_answer_on_connected_lanes_only(monkeypatch):
+def test_pipeline_flush_emits_answer_on_connected_lanes_only(monkeypatch):
     client = _StubClient()
     inst = _make_instance(monkeypatch, client)
     inst.instance = _FakeInstance(listeners=('text', 'answers'))
@@ -762,28 +734,71 @@ def test_pipeline_closing_emits_answer_on_connected_lanes_only(monkeypatch):
     inst._documents = ['overdue invoices']
     # Parts joined with a newline, each byte-exact.
     assert inst._build_input() == 'find the \noverdue invoices'
-    inst.closing()
+    inst.flush()
     assert inst.instance.text == 'RR_MARKER ok'
     assert inst.instance.answers == 'RR_MARKER ok'
     assert inst.instance.documents is None  # not connected -> not written
     assert client.calls[0] == 'start_session'
 
 
-def test_pipeline_closing_without_input_starts_no_session(monkeypatch):
+def test_pipeline_flush_without_input_starts_no_session(monkeypatch):
     client = _StubClient()
     inst = _make_instance(monkeypatch, client)
     inst.instance = _FakeInstance(listeners=('text',))
-    inst.closing()  # no lane input accumulated
+    inst.flush()  # no lane input accumulated
     assert client.calls == [], 'empty input must not start a billed session'
 
 
-def test_pipeline_closing_requires_a_configured_agent(monkeypatch):
+def test_pipeline_flush_requires_a_configured_agent(monkeypatch):
     client = _StubClient()
     inst = _make_instance(monkeypatch, client, default_agent='')
     inst.instance = _FakeInstance(listeners=('text',))
     inst._text_parts = ['something']
     with pytest.raises(ValueError, match='no agent configured'):
-        inst.closing()
+        inst.flush()
+
+
+def test_pipeline_flush_twice_starts_one_billed_session(monkeypatch):
+    """Two flushes in a row start one session; input after them starts one more, over that input alone."""
+    client = _StubClient()
+    inst = _make_instance(monkeypatch, client)
+    inst.instance = _FakeInstance(listeners=('text',))
+    inst.preventDefault = lambda: None
+    sent = []
+    start = client.start_session
+
+    # Record the input each billed session is started with
+    def recording_start(*args, **kwargs):
+        sent.append(args[5])
+        return start(*args, **kwargs)
+
+    client.start_session = recording_start
+
+    # The first flush runs the agent; the second has nothing new and starts nothing
+    inst.writeText('find the overdue invoices')
+    inst.flush()
+    inst.flush()
+    assert sent == ['find the overdue invoices']
+
+    # Later input starts one more session, over that input only
+    inst.writeText('and the receipts')
+    inst.flush()
+    assert sent == ['find the overdue invoices', 'and the receipts']
+    assert client.calls.count('start_session') == 2
+
+
+def test_pipeline_a_refused_flush_is_not_refused_again_with_nothing_new(monkeypatch):
+    """A flush refused for a missing agent drops its input; a second flush with nothing new does not fail."""
+    client = _StubClient()
+    inst = _make_instance(monkeypatch, client, default_agent='')
+    inst.instance = _FakeInstance(listeners=('text',))
+    inst._text_parts = ['something']
+
+    # The first flush is refused; the second has nothing to send and returns quietly
+    with pytest.raises(ValueError, match='no agent configured'):
+        inst.flush()
+    inst.flush()
+    assert client.calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -992,111 +1007,85 @@ def test_has_more_reads_flag_then_total_count():
 # ---------------------------------------------------------------------------
 
 
-def _run_begin_global(monkeypatch, cfg, *, open_mode=None):
+_FULL_CONFIG = {'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'workspace': 'ws'}
+
+
+def _run_begin_global(cfg):
+    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
     g = _gmod.IGlobal()
-    om = _gmod.OPEN_MODE.RUN if open_mode is None else open_mode
-    g.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode=om))
-    g.glb = types.SimpleNamespace(logicalType='tool_guild', connConfig={})
-    monkeypatch.setattr(_gmod.Config, 'getNodeConfig', lambda *a, **k: cfg)
+    g.glb = types.SimpleNamespace(logicalType='tool_guild', connConfig=cfg)
     g.beginGlobal()
     return g
 
 
-def test_begin_global_reads_config(monkeypatch):
+def test_begin_global_reads_config():
     g = _run_begin_global(
-        monkeypatch,
         {
+            **_FULL_CONFIG,
             'baseUrl': 'https://self.example.com/',
-            'apiKeyId': 'kid',
-            'apiKeySecret': 'ksec',
-            'owner': 'acme',
-            'workspace': 'ws',
             'agent': 'bot',
             'resultMode': 'wait',
-        },
+        }
     )
     assert g.base_url == 'https://self.example.com'  # trailing slash stripped
-    assert (g.key_id, g.key_secret, g.owner, g.workspace, g.default_agent) == ('kid', 'ksec', 'acme', 'ws', 'bot')
+    assert (g.key_id, g.key_secret, g.owner, g.workspace) == ('kid', 'ksec', 'acme', 'ws')
+    assert g.config.overlay(None).agent == 'bot'  # the call's default agent
 
 
-def test_begin_global_falls_back_to_env(monkeypatch):
+def test_begin_global_has_no_process_env_fallback(monkeypatch):
+    """The credentials arrive through the node config only (a ${ROCKETRIDE_GUILD_*} reference per call)."""
+    from rocketlib.config import ConfigError
+
     for name, val in [
         ('ROCKETRIDE_GUILD_KEY_ID', 'envid'),
         ('ROCKETRIDE_GUILD_KEY_SECRET', 'envsecret'),
         ('ROCKETRIDE_GUILD_OWNER', 'envowner'),
         ('ROCKETRIDE_GUILD_WORKSPACE', 'envws'),
-        ('ROCKETRIDE_GUILD_AGENT', 'envbot'),
     ]:
         monkeypatch.setenv(name, val)
-    g = _run_begin_global(monkeypatch, {})
-    assert (g.key_id, g.key_secret, g.owner, g.workspace, g.default_agent) == (
-        'envid',
-        'envsecret',
-        'envowner',
-        'envws',
-        'envbot',
-    )
+    with pytest.raises(ConfigError, match='"apiKeyId" is required'):
+        _run_begin_global({})
 
 
-def test_begin_global_config_mode_is_an_early_return(monkeypatch):
-    g = _run_begin_global(monkeypatch, {'apiKeyId': 'should-not-be-read'}, open_mode=_gmod.OPEN_MODE.CONFIG)
-    assert g.key_id == ''  # class default, beginGlobal returned before reading
+def test_begin_global_unset_numerics_mean_the_defaults():
+    settings = _run_begin_global({**_FULL_CONFIG, 'agent': 'b'}).config.overlay(None)
+    assert (settings.timeout, settings.maxSessions, settings.resultMode) == (300, 10, 'wait')
+    assert settings.verifyTls is True
 
 
-def test_begin_global_clamps_and_defaults_numeric(monkeypatch):
-    g = _run_begin_global(monkeypatch, {'timeout': 99999, 'maxSessions': 0, 'agent': 'b'})
-    assert g.timeout == 3600  # clamped to max
-    assert g.max_sessions == _gmod.DEFAULT_MAX_SESSIONS  # 0 means "unspecified" -> default
-    g2 = _run_begin_global(monkeypatch, {'timeout': 'abc', 'agent': 'b'})
-    assert g2.timeout == _gmod.DEFAULT_TIMEOUT  # non-numeric -> default
+@pytest.mark.parametrize(
+    ('key', 'value'),
+    [('timeout', 99999), ('maxSessions', 0), ('timeout', 'abc'), ('resultMode', 'START'), ('resultMode', 'garbage')],
+)
+def test_begin_global_rejects_values_outside_the_schema(key, value):
+    """The schema bounds replace the old clamps and normalisation: a bad value is a hard error naming the key."""
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError, match=f'"{key}"'):
+        _run_begin_global({**_FULL_CONFIG, 'agent': 'b', key: value})
 
 
-def test_begin_global_result_mode_normalises(monkeypatch):
-    assert _run_begin_global(monkeypatch, {'resultMode': 'START', 'agent': 'b'}).result_mode == 'start'
-    assert _run_begin_global(monkeypatch, {'resultMode': 'garbage', 'agent': 'b'}).result_mode == 'wait'
+def test_begin_global_reads_start_mode():
+    g = _run_begin_global({**_FULL_CONFIG, 'resultMode': 'start', 'agent': 'b'})
+    assert g.config.overlay(None).resultMode == 'start'
 
 
-# ---------------------------------------------------------------------------
-# validateConfig — the canvas warnings a user sees on a misconfig.
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('field', ['owner', 'workspace'])
+def test_begin_global_refuses_a_blank_owner_or_workspace(field):
+    """A whitespace-only value passes `required` but would address /api/workspaces//...: refused by name."""
+    with pytest.raises(ValueError, match=f'tool_guild: {field} must not be blank'):
+        _run_begin_global({**_FULL_CONFIG, field: '   '})
 
 
-def _run_validate_config(monkeypatch, cfg):
-    for name in (
-        'ROCKETRIDE_GUILD_KEY_ID',
-        'ROCKETRIDE_GUILD_KEY_SECRET',
-        'ROCKETRIDE_GUILD_OWNER',
-        'ROCKETRIDE_GUILD_WORKSPACE',
-        'ROCKETRIDE_GUILD_AGENT',
-    ):
-        monkeypatch.delenv(name, raising=False)
-    _rl._warnings.clear()
-    g = _gmod.IGlobal()
-    g.glb = types.SimpleNamespace(logicalType='tool_guild', connConfig={})
-    monkeypatch.setattr(_gmod.Config, 'getNodeConfig', lambda *a, **k: cfg)
-    g.validateConfig()
-    return _rl._warnings
+def test_begin_global_requires_both_key_halves_owner_and_workspace():
+    """Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: all four are required."""
+    from rocketlib.config import ConfigError
 
-
-def test_validate_config_warns_on_half_a_key(monkeypatch):
-    warnings = _run_validate_config(monkeypatch, {'apiKeyId': 'x', 'owner': 'o', 'workspace': 'w', 'agent': 'a'})
-    assert any('half of the API key' in w for w in warnings)
-
-
-def test_validate_config_warns_on_missing_workspace_and_agent(monkeypatch):
-    warnings = _run_validate_config(monkeypatch, {'apiKeyId': 'x', 'apiKeySecret': 'y'})
-    text = '\n'.join(warnings)
-    assert 'owner is empty' in text
-    assert 'Workspace is empty' in text
-    assert 'no Agent configured' in text
-
-
-def test_validate_config_warns_on_start_mode(monkeypatch):
-    warnings = _run_validate_config(
-        monkeypatch,
-        {'apiKeyId': 'x', 'apiKeySecret': 'y', 'owner': 'o', 'workspace': 'w', 'agent': 'a', 'resultMode': 'start'},
-    )
-    assert any('Result mode' in w and 'start' in w for w in warnings)
+    with pytest.raises(ConfigError) as raised:
+        _run_begin_global({'apiKeyId': 'x'})
+    message = str(raised.value)
+    for key in ('apiKeySecret', 'owner', 'workspace'):
+        assert f'"{key}" is required' in message
 
 
 # ---------------------------------------------------------------------------
@@ -1106,7 +1095,7 @@ def test_validate_config_warns_on_start_mode(monkeypatch):
 
 def test_run_agent_tool_resolves_wait_from_result_mode(monkeypatch):
     client = _StubClient()
-    inst = _make_instance(monkeypatch, client)  # result_mode='wait'
+    inst = _make_instance(monkeypatch, client)  # the call's resultMode is 'wait'
     out = inst.run_agent({'input': 'hi'})  # no 'wait' arg -> resolves to wait
     assert out['output'] == 'RR_MARKER ok'
     assert 'wait_for_session' in client.calls
@@ -1115,7 +1104,7 @@ def test_run_agent_tool_resolves_wait_from_result_mode(monkeypatch):
 def test_run_agent_tool_start_mode_does_not_wait(monkeypatch):
     client = _StubClient()
     inst = _make_instance(monkeypatch, client)
-    inst.IGlobal.result_mode = 'start'
+    inst.settings.resultMode = 'start'  # this call starts and returns
     out = inst.run_agent({'input': 'hi'})  # no 'wait' arg -> resolves to start
     assert out['status'] == client.RUNNING
     assert out['output'] is None

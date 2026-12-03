@@ -20,16 +20,10 @@
  * file on the way. Every write the watcher makes now goes through here first.
  */
 
-import * as path from 'path';
+import { defaultStoreBlock, normalizePosixPath, pipeReadmeStub } from 'rocketride';
 
 /** Which watcher event the text was read for. */
 export type PipeFileEvent = 'created' | 'changed';
-
-/** The slice of the sidebar's parsed-file cache the decision needs. */
-export interface KnownPipeFile {
-	filePath: string;
-	projectId?: string;
-}
 
 /** What the watcher knows at the moment it has to decide. */
 export interface PipeFileDecisionInput {
@@ -38,8 +32,6 @@ export interface PipeFileDecisionInput {
 	filePath: string;
 	/** The file's text as read from disk. */
 	text: string;
-	/** Every cached file. The event's own file may be in here; it is excluded. */
-	known: readonly KnownPipeFile[];
 	/**
 	 * True on the second look at a file that first read as empty: the caller
 	 * waited EMPTY_FILE_SETTLE_MS and read it again.
@@ -59,8 +51,17 @@ export type PipeFileDecision =
 	| { kind: 'seed-empty' }
 	/** A pipeline with no usable project_id: write one. */
 	| { kind: 'assign-id' }
-	/** The id is in use by `otherPath`: tell the user, write nothing. */
-	| { kind: 'ask-duplicate'; projectId: string; otherPath: string };
+	/** The id carries a dot (an address, not a short id): tell the user, write nothing (B5). */
+	| { kind: 'refuse-dotted'; projectId: string }
+	/** A pipeline with an id but no store block (plan §9): write the default one. */
+	| { kind: 'assign-store' };
+
+/**
+ * A pipeline's SHORT id: one dot-free address segment (plan §2.1, B5), the
+ * grammar the server's address module enforces on every segment. It is the
+ * grammar of the id INSIDE the file; the file itself may be named anything.
+ */
+export const SHORT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /**
  * Decide what the watcher should do with one file.
@@ -68,7 +69,7 @@ export type PipeFileDecision =
  * @param input The event, the file, its text and the cached files.
  */
 export function decidePipeFile(input: PipeFileDecisionInput): PipeFileDecision {
-	const { event, filePath, text, known, settled = false } = input;
+	const { event, text, settled = false } = input;
 
 	// An empty read is the dangerous case: it is what a file looks like while
 	// another program is still writing it. A changed file is never seeded. A
@@ -84,15 +85,19 @@ export function decidePipeFile(input: PipeFileDecisionInput): PipeFileDecision {
 
 	const projectId = projectIdOf(parsed.target);
 	if (projectId === null) return { kind: 'assign-id' };
+	// A dotted id is an ADDRESS (developerId.pipeId), never the short id a file
+	// carries: the namespace is derived from the publisher, not typed (plan
+	// §2.1). Refused, never rewritten: the user chose it and is told why.
+	if (!SHORT_ID_PATTERN.test(projectId)) return { kind: 'refuse-dotted', projectId };
 
-	// The file's own cache entry is never a clash. That was the #2466 defect:
-	// a create event for a file the cache already knew found its own id here.
-	const other = known.find((f) => f.projectId === projectId && !samePath(f.filePath, filePath));
-	if (!other) return { kind: 'leave', reason: 'id-ok' };
-
-	// A genuine duplicate is never rewritten unasked (that was the behaviour
-	// before #2466): the user is told and chooses.
-	return { kind: 'ask-duplicate', projectId, otherPath: other.filePath };
+	// Two files carrying one id are the publisher's own pipeline (Rod,
+	// 2026-11-16): the id is chosen by the author now, so the duplicate prompt
+	// that guarded minted GUIDs is gone; the server resolves by address.
+	// A saved pipe without a store block gets the default one (plan §9): the
+	// block is implicit, every saved pipe is listable, the author fills it in
+	// on PACKAGE.
+	if (!isPlainObject(parsed.target.store)) return { kind: 'assign-store' };
+	return { kind: 'leave', reason: 'id-ok' };
 }
 
 /**
@@ -140,9 +145,44 @@ export function withProjectId(text: string, projectId: string): string | undefin
 	return JSON.stringify(parsed.root, null, 2) + (text.endsWith('\n') ? '\n' : '');
 }
 
-/** The starter content a genuinely new, empty file receives. */
+/**
+ * The text with the default store block added, re-serialised (the block is a
+ * whole object, so there is no in-place swap to keep). Undefined when the text
+ * is not a pipeline; unchanged when it already carries a block.
+ */
+export function withStoreBlock(text: string): string | undefined {
+	const parsed = pipeTarget(text);
+	if (typeof parsed === 'string') return undefined;
+	if (isPlainObject(parsed.target.store)) return text;
+	parsed.target.store = defaultStoreBlock();
+	return JSON.stringify(parsed.root, null, 2) + (text.endsWith('\n') ? '\n' : '');
+}
+
+/**
+ * The starter content a genuinely new, empty file receives: the minted id,
+ * the default store block (plan §9: every pipeline carries one) and no
+ * components.
+ */
 export function emptyPipelineSkeleton(projectId: string): string {
-	return JSON.stringify({ project_id: projectId, components: [] }, null, 2);
+	return JSON.stringify({ project_id: projectId, store: defaultStoreBlock(), components: [] }, null, 2);
+}
+
+/**
+ * The starter README that goes with the default store block: the block names
+ * `./README.md`, and the file it names exists from the start. An author who
+ * wants no README removes the path from the block and deletes the file.
+ *
+ * @param text The pipeline text as it was just written (with the default block).
+ * @param fileStem The pipe file's name without `.pipe`: the README's title when the pipeline has no name yet.
+ * @returns The README's path relative to the pipe's folder and its content, or undefined when the text is not a pipeline.
+ */
+export function starterReadme(text: string, fileStem: string): { relPath: string; content: string } | undefined {
+	const parsed = pipeTarget(text);
+	if (typeof parsed === 'string') return undefined;
+	const relPath = normalizePosixPath(defaultStoreBlock().readme ?? '');
+	if (!relPath) return undefined;
+	const name = parsed.target.name;
+	return { relPath, content: pipeReadmeStub(typeof name === 'string' && name.trim() ? name : fileStem) };
 }
 
 // --- internals ---------------------------------------------------------------
@@ -179,16 +219,3 @@ function projectIdOf(target: Record<string, unknown>): string | null {
 	return typeof id === 'string' && id.trim() !== '' ? id : null;
 }
 
-/**
- * Path equality as the file system sees it. Case is folded on Windows only.
- * macOS volumes are usually case-insensitive too, but VS Code reports one
- * consistent casing per file, and a mismatch would at worst cost one false
- * warning (the handler re-checks the other file on disk before asking).
- */
-function samePath(a: string, b: string): boolean {
-	const na = path.normalize(a);
-	const nb = path.normalize(b);
-	// path.sep, not process.platform: this module is also type-checked under
-	// the webview config, where process is a stub without platform.
-	return path.sep === '\\' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
-}

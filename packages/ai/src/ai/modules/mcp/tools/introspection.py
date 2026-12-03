@@ -34,16 +34,18 @@ _PIPELINE_SCHEMA = {
 
 
 async def _list_components(client, tasks, args: Dict[str, Any]) -> dict:
-    services, err = await engine_call(client.get_services(), 'list_components')
+    services, err = await engine_call(client.get_services(definitions=True), 'list_components')
     if err:
         return err
     definitions = (services or {}).get('services') or {}
-    catalog = credentials_mod.load_catalog()
-    # Only pay for the env-keys round trip when a credentialed node is
-    # actually present in this engine's definitions; a catalog entry with no
-    # matching node here is irrelevant to this call.
-    has_credentialed_node = any(name in catalog for name in definitions)
-    env_keys = await credentials_mod.fetch_env_keys(client) if has_credentialed_node else None
+    catalog = credentials_mod.catalog_from_definitions(definitions)
+    # Only pay for the env-keys round trip when a node judged by variables is
+    # present, and for the connection reads when a connection node is: a node
+    # with a credentials block is judged by the caller's connections of its type.
+    specs = list(catalog.values())
+    env_keys = await credentials_mod.fetch_env_keys(client) if credentials_mod.needs_env_keys(specs) else None
+    kinds = credentials_mod.connection_kinds(specs)
+    connections = await credentials_mod.fetch_connections(client, kinds) if kinds else None
 
     components = []
     skipped = 0
@@ -58,7 +60,17 @@ async def _list_components(client, tasks, args: Dict[str, Any]) -> dict:
             'summary': definition.get('description'),
         }
         spec = catalog.get(name)
-        if spec is not None:
+        if spec is not None and spec.connection is not None:
+            state = credentials_mod.evaluate(spec, env_keys, connections)
+            if state['status'] != credentials_mod.CONNECTED:
+                # No usable connection of its type (or none known, or the
+                # type is not served here): it cannot run for this caller
+                skipped += 1
+                continue
+            # Which connection runs it is chosen per pipeline in Agent
+            # Connections; the pipeline names none, so there is no wiring
+            entry['connection'] = spec.connection
+        elif spec is not None:
             state = credentials_mod.evaluate(spec, env_keys)
             if state['status'] != 'configured':
                 # Not ready to use: omit rather than list a component the
@@ -87,15 +99,19 @@ async def _describe_component(client, tasks, args: Dict[str, Any]) -> dict:
         return _bad(f'Unknown component: {name}', 'call list_components for valid names')
 
     # Merge order: spread the engine's own service definition first, then
-    # layer MCP-added keys ('ok', 'credentials') on top. No service*.json in
-    # the current tree defines a top-level 'credentials' field, but if one
-    # ever did, this ordering deliberately shadows it with the readiness
-    # block -- consistent with how 'ok' already shadows any same-named key.
+    # layer MCP-added keys ('ok', 'credentials') on top. A node that runs on
+    # a keyring connection carries the engine's resolved `credentials` block
+    # (its type's label, fields and auth templates); this ordering
+    # deliberately shadows it with the readiness block, which names the
+    # type and scopes again -- consistent with how 'ok' already shadows any
+    # same-named key.
     result = {**service, 'ok': True}
-    spec = credentials_mod.load_catalog().get(name)
+    spec = credentials_mod.catalog_from_definitions({name: service}).get(name)
     if spec is not None:
-        env_keys = await credentials_mod.fetch_env_keys(client)
-        state = credentials_mod.evaluate(spec, env_keys)
+        env_keys = await credentials_mod.fetch_env_keys(client) if credentials_mod.needs_env_keys([spec]) else None
+        kinds = credentials_mod.connection_kinds([spec])
+        connections = await credentials_mod.fetch_connections(client, kinds) if kinds else None
+        state = credentials_mod.evaluate(spec, env_keys, connections)
         result['credentials'] = credentials_mod.describe_state(spec, state)
     return result
 
@@ -135,14 +151,15 @@ async def _resolve_config(client, tasks, args: Dict[str, Any]) -> dict:
         return err
 
     result = resolved or {}
-    # Surface the discard rather than leaving it to be inferred from an absence:
-    # a key written beside 'profile' instead of inside it never reaches the node.
-    dropped = result.get('dropped') or []
+    # A per-call parameter is not fixed by the config: the value shown is the
+    # default a caller sees unless it passes its own. Say so rather than leaving
+    # the author to read it as the node's setting.
+    param_keys = result.get('paramKeys') or []
     out = {'ok': True, **result}
-    if dropped:
+    if param_keys:
         out['hint'] = (
-            f'{len(dropped)} config key(s) were discarded because a profile is set: {", ".join(dropped)}. '
-            f'Move them inside the "{result.get("profile")}" object to take effect.'
+            f'{len(param_keys)} key(s) are per-call parameters: {", ".join(param_keys)}. '
+            'The resolved value is the default a caller gets unless it passes its own.'
         )
     return out
 
@@ -206,8 +223,8 @@ def register(registry: ToolRegistry) -> None:
         'Call describe_component for a config schema, list_integrations for integrations needing setup.',
         {'type': 'object', 'properties': {}},
         hints=ToolHints.reads(
-            "Reads the engine catalog and the caller's variable names; writes nothing; bounded to this engine "
-            'and account.'
+            "Reads the engine catalog, the caller's variable names and their keyring connections (types, "
+            'list and context); writes nothing; bounded to this engine and account.'
         ),
         always_load=True,
     )(_list_components)
@@ -228,8 +245,10 @@ def register(registry: ToolRegistry) -> None:
 
     registry.register(
         'resolve_config',
-        'Show what a component config resolves to at load: the engine applies profile and default '
-        'merging, so the .pipe rarely says what the node receives. Reports discarded keys.',
+        'Show what a component config resolves to at load: the engine applies the schema defaults and '
+        'flattens the selected branch, so the .pipe rarely says what the node receives. A config that '
+        'does not fit the schema (unknown key, bad value) is an error naming the key. Also reports each '
+        "key's stored path and which keys are per-call parameters.",
         {
             'type': 'object',
             'properties': {

@@ -1,43 +1,30 @@
 # =============================================================================
 # MIT License
-# Copyright (c) 2024 RocketRide Inc.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in
-# all copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
+# Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
 """
-HTTP Request tool node - global (shared) state.
+HTTP Request tool node - the guardrails of one call.
 
-Reads config and stores security guardrails (allowed methods + URL whitelist),
-the configured credential and default headers, and the rate limiter for
-IInstance tool methods.
+The control holds nothing: every guardrail is the call's (plan 4.1 rule 4).
+``IGlobal.guardrails`` turns one call's settings into its allowed methods,
+its URL whitelist, the configured credential, the default headers and the
+rate limits, which the instance counts in ``self.state`` so every replica
+serving the control shares them. The schema types and bounds every leaf and
+requires each auth branch's credential fields; this module keeps the semantic
+checks the schema cannot express (header grammar, placeholder residue, the
+pinned-https whitelist a configured credential demands).
 """
 
 from __future__ import annotations
 
 import re
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+from collections.abc import Mapping
+from typing import NamedTuple, Optional
 
-from ai.common.utils import config_int
+from rocketlib import IGlobalBase
 
-from .rate_limiter import DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_PER_SECOND, RateLimiter
+from .rate_limiter import DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_PER_SECOND, RateLimits
 
 
 _METHOD_FLAGS = {
@@ -49,15 +36,6 @@ _METHOD_FLAGS = {
     'HEAD': 'allowHEAD',
     'OPTIONS': 'allowOPTIONS',
 }
-
-# Config fields that belong to each authType; the rest are reported as unused.
-_AUTH_FIELDS = {
-    'none': frozenset(),
-    'bearer': frozenset({'authToken'}),
-    'basic': frozenset({'authUsername', 'authPassword'}),
-    'api_key': frozenset({'authHeaderName', 'authHeaderValue'}),
-}
-_ALL_AUTH_FIELDS = frozenset().union(*_AUTH_FIELDS.values())
 
 # A ${...} left in a config value means the engine found no variable for it.
 _UNRESOLVED_PLACEHOLDER = re.compile(r'\$\{[^}]*\}')
@@ -71,7 +49,7 @@ _BODY_HEADERS = frozenset({'content-type', 'content-length', 'transfer-encoding'
 _RESERVED_DEFAULT_HEADERS = _CREDENTIAL_HEADERS | _BODY_HEADERS
 
 
-def _config_text(cfg: dict, key: str) -> str:
+def _config_text(cfg: Mapping, key: str) -> str:
     value = cfg.get(key)
     return value.strip() if isinstance(value, str) else ''
 
@@ -95,9 +73,10 @@ def _check_wire_value(label: str, value: str) -> None:
 def _pattern_pins_https_host(source: str) -> bool:
     """Whether a whitelist pattern starts with a literal https scheme and one exact host.
 
-    Mirrors the head of the request-time authority grammar in IInstance: an
-    optional anchor, ``https://``, then a literal (escaped) DNS or IPv4 host or
-    a bracketed IPv6 literal, followed by a port, path, query, group, or end.
+    Mirrors the head of the request-time authority grammar in
+    ``ai.common.utils.url_policy``: an optional anchor, ``https://``, then a
+    literal (escaped) DNS or IPv4 host or a bracketed IPv6 literal, followed
+    by a port, path, query, group, or end.
     Anything that can widen the host (an unescaped dot, class, group,
     alternation, or quantifier) does not pin it.
     """
@@ -118,51 +97,63 @@ def _pattern_pins_https_host(source: str) -> bool:
     return position > start and (position == len(source) or source[position] in ':/($\\')
 
 
+def _rows(cfg: Mapping, key: str) -> list:
+    """The stored rows of an array leaf; unset means none."""
+    raw_rows = cfg.get(key)
+    if raw_rows is None:
+        return []
+    if not isinstance(raw_rows, list):
+        raise ValueError(f'{key} must be a list of rows, got {type(raw_rows).__name__}')
+    return raw_rows
+
+
+class Guardrails(NamedTuple):
+    """Everything one call is held to."""
+
+    enabled_methods: set
+    url_patterns: list
+    config_auth: Optional[dict]
+    default_headers: dict
+    limits: Optional[RateLimits]
+
+
 class IGlobal(IGlobalBase):
-    """Global state for http_request."""
+    """The control of http_request holds nothing; its pure builders turn one call's settings into its guardrails."""
 
-    enabled_methods: set[str] | None = None
-    url_patterns: list[re.Pattern] | None = None
-    config_auth: dict | None = None
-    default_headers: dict[str, str] | None = None
-    rate_limiter: RateLimiter | None = None
+    @classmethod
+    def guardrails(cls, cfg: Mapping) -> Guardrails:
+        """
+        One call's guardrails from its settings.
 
-    def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        Args:
+            cfg: The call's settings: the active authType branch flattened beside the
+                guardrails, the booleans and integers validated by the schema.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        self.enabled_methods, self.url_patterns = self._build_guardrails(cfg)
-        if self.url_patterns:
-            warning(
-                'URL whitelist patterns now require a supported, explicit authority boundary; '
-                'review existing patterns before making requests'
-            )
-        self.config_auth = self._build_config_auth(cfg)
-        self.default_headers = self._build_default_headers(cfg)
-        self._require_pinned_whitelist(
-            self.url_patterns, self._whitelist_reason(self.config_auth, self.default_headers)
-        )
-        unused = self._unused_auth_fields(cfg)
-        if unused:
-            warning(f'authType is {_config_text(cfg, "authType") or "none"!r}; {", ".join(unused)} will not be sent')
-        self.rate_limiter = self._build_rate_limiter(cfg)
+        Returns:
+            The allowed methods, the compiled whitelist, the configured credential,
+            the default headers and the rate limits (None when rate limiting is off).
+
+        Raises:
+            ValueError: A setting the schema cannot check is malformed, or a credential or
+                default header would travel without a pinned https whitelist.
+        """
+        enabled_methods, url_patterns = cls._build_guardrails(cfg)
+        config_auth = cls._build_config_auth(cfg)
+        default_headers = cls._build_default_headers(cfg)
+        cls._require_pinned_whitelist(url_patterns, cls._whitelist_reason(config_auth, default_headers))
+        return Guardrails(enabled_methods, url_patterns, config_auth, default_headers, cls._build_rate_limits(cfg))
 
     @staticmethod
-    def _build_config_auth(cfg: dict) -> dict | None:
+    def _build_config_auth(cfg: Mapping) -> dict | None:
         """Read the configured credential into the same shape as a per-call ``auth`` object.
 
         Returns ``None`` when ``authType`` is ``none``. Every other type must be
         complete and must not carry an unresolved ``${...}`` placeholder: a
         credential that is configured but silently dropped is the failure this
-        node exists to avoid.
+        node exists to avoid. The schema pins ``authType`` to its options and
+        requires the branch's fields; the checks here cover the wire grammar.
         """
-        raw_type = cfg.get('authType')
-        if raw_type is not None and not isinstance(raw_type, str):
-            raise ValueError(f'authType must be a string; got {type(raw_type).__name__}')
         auth_type = _config_text(cfg, 'authType').lower() or 'none'
-        if auth_type not in _AUTH_FIELDS:
-            raise ValueError(f'authType must be one of {sorted(_AUTH_FIELDS)}; got {auth_type!r}')
         if auth_type == 'none':
             return None
 
@@ -196,24 +187,11 @@ class IGlobal(IGlobalBase):
         return {'type': 'api_key', 'api_key': {'key': name, 'value': value, 'add_to': 'header'}}
 
     @staticmethod
-    def _build_default_headers(cfg: dict) -> dict[str, str]:
+    def _build_default_headers(cfg: Mapping) -> dict[str, str]:
         """Read the default-header rows; blank rows are ignored, malformed ones fail closed."""
-        raw_rows = cfg.get('defaultHeaders')
-        if raw_rows is None or raw_rows == '':
-            raw_rows = []
-        if not isinstance(raw_rows, list):
-            import json
-
-            try:
-                raw_rows = json.loads(str(raw_rows))
-                if not isinstance(raw_rows, list):
-                    raise ValueError(f'defaultHeaders must be a JSON array, got {type(raw_rows).__name__}')
-            except (json.JSONDecodeError, TypeError, ValueError) as e:
-                raise ValueError(f'defaultHeaders is malformed and cannot be parsed: {e}') from e
-
         headers: dict[str, str] = {}
         seen: set[str] = set()
-        for index, row in enumerate(raw_rows):
+        for index, row in enumerate(_rows(cfg, 'defaultHeaders')):
             if not hasattr(row, 'get'):
                 raise ValueError(f'defaultHeaders entry {index + 1} must be an object')
             raw_name = row.get('headerName')
@@ -270,34 +248,15 @@ class IGlobal(IGlobalBase):
                 )
 
     @staticmethod
-    def _unused_auth_fields(cfg: dict) -> list[str]:
-        """Names of filled-in credential fields that the selected authType never sends."""
-        auth_type = _config_text(cfg, 'authType').lower() or 'none'
-        active = _AUTH_FIELDS.get(auth_type, frozenset())
-        return sorted(name for name in _ALL_AUTH_FIELDS - active if _config_text(cfg, name))
-
-    @staticmethod
-    def _build_guardrails(cfg: dict) -> tuple[set[str], list[re.Pattern]]:
+    def _build_guardrails(cfg: Mapping) -> tuple[set[str], list[re.Pattern]]:
         """Read allowed-methods checkboxes and URL whitelist from the config."""
         enabled: set[str] = set()
         for method, flag in _METHOD_FLAGS.items():
             if cfg.get(flag, method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')):
                 enabled.add(method)
 
-        raw_whitelist = cfg.get('urlWhitelist')
-        if raw_whitelist is None or raw_whitelist == '':
-            raw_whitelist = []
-        if not isinstance(raw_whitelist, list):
-            import json
-
-            try:
-                raw_whitelist = json.loads(str(raw_whitelist))
-                if not isinstance(raw_whitelist, list):
-                    raise ValueError(f'urlWhitelist must be a JSON array, got {type(raw_whitelist).__name__}')
-            except (json.JSONDecodeError, TypeError, ValueError) as e:
-                raise ValueError(f'urlWhitelist is malformed and cannot be parsed: {e}') from e
         patterns: list[re.Pattern] = []
-        for index, row in enumerate(raw_whitelist):
+        for index, row in enumerate(_rows(cfg, 'urlWhitelist')):
             if not hasattr(row, 'get'):
                 raise ValueError(f'urlWhitelist entry {index + 1} must be an object')
             raw_pattern = row.get('whitelistPattern')
@@ -314,59 +273,22 @@ class IGlobal(IGlobalBase):
         return enabled, patterns
 
     @staticmethod
-    def _build_rate_limiter(cfg: dict) -> RateLimiter | None:
-        """Create a ``RateLimiter`` from the node configuration.
+    def _build_rate_limits(cfg: Mapping) -> RateLimits | None:
+        """Read the rate limits from one call's settings.
 
-        Returns ``None`` when all three rate-limit knobs are explicitly set to
-        ``0`` (i.e. the user has opted out of rate limiting).
+        The schema delivers three non-negative integers. All three at ``0``
+        means the user opted out of rate limiting (``None``); a single ``0``
+        keeps that knob's default, as its description says.
         """
-        raw_ps = cfg.get('rateLimitPerSecond')
-        raw_pm = cfg.get('rateLimitPerMinute')
-        raw_mc = cfg.get('maxConcurrentRequests')
+        per_second = cfg.get('rateLimitPerSecond', DEFAULT_MAX_PER_SECOND)
+        per_minute = cfg.get('rateLimitPerMinute', DEFAULT_MAX_PER_MINUTE)
+        concurrent = cfg.get('maxConcurrentRequests', DEFAULT_MAX_CONCURRENT)
 
-        # If all three are explicitly set to 0, disable rate limiting entirely.
-        def _is_zero(raw: object) -> bool:
-            if raw is None:
-                return False
-            try:
-                return int(raw) == 0
-            except (TypeError, ValueError):
-                return False
-
-        if _is_zero(raw_ps) and _is_zero(raw_pm) and _is_zero(raw_mc):
+        if per_second == 0 and per_minute == 0 and concurrent == 0:
             return None
 
-        return RateLimiter(
-            max_per_second=config_int(cfg, 'rateLimitPerSecond', DEFAULT_MAX_PER_SECOND, min_value=1),
-            max_per_minute=config_int(cfg, 'rateLimitPerMinute', DEFAULT_MAX_PER_MINUTE, min_value=1),
-            max_concurrent=config_int(cfg, 'maxConcurrentRequests', DEFAULT_MAX_CONCURRENT, min_value=1),
+        return RateLimits(
+            per_second=per_second or DEFAULT_MAX_PER_SECOND,
+            per_minute=per_minute or DEFAULT_MAX_PER_MINUTE,
+            concurrent=concurrent or DEFAULT_MAX_CONCURRENT,
         )
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            server_name = str((cfg.get('serverName') or '')).strip()
-            if not server_name:
-                warning('serverName is required')
-
-            _, patterns = self._build_guardrails(cfg)
-            config_auth = self._build_config_auth(cfg)
-            default_headers = self._build_default_headers(cfg)
-            reason = self._whitelist_reason(config_auth, default_headers)
-            if not patterns and not reason:
-                warning('URL whitelist is empty — all public URLs will be allowed')
-            self._require_pinned_whitelist(patterns, reason)
-            unused = self._unused_auth_fields(cfg)
-            if unused:
-                warning(
-                    f'authType is {_config_text(cfg, "authType") or "none"!r}; {", ".join(unused)} will not be sent'
-                )
-        except Exception as e:
-            warning(str(e))
-
-    def endGlobal(self) -> None:
-        self.enabled_methods = set()
-        self.url_patterns = []
-        self.config_auth = None
-        self.default_headers = {}
-        self.rate_limiter = None

@@ -26,15 +26,23 @@
 # rrext_deploy_pipe carries the PIPE-specific half of deployment, over the
 # account module's deployments_* interface (OSS: files; SaaS: DB):
 #
-#   deploy        point a TEAM at a published version (promotion/rollback alike)
-#   list/get      team deployments (registry-joined)
+#   deploy        point an audience — a team, '@me' or the store '@public' — at a
+#                 published version (promotion/rollback alike)
+#   list/get      deployments (registry-joined)
 #   enable/disable  the whole-deployment kill switch (disabled = NOTHING runs)
 #   remove        SOFT remove (history and artifacts retained)
-#   schedule_set  per-source cron on a team deployment (paused flag untouched)
+#   schedule_set  per-source cron on any deployment of the pipe (paused flag untouched)
 #   schedule_pause/schedule_resume  pause ONE source's schedule (cron/ttl kept)
 #   source_config one source's execution settings (trace level + debug output)
 #   run           start one deployed source NOW (the smoke-test / run-now path)
+#
+# What takes a schedule is the source's kind (``interfaces.schedule_refusal``):
+# a request source takes neither a schedule nor a run-now (its callers start
+# it), a listener's schedule needs a run window; set, resume and run refuse
+# what does not fit, while clear and pause are always allowed.
 #   preview       THE single cron evaluator (validate + next-N occurrences)
+#   interfaces    the callable nodes of the publication that answers an address
+#                 for the caller, by classType — a pure read, no engine (plan 3.6)
 #
 # Scheduling and run dispatch are PIPE-only, which is why they live here and
 # not on rrext_deploy (the generic rail door — add + rail reads). Uploading is
@@ -45,8 +53,12 @@
 # Permission model (checked HERE, at the command layer — the account module is
 # mechanical). Reads follow the VISIBILITY model: an org admin sees anything
 # deployed anywhere (any team, any user's personal space); a regular user
-# sees their own personal space and the teams they are a MEMBER of.
-# Mutations, runs, and scheduling need task.control on the TARGET team.
+# sees their own personal space, the organization's store publications and
+# the teams they are a MEMBER of. Mutations, runs, and scheduling need
+# task.control on the TARGET team; '@me' needs none (your own space), and
+# '@public' takes the app door's rule for the store (a developer
+# organization, a name in its namespace) plus the store's review gate on
+# deploy.
 # =============================================================================
 
 from datetime import datetime
@@ -55,10 +67,26 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from croniter import croniter
 
 from ai.account import account
+from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
+from ai.account.file_store import normalize_path, parse_scope
+from ai.account.roots import KIND_TEAM
+from ai.account.pipe_deploy import listing_of
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
 from .cmd_deploy import _DeployBase
+from ..task_control import DeploymentRef, unattended_attribution
+
+
+def _names_a_team(root_text: str) -> bool:
+    """True when a declared root names a team by NAME (``@Development/kb``), not by id (``=team/<tid>/kb``)."""
+    try:
+        root = parse_scope(normalize_path(root_text))
+    except (ValueError, PermissionError):
+        # Not a valid root at all: the start refuses it with its own message
+        return False
+    return root.kind == KIND_TEAM and not root.by_id
+
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -137,6 +165,7 @@ class DeployPipeCommands(_DeployBase):
             'schedule_resume': self._deploy_schedule_resume,
             'preview': self._deploy_preview,
             'run': self._deploy_run,
+            'interfaces': self._deploy_interfaces,
         }
 
     # =========================================================================
@@ -149,8 +178,10 @@ class DeployPipeCommands(_DeployBase):
         Subcommands: ``deploy`` (point a team at a version), ``list``/``get``,
         ``enable``/``disable``/``remove``, the scheduling verbs
         (``schedule_set``/``schedule_pause``/``schedule_resume``/
-        ``source_config``), ``preview`` and ``run``. Scheduling and run dispatch
-        are pipe-only, which is why they live here and not on ``rrext_deploy``.
+        ``source_config``), ``preview``, ``run`` and ``interfaces`` (the
+        callable nodes of the publication that answers an address, plan 3.6).
+        Scheduling and run dispatch are pipe-only, which is why they live here
+        and not on ``rrext_deploy``.
         """
         return await self._dispatch_deploy(request, self._deploy_pipe_subcommand_handlers, 'Pipe deploy')
 
@@ -159,34 +190,94 @@ class DeployPipeCommands(_DeployBase):
     # =========================================================================
 
     async def _require_source_in_artifact(
-        self, org_id: str, team_id: str, project_id: str, source_id: str
+        self,
+        org_id: str,
+        team_id: str,
+        project_id: str,
+        source_id: str,
+        *,
+        unattended: bool = False,
+        fires: Optional[str] = None,
+        window: Optional[int] = None,
     ) -> Dict[str, Any]:
         """The team's deployment, after proving ``source_id`` is in its artifact.
 
         A schedule or per-source setting for a component id the deployed
         version does not contain would otherwise fail on every cron tick
         with nothing but a server log line — reject it at write time, where
-        the caller gets a real error.
+        the caller gets a real error. ``unattended`` (a schedule, a run-now):
+        the run has no session, so a team NAME in the pipeline's declared
+        roots (``@Development/kb``) cannot be resolved when it starts (plan
+        2.5); it is refused here, naming the id form to declare instead.
+        ``fires`` (``'schedule'`` or ``'run'``): the source must be one that
+        takes a schedule (of run window ``window``) or a run-now, by its
+        provider's ``sourceKind`` (``interfaces.schedule_refusal``): never a
+        request source, and a listener's schedule only with a window.
         """
+        from .. import services_catalog
+        from ..interfaces import schedule_refusal
+
+        # Step 1: the deployment and the version it points at
         dep = await account.deployments_get(org_id, team_id, project_id)
         if dep is None or dep.get('state') == 'removed':
             raise ValueError(f'No deployment of {project_id} for team {team_id}')
         pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
+
+        # Step 2: the source is a component of that version
         components = pipeline.get('components') or []
         if source_id not in {c.get('id') for c in components if isinstance(c, dict)}:
             raise ValueError(f'sourceId {source_id!r} is not a component of version {dep["version"]}')
+
+        # Step 3: an unattended run resolves no team name
+        if unattended:
+            named = [text for text in pipeline.get('roots') or [] if isinstance(text, str) and _names_a_team(text)]
+            if named:
+                raise ValueError(
+                    f'Version {dep["version"]} of {project_id} declares roots by team name ({", ".join(named)}): '
+                    'a scheduled or run-now run has no session to resolve a name, so declare each as =team/<tid>/...'
+                )
+
+        # Step 4: what fires it must be something its kind of source takes
+        if fires is not None:
+            refusal = await schedule_refusal(
+                pipeline, source_id, services_catalog.get_service, run_now=fires == 'run', window=window
+            )
+            if refusal:
+                raise ValueError(refusal)
         return dep
+
+    async def _require_resumable(self, org_id: str, team_id: str, project_id: str, source_id: str) -> None:
+        """Refuse to resume a schedule its source does not take, by the rule a schedule set follows.
+
+        The deployed version's source and the stored schedule's run window
+        are judged by ``interfaces.schedule_refusal``: a request source never
+        takes one, a listener's needs a window. A deployment that is gone, or
+        a source the version does not contain, is left to the resume's own
+        handling: only the kind of source is checked here.
+        """
+        from .. import services_catalog
+        from ..interfaces import schedule_refusal
+
+        # Step 1: the deployment, and the window its stored schedule carries
+        dep = await account.deployments_get(org_id, team_id, project_id)
+        if dep is None or dep.get('state') == 'removed':
+            return
+        window = ((dep.get('schedules') or {}).get(source_id) or {}).get('ttl')
+
+        # Step 2: the version it points at, its source judged by the one rule
+        pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
+        refusal = await schedule_refusal(pipeline, source_id, services_catalog.get_service, window=window)
+        if refusal:
+            raise ValueError(refusal)
 
     # =========================================================================
     # DEPLOY (bind a team to a version)
     # =========================================================================
 
     async def _deploy_deploy(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """Point a team at a published version — promotion and rollback alike."""
-        project_id = args.get('projectId')
+        """Point an audience (a team, '@me' or '@public') at a published version — promotion and rollback alike."""
+        project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
-        if not project_id:
-            raise ValueError('projectId is required')
         if not isinstance(version, int):
             raise ValueError('version is required and must be an integer')
 
@@ -195,19 +286,33 @@ class DeployPipeCommands(_DeployBase):
 
         # The billing decision happens HERE, at pointer time (absolute):
         # team audiences bill themselves; @me stamps the publisher's dev
-        # team or refuses. Runs read the stamp and never resolve.
+        # team or refuses; @org and @public bill no team. Runs read the stamp
+        # and never resolve. Read with the org and the actor, one session's,
+        # before the first await (R314): the store gate below awaits, and the
+        # pointer must never carry this session's org beside the next
+        # session's dev team or actor
         billing_team = self._billing_team_of(team_id)
-        dep = await account.deployments_deploy(org_id, team_id, project_id, version, self._actor(), billing_team)
+        epoch, actor = self._session_snapshot()
+
+        # The store takes the app door's gate (plan 10.1): only an approved
+        # version where the server reviews; where it has no reviewer (OSS)
+        # any version that did not fail. The internal rungs keep their rule.
+        if team_id == PUBLIC_AUDIENCE:
+            await self._require_store_publishable(org_id, project_id, version)
+
+        self._require_same_session(epoch)
+        dep = await account.deployments_deploy(org_id, team_id, project_id, version, actor, billing_team)
         self._scheduler.sync(org_id, dep)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_deploy',
             request_data={'projectId': project_id, 'teamId': team_id, 'version': version},
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
-        return self.build_response(request, body=dep)
+        self._require_same_session(epoch)
+        return self.build_response(request, body=self._describe(dep))
 
     # =========================================================================
     # READS
@@ -218,21 +323,39 @@ class DeployPipeCommands(_DeployBase):
 
         Visibility model: an org admin sees the WHOLE org — every team and
         every user's personal space. A regular user sees their own personal
-        space plus the teams they are a member of.
+        space, the organization's store publications, its org-rung
+        publications (every member's rung, plan 3.2) and the teams they are
+        a member of.
         """
         org_id = self._org_id()
+        # The org and the visible slice are one session's, read before the
+        # first await, and the rows go back only to that session (R314): a
+        # second `auth` during the query never filters this org's rows by the
+        # next session's teams, nor receives them
+        epoch = getattr(self, '_session_epoch', 0)
         if args.get('teamId'):
             team_id = self._visible_team_ref(args)
             deployments = await account.deployments_list(org_id, team_id)
         else:
             # ONE org-wide query, then the caller's visible slice — admins
             # keep every row; users keep member teams + their own space.
-            deployments = await account.deployments_list(org_id, None)
+            visible = None
             if not self._is_org_admin():
-                visible = set(self._member_team_ids())
-                if self._account_info.userId:
-                    visible.add(f'user~{self._account_info.userId}')
+                visible = {team_audience(team_id) for team_id in self._member_team_ids()}
+                user_id = getattr(self._account_info, 'userId', '')
+                if user_id:
+                    visible.add(user_audience(user_id))
+                # The store rows are the organization's own publications:
+                # public by definition, so every member sees them
+                visible.add(PUBLIC_AUDIENCE)
+                # The org rung is every member's (plan 3.2), as a list scoped
+                # to '@org' already shows them
+                visible.add(org_audience(org_id))
+            deployments = await account.deployments_list(org_id, None)
+            if visible is not None:
                 deployments = [d for d in deployments if d.get('teamId') in visible]
+        self._require_same_session(epoch)
+        deployments = [self._describe(d) for d in deployments]
         # Standard list-API envelope ({rows,total,page,pageSize}): rows are
         # already materialized (bounded per-org), so the shared in-Python
         # convention applies. History, by contrast, pages in the BACKEND
@@ -240,7 +363,7 @@ class DeployPipeCommands(_DeployBase):
         body = paginate_rows(
             deployments,
             args,
-            searchable_keys=('projectId', 'pipelineName', 'teamId'),
+            searchable_keys=('projectId', 'pipelineName', 'teamId', 'handle'),
             default_sort=('updatedAt', 'desc'),
             tiebreak_key='projectId',
         )
@@ -248,15 +371,13 @@ class DeployPipeCommands(_DeployBase):
 
     async def _deploy_get(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """One team deployment, registry-joined (visibility-gated scope)."""
-        project_id = args.get('projectId')
-        if not project_id:
-            raise ValueError('projectId is required')
+        project_id = self._registry_id(args.get('projectId'))
         team_id = self._visible_team_ref(args)
 
         dep = await account.deployments_get(self._org_id(), team_id, project_id)
         if dep is None:
             raise ValueError(f'No deployment of {project_id} for team {team_id}')
-        return self.build_response(request, body=dep)
+        return self.build_response(request, body=self._describe(dep))
 
     # =========================================================================
     # STATE / REMOVE / SCHEDULES
@@ -266,23 +387,24 @@ class DeployPipeCommands(_DeployBase):
         self, request: Dict[str, Any], args: Dict[str, Any], state: str, reason: str
     ) -> Dict[str, Any]:
         """Shared body of enable/disable/remove: flip state, resync, audit."""
-        project_id = args.get('projectId')
-        if not project_id:
-            raise ValueError('projectId is required')
+        project_id = self._registry_id(args.get('projectId'))
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
+        # One session's org and actor (R314): the audit row names who flipped it
+        epoch, actor = self._session_snapshot()
 
-        dep = await account.deployments_set_state(org_id, team_id, project_id, state, self._actor())
+        dep = await account.deployments_set_state(org_id, team_id, project_id, state, actor)
         self._scheduler.sync(org_id, dep)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             reason,
             request_data={'projectId': project_id, 'teamId': team_id},
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, state)
-        return self.build_response(request, body=dep)
+        self._require_same_session(epoch)
+        return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_disable(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Disable a team deployment — the kill switch: NOTHING runs."""
@@ -297,11 +419,13 @@ class DeployPipeCommands(_DeployBase):
         return await self._set_state(request, args, 'removed', 'deploy_remove')
 
     async def _deploy_schedule_set(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """Set (or clear) one source's schedule on a team deployment."""
-        project_id = args.get('projectId')
+        """Set (or clear) one source's schedule on any deployment of the pipe: '@me', a team or '@public'.
+
+        A scheduled run is the publisher running their own publication on a
+        timer, billed to the team stamped on the pointer when it was published.
+        """
+        project_id = self._registry_id(args.get('projectId'))
         source_id = args.get('sourceId')
-        if not project_id:
-            raise ValueError('projectId is required')
         if not source_id:
             raise ValueError('sourceId is required')
         cron: Optional[str] = args.get('schedule')
@@ -317,46 +441,69 @@ class DeployPipeCommands(_DeployBase):
         if ttl is not None and (not isinstance(ttl, int) or ttl <= 0):
             raise ValueError('ttl must be a positive integer (seconds) or omitted')
 
-        team_id = self._require_team(args, 'task.control')
+        team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
+        # One session's org and actor, before the artifact check awaits (R314)
+        epoch, actor = self._session_snapshot()
 
         # The source must exist in the deployed artifact — a schedule for a
         # phantom source would fail on every tick.
-        await self._require_source_in_artifact(org_id, team_id, project_id, source_id)
+        # Setting a schedule makes an unattended run; clearing one makes none,
+        # so only a set meets the declared-roots refusal and the source-kind
+        # rule (no request source; a listener only with a run window).
+        # Clearing is always allowed, so a schedule that no longer fits can go
+        await self._require_source_in_artifact(
+            org_id,
+            team_id,
+            project_id,
+            source_id,
+            unattended=bool(cron),
+            fires='schedule' if cron else None,
+            window=ttl,
+        )
 
         # The paused flag is NOT part of this call: editing cron/ttl keeps
         # it, and schedule_pause/schedule_resume own flipping it.
-        dep = await account.deployments_schedule_set(org_id, team_id, project_id, source_id, cron, self._actor(), ttl)
+        self._require_same_session(epoch)
+        dep = await account.deployments_schedule_set(org_id, team_id, project_id, source_id, cron, actor, ttl)
         self._scheduler.sync(org_id, dep)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_schedule_set',
             request_data={'projectId': project_id, 'teamId': team_id, 'sourceId': source_id, 'schedule': cron},
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'schedule')
-        return self.build_response(request, body=dep)
+        self._require_same_session(epoch)
+        return self.build_response(request, body=self._describe(dep))
 
     async def _set_schedule_paused(
         self, request: Dict[str, Any], args: Dict[str, Any], paused: bool, reason: str
     ) -> Dict[str, Any]:
-        """Shared body of schedule_pause/schedule_resume: flip, resync, audit."""
-        project_id = args.get('projectId')
+        """Shared body of schedule_pause/schedule_resume: flip, resync, audit.
+
+        A resume makes the schedule fire again, so it meets the source-kind
+        rule a schedule set meets; a pause is always allowed.
+        """
+        project_id = self._registry_id(args.get('projectId'))
         source_id = args.get('sourceId')
-        if not project_id:
-            raise ValueError('projectId is required')
         if not source_id:
             raise ValueError('sourceId is required')
-        team_id = self._require_team(args, 'task.control')
+        team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
+        # One session's org and actor, before the resumable check awaits (R314)
+        epoch, actor = self._session_snapshot()
 
-        dep = await account.deployments_schedule_set_paused(
-            org_id, team_id, project_id, source_id, paused, self._actor()
-        )
+        # A schedule its source no longer takes stays paused
+        if not paused:
+            await self._require_resumable(org_id, team_id, project_id, source_id)
+
+        self._require_same_session(epoch)
+        dep = await account.deployments_schedule_set_paused(org_id, team_id, project_id, source_id, paused, actor)
         self._scheduler.sync(org_id, dep)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             reason,
             request_data={'projectId': project_id, 'teamId': team_id, 'sourceId': source_id},
@@ -365,14 +512,13 @@ class DeployPipeCommands(_DeployBase):
         await self._notify_deploy_changed(
             org_id, team_id, project_id, 'schedule_pause' if paused else 'schedule_resume'
         )
-        return self.build_response(request, body=dep)
+        self._require_same_session(epoch)
+        return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_source_config(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Set one source's execution settings (trace level + debug output)."""
-        project_id = args.get('projectId')
+        project_id = self._registry_id(args.get('projectId'))
         source_id = args.get('sourceId')
-        if not project_id:
-            raise ValueError('projectId is required')
         if not source_id:
             raise ValueError('sourceId is required')
 
@@ -387,14 +533,18 @@ class DeployPipeCommands(_DeployBase):
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
 
+        # One session's org and actor, before the artifact check awaits (R314)
+        epoch, actor = self._session_snapshot()
+
         # Same artifact-membership guard as schedule_set (shared argument).
         await self._require_source_in_artifact(org_id, team_id, project_id, source_id)
 
+        self._require_same_session(epoch)
         dep = await account.deployments_source_config_set(
-            org_id, team_id, project_id, source_id, trace_level, debug_out, self._actor()
+            org_id, team_id, project_id, source_id, trace_level, debug_out, actor
         )
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_source_config',
             request_data={
@@ -407,7 +557,8 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'source_config')
-        return self.build_response(request, body=dep)
+        self._require_same_session(epoch)
+        return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_schedule_pause(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Pause ONE source's schedule (cron/ttl kept; it just stops firing)."""
@@ -424,28 +575,35 @@ class DeployPipeCommands(_DeployBase):
     async def _deploy_run(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Start one deployed source NOW.
 
-        The same trusted team dispatch the scheduler uses (no stored
-        credential — the run executes AS THE TEAM and carries no human
-        identity; billing attributes to org+team, and who fired it is
-        recorded by the audit call below). Without this a deployment could
-        only ever run from a cron tick — no way to smoke-test a version or
-        fire an unscheduled source on demand.
+        The same trusted dispatch the scheduler uses (no stored credential
+        — the run is its publication's row of the unattended rung table, plan
+        8.3: the publisher's on ``@me``, the team's with no human identity on
+        ``@team``, the org's on ``@org`` and ``@public``; who fired it is
+        recorded by the audit call below). Only org admins run an ``@org`` or
+        ``@public`` publication now. Without this a deployment could only
+        ever run from a cron tick — no way to smoke-test a version or fire an
+        unscheduled source on demand.
         """
-        project_id = args.get('projectId')
+        project_id = self._registry_id(args.get('projectId'))
         source_id = args.get('sourceId')
-        if not project_id:
-            raise ValueError('projectId is required')
         if not source_id:
             raise ValueError('sourceId is required')
-        team_id = self._require_team(args, 'task.control')
+        team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
+        # One session's org and actor, before the first await (R314): the run
+        # starts only while that session is the connection's, and its audit
+        # row names who fired it
+        epoch, actor = self._session_snapshot()
 
         # The deployment must exist and be runnable — a disabled or errored
         # deployment must not run "just this once" through the back door.
         # Same artifact-membership guard as schedule_set/source_config: a
         # sourceId the deployed version does not contain must fail HERE as a
-        # validation error, not at launch with an engine-level message.
-        dep = await self._require_source_in_artifact(org_id, team_id, project_id, source_id)
+        # validation error, not at launch with an engine-level message. A
+        # request source takes no run-now: its callers start it
+        dep = await self._require_source_in_artifact(
+            org_id, team_id, project_id, source_id, unattended=True, fires='run'
+        )
         if dep.get('state') != 'enabled':
             raise ValueError(f'Deployment is {dep.get("state")} — enable it first')
 
@@ -470,39 +628,36 @@ class DeployPipeCommands(_DeployBase):
             # module is a TaskConn mixin — a top-level import would be circular.
             from ..task_server_facade import start_server_task_as_team
 
-            # Owner rung: a 'user~{uid}' slot is a PERSONAL (@me) deployment —
-            # the run is USER-owned (private storage/logs/visibility). Billing
-            # is ABSOLUTE: every publish stamped its billing/secrets team at
-            # pointer time, and runs only ever read the stamp — a missing one
-            # (stamped team deleted, or a pre-stamp record) refuses loudly
-            # instead of resolving anything.
-            billing_team = str(dep.get('billingTeamId') or '')
-            if team_id.startswith('user~'):
-                owner_kind, owner_user = 'user', team_id[len('user~') :]
-            else:
-                owner_kind, owner_user = 'team', ''
-                # Team records from before the stamp bill their own audience.
-                billing_team = billing_team or team_id
-            if not billing_team:
-                raise ValueError(
-                    'This deployment has no billing team — re-publish it after setting your development team'
-                )
+            # The run's row of the unattended rung table (plan 8.3): a
+            # personal (@me) pointer's run is the publisher's (private
+            # storage/logs/visibility), billed to the stamp written at pointer
+            # time — a missing one (stamped team deleted, or a pre-stamp
+            # record) refuses loudly instead of resolving anything; a team
+            # pointer's is the team's; an org or store pointer's the org's.
+            attribution = unattended_attribution(
+                team_id, org_id=org_id, billing_stamp=str(dep.get('billingTeamId') or '')
+            )
 
             # A manual run honors the source's execution settings but NOT its
             # run window: the ttl window belongs to scheduled fires — a run the
             # user started runs until it finishes or the user stops it.
             sched = (dep.get('schedules') or {}).get(source_id) or {}
-            token = await start_server_task_as_team(
+            # The store listing of the version this run starts (plan 8.4)
+            listing = await listing_of(account, org_id, project_id, dep['version'])
+            # The artifact, the listing and the source check awaited: a
+            # session replaced meanwhile is refused here, nothing started and
+            # the reservation released below
+            self._require_same_session(epoch)
+            key = await start_server_task_as_team(
                 self._server,
                 pipeline,
-                org_id=org_id,
-                team_id=billing_team,
+                attribution=attribution,
+                deployment=DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id),
                 trigger='manual',
                 ttl=None,
                 trace_level=sched.get('traceLevel') or 'full',
                 debug_out=bool(sched.get('debugOut')),
-                owner_kind=owner_kind,
-                owner_user_id=owner_user,
+                listing=listing,
             )
         except BaseException:
             # The start never completed — free the reservation so a retry (or
@@ -511,20 +666,27 @@ class DeployPipeCommands(_DeployBase):
             self._scheduler.release_run(team_id, project_id, source_id)
             raise
 
-        # Register the token with the scheduler so the next cron tick sees
-        # this run and skips instead of dispatching a second one (this
-        # overwrites the reservation marker with the real run token).
-        self._scheduler.register_manual_run(team_id, project_id, source_id, token)
+        # Register the control key with the scheduler so the next cron tick
+        # sees this run and skips instead of dispatching a second one (this
+        # overwrites the reservation marker with the real run key).
+        self._scheduler.register_manual_run(team_id, project_id, source_id, key)
         await account.deployments_mark_run(org_id, team_id, project_id, source_id)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_run',
             request_data={'projectId': project_id, 'teamId': team_id, 'sourceId': source_id, 'version': dep['version']},
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'run')
-        return self.build_response(request, body={'token': token, 'version': dep['version']})
+        self._require_same_session(epoch)
+        # The client gets the CONTROL ID in the token slot, the address beside
+        # it, like every other starter (plan section 1): terminate, status and
+        # the data verbs name the run by that id
+        control = self._server.control_by_key(key)
+        return self.build_response(
+            request, body={'token': control.control_id, 'address': control.address, 'version': dep['version']}
+        )
 
     # =========================================================================
     # PREVIEW — the single cron evaluator
@@ -562,3 +724,139 @@ class DeployPipeCommands(_DeployBase):
             except Exception as e:
                 return self.build_response(request, body={'valid': False, 'error': str(e), 'next': []})
         return self.build_response(request, body={'valid': True, 'next': occurrences})
+
+    # =========================================================================
+    # INTERFACES — what the publication that answers an address offers (plan 3.6)
+    # =========================================================================
+
+    async def _deploy_interfaces(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """The interface map of the publication that would answer ``address`` for this caller.
+
+        ONE pure read, no engine, no hold, no billing: the address is resolved
+        the way ``submit()`` resolves a name (the caller's ``@me`` row, their
+        teams in team order, the publisher's ``@public`` row — plan 3.2), the
+        pinned version's artifact is read SERVER-SIDE (the spec never leaves
+        the server), and the components are projected through the node
+        catalog's ``classType`` words. A caller learns nothing about a pipe it
+        could not call: a scoped key is refused outside its ``endpoints``, and
+        an address no rung serves is ``TASK_NOT_REGISTERED``.
+
+        Arguments: ``address`` (``[<root>/]developerId.pipelineId[.source]``;
+        the address resolves exactly as ``submit()`` resolves it, a source
+        segment included (on a rung with live controls it is that source's
+        control that answers, and a publication whose artifact lacks that
+        source yields to the next candidate, as it does for ``submit()``),
+        so discovery and execution pick the same publication; the map
+        covers the whole pipe whichever source is named; a root
+        names the one rung to read, ``@<team>/...`` or ``=team/<tid>/...``
+        for one team's publication). The retired ``team`` option is refused.
+
+        Body: ``{address, rung, version, teamId?, interfaces, sources,
+        parameters}`` where ``interfaces`` is ``{address: {classType:
+        [{nodeId, name}]}}`` — sources under their own address, every other
+        node under the pipe address (see ``interfaces.pipe_interfaces``) —
+        and ``sources`` is ``{source address: {nodeId, name, title, kind,
+        entry, lanes}}``, what each source's service declares about it (see
+        ``interfaces.pipe_sources``). The caller's ``@spec``
+        control answers before any publication (the spec it submitted;
+        ``version`` is None), as it does for ``submit()``; nothing has to be
+        running on any rung.
+        """
+        from .. import services_catalog
+        from ..address import build_address, refuse_team_option
+        from ai.common.parameters import describe_parameters
+
+        from ..interfaces import pipe_interfaces, pipe_sources
+        from ..task_control import RESOLVE_READ
+
+        # Step 1: who asks, for what
+        address = args.get('address')
+        if not isinstance(address, str) or not address:
+            raise ValueError('address is required')
+        account_info = self._account_info
+        if account_info is None:
+            raise PermissionError('Not authenticated')
+        # The resolution is for this session: one replaced while it awaits
+        # (a second `auth`) gets no permission check and no map (R314)
+        epoch = getattr(self, '_session_epoch', 0)
+        refuse_team_option(args)
+
+        # Step 2: THE decision every name call makes (TaskServer.resolve_target
+        # in read mode, plan 3.2): what answers this target for this caller, in
+        # the ladder's order — @spec, @me, the teams in team order, @public, or
+        # the one rung a root names — without starting anything. The answer is
+        # the caller's registered control (the spec it submitted; @spec has no
+        # publication, and a dormant control's spec stays readable) or a
+        # publication's pin with the registry artifact the decision read.
+        # Nothing has to be running on any rung; no rung answering is
+        # TASK_NOT_REGISTERED.
+        resolution = await self._server.resolve_target(account_info, address, 'task.data', mode=RESOLVE_READ)
+        self._require_same_session(epoch)
+        if resolution.pin is None:
+            body = await self._interfaces_of_control(resolution.control)
+            self._require_same_session(epoch)
+            return self.build_response(request, body=body)
+        parsed = resolution.target.address
+        pipe_address = build_address(parsed.developer_id, parsed.pipe_id)
+        pin = resolution.pin
+        deployment = pin.deployment
+        if pin.rung == 'team':
+            # A team publication is read with the same permission a data
+            # request on it needs; @me is the caller's own, @public is anyone's
+            self.verify_team_permission(deployment.team, 'task.data')
+
+        # Step 3: the pinned artifact the decision read, projected through the catalog
+        interfaces = await pipe_interfaces(
+            resolution.artifact, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
+        )
+        sources = await pipe_sources(
+            resolution.artifact, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
+        )
+        body: Dict[str, Any] = {
+            'address': pipe_address,
+            'rung': pin.rung,
+            'version': pin.version,
+            'interfaces': interfaces,
+            'sources': sources,
+            'parameters': describe_parameters(resolution.artifact),
+        }
+        if pin.rung == 'team':
+            body['teamId'] = deployment.team
+        self._require_same_session(epoch)
+        return self.build_response(request, body=body)
+
+    async def _interfaces_of_control(self, control: Any) -> Dict[str, Any]:
+        """
+        The interfaces body for a live control: the spec IT submitted, unresolved.
+
+        Args:
+            control: The resolved control.
+
+        Returns:
+            ``{address, rung, version: None, teamId?, interfaces, sources,
+            parameters}`` — a live run has no registry version to report.
+        """
+        from .. import services_catalog
+        from ..address import build_address, parse_address
+        from ai.common.parameters import describe_parameters
+
+        from ..interfaces import pipe_interfaces, pipe_sources
+
+        parsed = parse_address(control.address)
+        interfaces = await pipe_interfaces(
+            control.pipeline, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
+        )
+        sources = await pipe_sources(
+            control.pipeline or {}, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
+        )
+        body: Dict[str, Any] = {
+            'address': build_address(parsed.developer_id, parsed.pipe_id),
+            'rung': control.rung,
+            'version': None,
+            'interfaces': interfaces,
+            'sources': sources,
+            'parameters': describe_parameters(control.pipeline or {}),
+        }
+        if control.rung == 'team':
+            body['teamId'] = control.owner_id
+        return body

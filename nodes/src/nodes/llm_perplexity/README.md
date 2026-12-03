@@ -6,7 +6,7 @@ A RocketRide LLM node that connects Perplexity AI's Sonar models to a pipeline w
 
 Routes questions through Perplexity AI's Sonar family of models, each of which grounds responses in current web content rather than training data alone. The node is registered with `classType: llm` and the `invoke` capability, so agents and other LLM-consuming nodes can use it as a drop-in model connection. It can also be driven directly via the `questions`/`answers` lane pair.
 
-Uses `langchain-openai` (`ChatOpenAI`) against Perplexity's OpenAI-compatible endpoint at `https://api.perplexity.ai`. Temperature is fixed at `0`. The SDK's built-in retries are disabled; the node manages its own retry loop with per-model timeouts and exponential backoff (see "Timeouts and retries" below). Prompt length is checked against the model's token limit before each request, using a word-based estimate (approximately 0.75 words per token).
+Uses `langchain-openai` (`ChatOpenAI`) against Perplexity's OpenAI-compatible API (`https://api.perplexity.ai`), reached through the egress proxy on the node's connection (see Authentication). Temperature is fixed at `0`. The SDK's built-in retries are disabled; the node manages its own retry loop with per-model timeouts and exponential backoff (see "Timeouts and retries" below). Prompt length is checked against the model's token limit before each request, using a word-based estimate (approximately 0.75 words per token).
 
 ## Lanes
 
@@ -14,30 +14,47 @@ Uses `langchain-openai` (`ChatOpenAI`) against Perplexity's OpenAI-compatible en
 | ----------- | --------- | ---------------------------------------------------- |
 | `questions` | `answers` | Send a question directly, receive a generated answer |
 
-## Profiles
-
-Default: **Sonar** (`sonar`).
-
-| Profile | Model | Context tokens | Output tokens | Model source |
-| ------- | ----- | -------------- | ------------- | ------------ |
-| `sonar` **(default)** | `sonar` | 127,072 | 114,364 | manual |
-| `sonar-pro` | `sonar-pro` | 200,000 | 8,000 | manual |
-| `sonar-reasoning-pro` | `sonar-reasoning-pro` | 128,000 | 115,200 | manual |
-| `sonar-reasoning` | `sonar-reasoning` | 128,000 | 4,096 | manual |
-| `sonar-deep-research` | `sonar-deep-research` | 128,000 | 115,200 | manual |
-| `sonar-pro-search` | `sonar-pro-search` | 200,000 | 8,000 | OpenRouter |
-
-All profiles except `sonar-pro-search` use manually configured model metadata. The `sonar-pro-search` profile pulls token limits from OpenRouter.
-
 ## Configuration
 
-Choose a Sonar profile for the search and reasoning depth the pipeline needs. The
-profile supplies the model ID, context window, and output budget; only the Perplexity
-API key normally needs to be supplied.
+Choose a Sonar model from the **Model** selector for the search and reasoning depth
+the pipeline needs. Each listed model pins its model id, context window, and output
+budget; only a connection normally needs to be chosen (see Authentication). The default is
+**Sonar** (`sonar`).
+
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
+| Sonar **(default)** | `sonar` | 127,072 | 114,364 |
+| Sonar Pro | `sonar-pro` | 200,000 | 8,000 |
+| Sonar Reasoning Pro | `sonar-reasoning-pro` | 128,000 | 115,200 |
+| Sonar Reasoning | `sonar-reasoning` | 128,000 | 4,096 |
+| Sonar Deep Research | `sonar-deep-research` | 128,000 | 115,200 |
+| Perplexity: Sonar Pro Search | `sonar-pro-search` | 200,000 | 8,000 |
+| Custom model | _(user-specified)_ | editable | editable |
+
+### Custom model
+
+Select **Custom model** to enter a Perplexity model id exactly as Perplexity names it,
+its total context length in tokens, and its output token limit (at least 1,024). The
+custom defaults are 127,072 total tokens and 114,364 output tokens; set both to the
+actual limits of the model you select.
 
 ## Authentication
 
-Set `apikey` to a valid Perplexity AI API key in the selected profile's config panel. The key is validated at save time by sending a minimal 10-token probe request (`"Hi"`) to `https://api.perplexity.ai`. If the probe fails, a concise warning is surfaced rather than a raw error dump. For HTTP 401 responses that return an HTML page (a known Perplexity behavior), the node extracts the page title or `<h1>` text and formats it into a readable message.
+The node has no `apikey` field and holds no key. Its service declares a `perplexity`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Perplexity type: add one in Settings → Agent Connections with your Perplexity API key,
+then choose it for the node (for yourself, your team or the workspace). The node reaches
+Perplexity through the egress proxy, which writes the connection's key into each
+request; the node's client carries only a placeholder key. A pipeline started with no
+connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node
+("no connection chosen"). A pipe saved before connections existed still opens: the
+`apikey` it stored is dropped when it is converted. Saving the node checks its
+configuration against the schema and no longer test-calls Perplexity: a connection's
+key is tested in Agent Connections.
 
 To obtain an API key, visit [https://www.perplexity.ai/settings/api](https://www.perplexity.ai/settings/api).
 

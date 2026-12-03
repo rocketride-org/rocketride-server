@@ -54,6 +54,15 @@ def boot_engine(monkeypatch: Any, tmp_path: Any, published: Iterable[Any] = ()) 
     (tmp_path / 'index.html').write_text(f'<html><head><title>shell</title></head><body>{SHELL_BODY}</body></html>')
     monkeypatch.setattr(shell_mod, '_shell_root', str(tmp_path))
     monkeypatch.setattr(eaas, '_require_writable_task_data', lambda *a, **k: None)
+    # An open local server, whatever keys the machine that runs the tests
+    # holds: this server reads RR_APIKEY and refuses to start when only a
+    # client's ROCKETRIDE_APIKEY is set, and WebServer loads the .env beside
+    # the engine binary, which on a developer's machine holds exactly that.
+    import ai.web.server as web_server_mod
+
+    monkeypatch.setattr(web_server_mod, 'load_dotenv', lambda *a, **k: False)
+    monkeypatch.delenv('RR_APIKEY', raising=False)
+    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
     manifests = list(published)
 
     async def load(acct: Any = None, strict: bool = False, exclude: str = '', unreadable: Any = None) -> list:

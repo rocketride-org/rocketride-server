@@ -1,76 +1,19 @@
 """Tests for ALLOWED_MODULES allowlist and WebServer.use() validation."""
 
 import logging
+import os
 import signal
-import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Mock heavy third-party / internal dependencies that WebServer.__init__
-# pulls in so we can import the module without a full runtime environment.
-# ---------------------------------------------------------------------------
-
-_INJECTED_MODULES: list[str] = []
-_ORIGINAL_AI_WEB_SERVER = sys.modules.get('ai.web.server')
-
-
-def _inject(name: str, module: object) -> None:
-    """Insert *module* into sys.modules under *name* if absent, tracking it."""
-    if name not in sys.modules:
-        sys.modules[name] = module  # type: ignore[assignment]
-        _INJECTED_MODULES.append(name)
-
-
-# rocketride constants
-_mock_rocketride = MagicMock()
-_mock_rocketride.CONST_WS_PING_INTERVAL = 20
-_mock_rocketride.CONST_WS_PING_TIMEOUT = 20
-_inject('rocketride', _mock_rocketride)
-
-# depends (used transitively by ai.web.__init__)
-_inject('depends', MagicMock())
-
-# rocketlib (server.py imports debug; real module needs the engine's engLib)
-_inject('rocketlib', MagicMock())
-
-# ai.account and its sub-modules (ai.web.__init__ imports ai.account.account)
-_mock_ai_account = MagicMock()
-_inject('ai.account', _mock_ai_account)
-_inject('ai.account.account', _mock_ai_account)
-
-# ai.web.response (ai.web.__init__ imports from ai.web.response)
-_inject('ai.web.response', MagicMock())
-
-# ai.web.middleware
-_inject('ai.web.middleware', MagicMock())
-
-# ai.web.endpoints — provide attribute stubs the import line expects
-_mock_endpoints = MagicMock()
-for _name in ('use', 'ping', 'version', 'shutdown', 'status'):
-    setattr(_mock_endpoints, _name, MagicMock())
-_inject('ai.web.endpoints', _mock_endpoints)
-
-# ai.web.denied (server.py imports from .denied)
-_inject('ai.web.denied', MagicMock())
-
-# ai.constants
-_mock_constants = MagicMock()
-_mock_constants.CONST_DEFAULT_WEB_PORT = 5565
-_mock_constants.CONST_DEFAULT_WEB_HOST = '127.0.0.1'
-_mock_constants.CONST_WEB_WS_MAX_SIZE = 16 * 1024 * 1024
-_inject('ai.constants', _mock_constants)
-
-# dotenv
-_inject('dotenv', MagicMock())
-
-# uvicorn
-_inject('uvicorn', MagicMock())
-
-# Now we can safely import the module under test
-from ai.web.server import WebServer, _build_signal_safe_capture
+# The real modules, imported the way the sibling tests import them: the suite
+# runs inside the engine, which provides rocketlib, ai.account and the rest.
+# Stand-in modules placed in sys.modules would break the suite's own set-up
+# (tests/conftest.py imports ai.account.store around every test) whenever
+# this file runs without another test having loaded the real ones first
+from ai.web.server import WebServer, _build_bound_port_publisher, _build_signal_safe_capture
 from ai.modules import ALL as ALLOWED_MODULES
 
 
@@ -129,17 +72,6 @@ class TestAccessLogRedaction:
             assert len(redactors(name)) == 1, (name, logging.getLogger(name).filters)
 
 
-def teardown_module() -> None:
-    """Remove injected mocks from sys.modules to avoid leaking into other tests."""
-    for name in _INJECTED_MODULES:
-        sys.modules.pop(name, None)
-    _INJECTED_MODULES.clear()
-    if _ORIGINAL_AI_WEB_SERVER is None:
-        sys.modules.pop('ai.web.server', None)
-    else:
-        sys.modules['ai.web.server'] = _ORIGINAL_AI_WEB_SERVER
-
-
 # ============================================================================
 # ALLOWED_MODULES constant tests
 # ============================================================================
@@ -153,13 +85,10 @@ class TestAllowedModules:
 
     def test_allowed_modules_contains_expected_entries(self):
         expected = {
-            'chat',
             'clients',
             'data',
-            'dropper',
             'mcp',
             'pipe',
-            'remote',
             'services',
             'shell',
             'task',
@@ -199,9 +128,9 @@ class TestUseMethod:
         mock_import.return_value = mock_module
 
         server = _make_server()
-        server.use('chat')
+        server.use('services')
 
-        mock_import.assert_called_once_with('ai.modules.chat')
+        mock_import.assert_called_once_with('ai.modules.services')
         mock_module.initModule.assert_called_once_with(server, {})
 
     @patch('ai.web.server.importlib.import_module')
@@ -210,17 +139,17 @@ class TestUseMethod:
         mock_import.return_value = mock_module
 
         server = _make_server()
-        server.use('  CHAT  ')
+        server.use('  SERVICES  ')
 
-        mock_import.assert_called_once_with('ai.modules.chat')
+        mock_import.assert_called_once_with('ai.modules.services')
 
     @patch('ai.web.server.importlib.import_module')
     def test_use_does_not_reload_already_loaded_module(self, mock_import):
         server = _make_server()
         cached_module = MagicMock(initModule=MagicMock())
-        server.app.state.modules['chat'] = cached_module
+        server.app.state.modules['services'] = cached_module
 
-        server.use('chat')
+        server.use('services')
 
         mock_import.assert_not_called()
         cached_module.initModule.assert_not_called()
@@ -236,7 +165,8 @@ class TestSignalCapture:
         fake_server = SimpleNamespace(handle_exit=MagicMock(), _captured_signals=[])
         calls = []
 
-        server_module.uvicorn.server.HANDLED_SIGNALS = [handled_signal]
+        # uvicorn is the real module: its signal list is set for this test only
+        monkeypatch.setattr(server_module.uvicorn.server, 'HANDLED_SIGNALS', [handled_signal])
 
         def fake_signal(sig, handler):
             calls.append((sig, handler))
@@ -255,3 +185,81 @@ class TestSignalCapture:
             pass
 
         assert calls == [(handled_signal, fake_server.handle_exit)]
+
+
+# ============================================================================
+# The bound port and RR_BASE_URL with port 0
+# ============================================================================
+
+#: The port the fake bind below "assigns".
+BOUND_PORT = 54321
+
+
+def _bound_servers(port: int = BOUND_PORT) -> list:
+    """What uvicorn's Server.servers holds after a bind: servers with sockets that name their address."""
+    return [SimpleNamespace(sockets=[SimpleNamespace(getsockname=lambda: ('127.0.0.1', port))])]
+
+
+class _FakeUvicornServer:
+    """uvicorn.Server as WebServer uses it: startup binds, then servers holds the sockets."""
+
+    def __init__(self, config):
+        self.config = config
+        self.servers = []
+
+    async def startup(self, sockets=None):
+        self.servers = _bound_servers()
+
+
+@pytest.fixture
+def no_base_url(monkeypatch):
+    """RR_BASE_URL unset for the test, and whatever the test sets removed afterwards."""
+    monkeypatch.setenv('RR_BASE_URL', 'placeholder')
+    monkeypatch.delenv('RR_BASE_URL')
+
+
+class TestBoundPortPublisher:
+    """With port 0 the port is resolved, and RR_BASE_URL published, as soon as uvicorn has bound."""
+
+    async def test_on_bound_runs_after_the_original_startup_returns(self):
+        order = []
+        fake = SimpleNamespace(servers=[])
+
+        async def startup(sockets=None):
+            order.append(('startup', sockets))
+            fake.servers = _bound_servers()
+
+        fake.startup = startup
+        await _build_bound_port_publisher(fake, lambda: order.append('bound'))(sockets=None)
+        assert order == [('startup', None), 'bound']
+
+    async def test_a_startup_that_bound_nothing_publishes_nothing(self):
+        bound = MagicMock()
+        fake = SimpleNamespace(servers=[])
+
+        async def startup(sockets=None):
+            return None
+
+        fake.startup = startup
+        await _build_bound_port_publisher(fake, bound)()
+        bound.assert_not_called()
+
+    async def test_a_port_0_server_publishes_rr_base_url_once_bound(self, monkeypatch, no_base_url):
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+
+        # Nothing is bound yet, so nothing is published
+        assert 'RR_BASE_URL' not in os.environ
+
+        await web.server.startup()
+        assert os.environ['RR_BASE_URL'] == f'http://127.0.0.1:{BOUND_PORT}'
+        assert web.get_port() == BOUND_PORT
+
+    async def test_an_operators_rr_base_url_is_kept(self, monkeypatch):
+        monkeypatch.setenv('RR_BASE_URL', 'https://files.example.com')
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+
+        await web.server.startup()
+        assert os.environ['RR_BASE_URL'] == 'https://files.example.com'
+        assert web.get_port() == BOUND_PORT

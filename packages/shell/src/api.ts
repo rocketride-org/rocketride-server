@@ -61,7 +61,7 @@ import { commonStyles } from './themes/styles';
 import { useShellConnection } from './connection/ConnectionContext';
 import { useShellApiKey } from './ops/hostOps';
 import { useAuthUser, useLogout } from './hooks/useAuthUser';
-import { useWorkspace } from './components/workspace/WorkspaceContext';
+import { useWorkspace, useOptionalWorkspace } from './components/workspace/WorkspaceContext';
 import { useClient } from './hooks/useClient';
 import { useShellEvent } from './hooks/useShellEvent';
 import { useSubscriptions } from './hooks/useSubscriptions';
@@ -73,9 +73,11 @@ import { useAppComponent } from './hooks/useAppComponent';
 
 // Telemetry: the bound per-app reporter and the consent surface (the shell
 // owns the one analytics transport; apps carry no keys and no SDK). The
-// reporter is HANDED to the app — TelemetryProvider wraps the app outlet and
-// useReport() reads it; there is deliberately no public by-name registry, so
-// an app cannot name itself (or another app) into a reporter.
+// reporter is HANDED to the app: TelemetryProvider wraps the app outlet and
+// useReport() reads it. There is deliberately no public by-name registry. The
+// shell picks the stamp once, when it binds the reporter: the descriptor id,
+// or a telemetryId alias that only a first-party rocketride.* descriptor may
+// choose, and never 'shell' or another registered app's id.
 import { TelemetryProvider, useConsent, useReport } from './telemetry/TelemetryContext';
 import { openConsentBanner } from './telemetry/consentUi';
 // Module-level consent/experiment seams for app code that runs outside React
@@ -111,6 +113,8 @@ import { createToolChannel, asToolStateMessage, asToolEventMessage } from './com
 import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyMessage, DEFAULT_OP_TIMEOUT_MS } from './components/workspace/toolOps';
 import { typedToolChannel, useToolState, useConnectionReady, publishHostConnectionState, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
 import { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, usePref } from './components/workspace/prefsStore';
+import { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
+import { appPartition } from './workspace/workspaceStore';
 import { ToolHostProvider, useToolHost, createLoopbackPeer } from './components/workspace/toolHost';
 import { createOpBus, typedBusOps, registerOpHandlers, BusNoHandlerError, DEFAULT_BUS_REQUEST_TIMEOUT_MS } from './ops/busOps';
 import { attachRealmToRoot, createBusRouter, createLocalEndpointPair, DEFAULT_SUMMON_TIMEOUT_MS } from './ops/busBridge';
@@ -200,6 +204,11 @@ export type { ShellAppProps, AppDescriptor, DevToolProps, AppManifestEntry, Shel
 // manifest. settingStoreOf normalizes a schema's store declaration.
 export { registerSettings, getSettingsContributions, onSettingsContributionsChanged } from './components/workspace/settingsContributions';
 export type { SettingsContribution } from './components/workspace/settingsContributions';
+// Rich sections by registration: a realm registers a SOURCE of self-managed
+// panes (live nav entries) and every SettingsPage merges them, so a pane
+// built outside the shell reaches the cloud overlay and the VS Code tab alike.
+export { registerSettingsSections } from './components/workspace/settingsSections';
+export type { SettingsSectionSource } from './components/workspace/settingsSections';
 export type { TelemetryProviderProps, ConsentApi } from './telemetry/TelemetryContext';
 export type { ConsentState, ConsentChoice, ConsentOrigin } from './telemetry/consent';
 export type { ConsentedCapture, ConsentedReporter } from './telemetry/host';
@@ -249,6 +258,10 @@ export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, real
 export type { IPrefsBus, IPrefsHub } from './components/workspace/prefsStore';
 export { useGridConfigAnswering } from './components/data-grid/gridConfigAnswering';
 export type { PrefsStore, ShellPrefsMap, TypedPrefsStore } from './components/workspace/prefsStore';
+// The dev-tool strip's one list (workspace/devToolPins) and an app's prefs
+// partition name: what a host's strip reads and writes through the prefs store
+export { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
+export { appPartition } from './workspace/workspaceStore';
 
 // Tool host — host-wide capabilities beside the per-mount DevToolProps:
 // provided once per realm, read by tools, absent capabilities degrade
@@ -398,7 +411,9 @@ import { createActionsColumn, autoFormatter, badgeEl, buttonEl, avatarEl, monoEl
 import { createMessageGridPersistence, GRID_CONFIG_GET, GRID_CONFIG_SET, GRID_CONFIG_CLEAR } from './components/data-grid/gridConfigChannel';
 import { ChatView } from './components/chat/ChatView';
 import { MessageList } from './components/chat/components/MessageList';
+import { ChatInputField } from './components/chat/components/ChatInputField';
 import { MarkdownRenderer } from './components/chat/components/MarkdownRenderer';
+import { readmeImageAllowed } from './util/artifactUrl';
 import { useChatMessages } from './components/chat/hooks/useChatMessages';
 import { ConnectionCard, ConnectionCardAdd } from './components/connection-card/ConnectionCard';
 import { ConnectionManagerView } from './components/connection-manager/ConnectionManagerView';
@@ -417,6 +432,40 @@ import { OAUTH_ROOT_URL } from './auth/oauth';
 import { ITaskState, IServiceCapabilities, DEFAULT_TOOLCHAIN_STATE } from './types/project';
 import { getAppVersionOverride, applyAppVersionOverride, versionedEntryUrl } from './util/versionOverride';
 export type { AppVersionOverride } from './util/versionOverride';
+// How a launcher opens an entry: an app by its id, an agent (a published
+// pipeline, plan 9.1) through its host app with `params: { pipe }`. The one
+// rule the shell's own desktop and picker launch by, for hosts that draw
+// their own tiles (home-ui).
+import { isAgent, switchAppRequestOf } from './modules/desktop/launch';
+export type { LaunchableEntry } from './modules/desktop/launch';
+// The label a person reads for a stored catalog category: the one formatter
+// the desktop's tiles and the catalog picker both read (the stored value
+// stays the key; only the label changes).
+import { formatCategory } from './modules/desktop/formatCategory';
+// Whether the server withholds a subscription app's bundle from this account
+// (never subscribed, past due, canceled, first payment not made): the one
+// test the shell's load, its checkout gate and the catalog's action share.
+import { awaitsSubscription } from './util/appServing';
+// The node-config form: the one form handler over a service's resolved
+// property model (plan §5.6.5) — a recursive render over get/set/delete(path),
+// ghost defaults, selector recursion, descriptor validation, secret masking,
+// `${ROCKETRIDE_*}` autocomplete, upload and OAuth widgets, the expose chip.
+// MULTI-TOOL by design: the pipeline canvas's config panel, sql-ui's
+// connection editor and Agent Connections all render service configs
+// through it. It depends on no tool code; hosts that support consent flows
+// provide the OAuth environment through OAuthEnvProvider. Its pure model and
+// validator ride with it (the canvas's red-gear check and the API Params page
+// read the same model), and so do the field frame and the select widget, for
+// a container that draws a field of its own beside the form.
+import NodeConfigForm from './components/node-config/NodeConfigForm';
+import { OAuthEnvProvider } from './components/node-config/OAuthEnvContext';
+import { getAtPath, setAtPath, deleteAtPath, dottedNames, flattenLeaves, effectiveValue, hasConfigurableSchema, constantMarkers, isFlagged, selectorBranches, isReachable } from './components/node-config/model';
+import { validateConfig, withoutStaleCredentialValues } from './components/node-config/validate';
+import { credentialsDeclOf, withoutCredentialFields } from './components/node-config/credentialFields';
+import { PIPELINE_SCHEMA_VERSION, validationProblemFromResponse } from './components/node-config/pipelineSchema';
+import { PUBLIC_NAME_PATTERN, publicNameProblem } from './components/node-config/widgets/ExposeNameDialog';
+import PropertyField from './components/node-config/widgets/PropertyField';
+import EnumWidget from './components/node-config/widgets/EnumWidget';
 
 export {
 	Button, StatusBadge, StatusDot, EmptyState, Banner, InputField,
@@ -442,11 +491,22 @@ export {
 	GRID_CONFIG_CLEAR,
 	useDebouncedValue, useAnnouncements, formatBytes, formatDate,
 	formatDuration, formatDateValue,
-	ChatView, MessageList, MarkdownRenderer, useChatMessages,
+	ChatView, MessageList, MarkdownRenderer, useChatMessages, ChatInputField,
 	ConnectionCard, ConnectionCardAdd, ConnectionManagerView,
 	commonStyles,
 	applyTheme, isInVSCode, OAUTH_ROOT_URL,
 	ITaskState, IServiceCapabilities, DEFAULT_TOOLCHAIN_STATE,
+	// The node-config form, its OAuth environment, the field frame and select
+	// widget, the form model, the validator, the credentials block, the
+	// validate-payload stamp and response reader, and the expose-name rules
+	NodeConfigForm, OAuthEnvProvider, PropertyField, EnumWidget,
+	getAtPath, setAtPath, deleteAtPath, dottedNames, flattenLeaves,
+	effectiveValue, hasConfigurableSchema, constantMarkers,
+	isFlagged, selectorBranches, isReachable,
+	validateConfig, withoutStaleCredentialValues,
+	credentialsDeclOf, withoutCredentialFields,
+	PIPELINE_SCHEMA_VERSION, validationProblemFromResponse,
+	PUBLIC_NAME_PATTERN, publicNameProblem,
 };
 
 // Prop/config types for the kept components, plus platform data types —
@@ -454,6 +514,8 @@ export {
 export type { IButtonProps, ButtonVariant } from './components/button/Button';
 export type { IStatusBadgeProps, IStatusDotProps, StatusVariant } from './components/status-badge/StatusBadge';
 export type { IChatViewProps, ChatMessage, UseChatMessagesOptions, TextResult } from './components/chat/types';
+export type { ChatMessageBody, ChatMessageBodyRenderer } from './components/chat/types';
+export type { ChatInputFieldProps } from './components/chat/components/ChatInputField';
 export type { IConnectionCardProps, IConnectionCardAddProps } from './components/connection-card/ConnectionCard';
 export type { IConnectionManagerViewProps, IConnectionCardDisplay, IConnectionFormField } from './components/connection-manager/ConnectionManagerView';
 export type { IEmptyStateProps } from './components/empty-state/EmptyState';
@@ -488,6 +550,14 @@ export type { IGridFilterDef, IGridFilterOption, IFilterStripProps } from './com
 export type { IDataGridPersistence, DataGridLayout } from './components/data-grid/persistence';
 export type { IGridConfigGetDetail, IGridConfigSetDetail, IGridConfigClearDetail } from './components/data-grid/gridConfigChannel';
 export type { Announcement } from './hooks/useAnnouncements';
+// The node-config form's props, handle and exposure contract, the OAuth
+// environment, the model's config/schema/leaf types, a validation problem,
+// the credentials block, the OAuth brokers, and the field frame's and select
+// widget's props.
+export type { INodeConfigFormHandle, INodeConfigExposure } from './components/node-config/NodeConfigForm';
+export type { IOAuthEnv } from './components/node-config/OAuthEnvContext';
+export type { IConfigTree, INodeSchema } from './components/node-config/model';
+export type { IConfigProblem } from './components/node-config/validate';
 // =============================================================================
 // PLATFORM VIEW MODULES — the shared partition's shell half, now in-package
 // =============================================================================
@@ -650,6 +720,13 @@ export const shellApi = {
 	get createPrefsHub() { return createPrefsHub; },
 	get realmPrefsHub() { return realmPrefsHub; },
 	get usePref() { return usePref; },
+	get applyContainerOrder() { return applyContainerOrder; },
+	get containerIdOf() { return containerIdOf; },
+	get readDevToolPins() { return readDevToolPins; },
+	get readDevToolPinsOrDefault() { return readDevToolPinsOrDefault; },
+	get storeToolIds() { return storeToolIds; },
+	get DEV_TOOL_PINS_KEY() { return DEV_TOOL_PINS_KEY; },
+	get appPartition() { return appPartition; },
 	get ToolHostProvider() { return ToolHostProvider; },
 	get useToolHost() { return useToolHost; },
 	get createLoopbackPeer() { return createLoopbackPeer; },
@@ -733,12 +810,53 @@ export const shellApi = {
 	// The shared desktop page (greeting + quote + app-card grid) — consumed
 	// by every launcher host (hello, home, rocket-ui's Desktop page).
 	get DesktopView() { return DesktopView; },
+	// The catalog picker (Open / Add / Adding tiles over rrext_public_catalog
+	// + rrext_app desktop_add) — the one picker both launcher hosts mount.
 	// Desktop version selector — session override read + apply/clear
 	get getAppVersionOverride() { return getAppVersionOverride; },
 	get applyAppVersionOverride() { return applyAppVersionOverride; },
 	// Stable versioned entry URL (constructed, never minted — the server
 	// enforces entitlement per request on the /apps/<id>/v<N>/ route)
 	get versionedEntryUrl() { return versionedEntryUrl; },
+	// Launching an entry: the agent test and the shell:switchApp request
+	// (an agent opens its host app bound to its pipe)
+	get isAgent() { return isAgent; },
+	get switchAppRequestOf() { return switchAppRequestOf; },
+	// The label a person reads for a stored catalog category
+	get formatCategory() { return formatCategory; },
+	// The workspace context where there may be none: null outside a
+	// WorkspaceProvider (a host that mounts a tool with no workspace), where
+	// useWorkspace() throws. A hook, so it is never called inside try/catch.
+	get useOptionalWorkspace() { return useOptionalWorkspace; },
+	// Whether a subscription app's bundle is withheld until the account subscribes
+	get awaitsSubscription() { return awaitsSubscription; },
+	// The node-config form, its OAuth environment, the field frame and select
+	// widget, the form model, the validator, the credentials block, the
+	// validate-payload stamp and response reader, and the expose-name rules
+	get NodeConfigForm() { return NodeConfigForm; },
+	get OAuthEnvProvider() { return OAuthEnvProvider; },
+	get PropertyField() { return PropertyField; },
+	get EnumWidget() { return EnumWidget; },
+	get getAtPath() { return getAtPath; },
+	get setAtPath() { return setAtPath; },
+	get deleteAtPath() { return deleteAtPath; },
+	get dottedNames() { return dottedNames; },
+	get flattenLeaves() { return flattenLeaves; },
+	get effectiveValue() { return effectiveValue; },
+	get hasConfigurableSchema() { return hasConfigurableSchema; },
+	get constantMarkers() { return constantMarkers; },
+	get isFlagged() { return isFlagged; },
+	get selectorBranches() { return selectorBranches; },
+	get isReachable() { return isReachable; },
+	get validateConfig() { return validateConfig; },
+	get withoutStaleCredentialValues() { return withoutStaleCredentialValues; },
+	get credentialsDeclOf() { return credentialsDeclOf; },
+	get withoutCredentialFields() { return withoutCredentialFields; },
+	get PIPELINE_SCHEMA_VERSION() { return PIPELINE_SCHEMA_VERSION; },
+	get validationProblemFromResponse() { return validationProblemFromResponse; },
+	get PUBLIC_NAME_PATTERN() { return PUBLIC_NAME_PATTERN; },
+	get publicNameProblem() { return publicNameProblem; },
+	get readmeImageAllowed() { return readmeImageAllowed; },
 } as const;
 
 // =============================================================================
@@ -785,6 +903,16 @@ export {
 	TelemetryProvider, useReport, useConsent, openConsentBanner,
 	// Module-level consent/experiment seams (roulette, signup attribution, replay resume)
 	getConsentState, subscribeConsent, consentExpiresAt, getConsentedCapture, resumeSignedOutCapture,
+	// Launching an entry: the agent test and the shell:switchApp request
+	isAgent, switchAppRequestOf,
+	// The label a person reads for a stored catalog category
+	formatCategory,
+	// The workspace context where there may be none (null outside a WorkspaceProvider)
+	useOptionalWorkspace,
+	// Whether a subscription app's bundle is withheld until the account subscribes
+	awaitsSubscription,
+	// Whether a published document's image may load (our artifact store or an inline data:image)
+	readmeImageAllowed,
 };
 
 /**

@@ -30,12 +30,10 @@
 
 /** Variables substituted into every template file. */
 export interface TemplateVars {
-	/** App id, e.g. 'acme.brandy'. */
+	/** App slug, e.g. 'brandy' — the files never carry a developer namespace. */
 	appId: string;
 	/** Display name, e.g. 'Brand Studio'. */
 	appName: string;
-	/** Publisher slug for appManifest.publisher — the organization developer id, or 'local' when none. */
-	publisher: string;
 	/** MF container name (dots/hyphens → underscores). */
 	moduleId: string;
 	/** Dev-server port for `rsbuild dev`. */
@@ -84,8 +82,8 @@ const TS_HEADER = `// ==========================================================
 function packageJson(v: TemplateVars): string {
 	return `${JSON.stringify(
 		{
-			// npm forbids uppercase in package names; the app id may carry it
-			name: v.appId.replace(/\./g, '-').toLowerCase(),
+			// npm forbids uppercase in package names; the slug may carry it
+			name: `${v.appId.toLowerCase()}-ui`,
 			version: '0.1.0',
 			private: true,
 			// No "type" field: the rsbuild config is .mts (self-declaring ESM),
@@ -93,8 +91,9 @@ function packageJson(v: TemplateVars): string {
 			description: `${v.appName} — a RocketRide app`,
 			license: 'MIT',
 			appManifest: {
+				// The SLUG: the organization that deploys the app attaches its
+				// developer id (the registry name is <developerId>.<slug>)
 				id: v.appId,
-				publisher: v.publisher,
 				name: v.appName,
 				description: `${v.appName} — a RocketRide app`,
 				// Every scaffold ships a real icon + README so the PACKAGE tab's
@@ -158,8 +157,9 @@ function packageJson(v: TemplateVars): string {
 
 /**
  * rsbuild.config.mts — the standalone MF remote shape from
- * .rocketride/docs/ROCKETRIDE_APPS.md: moduleId derived from appManifest.id
- * in-config, the src/index.ts async boundary as the entry, shell shared.
+ * .rocketride/docs/ROCKETRIDE_APPS.md: the container named <developerId>_<slug>
+ * from RR_DEVELOPER_ID (local_<slug> without one; the server names a deployed
+ * build from the registry row), the src/index.ts async boundary as the entry, shell shared.
  */
 function rsbuildConfig(v: TemplateVars): string {
 	return `${TS_HEADER}
@@ -170,8 +170,15 @@ import { pluginReact } from '@rsbuild/plugin-react';
 import { pluginModuleFederation } from '@module-federation/rsbuild-plugin';
 
 // Module Federation remote: the shell loads ./AppDescriptor at runtime.
+// The container name is the app's REGISTRY name with separators as
+// underscores, <developerId>_<slug>. The host that runs the dev loop passes
+// the organization's developer id as RR_DEVELOPER_ID; without one (an
+// organization that has not claimed its id, or rsbuild run by hand) the
+// reserved local namespace applies: local_<slug>. A deployed build is named
+// by the server from the registry row, never by this file.
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'));
-const moduleId = (pkg.appManifest?.id ?? 'unknown').replace(/[^a-zA-Z0-9_$]/g, '_');
+const appSlug = String(pkg.appManifest?.id ?? 'unknown').split('.').pop();
+const moduleId = \`\${process.env.RR_DEVELOPER_ID || 'local'}.\${appSlug}\`.replace(/[^a-zA-Z0-9_$]/g, '_');
 
 export default defineConfig(() => ({
 	plugins: [
@@ -291,7 +298,14 @@ function globalDts(): string {
 	return `${TS_HEADER}
 /** RocketRide pipeline files — JSON with a .pipe extension (see the .pipe
  * rule in rsbuild.config.mts). Import one and pass it to
- * client.use({ pipeline }) — browser bundles cannot use filepath loading. */
+ * client.use({ pipeline }) — browser bundles cannot use filepath loading.
+ * Run it through the client from useShellConnection() (or useClient()): that
+ * client adds your app's id, appId, to the run, so the run is your app's and
+ * works for users whose organization has no developer id. A client from
+ * getClient() adds nothing; pass the id yourself there, as
+ * client.use({ pipeline, appId: useWorkspace().activeAppId }), but only when
+ * it is a registry name (developerId.slug): a local.<slug> preview has none,
+ * so leave appId out there, as the app's client does. */
 declare module '*.pipe' {
 	const value: Record<string, unknown>;
 	export default value;
@@ -319,7 +333,7 @@ import type { AppDescriptor } from 'shell';
 import App from './App';
 
 const descriptor: AppDescriptor = {
-	id: '${v.appId}',
+	id: '${v.appId}', // the slug, as in package.json appManifest.id
 	name: '${v.appName}',
 	branding: { appName: '${v.appName}' },
 	app: App,
@@ -533,20 +547,19 @@ export default App;
  * The scaffolded placeholder icon — a neutral rounded tile with an abstract
  * rocket mark. Deliberately generic: it exists so the PACKAGE tab's icon
  * readiness starts green and tiles never render the bare fallback glyph;
- * replacing it is the developer's first branding act.
- *
- * @returns The icon.svg file content.
+ * replacing it is the developer's first branding act. The app scaffold
+ * writes it; the pipeline scaffold writes no icon (`PIPE_ICON_SVG` names the
+ * same bytes). The Python scaffold
+ * (packages/client-python/src/rocketride/_app_scaffold.py, PLACEHOLDER_ICON_SVG)
+ * mirrors it.
  */
-function placeholderIcon(): string {
-	return (
-		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n' +
-		'\t<rect width="64" height="64" rx="14" fill="#4F46E5"/>\n' +
-		'\t<path d="M32 12c8 6 12 14 12 24l-6 8H26l-6-8c0-10 4-18 12-24z" fill="#FFFFFF"/>\n' +
-		'\t<circle cx="32" cy="30" r="5" fill="#4F46E5"/>\n' +
-		'\t<path d="M24 46l-4 8 8-4zM40 46l4 8-8-4z" fill="#C7D2FE"/>\n' +
-		'</svg>\n'
-	);
-}
+export const PLACEHOLDER_ICON_SVG =
+	'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n' +
+	'\t<rect width="64" height="64" rx="14" fill="#4F46E5"/>\n' +
+	'\t<path d="M32 12c8 6 12 14 12 24l-6 8H26l-6-8c0-10 4-18 12-24z" fill="#FFFFFF"/>\n' +
+	'\t<circle cx="32" cy="30" r="5" fill="#4F46E5"/>\n' +
+	'\t<path d="M24 46l-4 8 8-4zM40 46l4 8-8-4z" fill="#C7D2FE"/>\n' +
+	'</svg>\n';
 
 /**
  * The scaffolded starter README — what the app does and how to work on it.
@@ -584,7 +597,7 @@ export function renderTemplate(name: TemplateName, vars: TemplateVars, frame: Fr
 		{ path: 'package.json', content: packageJson(vars) },
 		// The app DOCUMENT (.pipe-style): opening this file is opening the
 		// app in the App Builder; it carries the binding id as JSON.
-		{ path: `${vars.appId.split('.').pop()}.rrapp`, content: `${JSON.stringify({ id: vars.appId }, null, 2)}\n` },
+		{ path: `${vars.appId}.rrapp`, content: `${JSON.stringify({ id: vars.appId }, null, 2)}\n` },
 		{ path: 'rsbuild.config.mts', content: rsbuildConfig(vars) },
 		{ path: 'tsconfig.json', content: tsconfigJson() },
 		// App-level ignore: the workspace root carries the full set, but the
@@ -594,7 +607,7 @@ export function renderTemplate(name: TemplateName, vars: TemplateVars, frame: Fr
 		{ path: '.gitignore', content: 'node_modules/\ndist/\n' },
 		// The manifest's icon/readme point at these — scaffolded so every new
 		// app starts PACKAGE-ready instead of accumulating warnings.
-		{ path: 'icon.svg', content: placeholderIcon() },
+		{ path: 'icon.svg', content: PLACEHOLDER_ICON_SVG },
 		{ path: 'README.md', content: readmeMd(vars) },
 		{ path: 'src/index.ts', content: asyncBoundary() },
 		{ path: 'src/global.d.ts', content: globalDts() },

@@ -160,6 +160,33 @@ class IStore(ABC):
         pass
 
     @abstractmethod
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create a file holding ``data`` only when no file is at ``filename``, atomically.
+
+        Of any number of concurrent calls for one path, on any number of
+        servers sharing the backend, exactly one creates the file; the others
+        find it there and leave it as it is. Each backend uses its own atomic
+        primitive (an exclusive link or rename on a filesystem, a conditional
+        put on an object store), never a check followed by a write. A reader
+        sees no file or the whole of ``data``, never part of it.
+
+        A backend that retries a request whose first attempt landed reports
+        the file as already there: a caller that needs the stored value reads
+        it back rather than trusting its own.
+
+        Args:
+            filename: Relative path to the file.
+            data: The bytes of the new file.
+
+        Returns:
+            True when this call created the file; False when a file was already there.
+
+        Raises:
+            StorageError: If the write fails for any other reason.
+        """
+
+    @abstractmethod
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:  # noqa: D102
         """
         Delete file with optional version check.
@@ -172,6 +199,44 @@ class IStore(ABC):
             StorageError: If file doesn't exist, delete fails, or version mismatch
         """
         pass
+
+    async def delete_tree(self, prefix: str) -> int:
+        """
+        Delete every file under a prefix (the store's ``rmtree``).
+
+        The provider-neutral default lists the prefix and deletes each file;
+        a provider with real directories overrides it to remove the
+        directory itself as well (the filesystem provider), so nothing of
+        the tree remains. A prefix with no files is a no-op, never an
+        error: the caller is removing storage that may already be gone.
+
+        Args:
+            prefix: Directory-style prefix (a trailing ``/`` is added when
+                missing, so a sibling whose name merely starts with the
+                prefix is never touched).
+
+        Returns:
+            The number of files deleted.
+
+        Raises:
+            StorageError: If a listing or a delete fails.
+        """
+        if not prefix:
+            raise StorageError('delete_tree requires a non-empty prefix')
+        if not prefix.endswith('/'):
+            prefix += '/'
+        deleted = 0
+        for filename in await self.list_files(prefix):
+            # A provider that normalizes the trailing slash away would list
+            # ``v10/`` under ``v1/``: the tree boundary is enforced here.
+            if not filename.replace('\\', '/').startswith(prefix):
+                continue
+            try:
+                await self.delete_file(filename)
+            except StorageNotFoundError:
+                continue
+            deleted += 1
+        return deleted
 
     async def get_modified_time(self, filename: str) -> float:
         """
@@ -480,8 +545,8 @@ class Store:
     # constructor stays reachable for backend-specific tests only.
     _instance: 'Optional[Store]' = None
 
-    # Guards lazy creation: two threads racing instance() (e.g. node init in
-    # the engine subprocess via engine_file_store) must never each build a
+    # Guards lazy creation: two threads racing instance() (e.g. two handlers
+    # building a node's self.files at once) must never each build a
     # Store — the loser's copy would carry its own _shared_handles /
     # _shared_write_locks and silently defeat cross-instance write exclusion.
     _instance_lock = threading.Lock()
@@ -567,51 +632,47 @@ class Store:
                  and may NOT name a foreign one (mismatch raises) — only
                  internal/engine identities address other users' namespaces,
                  and must pass it explicitly.
-            root: ENGINE contexts only — the task-file storage anchor
-                 (``storage.root``) all plain paths resolve under; see
-                 FileStore.__init__.
+            root: ENGINE contexts only — the ``.node-storage`` folder all
+                 paths resolve under; see FileStore.__init__.
 
         Returns:
             A new FileStore bound to (singleton store, client_id, ctx).
         """
         return cls.instance()._file_store(ctx, client_id, root)
 
-    @staticmethod
-    def _get_current_task() -> 'Optional[dict]':
-        """The engine's currently-executing task file (rocketlib.getTask).
-
-        Isolated for testability and for running outside the engine (plain
-        python has no rocketlib) — both simply report 'no task'.
-        """
-        try:
-            from rocketlib import getTask
-        except ImportError:
-            return None
-        return getTask()
-
     @classmethod
-    def engine_file_store(cls) -> 'Optional[FileStore]':
-        """A FileStore for the CURRENT engine task — fully transparent to
-        nodes: identity and the storage anchor come from the task file the
-        engine published (rocketlib.getTask), never from the environment
-        and never from per-node jobConfig plumbing.
+    def node_file_store(cls, owner: str, conn_id: str) -> 'FileStore':
+        """
+        The FileStore behind a node's ``self.files``: the ``.node-storage`` folder of one resolved scope (plan 5.7).
+
+        The server builds it per request from the scope the binding resolved
+        to (``door_scope.resolve_door_scope``), never from anything the engine
+        subprocess says, so a node can neither name nor reach another scope's
+        folder. The engine context is the most restricted one: plain relative
+        paths inside the folder, every root refused.
+
+        Args:
+            owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``).
+            conn_id: Whose handles these are: the engine they were opened
+                from, so they close with it.
 
         Returns:
-            An engine-context FileStore anchored at the task's
-            ``storage.root`` (the owner's tree for dev runs, a
-            task-specific team subtree for deploy runs), or None when no
-            task is running or it carries no identity.
+            An engine-context FileStore rooted at ``node_storage_root(owner)``.
+
+        Raises:
+            ValueError: The owner is not a kind-qualified identity with a path-safe id.
         """
-        from .file_store import FileStore  # noqa: F401  (return type)
+        from .audience import parse_owner
+        from .file_store import node_storage_root
         from .models import RequestContext
 
-        task = cls._get_current_task() or {}
-        identity = task.get('identity') or {}
-        client_id = str(identity.get('userId') or '').strip()
-        if not client_id:
-            return None
-        root = str((task.get('storage') or {}).get('root') or '').strip() or None
-        return cls.file_store(RequestContext.engine(client_id), client_id=client_id, root=root)
+        # Step 1: the folder, validated (a malformed owner fails here, before any store exists)
+        root = node_storage_root(owner)
+
+        # Step 2: the engine view over it; the scope's id names the namespace
+        # only for the record, every path resolves under the root
+        client_id = parse_owner(owner).id
+        return cls.file_store(RequestContext.engine(client_id, conn_id=conn_id), client_id=client_id, root=root)
 
     # =========================================================================
     # Public Static Methods
@@ -704,7 +765,7 @@ class Store:
 
         Instances are cheap per-consumer wrappers and identity must NEVER be
         cached — a user's concurrent sessions can carry different permission
-        envelopes (PAT-scoped sessions, synthetic tk_/pk_ sessions). The
+        envelopes (PAT-scoped sessions, the deploy dispatch's synthetic sessions). The
         shared write-lock/handle registries live on this Store, so
         non-caching loses no coordination.
 
@@ -733,8 +794,8 @@ class Store:
         if is_session:
             # Sessions anchor to their own namespace, always — derived from
             # the authenticated identity, never from an explicit client_id.
-            # A session-shaped ctx with no userId (e.g. a task-scoped
-            # AccountInfo built from an empty control.userId) is rejected
+            # A session-shaped ctx with no userId (e.g. a team-owned deploy
+            # run's synthetic AccountInfo, which carries no user) is rejected
             # outright: accepting a client_id for it would unlock an
             # arbitrary user's store.
             session_user = getattr(ctx.account_info, 'userId', '') or ''

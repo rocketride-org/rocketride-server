@@ -22,11 +22,12 @@
 
 // =============================================================================
 // The React seams apps reach telemetry through. The shell wraps the app outlet
-// in <TelemetryProvider reporter={getReporter(activeAppId)}>; components call
-// useReport() for the bound reporter, module-level code calls getReporter()
-// (host.ts). Reporters are closed over the DESCRIPTOR's app id — nothing
-// re-initialises on app switch, and a late event from a backgrounded app
-// stamps its true emitter. useConsent() is the read-only consent surface plus
+// in <TelemetryProvider reporter={appReporter(activeAppId, descriptor, ids)}>
+// (host.ts), which binds the reporter to the descriptor's stamp: its id, or a
+// first-party telemetryId alias. Components call useReport() for that bound
+// reporter. Reporters are cached by stamp and fixed for the app's lifetime, so
+// nothing re-initialises on app switch, and a late event from a backgrounded
+// app stamps its true emitter. useConsent() is the read-only consent surface plus
 // the one affordance to change it (the Settings Privacy section).
 // =============================================================================
 
@@ -44,7 +45,7 @@ const TelemetryContext = createContext<Reporter>(NOOP_REPORTER);
 
 /** Props for the provider the shell wraps the app outlet in. */
 export type TelemetryProviderProps = {
-	/** The active app's bound reporter (host.ts getReporter). */
+	/** The active app's bound reporter (host.ts appReporter). */
 	reporter: Reporter;
 	children?: React.ReactNode;
 };
@@ -72,6 +73,23 @@ export const TelemetryProvider: React.FC<TelemetryProviderProps> = ({ reporter, 
  */
 export function useReport(): Reporter {
 	return useContext(TelemetryContext);
+}
+
+/**
+ * `node` carrying `reporter`, for nodes the shell renders OUTSIDE the app's
+ * subtree (AppLayout's sidebar and status bar), so a component there reports
+ * as the app does. A bare context provider, deliberately NOT a
+ * TelemetryProvider: the page-active flag stays the app outlet's own, and a
+ * second provider would mark the page inactive whenever the sidebar node
+ * unmounted. The no-op reporter (outside an app) is not carried.
+ *
+ * @param node - The node to carry the reporter.
+ * @param reporter - The reporter from {@link useReport}.
+ * @returns The node, wrapped when there is a reporter to carry.
+ */
+export function withReporter(node: React.ReactNode, reporter: Reporter): React.ReactNode {
+	if (node == null || reporter === NOOP_REPORTER) return node;
+	return <TelemetryContext.Provider value={reporter}>{node}</TelemetryContext.Provider>;
 }
 
 /** What useConsent returns: the device's consent state and the way to change it. */

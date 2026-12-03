@@ -7,8 +7,9 @@ A RocketRide source and target endpoint for S3 buckets: Amazon S3 itself, or any
 The node scans objects in one or more buckets and feeds them into the pipeline
 on the `tags` lane, and can export, download, or delete objects as a target.
 It registers two services backed by the same implementation: `aws` for Amazon
-S3, addressed by region, and `objstore` for S3-compatible stores, addressed by
-endpoint URL. Pick `objstore` for anything that is not Amazon S3.
+S3 and `objstore` for S3-compatible stores. Both reach their store the same
+way, through an S3 connection; the two differ only in the URLs of the objects
+they name.
 
 ## Lanes
 
@@ -18,19 +19,31 @@ endpoint URL. Pick `objstore` for anything that is not Amazon S3.
 
 ## Configuration
 
-Both services take an access key and secret key, and paths in the form
-`bucket/folder/*` for include and exclude. The first path component is always
-the bucket.
+### The S3 connection
 
-### aws
+The store, its region and its access key are not the node's. They belong to an
+**S3** connection in Settings > Agent Connections, which holds:
 
-Set the region the buckets live in. The endpoint is derived from it, so no URL
-is needed.
+- the endpoint: `https://s3.<region>.amazonaws.com` on AWS, or an S3-compatible
+  store's URL, such as `http://127.0.0.1:9000` for a local MinIO;
+- the region requests are signed for;
+- the access key ID and secret, and a session token for temporary credentials;
+- the buckets the connection may reach.
 
-### objstore
+Choose a connection for the node at any level (you, a team, the workspace). The
+node never sees the key. Every request goes through the egress proxy, which
+checks that the connection grants it and signs it with the key. A store on a
+private address (`localhost`, a LAN host) is reached only where the RocketRide
+server allows private addresses.
 
-Set the store's endpoint URL, e.g. `localhost:9000` for a local MinIO.
-`useSSL` defaults to true; set it to false for a plain HTTP endpoint.
+### Buckets
+
+`buckets` lists the buckets the node reads. It is the node's credential scope,
+so the connection must list every one of them. Include and exclude paths take
+the form `bucket/folder/*`, and the first segment of every include path must be
+one of `buckets`: a path in any other bucket is refused, and so is a pattern in
+the bucket's place (`*/folder/*`). Scanning the root lists the node's own
+buckets. The node never asks for the account's bucket listing.
 
 ## Notes
 
@@ -40,6 +53,40 @@ Both services name the same `objstore` library, which the engine loads once,
 on the first lookup of either. That load registers both services' factories
 and initializes the AWS SDK, which is shut down again when the engine unloads
 its nodes.
+
+### Through the egress proxy
+
+The node sends each request to its connection's proxy URL, `<proxy>/h/s3`, in
+path style (`/h/s3/<bucket>/<key>`). It carries the node's label in
+`x-rr-credential` and the engine's token in `x-rr-engine`, and no signature:
+the node signs nothing, and sends each body unhashed (`UNSIGNED-PAYLOAD`).
+The SDK computes a checksum only where an operation requires one (it is sent
+as a header, never as an aws-chunked trailer), and no redirect is followed.
+The proxy's TLS is verified, under k8s against the CA the task names. The AWS
+SDK reads no region, profile or instance metadata from its environment, and
+ignores the engine's system proxy. Its own log stops at Warn, because its
+request headers carry the engine's token. The node drops a key's leading `/`
+(so `/x` is the key `x`); any other key S3 takes reaches the store: the proxy
+sends it on byte for byte, whatever it holds (`/`, `%`, `\`, empty or `.`
+segments, spaces, UTF-8). It refuses only a key that climbs above its
+bucket with `..` (such as `../x`), one that reads back to its bucket and names
+no object (such as `a/..`), one holding NUL, or a `%` that starts no escape,
+and the node reports the proxy's reason as it gave it.
+
+### Saved pipes
+
+A pipe saved with the old fields converts when it is opened, validated,
+started or published:
+
+- `url`, `accessKey`, `secretKey`, `region` and `useSSL` (the `parameters`
+  group) are dropped;
+- the store (`objstore`'s URL) or the region (`aws`) the pipe used is named, so
+  a connection can be chosen for it;
+- `buckets` is filled from the include paths' first segments, with a warning
+  naming them.
+
+The node's key store and endpoint URL are keyed by its buckets now, not by the
+old URL and access key, so a converted node scans once in full.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

@@ -58,6 +58,15 @@ export interface Pipeline {
 	}>;
 	source?: string;
 	project_id?: string;
+	/**
+	 * The store listing (plan §9, C.17b). Every pipeline carries one: a save
+	 * from PACKAGE, the packers and the deploy door each add the default
+	 * block to a pipeline that has none. Its shape is the
+	 * SDK's `PipeStoreBlock` (`rocketride`); kept loose here because this
+	 * parser compiles in the VS Code extension host too and never validates
+	 * the block (the publish door does).
+	 */
+	store?: Record<string, unknown>;
 }
 
 /** One source component, parsed for the sidebar/run surfaces. */
@@ -70,7 +79,7 @@ export interface ParsedSourceComponent {
 	icon: string;
 }
 
-/** The parse result for one `.pipe` / `.pipe.json` file. */
+/** The parse result for one `.pipe` file. */
 export interface ParsedPipelineFile {
 	filePath: string;
 	isValid: boolean;

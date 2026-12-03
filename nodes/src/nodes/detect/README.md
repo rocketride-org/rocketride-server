@@ -19,12 +19,12 @@ The node buffers each completed image stream, runs the selected detector, and ca
 
 ## Profiles
 
-Default: **RF-DETR — Common Objects (COCO, 80 classes, default)** (`rfdetr`).
+Default: **RF-DETR - Common Objects (COCO, 80 classes, default)** (`rfdetr`).
 
 | Profile | Backend | Use |
 | --- | --- | --- |
-| RF-DETR — Common Objects (COCO, 80 classes, default) **(default)** | `rfdetr` | Closed-set common-object detection. |
-| MM-Grounding-DINO — Open-Vocabulary (any prompt) | `mmgdino` | Prompt-driven open-vocabulary detection. |
+| RF-DETR - Common Objects (COCO, 80 classes, default) **(default)** | `rfdetr` | Closed-set common-object detection. |
+| MM-Grounding-DINO - Open-Vocabulary (any prompt) | `mmgdino` | Prompt-driven open-vocabulary detection. |
 
 ## Configuration
 
@@ -36,7 +36,7 @@ The RF-DETR profile is the default and supplies the `rfdetr` engine. The MM-Grou
 
 ### Detection prompt
 
-This field is required for the prompt-driven MM-Grounding-DINO backend: startup fails when that backend has no non-empty prompt. It accepts period- or comma-separated terms, such as `person . car . dog`; the runtime splits either separator into the classes it passes to the detector. Use it to name objects or describe attributes such as `red car` or `person in a hat`. The field description explicitly warns that spatial relationships are not supported, so a prompt such as `the car on the left` can return all cars rather than only the left one.
+This field is required for the prompt-driven MM-Grounding-DINO backend. The prompt and the threshold are per-call parameters, so a caller may pass its own; the node checks the call's prompt when the call begins, and a call whose prompt names no class fails with an error that tells the caller to pass a prompt naming at least one class (or, on the configured prompt, to set one in the UI and restart the pipeline). It accepts period- or comma-separated terms, such as `person . car . dog`; the runtime splits either separator into the classes it passes to the detector. Use it to name objects or describe attributes such as `red car` or `person in a hat`. The field description explicitly warns that spatial relationships are not supported, so a prompt such as `the car on the left` can return all cars rather than only the left one.
 
 ### Confidence threshold
 
@@ -50,7 +50,7 @@ With a model server configured, detection runs there. Otherwise it runs locally 
 
 ### Output and failures
 
-The image output draws lime rectangles and labels containing each detection's label and score. If image decoding, detection, or output generation fails for a frame, the node logs a warning, drops that frame, and emits no image or text output for it.
+The image output draws lime rectangles and labels containing each detection's label and score. If a frame cannot be decoded, or detection or writing the outputs fails, the node raises an error that names the cause, and the engine marks the object as failed: the image, or the whole video the frame came from. The task goes on with the next object. Output already written is not withdrawn, such as the detections JSON when only the annotated image fails, or other frames of the same video.
 
 ## Upstream docs
 

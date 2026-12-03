@@ -211,11 +211,15 @@ class TeamInfo(TypedDict):
         id (str): Unique identifier for the team.
         name (str): Human-readable display name.
         permissions (list[str]): Permission strings granted to this team.
+        audience (str): The team's audience as the server composes it
+            (``=team/<tid>``): what a deploy verb's ``teamId`` takes for this
+            team. Pass it unchanged; never build or parse one.
     """
 
     id: str
     name: str
     permissions: list[str]
+    audience: NotRequired[str]
 
 
 class OrgInfo(TypedDict):
@@ -230,6 +234,9 @@ class OrgInfo(TypedDict):
             organisation registers as a marketplace developer (always absent on OSS).
         permissions (list[str]): Permission strings granted at the org level.
         teams (list[TeamInfo]): Teams within this organisation that the user is a member of.
+        audience (str): The org rung's audience as the server composes it
+            (``=org/<oid>``): the target to pass back unchanged to publish to
+            the organisation (org admins only). Never parse it.
     """
 
     id: str
@@ -237,6 +244,7 @@ class OrgInfo(TypedDict):
     developerId: NotRequired[str | None]
     permissions: list[str]
     teams: list[TeamInfo]
+    audience: NotRequired[str]
 
 
 class DevEntry(TypedDict):
@@ -266,13 +274,35 @@ class AppManifestEntry(TypedDict, total=False):
     When returned as a desktop app in ConnectResult.apps, also includes
     subscription status fields.
 
+    Every key the server puts on an entry is declared here: the engine's
+    ``AccountInfo.apps`` validates its entries against this type, and a key
+    it does not declare is dropped from the sign-in payload and from every
+    pushed account update.
+
     Attributes:
         id (str): Unique app identifier (e.g. "rocketride.pipeBuilder").
         moduleId (str): Module Federation remote name.
         name (str): Human-readable app name.
+        publisher (str): The publisher's developer id, derived by the
+            server from the id's namespace (``acme`` for ``acme.reports``);
+            never authored.
         description (str): Short description.
         icon (str): URL path to the app's icon.
+        readme (str): URL of the version's readme (``/apps/<id>/v<N>/...``,
+            ``/pipelines/<id>/v<N>/...`` for an agent). Absent when the
+            manifest declares none.
         categories (list[str]): Category tags for filtering.
+        shells (list[str] | None): The shell editions the app serves
+            (``'saas'``, ``'oss'``, ``'vscode'``). None or absent: every
+            shell.
+        mode (str): The app's monetization model: ``'free'``,
+            ``'paywall'`` or ``'subscription'`` (absent = free). Distinct
+            from ``appStatus``, which is this account's relationship to it.
+        requiredPermissions (list[str]): The platform permissions a caller
+            must hold, all of them, to be served the app (SaaS enforces
+            them; empty = none).
+        rung (str): The rung whose publication answers the caller:
+            ``'personal'``, ``'team'``, ``'org'`` or ``'public'``.
         configuration (dict): Settings contribution in the VSCode
             ``contributes.configuration`` shape ({title, properties}). Preserved
             through ConnectResult so permission-gated desktop apps (which never
@@ -300,14 +330,35 @@ class AppManifestEntry(TypedDict, total=False):
         devEntries (list[DevEntry]): Every live dev-server registration
             for this app — one per editor session, newest first; ``entry``
             already carries the newest.
+        kind (str): ``'pipe'`` on an agent entry: a published pipeline in
+            the catalog or on the desktop. Absent on an app.
+        pipe (str): An agent entry's address ``developerId.pipeId``; ``id``
+            carries the same name. Absent on an app.
+        hostAppId (str): The app an agent entry opens, bound to it with
+            ``?pipe=<address>``; ``moduleId`` is that app's module. Absent
+            on an app.
+        tagline (str): An agent entry's one-line pitch from its store
+            block. Absent on an app.
+        tags (list[str]): An agent entry's search tags from its store
+            block. Absent on an app.
+        links (dict[str, str]): An agent entry's links from its store
+            block, label to URL. Absent on an app.
+        defaultSource (str): The source an agent entry's address names
+            when it names none. Absent on an app.
     """
 
     id: str
     moduleId: str
     name: str
+    publisher: str
     description: str
     icon: str
+    readme: str
     categories: list[str]
+    shells: Optional[list[str]]
+    mode: str
+    requiredPermissions: list[str]
+    rung: str
     configuration: dict[str, Any]
     entry: str
     registryVersion: int
@@ -324,6 +375,13 @@ class AppManifestEntry(TypedDict, total=False):
     features: list[str]
     dev: bool
     devEntries: list[DevEntry]
+    kind: str
+    pipe: str
+    hostAppId: str
+    tagline: str
+    tags: list[str]
+    links: dict[str, str]
+    defaultSource: str
 
 
 class ConnectResult(TypedDict, total=False):
@@ -344,11 +402,15 @@ class ConnectResult(TypedDict, total=False):
         phoneNumber (str): Primary phone number in E.164 format.
         phoneNumberVerified (bool): True when the phone number has been verified.
         locale (str): BCP-47 locale tag (e.g. "en-US").
-        devTeam (str): The user's DEV team — dev-mode runs bill to it and use its environment layer.
+        devTeam (str): The user's HOME team (the first of ``teamOrder``) — dev-mode runs bill to it and use its environment layer.
+        teamOrder (list[str]): The user's team order in the active org: ``@team`` resolution walks it first to last.
         organization (OrgInfo | None): The organisation the user belongs to, or None.
         apps (list[AppManifestEntry]): Apps on the user's desktop — full manifest entries with subscription status.
         serverVersion (str): Version string of the server that handled the handshake; newer servers only.
         waitlisted (bool): True when authenticated but not yet granted full app access.
+        endpoints (list[str] | None): The API key's task-address scope — patterns
+            (``developerId.pipelineId.source`` or ``developerId.pipelineId.*``) the key may send
+            to; None for an unscoped key. Enforced server-side where a task address is resolved.
     """
 
     userToken: str
@@ -363,6 +425,7 @@ class ConnectResult(TypedDict, total=False):
     phoneNumberVerified: bool
     locale: str
     devTeam: str
+    teamOrder: list[str]
     organization: OrgInfo
     capabilities: list[str]
     serverVersion: str
@@ -370,6 +433,7 @@ class ConnectResult(TypedDict, total=False):
     credits: dict
     apps: list[AppManifestEntry]
     waitlisted: bool
+    endpoints: list[str] | None
 
 
 class ServerInfoResult(TypedDict, total=False):

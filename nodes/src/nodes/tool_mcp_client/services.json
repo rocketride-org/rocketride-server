@@ -8,11 +8,122 @@
 	"path": "nodes.tool_mcp_client",
 	"prefix": "mcp",
 	"icon": "mcp.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_mcp_client",
-	"description": ["Connects to an external MCP server and exposes its tools for agent tool-calling.", "Transports: STDIO (local subprocess), Streamable HTTP (modern), and legacy HTTP+SSE."],
+	"documentation": "https://docs.rocketride.ai/nodes/tool_mcp_client",
+	"description": ["Connects to an external MCP server and exposes its tools for agent tool-calling.", "Transports: STDIO (local subprocess), Streamable HTTP (modern), and legacy HTTP+SSE.", "The MCP session is the caller's: a Streamable HTTP session is kept for the caller's later requests for the configured time; a STDIO server process or an SSE session lasts one request."],
 	"tile": ["Transport: ${parameters.mcp_client.transport}"],
 	"lanes": {},
-	"preconfig": {
+	//
+	// Optional:
+	//		Local property definitions. The transport is the selector; each branch
+	//		carries its own endpoint, the HTTP branches their headers and bearer token
+	//		(a secret the account variable supplies), the stdio branch the server's
+	//		environment variables. The allowed-tools list is a per-call parameter an
+	//		agent cannot set.
+	//
+	"propertyDefinitions": {
+		"mcp_client.serverName": {
+			"type": "string",
+			"title": "Server name",
+			"description": "Namespace prefix for tools: <serverName>.<toolName> (example: local.echo)",
+			"param": true,
+			"tool": false,
+			"default": "mcp",
+			"minLength": 1
+		},
+		"mcp_client.commandLine": {
+			"type": "string",
+			"title": "Command line",
+			"description": "Command line to launch MCP server (stdio transport). Example: python -m rocketride_mcp",
+			"default": "python -m rocketride_mcp",
+			"minLength": 1
+		},
+		"mcp_client.env": {
+			"type": "object",
+			"title": "Environment variables",
+			"description": "Environment variables for the server process, such as the API key a server reads at startup. Example: GITHUB_PERSONAL_ACCESS_TOKEN",
+			"default": {}
+		},
+		"mcp_client.endpoint": {
+			"type": "string",
+			"title": "Endpoint",
+			"description": "MCP Streamable HTTP endpoint URL. Example: http(s)://host:port/mcp",
+			"required": true
+		},
+		"mcp_client.sse_endpoint": {
+			"type": "string",
+			"title": "SSE endpoint (legacy)",
+			"description": "Legacy MCP SSE URL (old transport). Example: http://127.0.0.1:8000/sse",
+			"required": true
+		},
+		"mcp_client.headers": {
+			"type": "object",
+			"title": "Headers",
+			"description": "Extra HTTP headers for streamable-http/sse transports",
+			"default": {}
+		},
+		"mcp_client.toolName": {
+			"type": "string",
+			"title": "Tool name",
+			"description": "Name of the tool as the server lists it, without the server name prefix",
+			"default": ""
+		},
+		"mcp_client.allowedTools": {
+			"type": "array",
+			"title": "Allowed tools",
+			"description": "Expose only these tools from the server to the agent. Leave empty to expose every tool.",
+			"param": true,
+			"tool": false,
+			"minItems": 0,
+			"item": {
+				"name": "entry",
+				"properties": ["mcp_client.toolName"]
+			}
+		},
+		"mcp_client.bearer": {
+			"type": "string",
+			"title": "Bearer token",
+			"description": "Optional Authorization bearer token",
+			"optional": true,
+			"secret": true,
+			"env": "ROCKETRIDE_MCP_CLIENT_BEARER"
+		},
+		"mcp_client.sessionKeepMinutes": {
+			"type": "integer",
+			"title": "Keep session (minutes)",
+			"description": "How long a caller's MCP session, with whatever the server keeps in it, stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request.",
+			"default": 30,
+			"minimum": 0,
+			"maximum": 10080
+		}
+	},
+	"properties": [
+		"type",
+		"mcp_client.serverName",
+		{
+			"name": "transport",
+			"type": "string",
+			"title": "Transport",
+			"description": "How to connect to the MCP server",
+			"default": "streamable-http",
+			"enum": {
+				"stdio": {
+					"title": "STDIO (subprocess)",
+					"properties": ["mcp_client.commandLine", "mcp_client.env"]
+				},
+				"streamable-http": {
+					"title": "HTTP (Streamable HTTP)",
+					"properties": ["mcp_client.endpoint", "mcp_client.headers", "mcp_client.bearer", "mcp_client.sessionKeepMinutes"]
+				},
+				"sse": {
+					"title": "Legacy HTTP+SSE",
+					"properties": ["mcp_client.sse_endpoint", "mcp_client.headers", "mcp_client.bearer"]
+				}
+			}
+		},
+		"mcp_client.allowedTools"
+	],
+	"legacy": {
+		"selector": "profile",
 		"default": "RocketRide",
 		"profiles": {
 			"RocketRide": {
@@ -33,116 +144,7 @@
 				"transport": "sse",
 				"sse_endpoint": ""
 			}
-		}
-	},
-	"fields": {
-		"mcp_client.serverName": {
-			"type": "string",
-			"title": "Server name",
-			"description": "Namespace prefix for tools: <serverName>.<toolName> (example: local.echo)",
-			"default": "mcp"
 		},
-		"mcp_client.transport": {
-			"type": "string",
-			"title": "Transport",
-			"description": "How to connect to the MCP server",
-			"default": "streamable-http",
-			"enum": ["stdio", "streamable-http", "sse"],
-			"conditional": [
-				{
-					"value": "stdio",
-					"properties": ["mcp_client.stdio"]
-				},
-				{
-					"value": "streamable-http",
-					"properties": ["mcp_client.http"]
-				},
-				{
-					"value": "sse",
-					"properties": ["mcp_client.sse"]
-				}
-			]
-		},
-
-		"mcp_client.commandLine": {
-			"type": "string",
-			"title": "Command line",
-			"description": "Command line to launch MCP server (stdio transport). Example: python -m rocketride_mcp",
-			"default": "python -m rocketride_mcp"
-		},
-		"mcp_client.env": {
-			"type": "object",
-			"title": "Environment variables",
-			"description": "Environment variables for the server process, such as the API key a server reads at startup. Example: GITHUB_PERSONAL_ACCESS_TOKEN",
-			"default": {}
-		},
-		"mcp_client.endpoint": {
-			"type": "string",
-			"title": "Endpoint",
-			"description": "MCP Streamable HTTP endpoint URL. Example: http(s)://host:port/mcp",
-			"default": ""
-		},
-		"mcp_client.sse_endpoint": {
-			"type": "string",
-			"title": "SSE endpoint (legacy)",
-			"description": "Legacy MCP SSE URL (old transport). Example: http://127.0.0.1:8000/sse",
-			"default": ""
-		},
-		"mcp_client.headers": {
-			"type": "object",
-			"title": "Headers",
-			"description": "Extra HTTP headers for streamable-http/sse transports",
-			"default": {}
-		},
-		"mcp_client.toolName": {
-			"type": "string",
-			"title": "Tool name",
-			"description": "Name of the tool as the server lists it, without the server name prefix",
-			"default": ""
-		},
-		"mcp_client.allowedTools": {
-			"type": "array",
-			"title": "Allowed tools",
-			"description": "Expose only these tools from the server to the agent. Leave empty to expose every tool.",
-			"minItems": 0,
-			"items": {
-				"type": "object",
-				"properties": ["mcp_client.toolName"]
-			}
-		},
-		"mcp_client.bearer": {
-			"type": "string",
-			"title": "Bearer token",
-			"description": "Optional Authorization bearer token",
-			"optional": true,
-			"secure": true,
-			"default": "",
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
-		},
-
-		"mcp_client.stdio": {
-			"object": "stdio",
-			"title": "STDIO (subprocess)",
-			"properties": ["mcp_client.commandLine", "mcp_client.env"]
-		},
-		"mcp_client.http": {
-			"object": "http",
-			"title": "HTTP (Streamable HTTP)",
-			"properties": ["mcp_client.endpoint", "mcp_client.headers", "mcp_client.bearer"]
-		},
-		"mcp_client.sse": {
-			"object": "sse",
-			"title": "Legacy HTTP+SSE",
-			"properties": ["mcp_client.sse_endpoint", "mcp_client.headers", "mcp_client.bearer"]
-		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "MCP Client",
-			"properties": ["type", "mcp_client.serverName", "mcp_client.transport", "mcp_client.allowedTools"]
-		}
-	]
+		"dropped": []
+	}
 }

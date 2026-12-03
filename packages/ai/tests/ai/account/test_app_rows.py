@@ -40,6 +40,7 @@ from ai.account.store import StorageError
 
 AUD_USER = {'type': 'user', 'id': 'u1'}
 AUD_TEAM = {'type': 'team', 'id': 't1'}
+AUD_ORG = {'type': 'org', 'id': 'o1'}
 AUD_PUBLIC = {'type': 'public', 'id': ''}
 
 
@@ -86,10 +87,11 @@ def _row(audience, org):
 
 
 def test_precedence_sorted_puts_the_most_specific_audience_last():
-    rows = [_row(AUD_USER, 'o1'), _row(AUD_PUBLIC, 'o1'), _row(AUD_TEAM, 'o1')]
+    # The ladder of plan 3.2: the store, the org, a team, me
+    rows = [_row(AUD_USER, 'o1'), _row(AUD_PUBLIC, 'o1'), _row(AUD_TEAM, 'o1'), _row(AUD_ORG, 'o1')]
     ordered = precedence_sorted(rows)
-    assert [r['audience']['type'] for r in ordered] == ['public', 'team', 'user']
-    assert [r['audience']['type'] for r in rows] == ['user', 'public', 'team']  # the input is not reordered
+    assert [r['audience']['type'] for r in ordered] == ['public', 'org', 'team', 'user']
+    assert [r['audience']['type'] for r in rows] == ['user', 'public', 'team', 'org']  # the input is not reordered
 
 
 def test_precedence_sorted_lets_the_lowest_org_win_a_same_rung_tie():
@@ -101,7 +103,8 @@ def test_precedence_sorted_lets_the_lowest_org_win_a_same_rung_tie():
 
 
 def test_precedence_sorted_ranks_an_unknown_or_missing_audience_with_public():
-    unknown = {'audience': {'type': 'org'}, 'orgId': 'o2'}
+    # 'org' is a rung of its own here; a type the ladder does not name ranks with public
+    unknown = {'audience': {'type': 'group'}, 'orgId': 'o2'}
     missing = {'orgId': 'o3'}
     ordered = precedence_sorted([_row(AUD_TEAM, 'o9'), unknown, missing, _row(AUD_PUBLIC, 'o1')])
     assert ordered[-1]['audience'] == AUD_TEAM
@@ -143,8 +146,8 @@ async def test_public_winners_picks_each_apps_serving_precedence_winner():
     rows = [
         _public('a.x', 'org-b'),
         _public('a.x', 'org-0', state='disabled'),
-        # An anonymous caller holds no permissions.
-        _public('a.x', 'org-1', snapshot={'requiredPermissions': ['billing.read']}),
+        # A permission-gated row that loses precedence changes nothing.
+        _public('a.x', 'org-z', snapshot={'requiredPermissions': ['billing.read']}),
         _public('a.x', 'org-a'),
         _public('a.y', 'org-c', artifactState='submit'),
     ]
@@ -153,6 +156,19 @@ async def test_public_winners_picks_each_apps_serving_precedence_winner():
     # Without a review ladder an unapproved public binding serves.
     _, winners = await public_winners(_Account(rows, review_ladder=False))
     assert {app: row['orgId'] for app, row in winners.items()} == {'a.x': 'org-a', 'a.y': 'org-c'}
+
+
+async def test_a_permission_gated_winner_hides_its_app_with_no_fallback():
+    # The catalog's rule: each app's winner is picked among its serving rows,
+    # then dropped for a caller without its permissions; a losing row never
+    # takes its place. Anonymous holds none.
+    rows = [
+        _public('a.x', 'org-b'),
+        _public('a.x', 'org-a', snapshot={'requiredPermissions': ['billing.read']}),
+        _public('a.y', 'org-c'),
+    ]
+    _, winners = await public_winners(_Account(rows))
+    assert {app: row['orgId'] for app, row in winners.items()} == {'a.y': 'org-c'}
 
 
 class _Registry:

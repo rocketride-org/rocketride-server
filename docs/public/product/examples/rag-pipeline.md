@@ -71,12 +71,7 @@ Save this as `rag.pipe`:
       "id": "store_1",
       "provider": "qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "host": "localhost",
-          "port": 6333,
-          "collection": "rag-docs"
-        }
+        "collection": "rag-docs"
       },
       "input": [
         { "lane": "documents", "from": "embed_1" },
@@ -118,11 +113,18 @@ Save this as `rag.pipe`:
 | `llm_1` | `llm_openai` | Receives the question + retrieved context and generates an answer using GPT-4o. |
 | `target_1` | `response_answers` | Returns the answer to the caller. |
 
+The Qdrant server and its API key are not in the pipeline: they belong to a
+Qdrant connection. Add one in Settings > Agent Connections with your Qdrant URL
+and key, list the `rag-docs` collection in it, and choose it for `store_1`. The
+collection is written into the pipeline, never as `${...}`: it is what the
+connection grants access to, so it must be the same for everyone who runs the
+pipeline.
+
 ## Start the pipeline
 
 ```bash
-# The engine's key. Replace rr_local with the key your engine was started with.
-# For a local engine started without a key, any non-empty value works.
+# The key the CLI sends. Replace rr_local with the key your engine requires (its
+# RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 export ROCKETRIDE_OPENAI_API_KEY=sk-...
 
@@ -130,20 +132,31 @@ rocketride start --pipeline ./rag.pipe
 ```
 
 The CLI sends your `ROCKETRIDE_*` variables to the engine, which fills the
-`${ROCKETRIDE_OPENAI_API_KEY}` placeholders in the pipeline. `start` prints a
-task token and exits; it does not print an address:
+`${ROCKETRIDE_OPENAI_API_KEY}` placeholders in the pipeline. `start` prints the
+run's token and exits; it does not print an address:
 
 ```text
 Starting pipeline from ./rag.pipe...
 Pipeline started.
-Token: <task-token>
-Stop it with: rocketride stop --token <task-token>
+Token: =control/1234abcd...
+Stop it with: rocketride stop --token =control/1234abcd...
 ```
 
-The webhook is on the engine port, at `/webhook/<project_id>/<source>`, which is
-`/webhook/rag-example/source_1` for this pipeline. Requests carry the engine's
-API key (`ROCKETRIDE_APIKEY`) as a bearer token. See the
-[webhook pipeline](/examples/webhook-pipeline) for details.
+The webhook is on the engine port, at `/webhook/<address>`. The address is
+`developerId.pipelineId.source` in one path segment: this pipeline's
+`project_id` (`rag-example`) and source (`source_1`), under your developer id.
+On a local engine the developer id is `rocketride`, so this pipeline is reached
+at:
+
+```text
+http://localhost:5565/webhook/rocketride.rag-example.source_1
+```
+
+In the Builder, the source node's Endpoint Info shows the same URL. Requests
+authenticate with an API key (`rr_...`) as a bearer token: on a local engine,
+the key the engine requires, which is the `ROCKETRIDE_APIKEY` you set for the
+CLI. See [Endpoint authentication](/operate/security#endpoint-authentication)
+and the [webhook pipeline](/examples/webhook-pipeline) for details.
 
 ## Ingest documents
 
@@ -152,7 +165,7 @@ reads the key from your shell, not from `.env`. It is the `ROCKETRIDE_APIKEY` yo
 exported before `start`:
 
 ```bash
-curl -X POST http://localhost:5565/webhook/rag-example/source_1 \
+curl -X POST http://localhost:5565/webhook/rocketride.rag-example.source_1 \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -F "file=@./my-document.pdf"
 ```
@@ -164,7 +177,7 @@ that it arrives on the `questions` lane (plain text is not treated as a
 question):
 
 ```bash
-curl -X POST http://localhost:5565/webhook/rag-example/source_1 \
+curl -X POST http://localhost:5565/webhook/rocketride.rag-example.source_1 \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -H "Content-Type: application/rocketride-question" \
   -d '{"type":"question","questions":[{"text":"What does the document say about refund policy?"}]}'

@@ -24,9 +24,11 @@
 """
 Network-free unit tests for the db_hydradb node (stub-import pattern).
 
-Stubs rocketlib, ai.common.config, and ai.common.utils.post_with_retry, then loads
-the node package via spec_from_file_location so relative imports resolve. Asserts
-request building (URL / auth header / body), response parsing, and error paths.
+Stubs rocketlib's logging and tool decorator, ai.common.utils.post_with_retry and
+requests, then loads the node package via spec_from_file_location so relative
+imports resolve. The global keeps the REAL IGlobalBase so its config resolves
+through the real resolver against the engine's schema. Asserts request building
+(URL / auth header / body), response parsing, and error paths.
 """
 
 import importlib.util
@@ -37,6 +39,8 @@ import types
 from types import SimpleNamespace
 
 import pytest
+import rocketlib as _real_rocketlib
+from rocketlib.config import ConfigError
 
 NODE_DIR = os.path.join(os.path.dirname(__file__), '..', 'src', 'nodes', 'graph_hydradb')
 NODE_DIR = os.path.abspath(NODE_DIR)
@@ -78,10 +82,24 @@ def _stub_get(url, *, headers=None, params=None, timeout=None, **_kw):
 _WARNINGS = []
 
 
+class _StubInstanceBase:
+    """Stand-in for IInstanceBase: ``settings`` is the call's view, which a test sets as ``_settings``."""
+
+    @property
+    def settings(self):
+        """The call's settings, as the real IInstanceBase serves them."""
+        return self._settings
+
+
 def _install_stubs():
     rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IInstanceBase = object
-    rocketlib.IGlobalBase = object
+    # Package-shaped: a submodule nobody imported yet (``rocketlib.process``, which
+    # IGlobalBase's begin/end hook imports) loads the real one.
+    rocketlib.__path__ = list(_real_rocketlib.__path__)
+    rocketlib.__package__ = 'rocketlib'
+    rocketlib.IInstanceBase = _StubInstanceBase
+    # The real base: self.config resolves through the engine's schema.
+    rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase
     rocketlib.tool_function = lambda *_a, **_k: lambda fn: fn
     rocketlib.warning = lambda *a, **_k: _WARNINGS.append(' '.join(str(x) for x in a))
     rocketlib.debug = lambda *_a, **_k: None
@@ -97,28 +115,16 @@ def _install_stubs():
 
     ai = types.ModuleType('ai')
     ai_common = types.ModuleType('ai.common')
-    ai_common_config = types.ModuleType('ai.common.config')
     ai_common_utils = types.ModuleType('ai.common.utils')
 
-    class _Config:
-        node_config = {}
-
-        @staticmethod
-        def getNodeConfig(_logical_type, _conn_config):
-            return dict(_Config.node_config)
-
-    ai_common_config.Config = _Config
     ai_common_utils.post_with_retry = _stub_post_with_retry
     ai_common_utils.get_with_retry = _stub_get
 
     ai.common = ai_common
-    ai_common.config = ai_common_config
     ai_common.utils = ai_common_utils
     sys.modules['ai'] = ai
     sys.modules['ai.common'] = ai_common
-    sys.modules['ai.common.config'] = ai_common_config
     sys.modules['ai.common.utils'] = ai_common_utils
-    return _Config
 
 
 def _load_package():
@@ -160,17 +166,14 @@ def node():
         'rocketlib',
         'ai',
         'ai.common',
-        'ai.common.config',
         'ai.common.utils',
         'requests',
     ]
     _saved = {name: sys.modules.get(name) for name in _managed}
     try:
-        Config = _install_stubs()
+        _install_stubs()
         client_mod, iglobal_mod, iinstance_mod = _load_package()
-        yield SimpleNamespace(
-            Config=Config, client_mod=client_mod, iglobal_mod=iglobal_mod, iinstance_mod=iinstance_mod
-        )
+        yield SimpleNamespace(client_mod=client_mod, iglobal_mod=iglobal_mod, iinstance_mod=iinstance_mod)
     finally:
         for name in _managed:
             if _saved[name] is not None:
@@ -179,9 +182,11 @@ def node():
                 sys.modules.pop(name, None)
 
 
-def _make_instance(iinstance_mod, client):
+def _make_instance(iinstance_mod, client, *, iglobal=None, **settings):
+    """An instance on one control's global; ``settings`` are this call's params over the schema defaults."""
     inst = iinstance_mod.IInstance()
-    inst.IGlobal = SimpleNamespace(client=client, max_results=10, database='acme')
+    inst.IGlobal = iglobal if iglobal is not None else SimpleNamespace(client=client, database='acme')
+    inst._settings = {'collection': 'default', 'max_results': 10, **settings}
     return inst
 
 
@@ -281,23 +286,84 @@ def test_recall_memory_requires_query(node):
         inst.recall_memory({'query': 'ok', 'max_results': True})
 
 
-def test_iglobal_validate_warns_without_key(node):
-    node.Config.node_config = {'database': 'acme'}  # no api_key
-    os.environ.pop('HYDRA_DB_API_KEY', None)
+def test_iglobal_refuses_a_config_without_key(node):
+    """The schema marks the key required, so the resolver refuses the start; no env fallback."""
     g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={})
-    g.validateConfig()
-    assert any('API key' in w for w in _WARNINGS)
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'database': 'acme'})  # no api_key
+    with pytest.raises(ConfigError, match='api_key'):
+        g.beginGlobal()
 
 
 def test_iglobal_endglobal_clears_key(node):
-    node.Config.node_config = {'api_key': 'topsecret', 'database': 'acme'}
     g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={})
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'topsecret', 'database': 'acme'})
     g.beginGlobal()
     assert g.client is not None and g.client.api_key == 'topsecret'
     g.endGlobal()
     assert g.client is None
+
+
+def test_iglobal_takes_the_api_url_from_its_config(node, monkeypatch):
+    """The endpoint is the control's configured API URL, never the engine process's environment."""
+    monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://from-the-engine-env.example')
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(
+        logicalType='db_hydradb',
+        connConfig={'api_key': 'k', 'database': 'acme', 'base_url': 'https://eu.hydradb.example/'},
+    )
+    g.beginGlobal()
+    assert g.client.base_url == 'https://eu.hydradb.example'
+
+
+def test_iglobal_refuses_a_blank_api_url(node):
+    """An API URL of spaces is refused at start; it never falls back to the default endpoint."""
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(
+        logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme', 'base_url': '   '}
+    )
+    with pytest.raises(ValueError, match='base_url is blank'):
+        g.beginGlobal()
+
+
+def test_iglobal_defaults_to_the_public_api_without_a_legacy_endpoint(node, monkeypatch):
+    """With no API URL configured and no legacy variable, the client talks to HydraDB's public endpoint."""
+    monkeypatch.delenv('HYDRA_DB_BASE_URL', raising=False)
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
+    g.beginGlobal()
+    assert g.client.base_url == 'https://api.hydradb.com'
+
+
+def test_iglobal_refuses_to_leave_a_legacy_private_endpoint_for_the_public_api(node, monkeypatch):
+    """An engine still setting HYDRA_DB_BASE_URL elsewhere, with the node at the default, refuses to start.
+
+    Before the API URL was a field, that variable routed every control to a private deployment;
+    silently sending the key and memories to the public API instead would be worse than stopping.
+    """
+    monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://hydradb.example.internal/')
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
+    with pytest.raises(ValueError, match='HYDRA_DB_BASE_URL is set on this engine'):
+        g.beginGlobal()
+
+    # Setting the node's API URL is the way forward; the variable is then only ignored.
+    # A fresh global: a global resolves its config once
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(
+        logicalType='db_hydradb',
+        connConfig={'api_key': 'k', 'database': 'acme', 'base_url': 'https://hydradb.example.internal'},
+    )
+    g.beginGlobal()
+    assert g.client.base_url == 'https://hydradb.example.internal'
+
+
+def test_iglobal_allows_a_legacy_variable_naming_the_public_api(node, monkeypatch):
+    """A leftover variable that names the public endpoint itself changes nothing."""
+    monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://api.hydradb.com/')
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
+    g.beginGlobal()
+    assert g.client.base_url == 'https://api.hydradb.com'
 
 
 # ---------------------------------------------------------------------------
@@ -306,8 +372,8 @@ def test_iglobal_endglobal_clears_key(node):
 
 
 def test_query_graph_builds_relations_get(node):
-    client = node.client_mod.HydraDBClient('k', 'acme', collection='team')
-    inst = _make_instance(node.iinstance_mod, client)
+    client = node.client_mod.HydraDBClient('k', 'acme')
+    inst = _make_instance(node.iinstance_mod, client, collection='team')
     _GET.return_body = {'data': {'entities': [{'entity_id': 'e1'}], 'relationships': []}}
     out = inst.query_graph({'source_id': 'doc_1'})
 
@@ -354,3 +420,50 @@ def test_query_graph_rejects_bad_source_id(node):
     inst = _make_instance(node.iinstance_mod, node.client_mod.HydraDBClient('k', 'acme'))
     with pytest.raises(ValueError):
         inst.query_graph({'source_id': 123})
+
+
+# ---------------------------------------------------------------------------
+# One control, two calls: the collection and the result count are the call's
+# ---------------------------------------------------------------------------
+
+
+def test_two_calls_on_one_global_use_their_own_collection_and_count(node):
+    client = node.client_mod.HydraDBClient('k', 'acme')
+    iglobal = SimpleNamespace(client=client, database='acme')
+    first = _make_instance(node.iinstance_mod, client, iglobal=iglobal, collection='user_alex', max_results=3)
+    second = _make_instance(node.iinstance_mod, client, iglobal=iglobal, collection='workspace_42', max_results=7)
+    _POST.return_body = {'chunks': []}
+
+    first.recall_memory({'query': 'a'})
+    first_body = _POST.calls[-1]['json']
+    second.recall_memory({'query': 'b'})
+    second_body = _POST.calls[-1]['json']
+
+    assert (first_body['collection'], first_body['max_results']) == ('user_alex', 3)
+    assert (second_body['collection'], second_body['max_results']) == ('workspace_42', 7)
+    assert first.IGlobal is second.IGlobal
+
+
+@pytest.mark.parametrize('key', ['collection', 'max_results'])
+def test_a_param_read_through_the_global_config_raises(node, key):
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
+    with pytest.raises(ConfigError):
+        g.config[key]
+
+
+@pytest.mark.parametrize(
+    'tool, args',
+    [
+        ('store_memory', {'text': 'x'}),
+        ('recall_memory', {'query': 'q'}),
+        ('query_graph', {}),
+    ],
+)
+def test_a_blank_collection_is_refused_not_replaced_by_default(node, tool, args):
+    client = node.client_mod.HydraDBClient('k', 'acme')
+    inst = _make_instance(node.iinstance_mod, client, collection='   ')
+    calls_before = len(_POST.calls) + len(_GET.calls)
+    with pytest.raises(ValueError, match='collection'):
+        getattr(inst, tool)(args)
+    assert len(_POST.calls) + len(_GET.calls) == calls_before

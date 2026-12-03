@@ -113,6 +113,11 @@ public:
         // If we are not supposed to show it, done
         if (!engine::monitor::getShowExitCode()) return ccode;
 
+        // The node output written before the exit goes out before its frame,
+        // and none after it: the frame is the last line
+        sink::drain(1000);
+        sink::close();
+
         // If there is an exist code, output it else output
         // just the exit success
         if (ccode)
@@ -133,6 +138,10 @@ public:
     virtual void onCrashDumpCreated(Location location,
                                     const file::Path &path) noexcept override {
         Monitor::onCrashDumpCreated(location, path);
+
+        // What the crash wrote on its way (a traceback) goes out first;
+        // bounded, as the crashed thread may hold the console lock
+        sink::drain(500);
 
         // Only report the dump name-- the directory is configured by the app
         outputTag(DumpTag, path.fileName());
@@ -323,9 +332,9 @@ private:
             _tsbo(msg, {Format::HEX, {}, '*'}, ccode.code().message(),
                   ccode.message(), ccode.location());
         } else {
-            // Use the root cause
-            _tsbo(msg, {Format::HEX, {}, '*'}, root.code().message(),
-                  root.message(), root.location());
+            // Use the root cause; an empty text still keeps its field
+            _tsbo(msg, {Format::HEX | Format::DOUBLE_DELIMOK, {}, '*'},
+                  root.code().message(), root.message(), root.location());
         }
 
         // Format the output to >ERR or >WRN specs

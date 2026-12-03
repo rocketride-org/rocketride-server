@@ -53,7 +53,7 @@
 	//	  The icon is the icon to display in the UI for this node
 	//
 	"icon": "image_cleanup.svg",
-	"documentation": "https://docs.rocketride.org/nodes/image_cleanup",
+	"documentation": "https://docs.rocketride.ai/nodes/image_cleanup",
 	//
 	//
 	//	Optional:
@@ -64,38 +64,15 @@
 		"image": ["image"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The node has no configuration.
 	//
-	"fields": {},
+	"propertyDefinitions": {},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		map be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Image Cleanup",
-			"properties": []
-		}
-	],
+	"properties": [],
 	"test": {
 		"outputs": ["image"],
 		"cases": [
@@ -109,5 +86,13 @@
 				}
 			}
 		]
+	},
+	"legacy": {
+		"selector": "profile",
+		"default": "default",
+		"profiles": {
+			"default": {}
+		},
+		"dropped": []
 	}
 }

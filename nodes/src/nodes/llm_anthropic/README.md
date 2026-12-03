@@ -15,8 +15,8 @@ invoke connection by agents, vector stores, database nodes, and other nodes that
 need an LLM (`classType: ["llm"]`, capability `invoke`). Can also be used directly
 in a pipeline via lanes.
 
-Built on **langchain-anthropic** (`ChatAnthropic`) with the **anthropic** SDK used
-directly for save-time validation. The configured `modelOutputTokens` is passed to
+Built on **langchain-anthropic** (`ChatAnthropic`) and the **anthropic** SDK,
+reaching Anthropic through the egress proxy. The configured `modelOutputTokens` is passed to
 the model as `max_tokens`. Token counts for budgeting are estimated at roughly
 4 characters per token.
 
@@ -41,7 +41,7 @@ response.
 
 `webhook → agent_rocketride → response`, with this node connected to the
 agent's `llm` channel. The agent uses Claude for its reasoning and tool
-calling; swap profiles to trade cost against capability without touching the
+calling; swap models to trade cost against capability without touching the
 pipeline.
 
 **SQL generation for a database node**
@@ -56,75 +56,77 @@ database node validates and executes.
 | ----------- | --------- | ----------------------------------------------------- |
 | `questions` | `answers` | Send a question directly, receive a generated answer  |
 
-## Profiles
+## Configuration
 
-Default: **Claude Sonnet 4.6** (`claude-sonnet-4-6`).
+Choose a model from the **Model** selector and choose a connection (see
+Authentication) — that is the whole configuration for most pipelines. Each listed model pins its model id,
+context window, and output limit. The default is **Claude Sonnet 4.6**
+(`claude-sonnet-4-6`).
 
-| Profile | Model ID | Context tokens | Output tokens |
-| ------- | -------- | -------------- | ------------- |
+The model settings (the selector, a custom model id and its token limits) and extended thinking are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits and turn thinking on; an LLM may not, through a tool call.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
 | Claude Sonnet 4.6 **(default)** | `claude-sonnet-4-6` | 1,000,000 | 128,000 |
-| Anthropic: Claude Fable 5 | `claude-fable-5` | 1,000,000 | 128,000 |
-| Anthropic: Claude Sonnet 5 | `claude-sonnet-5` | 1,000,000 | 128,000 |
-| Anthropic: Claude Fable 5.1 | `claude-fable-5-1` | 1,000,000 | 128,000 |
-| Claude Opus 5 | `claude-opus-5` | 1,000,000 | 128,000 |
-| Anthropic: Claude Opus 4.8 | `claude-opus-4-8` | 1,000,000 | 128,000 |
-
-<details>
-<summary><strong>View 19 more models</strong></summary>
-
-| Profile | Model ID | Context tokens | Output tokens |
-| ------- | -------- | -------------- | ------------- |
-| Claude Opus 5.5 | `claude-opus-5-5` | 1,000,000 | 128,000 |
-| Claude Sonnet 5.5 | `claude-sonnet-5-5` | 1,000,000 | 128,000 |
-| Claude Haiku 5.5 | `claude-haiku-5-5` | 1,000,000 | 128,000 |
-| `custom` | _(user-specified)_ | 200,000 (editable) | — |
 | Claude Opus 4.6 | `claude-opus-4-6` | 1,000,000 | 128,000 |
 | Claude Haiku 4.5 | `claude-haiku-4-5` | 200,000 | 64,000 |
 | Claude Sonnet 4.5 | `claude-sonnet-4-5` | 1,000,000 | 64,000 |
 | Claude Opus 4.5 | `claude-opus-4-5` | 200,000 | 64,000 |
 | Anthropic: Claude Opus 4.7 | `claude-opus-4-7` | 1,000,000 | 128,000 |
 | Anthropic: Claude 3 Haiku | `claude-3-haiku` | 200,000 | 4,096 |
+| Anthropic: Claude Fable 5 | `claude-fable-5` | 1,000,000 | 128,000 |
 | Anthropic: Claude Fable Latest | `claude-fable-latest` | 1,000,000 | 128,000 |
 | Anthropic: Claude Opus 4 | `claude-opus-4` | 200,000 | 32,000 |
-| Anthropic: Claude Opus 4.1 | `claude-opus-4-1` | 200,000 | 32,000 |
-| Claude Opus 5 (Fast) | `claude-opus-5-fast` | 1,000,000 | 128,000 |
-| Anthropic: Claude Opus 4.7 (Fast) | `claude-opus-4-7-fast` | 1,000,000 | 128,000 |
-| Anthropic: Claude Opus 4.8 (Fast) | `claude-opus-4-8-fast` | 1,000,000 | 128,000 |
+| Anthropic: Claude Opus 4.1 (deprecated) | `claude-opus-4-1` | 200,000 | 32,000 |
+| Anthropic: Claude Opus 4.8 | `claude-opus-4-8` | 1,000,000 | 128,000 |
 | Anthropic: Claude Opus Latest | `claude-opus-latest` | 1,000,000 | 128,000 |
 | Anthropic: Claude Sonnet 4 | `claude-sonnet-4` | 1,000,000 | 64,000 |
+| Anthropic: Claude Sonnet 5 | `claude-sonnet-5` | 1,000,000 | 128,000 |
 | Anthropic Claude Sonnet Latest | `claude-sonnet-latest` | 1,000,000 | 128,000 |
+| Claude Opus 5.5 | `claude-opus-5-5` | 1,000,000 | 128,000 |
+| Claude Sonnet 5.5 | `claude-sonnet-5-5` | 1,000,000 | 128,000 |
+| Claude Haiku 5.5 | `claude-haiku-5-5` | 1,000,000 | 128,000 |
+| Claude Opus 5 | `claude-opus-5` | 1,000,000 | 128,000 |
+| Anthropic: Claude Fable 5.1 | `claude-fable-5-1` | 1,000,000 | 128,000 |
+| Custom model | _(user-specified)_ | editable | editable |
 
-</details>
+The `*-latest` models track Anthropic's current model aliases and update as
+Anthropic promotes new versions; pin a specific model when reproducibility
+matters. Models marked **(deprecated)** remain selectable for existing pipelines;
+move new pipelines to a current model.
 
-The `*-latest` profiles track Anthropic's current model aliases and update as
-Anthropic promotes new versions; pin a specific profile when reproducibility
-matters.
+### Custom model
 
-## Configuration
-
-Pick a profile and provide an API key — that is the whole configuration for
-most pipelines. The model ID and token limits for named profiles are fixed by
-the profile; only the `custom` profile exposes `model`, `modelTotalTokens` and
-`modelOutputTokens` (the reply limit; left empty, the default model's limit
-applies; extended thinking counts against it) directly. `modelSource` records where a custom model definition comes from
-(`manual` or `openrouter`).
+Select **Custom model** to enter an Anthropic model id, its total token limit,
+and its output limit (`modelOutputTokens`, the reply limit, at least 1,024;
+extended thinking counts against it). The custom defaults are 200,000 total
+tokens and 128,000 output tokens; set both to the actual limits of the model you
+enter.
 
 ### Extended thinking
 
 The `extendedThinking` toggle (off by default) requests the model's reasoning
-stream. Two switches must both be on for thinking to activate: the model's
-`capabilities.reasoning` flag (stamped from OpenRouter model sync) and this
-node's toggle. It affects the interactive streaming path only — the agent /
-`expectJson` path never requests thinking. Provider-correct parameters are
-chosen by model; see Notes for the exact per-model behavior.
+stream. Two switches must both be on for thinking to activate: the selected
+model's `reasoning` flag (pinned per model in `services.json`; Claude 3 Haiku and
+the Custom model carry none) and this node's toggle. It affects the interactive
+streaming path only — the agent / `expectJson` path never requests thinking.
+Provider-correct parameters are chosen by model; see Notes for the exact
+per-model behavior.
 
 ## Authentication
 
-Provide an Anthropic API key in the `apikey` field. The key is validated at
-startup: it must be non-empty and start with `sk-ant` (covers both standard
-`sk-ant-...` and newer `sk-ant-api03-...` formats). If the key fails this check,
-the node raises `Invalid Anthropic API key format, please check your API key.`
-The key is read at construction time and not stored by the node.
+The node has no `apikey` field and holds no key. Its service declares an
+`anthropic` credential, so the key is the one held by an **Agent Connections**
+connection of the Anthropic type: add one in Settings → Agent Connections with
+your Anthropic API key, then choose it for the node (for yourself, your team or
+the workspace). The node reaches Anthropic through the egress proxy, which writes
+the connection's key into each request; the node's client carries only a
+placeholder key. A pipeline started with no connection chosen for the node is
+refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
+pipe saved before connections existed still opens: the `apikey` it stored is
+dropped when it is converted.
 
 ## Notes
 
@@ -154,18 +156,10 @@ Anthropic reuses a prompt only up to an explicit `cache_control` marker. When a 
 
 ### Save-time validation
 
-When the node configuration is saved, a lightweight validation pass runs before
-the first pipeline execution:
-
-- Checks that `modelTotalTokens` (custom profile) is greater than 0.
-- Sends a minimal one-token probe request (`max_tokens: 1`) to the configured
-  model using the configured key.
-
-Any failure (bad key, unknown model, rate limit, network error) is surfaced as a
-concise single-line warning in the form `Error <status>: <type> - <message>`,
-extracted from the API's structured error payload when available. Network or SDK
-errors that carry no structured payload fall back to the raw exception message,
-collapsed to a single line.
+When the node configuration is saved, a lightweight validation pass checks it
+against the node's schema and that `modelTotalTokens` (custom model) is greater
+than 0. It no longer sends a probe request to Anthropic: a connection's key is
+tested in Agent Connections.
 
 ## Upstream docs
 

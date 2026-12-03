@@ -103,6 +103,20 @@ def test_only_head_tags_are_replaced():
     assert '<svg><title>Chart label</title></svg>' in out and 'var s = "<title>x</title>";' in out
 
 
+def test_script_and_style_text_in_the_head_is_kept():
+    script = '<script>const a="<title>"; const b="</title>"; boot(a,b)</script>'
+    tags = '<meta name="description" content="x"><link rel="canonical" href="https://x/">'
+    style = f'<style>/* <title>{tags}</title> */</style>'
+    loader = f'<SCRIPT type="module" data-x="a>b">var t = \'{tags}\';</Script >'
+    doc = f'<html><head><title>old</title>{script}{style}{loader}</head><body></body></html>'
+    out = inject_head(doc, title='New', description='New.', canonical='https://rr.example/')
+    assert script in out and style in out and loader in out
+    assert '<title>old</title>' not in out and out.count('<title>New</title>') == 1
+    # A '<script>' in the title's text is title text: it goes with the title.
+    out = inject_head('<html><head><title>a <script>b</script> c</title></head></html>', title='New')
+    assert out == '<html><head><title>New</title><meta property="og:title" content="New"></head></html>'
+
+
 def test_headless_documents_only_lose_tags_before_body():
     out = inject_head('<title>old</title><body><svg><title>keep</title></svg></body>', title='New')
     assert out.count('<title>') == 2 and '<title>keep</title>' in out and 'old' not in out
@@ -201,3 +215,28 @@ def test_social_tags_replace_the_documents_own():
     for kind in kinds:
         assert out.count(f'"{kind}"') == 1, kind
     assert 'old.example' not in out and '2001-01' not in out and 'content="old"' not in out
+
+
+def test_a_viewport_tag_written_in_a_script_is_not_where_the_preloads_go():
+    """The preloads follow the document's own viewport tag, and a script's text stays as it was."""
+    script = '<script>const sample = \'<meta name="viewport" content="width=device-width">\';</script>'
+    viewport = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    preload = '<link rel="preload" as="image" href="/hero.webp">'
+    doc = f'<html><head><meta charset="utf-8">{script}{viewport}</head><body>x</body></html>'
+
+    out = inject_head(doc, title='T', responsive_preloads=[preload])
+
+    assert script in out
+    assert out.count(preload) == 1
+    assert out.index(viewport) + len(viewport) == out.index(preload)
+
+
+def test_without_a_viewport_tag_of_its_own_the_preloads_follow_the_head_block():
+    script = '<script>const sample = \'<meta name="viewport" content="width=device-width">\';</script>'
+    preload = '<link rel="preload" as="image" href="/hero.webp">'
+    doc = f'<html><head><meta charset="utf-8">{script}</head><body>x</body></html>'
+
+    out = inject_head(doc, title='T', responsive_preloads=[preload])
+
+    assert script in out
+    assert out.index('<title>T</title>') < out.index(preload) < out.index(script)

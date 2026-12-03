@@ -15,9 +15,9 @@ pipelines, and deploys pipelines and apps — the same operations the
 installing the Python package puts `rocketride` on your path, and the Node
 package runs with `npx rocketride`.
 
-> Driving the engine from an AI assistant instead of a terminal? The
-> [MCP server](/connect/mcp/stdio) exposes the same pipeline operations as tools for
-> Claude, Cursor, and other MCP clients.
+> Driving the engine over MCP instead of a terminal? The
+> [MCP server](/connect/mcp/http) exposes most pipeline operations as tools. Some commands are
+> CLI-only, for example `init`, `login`, `diff`, `otel`, `profile`, `app` and the store write commands.
 
 > **Python vs TypeScript CLI:** Both packages ship a `rocketride` command, but
 > not the same set of commands. [`diff`](#diff) and `otel`, the
@@ -55,7 +55,7 @@ to a running pipeline in five steps; this page is the command reference.
 
 ## Connecting
 
-Every command _except_ [`diff`](#diff) and [`app verify`](#app) — which run
+Every command _except_ [`diff`](#diff), [`node convert`](#node) and [`app verify`](#app) — which run
 entirely locally and never contact an engine — accepts connection options,
 which also read from the environment so you can set them once:
 
@@ -66,8 +66,9 @@ which also read from the environment so you can set them once:
 
 Two task options read the environment the same way, on the commands that take
 them: `--pipeline <path>` (`start` and `upload`) defaults to
-`ROCKETRIDE_PIPELINE`, and `--token <token>` (`start`, `stop`, and `upload`)
-defaults to `ROCKETRIDE_TOKEN`. A variable exported in your shell takes
+`ROCKETRIDE_PIPELINE`, and `--token <token>` (`stop` and `upload`, where it
+names a running task) defaults to `ROCKETRIDE_TOKEN`. On `start`, `--token`
+overrides the pipeline id of the new run's address and reads no variable. A variable exported in your shell takes
 precedence over the same one in `.env`.
 
 Against a [Cloud](/operate/cloud) endpoint use an `https://`/`wss://` URI so the
@@ -95,6 +96,8 @@ is set: set `ROCKETRIDE_DEPLOY_APIKEY` or pass `--apikey`.
 | `store`  | File-store operations: `dir`, `type`, `write`, `rm`, `mkdir`, `stat`.     |
 | `profile` | Find where the server or a running pipeline spends its time.             |
 | `app`    | Create, preview, check, deploy, and publish apps. The Python CLI has only `create`, `verify`, and `deploy`. |
+| `pipe`   | Scaffold a new pipeline with its store listing (`pipe new`). Needs no connection. |
+| `node`   | Convert a custom node's `services.json` from the old format to the current one (`node convert`). Needs no connection. |
 | `deploy` | Version pipelines in the server's registry, point teams at a version, and schedule runs. `source-config` is TypeScript CLI only. |
 
 ### init and login
@@ -161,13 +164,13 @@ Key flags:
 | --- | --- |
 | `--pipeline <path>` | Path to the `.pipe` JSON file. |
 | `--threads <n>` | Number of worker threads. Default 4. |
-| `--token <token>` | Supply a custom task token for the new run (the server generates one if not provided). A pipeline file is still required; to find tasks that are already running, use `list`. |
+| `--token <id>` | Override the pipeline-id segment of the run's address (the pipeline's `project_id`): the run is addressed `developerId.<id>.source`. One segment of letters, digits, `_` and `-`; not a credential. A pipeline file is still required; to find tasks that are already running, use `list`. |
 
 ### upload
 
 Use `upload` when you need to push one or more files through a pipeline. The
-command starts a new pipeline task (or reuses one via `--token`), uploads each
-file, and streams results back.
+command starts a new private pipeline task under a fresh pipeline id (or uses
+a running one via `--token`), uploads each file, and streams results back.
 
 ```bash
 rocketride upload --pipeline ./extract.pipe ./invoice.pdf
@@ -674,7 +677,7 @@ Sub-commands:
 | `dev [app]` | Serve a live preview. `--open` opens it in your browser. |
 | `verify [app]` | Check the manifest, the declared assets, and the pack size. Needs no connection. `--store` adds the public store-submission checks. |
 | `deploy [app]` | Pack the source and deploy it as the next registry version. `--publish <target>` waits for the server build and publishes the new version. |
-| `publish [app] [version]` | Publish a version to `--to @me` (the default), `@team/<name>`, or `@public`. |
+| `publish [app] [version]` | Publish a version to `--to @me` (the default), `@<team>` (a team by name) or `=team/<tid>`, or `@public`. The retired `@team/<name>` and `@user` are refused. |
 | `unpublish [app]`, `disable [app]` | Stop serving the audience given by `--from`. `disable` keeps it listed, switched off. |
 | `versions [app]` | List versions, newest first, with build status and audiences. |
 | `where [app]` | Show which audiences serve which version. |
@@ -683,13 +686,63 @@ Sub-commands:
 | `reply [app] [version] -m <text>` | Post on the store review thread. |
 | `developer status`, `developer register <id>` | Show or register your organization's developer id. |
 
+### pipe
+
+Use `pipe new` to start a pipeline that the store can list: it writes
+`pipelines/<id>/<id>.pipe` with its default `store` block (tagline,
+categories, tags, readme, links, mode, billing), a `README.md` stub, and an
+empty `assets/` directory. The block names no icon and no icon file is
+written; set `store.icon` when the pipeline has one. It needs no connection.
+Deploy the result with `deploy add`.
+
+```bash
+rocketride pipe new ingest --name "Document ingest"   # scaffold ./pipelines/ingest/
+rocketride deploy add pipelines/ingest/ingest.pipe    # deploy it
+```
+
+Sub-commands:
+
+| Sub-command | Description |
+| --- | --- |
+| `new <id>` | Scaffold a new pipeline under `./pipelines/<id>/`. `--name <text>` sets the display name; `--dir <dir>` picks another pipelines directory. |
+
+### node
+
+Use `node convert` once on a custom node written before the `services.json`
+format changed. The engine loads only the current format
+(`propertyDefinitions` and `properties`); a definition that still declares
+`preconfig`, `fields` or `shape` is refused when the node loads. The command
+rewrites each file in place and adds the node's `legacy` block, which lets the
+server convert pipelines saved against the old definition. It needs no
+connection.
+
+```bash
+rocketride node convert nodes/my_node/services.json            # convert in place
+rocketride node convert nodes/my_node/services.json --dry-run  # print the result, write nothing
+```
+
+The profile field becomes a `profile` selector with one branch per profile,
+profile values become the defaults of their branch, and old widget hints map
+to the current flags (`secret`, `hidden`, `format`, `upload`, `oauth2`).
+Anything the converter cannot carry over (an extra `shape` section, a `combo`
+field, an unknown widget, a conditional on a boolean) is printed as a warning.
+Read the warnings and validate a pipeline that uses the node before you deploy
+it. The Python and TypeScript CLIs apply the same rules.
+
+Sub-commands:
+
+| Sub-command | Description |
+| --- | --- |
+| `convert <files...>` | Convert old-format definitions in place. `--out <file>` writes one file elsewhere; `--dry-run` prints the result and writes nothing. A file already in the current format is reported and left alone (exit 1). |
+
 ### deploy
 
 Use `deploy` to version pipelines in the server's registry, point teams at a
-version, and schedule runs. `--team` takes `@me`, a team name, or a team id.
+version, and schedule runs. `--team` takes `@me`, `@<team>` (a team by name), `=team/<tid>`, or
+`@public`; a bare team id is refused.
 
 ```bash
-rocketride deploy add pipelines/ingest.pipe --comment "v2 parse"   # next registry version
+rocketride deploy add pipelines/ingest/ingest.pipe --comment "v2 parse"   # next registry version
 rocketride deploy publish <projectId> 3 --team @me                  # point a team at version 3
 rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team @me
 rocketride deploy list
@@ -699,16 +752,17 @@ Sub-commands:
 
 | Sub-command | Description |
 | --- | --- |
-| `add <file>` | Deploy a `.pipe` file as the next registry version. `--deploy-to <team>` also points that team at it. |
+| `add <file>` | Deploy a `.pipe` file as the next registry version, packing the readme, icon and README-referenced files its `store` block names. A folder is refused. `--deploy-to <team>` also points that team at it. |
 | `list` | List deployments. |
 | `get <project>` | Show one deployment's state and schedules. |
 | `versions <project>` | List registry versions. |
 | `history <project>` | Show the deploy and publish audit trail. |
 | `publish <project> <version>` | Point a team at a version. |
-| `run <project> <source>` | Run a source now. |
+| `run <project> <source>` | Run a source now. A request source (webhook, chat, dropper, tools) is refused: its callers start it. |
 | `artifact <project> <version>` | Print one version's artifact JSON. |
 | `enable <project>`, `disable <project>`, `remove <project>` | Switch a deployment on or off, or remove it. Versions and history survive `remove`. |
-| `schedule set <project> <source> <cron>` | Set a source's schedule (five-field cron), or `none` to clear it. `--ttl <seconds>` sets a fixed run window. |
+| `delete <project> <version>` | Delete one deployed version from the server (apps and pipes). Refused while a rung pins it, it is in review, or its build runs. Asks for confirmation; `--yes` skips it. The number is never reused. |
+| `schedule set <project> <source> <cron>` | Set a source's schedule (five-field cron), or `none` to clear it. `--ttl <seconds>` sets a fixed run window. A request source takes no schedule; a listener (Telegram, Discord) needs `--ttl`. |
 | `schedule pause <project> <source>`, `schedule resume <project> <source>` | Pause or resume a schedule. |
 | `schedule preview <cron>` | Check a cron expression and list its next firings. |
 | `source-config <project> <source>` | Set a source's run settings, such as `--trace-level`. TypeScript CLI only. |
@@ -719,6 +773,6 @@ Sub-commands:
 - [Run from the CLI](/quickstart/cli): the five-step tutorial.
 - [TypeScript SDK](/clients/typescript) · [Python SDK](/clients/python): the
   same operations, in code.
-- [MCP server](/connect/mcp/stdio): the same operations, as AI-assistant tools.
+- [MCP server](/connect/mcp/http): most of the same operations, as MCP tools.
 - [WebSocket protocol](/connect/websocket): what the CLI sends to the engine.
 - [Cloud](/operate/cloud) · [Self-hosting](/operate/self-hosting): where the engine runs.

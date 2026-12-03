@@ -85,12 +85,12 @@ def _web_server(monkeypatch, tmp_path, built):
 
     server = WebServer()
     # WebServer.__init__ loads `dist/server/.env`, so a developer's local
-    # engine settings (ROCKETRIDE_URI=http://localhost:5565, a resource
-    # identifier, the dev auth bypass) would otherwise decide what these tests
+    # engine settings (an RR_MCP_ENGINE_URI, a resource identifier, the dev
+    # auth bypass) would otherwise decide what these tests
     # resolve. Clear them AFTER construction: these tests are about routing
     # and auth, and the engine URI rules have their own suite
     # (test_engine_uri.py).
-    for name in ('ROCKETRIDE_URI', 'MCP_RESOURCE_IDENTIFIER', 'MCP_DEV_NO_AUTH'):
+    for name in ('RR_MCP_ENGINE_URI', 'MCP_RESOURCE_IDENTIFIER', 'MCP_DEV_NO_AUTH'):
         monkeypatch.delenv(name, raising=False)
 
     async def _accept_any(authorization):
@@ -397,6 +397,49 @@ def test_a_public_pattern_only_the_probe_sees_unmounts_mcp(monkeypatch, tmp_path
     with pytest.raises(RuntimeError, match='public:/mcp'):
         server.use('mcp', {})
     assert [r.path for r in server.app.router.routes if getattr(r, 'path', '').startswith('/mcp')] == []
+
+
+def test_a_mount_the_probe_refused_can_be_retried_once_the_claimant_is_gone(monkeypatch, tmp_path):
+    # The refused mount takes its upload door's public pattern and registration
+    # with it, so a retry on the same server is not refused by what it left.
+    server = _web_server(monkeypatch, tmp_path, [])
+    server._public_paths.append('/{name}')
+    server._compiled_public_paths = None
+    with pytest.raises(RuntimeError, match='public:/mcp'):
+        server.use('mcp', {})
+    assert server.is_public_route('/mcp/upload/some-nonce') is False
+
+    server._public_paths.remove('/{name}')
+    server._compiled_public_paths = None
+    server.use('mcp', {})  # must not raise
+
+    assert server.is_public_route('/mcp/upload/some-nonce') is True
+    assert server.is_public_route('/mcp') is False
+
+
+def test_remove_route_takes_every_public_and_private_entry_of_the_path(monkeypatch, tmp_path):
+    # A route registered one method at a time leaves one entry per call. All
+    # of them go with the routes: one left behind would make whatever is
+    # registered at the path next public, though it never asked to be.
+    server = _web_server(monkeypatch, tmp_path, [])
+
+    async def door():
+        return {}
+
+    for method in ('GET', 'POST'):
+        server.add_route('/door/{nonce}', door, [method], public=True)
+        server.add_route('/vault/{name}', door, [method], private=True)
+    assert server._public_paths.count('/door/{nonce}') == 2 and server._private_paths.count('/vault/{name}') == 2
+    assert server.is_public_route('/door/abc') is True
+
+    server.remove_route('/door/{nonce}')
+    server.remove_route('/vault/{name}')
+
+    assert '/door/{nonce}' not in server._public_paths and '/vault/{name}' not in server._private_paths
+    assert [r.path for r in server.app.router.routes if getattr(r, 'path', '').startswith(('/door', '/vault'))] == []
+    # Registered again without `public`, the path is not public.
+    server.add_route('/door/{nonce}', door, ['GET', 'POST'])
+    assert server.is_public_route('/door/abc') is False
 
 
 @pytest.mark.parametrize('pattern', ['/mcp-server', '/mcpx', '/mcp-server/{page}', '/mcpx/{rest:path}', '/'])

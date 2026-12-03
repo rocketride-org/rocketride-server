@@ -13,8 +13,9 @@ publish them to yourself, your team, or the public store.
 - **deploy** — ship a snapshot of your app's source to the server, where it
   is built and becomes the next immutable registry version.
 - **publish** — bind an already-deployed version to an audience rung
-  (`@me`, `@team/<name>`, `@public`). Publishing moves a pointer; it never
-  rebuilds anything.
+  (`@me`, `@<team>` or `=team/<tid>`, `@public`). Publishing moves a
+  pointer; it never rebuilds anything. The retired `@team/<name>` and `@user`
+  are refused, naming their replacement.
 - **UI component** — a React component (yours, or a stock one from
   `shell`); **pipeline component** — a processing node inside a RocketRide
   pipeline (`ROCKETRIDE_COMPONENT_REFERENCE.md`). This guide always
@@ -102,65 +103,77 @@ outside a RocketRide workspace; inside one, import from `'shell'`.)
 The App Builder is where you develop, package, and ship an app. Open it by
 opening your app's `.rrapp` file — a contentless trigger; everything about
 the app (id, name) lives in `package.json`'s `appManifest` block. The
-screen is one tab strip with five activity views, the app's `id · version`
+screen is one tab strip with three activity views, the app's `id · version`
 in the trailing corner:
 
 | Tab | Question it answers |
 |---|---|
-| **Dashboard** | What state is my app in, and what should I do next? |
-| **Design** | Does it look and behave right? (live preview + feeds) |
-| **Package** | Is my app complete and buildable? (identity, assets, includes) |
-| **Store** | Is my public listing ready? (commerce only) |
+| **Design** | Does it look and behave right? (live preview, the console docked under it) |
+| **Package** | How is it described, built, listed and reviewed? (side tabs: Identity, Assets, Build, Store, Requirements, Review) |
 | **Deploy** | Which versions exist, and who serves which one? |
-
-### Dashboard
-
-The landing tab. A lead card narrates the app's state in plain sentences —
-the latest version, its review state, what serves where — and recommends the
-next step with an "Open ..." button. Below it, the **review conversation**:
-the app's entire deployment history as one chronological stream, where
-system events (deploy, publish, submission, verdict) render as timeline
-items and reviewer/developer messages render as chat bubbles. The reply box
-posts into the same thread the store reviewer reads — you can message the
-review team at any time, before or during a review.
 
 ### Design
 
-One workspace with pill-switched panes: **Preview | Code | Components |
-Events | Console | Errors**. Switching a pane never resets the session — the
-dev server, watch state, and accumulated feeds persist. Details in
-[The Dev Loop](#the-dev-loop).
+The landing tab. One workspace with two pill-switched panes, **Preview |
+Components**, and the **console docked under the preview**: console output,
+errors, and platform events as one log, opened and closed from the preview
+toolbar's `>_` button or the pane's own ✕. Switching a pane never resets the
+session — the dev server, watch state, and accumulated feeds persist. Details
+in [The Dev Loop](#the-dev-loop).
 
 ### Package
 
-Everything every app needs regardless of the store: display name and
-description, the icon and README assets (typed or picked, with live
-preview), the `include` paths that make the server build work, and a
-readiness box narrating whether the app is ready to deploy and publish
-personally. Edits stage into a draft with a Save/Cancel bar; storage is
+How the app is described, built, listed and reviewed, as side tabs:
+
+- **Identity** — display name and description.
+- **Assets** — the icon and README (typed or picked, with live preview).
+- **Build** — strict type checking and the `include` paths that make the
+  server build work.
+- **Store** — the public-store paperwork only: billing mode, pricing plans,
+  and the store requirements checklist. Personal and team publishing never
+  touches it. When every requirement passes it hands you to the Deploy
+  tab — submission itself happens there, per version.
+- **Requirements** — the readiness checklist: whether the app can build,
+  deploy and publish personally.
+- **Review** — the conversation with the store review team: the app's
+  deployment history as one chronological stream, filtered by version,
+  where system events (deploy, publish, submission, verdict) render as
+  timeline items and reviewer/developer messages as chat bubbles. The reply
+  box posts into the same thread the reviewer reads — you can message the
+  review team at any time, before or during a review.
+
+Identity, Assets and Build edit one draft with a Save/Cancel bar; storage is
 your app's `package.json` `appManifest` — files are the truth.
-
-### Store
-
-The public-store paperwork only: billing mode, pricing plans, and the store
-requirements checklist. Personal and team publishing never touches this
-tab. When every requirement passes, the tab hands you to the Deploy tab —
-submission itself happens there, per version.
 
 ### Deploy
 
 The version rail and the "Where this app is live" table. Covered in full in
 [Deploy and Publish](#deploy-and-publish).
 
-### The namespace gate
+### The app id and the developer namespace
 
-Every app id is `<developerId>.<name>`. Your organization claims its
-developer id once (self-service, on the Deploy tab: letters and underscores
-only); from then on the org can only deploy apps inside that namespace. If
-an app's id prefix does not match your org's developer id, Store and Deploy
-render read-only with a banner explaining the fix (rename the id in
-`package.json`). Design and Package stay fully editable — local work is
-always allowed.
+Your app's files carry only its **slug**: `appManifest.id` in
+`package.json`, the `<slug>.rrapp` trigger and the id literal in
+`src/AppDescriptor.ts` all say `brandy`, never `acme.brandy`. The developer
+namespace is attached by the organization that **deploys** the app: the
+registry name becomes `<developerId>.<slug>`, exactly as a pipeline's
+registry name is `<developerId>.<pipeId>`. Two organizations can deploy the
+same source and each gets its own rail, its own versions and its own
+publications; nothing in the file decides whose it is.
+
+Your organization claims its developer id once (self-service, on the Deploy
+tab: letters and underscores only). Until it has one, Design and Package
+work as usual and Deploy refuses with a message naming the ways to claim
+it. A manifest written under the old rule may still carry
+`<prefix>.<slug>`: everything up to and including the last dot is ignored
+as if it had never been written, and it is never stored or written back.
+
+The Module Federation container follows the same name: `<developerId>_<slug>`.
+A deployed build gets it from the registry row; a dev build gets it from the
+host that runs it (the App Builder passes `RR_DEVELOPER_ID` to `rsbuild dev`,
+the in-browser build composes it directly), and before your organization has
+claimed a developer id the reserved `local_<slug>` applies, so a dev build
+never collides with a served one.
 
 ---
 
@@ -221,14 +234,13 @@ Two rules before anything else:
   	displayName: 'Reports',
   	statusFooter: true,
   });
-  // created.appId = '<your developer id>.reports', created.folder = 'apps/reports-ui'
+  // created.appId = 'reports', created.folder = 'apps/reports-ui'
   ```
 
-  The scaffold namespaces the id with the connected org's developer id
-  (falling back to `local.<slug>` when the org has not registered one;
-  pass `developerId` to override) and is scaffolding only — nothing
-  deploys until the normal lifecycle (`verifyApp` → `addApp` →
-  `publishApp`) runs.
+  The scaffold writes the slug alone (no developer id, no publisher) and is
+  scaffolding only — nothing deploys until the normal lifecycle
+  (`verifyApp` → `addApp` → `publishApp`) runs; the deploy attaches your
+  organization's developer id.
 
 The New App wizard is the App Builder's empty state: "New app" opens an
 **Untitled** builder document whose body is the wizard (the same pattern as
@@ -367,9 +379,8 @@ by hand.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | `string` | required | Stable unique identity, `<developerId>.<name>` (e.g. `acme.brandy`). The prefix must be your org's claimed namespace to deploy or publish. Renaming the id makes it a different app. |
+| `id` | `string` | required | The app **slug** (e.g. `brandy`): a letter, then letters, digits, `_` or `-`, no dots. The deploying organization's developer id is attached at deploy (`acme.brandy`); a prefix in the file is ignored. Renaming the slug makes it a different app. |
 | `projectId` | `string` | auto | Working-copy GUID stamped when the app is created (New App wizard, `rocketride app create`, `createApp`/`create_app`) or first opened in the App Builder — tells one checkout apart from another. Deploys forward it as provenance and never write it. Leave it alone. |
-| `publisher` | `string` | — | Publisher display name in the app store. |
 | `name` | `string` | required | Display name (app switcher, store tile). |
 | `description` | `string` | — | Short description for the store listing. |
 | `icon` | `string` | — | App-folder-relative icon path (e.g. `./icon.svg`); must live inside the app folder. |
@@ -384,9 +395,34 @@ by hand.
 | `billing.plans` | `object[]` | — | Pricing plans for paid modes: `{ nickname, amountCents, currency, interval, metadata? }` (Stripe-shaped). A *proposal* that rides every deploy and goes live when a version is approved for the store. Edited on the Store tab. |
 | `contributes.configuration` | `object` | — | Settings declaration in the VS Code `contributes.configuration` shape (below). |
 
-The id grammar is enforced at scaffold and at deploy:
-`^[a-z][a-z_]*\.[a-z][a-zA-Z0-9_-]*$` — publisher segment first, then a dot,
-then the app name (`acme.s3-explorer`, `acme.app2`).
+Two validators apply to the slug. The scaffold and the New App wizard
+require `^[a-z][a-zA-Z0-9_-]*$` (a lowercase first letter: `s3-explorer`,
+`app2`). The deploy door and the pre-flight accept any address segment,
+`^[A-Za-z][A-Za-z0-9_-]*$`, so a hand-written `Reports` deploys. The store
+derives the publisher from the registry name; the manifest never names one.
+
+**Who enforces each billing mode.** The two paid modes are enforced in two
+different places, and your app must know which is which:
+
+- `subscription`: the **server** enforces it, before your app is served.
+  A user of another organization gets your app's bundle only while their
+  organization holds an active or trialing subscription to it. Without one
+  the bundle route answers as it does for any app the user cannot open (a
+  404), the shell shows the app as `unsubscribed` and opens checkout, and
+  none of your code runs. Your own organization is always served its own
+  app. There is nothing for your app to check.
+- `paywall`: **your app** enforces it. The bundle is served to everyone
+  who can open the app, as a `free` app's is, and the server never asks
+  for a subscription. Which features are paid is your decision, checked in
+  your own code: read the user's status with `useSubscriptions().getStatus(appId)`
+  and open checkout with `shell:subscribe`. Anything you ship in the
+  bundle reaches a user who has not paid, so keep a paid capability behind
+  a call the server can refuse (a published pipeline with its own paid
+  listing), never only behind a hidden button.
+- `free`: nobody checks anything.
+
+A self-hosted (OSS) server has no store billing and serves every app in
+every mode.
 
 ### Declaring settings (`contributes.configuration`)
 
@@ -515,7 +551,7 @@ import type { AppDescriptor } from 'shell';
 import App from './App';
 
 const descriptor: AppDescriptor = {
-	id: 'acme.brandy',                       // must match appManifest.id
+	id: 'brandy',                            // the slug, as in appManifest.id
 	name: 'Brand Studio',
 	branding: { appName: 'Brand Studio' },
 	app: App,                                // the ONE mount point
@@ -538,6 +574,9 @@ interface AppDescriptor {
 	/** Optional cross-app component catalog. Never mounted by the shell —
 	 * entries are loadable by other apps via useAppComponent(). */
 	components?: { [key: string]: React.ComponentType<any> | undefined };
+	/** First-party apps only: the `app` value stamped on telemetry instead
+	 * of `id`. Ignored for other apps. See Telemetry below. */
+	telemetryId?: string;
 }
 ```
 
@@ -830,7 +869,7 @@ from `'shell'`). The full set:
 | `shell:logout` | `{}` | User signed out. |
 | `shell:loginRequest` | `{ appId?, register?, auto?, signupProperties?: SignupProperties }` | UI requests sign-in; `auto` is set only by the shell's auth gate. |
 | `shell:logoutRequest` | `{}` | UI requests sign-out. |
-| `shell:switchApp` | `{ appId }` | Switch the active app. |
+| `shell:switchApp` | `{ appId, params? }` | Switch the active app; `params` (`Record<string, string>`) are written into the URL before the app mounts (an agent tile opens its host as `{ appId: hostAppId, params: { pipe } }`). |
 | `shell:subscribe` | `{ app, plan?, promo? }` | Open subscription checkout; `plan` skips the picker. |
 | `shell:unsubscribe` | `{ appId }` | Subscription cancelled — refresh entitlement views. |
 | `shell:myApps` | `{}` | Navigate to the My Apps launcher. |
@@ -855,10 +894,20 @@ uses the snake_case `signup_properties` key. See the public Shell API signup att
 **Telemetry.** The shell owns the ONE product-telemetry transport: the key
 arrives from the server's pre-auth probe at runtime (never baked into any
 bundle), consent and delivery are the shell's, and the shell reports its own
-auth facts (`auth:start`, `auth:complete`). Your app receives a bound
-reporter from the shell — `useReport()` from `'shell'` — and calls
-`report(event, props?, options?)`; every event is stamped with YOUR app id,
-fixed at creation. Event names are your app's own taxonomy. `useConsent()`
+auth facts (`auth:start` with `is_authed: false`, `auth:complete` with
+`is_authed: true`) and consent facts, stamped `app: 'shell'`. Your app
+receives a bound reporter from the shell (`useReport()` from `'shell'`) and
+calls `report(event, props?, options?)`. Every event is stamped with an `app`
+property, fixed at creation: the descriptor's `telemetryId` when the app is
+first-party (id `rocketride` or starting `rocketride.`) and the alias matches
+`^[A-Za-z0-9._-]{1,128}$`, is not `shell` and is not another registered app's
+id. Otherwise it is the app's `id`, with no warning. SDK-generated events
+(`$pageleave`, `$web_vitals`, `$autocapture` and the like) carry no `app`.
+Events sent through `getConsentedCapture(...).report` are tagged internally
+and dropped at send time unless consent is still accepted and no DNT/GPC
+signal is on; without consent they are always dropped. Ordinary events are
+never dropped for their property names, and apps cannot set the tag. Event
+names are your app's own taxonomy. `useConsent()`
 reads the visitor's consent state (plus `openSettings()`); with no telemetry
 configured on the server, every call is a silent no-op. The old
 `cm.drainTelemetry()` / `shell:telemetry` channel is deprecated and drains
@@ -915,9 +964,9 @@ app id:
   that server's file store; the published `@me` app lives on the deployment
   target. When those are different servers, each copy keeps its own file,
   and edits in one never show up in the other: not data loss, two files.
-- **A working copy under a different app id** than the published app (one
-  scaffolded as `local.<slug>`, or renamed after the org registered its
-  developer id) keeps its own file even on the same server.
+- **A working copy under a different slug** than the published app (one
+  renamed after it was published) keeps its own file even on the same
+  server.
 - **Same server, user and app id** (the deployment target is the
   development server): the preview and the published copy read one file
   but nothing syncs. Each page keeps the copy it loaded and writes it back
@@ -991,7 +1040,7 @@ belongs to, never to the app:
   are no storage, table or query-rate quotas. Backups cover the whole cluster
   only, and there is no export: read data out through the nodes.
 
-Full rules: https://docs.rocketride.org/operate/cloud-databases
+Full rules: https://docs.rocketride.ai/operate/cloud-databases
 
 ### The two-phase startup: `seeded` vs `loaded`
 
@@ -1033,16 +1082,91 @@ import it directly:
 ```typescript
 // The rsbuild config treats .pipe as JSON, and src/global.d.ts declares the
 // module type — both scaffolded for you.
+import { useEffect, useState } from 'react';
 import summarizer from './summarizer.pipe';
 import { useShellConnection } from 'shell';
 
-const { client } = useShellConnection();
-const { token } = await client.use({ pipeline: summarizer });
+// Your app's client: the run carries your app's id (appId) without you passing it. The
+// client is null while the shell is still connecting, so the effect starts the run once
+// the connection is up (and again after a reconnect), and keeps the control id for the
+// calls that follow (send, pipe, terminate). Render the disconnected state meanwhile.
+// A start the server refuses lands in `error`: show it with a Retry that bumps `attempt`,
+// which runs the effect again.
+const { client, isConnected } = useShellConnection();
+const [token, setToken] = useState<string | null>(null);
+const [error, setError] = useState<string | null>(null);
+const [attempt, setAttempt] = useState(0);
+const retry = () => setAttempt((n) => n + 1);
+useEffect(() => {
+	if (!client || !isConnected) return;
+	let cancelled = false;
+	setError(null);
+	client
+		.use({ pipeline: summarizer, useExisting: true })
+		.then((started) => {
+			if (!cancelled) setToken(started.token);
+		})
+		.catch((err: unknown) => {
+			if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+		});
+	return () => {
+		cancelled = true;
+	};
+}, [client, isConnected, attempt]);
 ```
 
 A build without that `.pipe` rule reports `Cannot resolve` for the import.
 In that build, export the pipeline object from a `.ts` module in the app
 folder and import that instead; every build links `.ts` modules.
+
+### Your app id: `appId`
+
+Every `use()` and every spec `submit()` your app makes carries the app's own id
+as `appId`, and the shell adds it for you. The client your components get from
+`useShellConnection()` or `useClient()` is your app's: on a spec call that sets
+no `appId` it adds your app's registry name. That holds in your sidebar and
+status bar too (the nodes you hand `AppLayout`). A call's own `appId` always
+wins.
+
+- **When you pass it yourself.** A client from `getClient()` or
+  `ConnectionManager.getInstance().getClient()` is the shared client itself and
+  adds nothing: it sees no React tree, so it cannot tell which app is calling.
+  Code that starts pipelines outside React either takes the client your root
+  component got from `useShellConnection()`, or passes
+  `appId: useWorkspace().activeAppId`, read once in your root component and
+  handed down. Pass it only when it is a registry name: a `local.<slug>`
+  preview (below) has none, so leave `appId` out there, as your app's client
+  does.
+- **What the id is.** Your app's registry name, `<developerId>.<slug>`
+  (`acme.brandy`): the name the shell loaded it under. It is the deployed name,
+  so the same source deployed by two organizations runs under two ids, and a
+  dev preview runs under the id of the organization developing it. A preview by
+  an organization that has not claimed a developer id loads as `local.<slug>`,
+  which is never stamped: its runs need a developer id of the organization's
+  own, like any call made outside an app. Never hard-code the slug from
+  `AppDescriptor.ts`: a bare slug is refused (`TASK_INVALID_ARGUMENT`,
+  `field: 'appId'`).
+- **What it does.** It attributes the run's usage to your app: on RocketRide
+  Cloud that is what pays your organization its usage share. It is
+  attribution only. The server checks that the id is well formed and nothing
+  else, and the user's organization pays for the run exactly as without it;
+  your own organization's usage of your own app earns nothing.
+- **It runs in your namespace.** With `appId` the task address is
+  `<your developerId>.<pipelineId>.<source>` whoever the user is, so a user
+  whose organization has never claimed a developer id can run your app's
+  pipeline. Without `appId` that same call is refused for the missing
+  developer id, which is the usual reason a store app works for its author and
+  fails for its first customer: check that every run goes through your app's
+  client or passes the id.
+- **Named pipelines need none.** `submit({ name })`, `send()` and `pipe()` on an
+  address run a published pipeline, and its usage is attributed to that
+  publication, whoever calls it. Your app's client leaves a name call alone, and
+  an `appId` passed there is ignored (`submit` lists it in `ignored`).
+- **One control per app.** A control started for your app is your app's alone:
+  `useExisting` attaches to it only with the same `appId`, and `getTaskToken()`
+  does not find it. Recover the control id after a reload by calling
+  `use({ pipeline, useExisting: true })` again through your app's client, which
+  returns the live control.
 
 The browser has no filesystem — always pass `pipeline:` (the imported
 object), never `filepath:` (Node-only). Read
@@ -1080,19 +1204,27 @@ your app bundle or `.pipe` file.
 ### Token management
 
 `use()` starts (or attaches to) a pipeline task and returns its `token` —
-the handle for everything that follows:
+the CONTROL ID, the handle for everything that follows. It is opaque and
+transient: valid for the life of the control, dead once the control stops,
+and kept by a restart. Never persist it (not in storage, not in a URL);
+recover it after a reload as shown below. The task address
+`developerId.pipelineId[.source]` rides beside it as `address` and is the
+stable identity. The spec's `project_id` is required.
 
 ```typescript
-// Start once, reuse: useExisting attaches to a running instance of the
-// same pipeline instead of starting a second one.
-const { token } = await client.use({ pipeline, useExisting: true, ttl: 900 });
+// Start once, reuse: the same spec (project_id + configuration) returns the
+// same control id; useExisting attaches to the control already live for the
+// project_id whatever its configuration. An app passes its own appId on every
+// spec call (see "Pass your app id" above).
+const { token } = await client.use({ pipeline, useExisting: true, ttl: 900, appId });
 
-// Recover a token after a reload (project_id + source identify the task):
-const existing = await client.getTaskToken({ projectId, source: 'input' });
+// Recover the control id after a reload: the same call returns the live control.
+// (getTaskToken({ projectId, source }) finds a task started WITHOUT an appId only.)
+const again = await client.use({ pipeline, useExisting: true, ttl: 900, appId });
 
-// Pre-flight check, restart with a new config, stop:
+// Pre-flight check, restart with a new config (the SAME control id), stop:
 await client.validate({ pipeline });
-await client.restart({ projectId, source: 'input', pipeline });
+await client.restart({ token, projectId, source: 'input', pipeline });
 await client.terminate(token);
 ```
 
@@ -1109,34 +1241,28 @@ to your longest quiet step plus at least a minute of margin.
 
 ### One task for everyone vs a task per user
 
-A task's identity is owner + `project_id` + source component — and when
-your app calls `use()`, the owner is the signed-in **user**. So every user
-of your app gets their own instance of the pipeline, automatically.
-`useExisting` does not change that: it attaches to *that user's* own
-already-running instance (a reload, a second tab, a second component)
-instead of failing with 'Pipeline is already running' — with the default
-token it never crosses user boundaries. (A custom token is looked up by its
-value alone; see below.)
+A control's identity is owner + rung + `project_id` + the resolved
+configuration — and when your app calls `use()`, the owner is the signed-in
+**user**. So every user of your app gets their own control of the pipeline,
+automatically, and a control id never crosses user boundaries: a request
+naming another user's id is `permission_denied`. The same spec from the same
+user reuses the live control (the same id comes back); a spec whose
+configuration differs under the same `project_id` is a second control on the
+same engine. `useExisting` attaches to the control already live for the
+`project_id` whatever its configuration (a reload, a second tab, a second
+component).
 
 To run two instances of one pipeline for the same user at once (a second
-tab, say), give each `use()` its own `token`: the server then keys the task
-on that token instead of the hash. Use an unguessable value that keeps the
-`tk_` prefix (`tk_` plus a UUID, for example; a `tk_` token with fewer than 32
-letters, digits, `-` or `_` after the prefix is refused): the value is the run's private
-token (full control for anyone who presents it), tokens share one namespace
-across every user of the server, and a token without the prefix cannot serve
-as a private token on webhook or dropper endpoints. A token that matches
-another owner's task is refused; with `useExisting`, one that matches your
-own running task attaches to it. Keep the tokens you chose: both
-instances get the same `pk_` public authorization key, and a webhook call or
-dropper upload that uses it always reaches the instance that started first
-(to send data to one specific instance, use its `tk_` token); `getTaskToken()`
-is keyed by `projectId` and source, so it returns only one of them. Monitor
-subscriptions are keyed the same way: both instances' events arrive in one
-subscription (each event's `body.__id` names the emitting run, best effort),
-and a few minutes after one instance ends the shared subscription is
-dropped, so resubscribe. The run log is not built for two instances of one
-identity; treat it as unreliable.
+tab, say), give each `use()` its own `token` option: it overrides the
+pipeline-id segment of the address (`developerId.<token>.source`), so each
+instance is its own `project_id` with its own control id. The value is a
+name inside your own namespace, not a credential (one segment of letters,
+digits, `_` and `-`); authority comes from the account on the request.
+`getTaskToken()` is keyed by `projectId` and source, so look each instance up
+by the segment you chose. Monitor by control id (`{ token }`) to watch one
+instance; a project/source subscription sees every instance of that
+identity. The run log is not built for two instances of one identity; treat
+it as unreliable.
 
 **Per-user tasks (the default, and the only behavior `use()` can produce):**
 
@@ -1157,6 +1283,13 @@ it by adding the `teamId` scope when resolving the token:
 ```typescript
 const token = await client.getTaskToken({ projectId, source: 'webhook_1', teamId });
 if (token) await client.send(token, data, undefined, 'text/plain');
+```
+
+Or send to the team's publication by a rooted address, which pins the rung
+and never falls through (there is no per-call `team` option):
+
+```typescript
+await client.send('=team/<tid>/acme.docBrain.webhook_1', data, undefined, 'text/plain');
 ```
 
 - Shared state — one instance serves every caller; anything the pipeline
@@ -1253,8 +1386,8 @@ useShellEvent('shell:event', ({ event }) => {
 
 **The error UI.** Use the stock components rather than inventing one, and
 keep the project identity around so recovery is one click —
-`client.restart({ projectId, source, pipeline })` terminates the dead task
-and starts a fresh one in a single round trip:
+`client.restart({ token, projectId, source, pipeline })` puts the pipeline back on
+the same control in a single round trip, and its next request starts a fresh engine:
 
 ```tsx
 if (error) {
@@ -1695,9 +1828,13 @@ import { defineConfig } from '@rsbuild/core';
 import { pluginReact } from '@rsbuild/plugin-react';
 import { pluginModuleFederation } from '@module-federation/rsbuild-plugin';
 
-// The MF container name derives from appManifest.id (dots → underscores).
+// The container is named <developerId>_<slug>: the App Builder passes your
+// organization's developer id as RR_DEVELOPER_ID; without one the reserved
+// local namespace applies (local_<slug>). A deployed build is named by the
+// server from the registry row, never by this file.
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'));
-const moduleId = (pkg.appManifest?.id ?? 'unknown').replace(/[^a-zA-Z0-9_$]/g, '_');
+const appSlug = String(pkg.appManifest?.id ?? 'unknown').split('.').pop();
+const moduleId = `${process.env.RR_DEVELOPER_ID || 'local'}.${appSlug}`.replace(/[^a-zA-Z0-9_$]/g, '_');
 
 export default defineConfig(() => ({
 	plugins: [
@@ -1770,12 +1907,13 @@ gets your app from are:
   the watch status line. Rebuilding into `dist/` will not help.
 - **Everyone else** loads a deployed version, which the server built itself
   from your uploaded source and serves at
-  `/apps/<appManifest.id>/v<N>/remoteEntry.js` (see
+  `/apps/<developerId>.<slug>/v<N>/remoteEntry.js` (see
   [Deploy and Publish](#deploy-and-publish)). If a change does not appear
   for them, deploy a new version and publish it.
 
-The served path is keyed on `appManifest.id`, never on the name of your app
-folder.
+The served path is keyed on the registry name, the deploying
+organization's developer id plus the manifest's slug, never on the name of
+your app folder.
 
 ---
 
@@ -1789,12 +1927,14 @@ audiences at them.
 
 If your org has no developer id yet, the Deploy tab shows a registration
 banner. Claim a slug (letters and underscores, e.g. `acme_labs`); every app
-you deploy must be named `<developerId>.<name>` — the namespace guarantee:
-nobody outside your org can ever deploy into it.
+you deploy is registered as `<developerId>.<slug>` — the namespace
+guarantee: the name comes from your organization at deploy time, so nobody
+outside your org can ever deploy into it, and nothing in a file can claim
+another org's namespace.
 
 Registering is an org admin's step, happens once, and is permanent: the
 slug is the org's publisher identity, a different one later is refused, and
-`local` (the scaffold's fallback while the org has no id) is reserved. It
+`local` is reserved. It
 exists on RocketRide Cloud only; a self-hosted server publishes under the
 fixed `rocketride` namespace. Without the App Builder, the npm CLI's
 `rocketride app developer status` shows whether it is done and `rocketride
@@ -1826,7 +1966,7 @@ While the server works, the version card shows a live build ticker
 (`uploaded`, `installing`, `checking`, `building`, ...). On success it
 clears; on failure the card gets a **failed** badge that is a door — click
 it to open the full phase-by-phase build log, failure reason at the end.
-The Dashboard's status card opens the same log with **View build log**. An
+The Review tab's timeline opens the same log with **View build log**. An
 app whose builds have all failed is missing from the shell, so opening it
 shows your organization a screen that names
 `rocketride deploy log <appId> <version>` instead of "App not found".
@@ -1842,7 +1982,7 @@ audience:
 | Rung | Handle | Who gets it |
 |---|---|---|
 | Personal | `@me` | Your own desktop — lands there automatically. |
-| Team | `@team/<name>` | Members of that team. |
+| Team | `@<team>` (by name, any case) or `=team/<tid>` | Members of that team. |
 | Public | `@public` | The store — only versions approved by review. |
 
 Choosing a row **is** the action: the audience's pointer moves to that
@@ -1868,7 +2008,7 @@ that audience again revives it.
   `rejected`, pushed live to your App Builder (`app:statusChanged`), with
   reviewer notes on rejection.
 - The whole exchange — submissions, verdicts, and free-form messages both
-  ways — lives in the Dashboard's review conversation. You can message the
+  ways — lives on the Package tab's **Review** side tab. You can message the
   review team there at any time, including before submitting.
 
 ### Where this app is live

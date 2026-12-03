@@ -30,11 +30,16 @@ carries its own cron. On startup the scheduler reads every ENABLED deployment
 from the account module (``deployments_iter_enabled`` — OSS files or SaaS DB,
 this layer never knows) and builds an in-memory min-heap of next-run entries.
 
-Dispatch is the TRUSTED team path (``start_server_task_as_team``): no stored
-credential — the run executes as the team, with the deploying user carried as
-attribution only. At fire time the deployment is RE-READ so a disable/remove/
-pointer-move or schedule pause between ticks always wins, and the artifact is
-sha256-verified before it runs.
+Dispatch is the TRUSTED path (``start_server_task_as_team``): no stored
+credential — the run executes as its publication's row of the unattended rung
+table (plan 8.3, ``unattended_attribution``): the publisher on ``@me``, the
+team on ``@team``, the org on ``@org`` and ``@public``; who scheduled it lives
+in the audit log only. At fire time the deployment is RE-READ so a
+disable/remove/pointer-move or schedule pause between ticks always wins, and
+the artifact is sha256-verified before it runs. Its source must still take a
+schedule (``interfaces.schedule_refusal``: no request source, a listener only
+with a run window); one that no longer does is paused, the publication left
+serving.
 
 Caller responsibilities:
   • Call scheduler.sync(org_id, deployment) after every mutation
@@ -54,7 +59,11 @@ from croniter import croniter
 from rocketlib import debug, error, warning
 
 from ai.account import account
+from ai.account.pipe_deploy import listing_of
+from . import services_catalog
 from .deploy_events import broadcast_deploy_changed
+from .interfaces import schedule_refusal
+from .task_control import DeploymentRef, unattended_attribution
 from .task_server_facade import start_server_task_as_team
 
 if TYPE_CHECKING:
@@ -383,6 +392,7 @@ class TaskScheduler:
             # Re-read the deployment at fire time: a disable/remove/pointer-move
             # or schedule pause between ticks must always win over the in-memory
             # heap.
+            state_epoch = time.monotonic()
             try:
                 dep = await account.deployments_get(org_id, team_id, project_id)
             except Exception as e:
@@ -410,39 +420,49 @@ class TaskScheduler:
             pipeline = dict(pipeline)
             pipeline['source'] = source_id
 
-            # Owner rung: a 'user~{uid}' slot is a PERSONAL (@me) deployment —
-            # the run is USER-owned; a plain team id is the team-owned
-            # dispatch (no human identity). Billing is ABSOLUTE: the stamp
-            # was written at pointer time, and fires only ever read it — a
-            # missing stamp (team deleted, pre-stamp record) is
-            # permission-shaped: permanent until a human re-publishes, so
-            # mark errored, don't retry.
-            billing_team = str(dep.get('billingTeamId') or '')
-            if team_id.startswith('user~'):
-                owner_kind, owner_user = 'user', team_id[len('user~') :]
-            else:
-                owner_kind, owner_user = 'team', ''
-                # Team records from before the stamp bill their own audience.
-                billing_team = billing_team or team_id
-            if not billing_team:
-                error(f'[SCHEDULER] {entry.key}: no billing team stamped; marking errored')
+            # The version the pointer names now may have changed the source:
+            # a schedule it no longer takes (a request source, a listener's
+            # with no run window) is paused, and the publication keeps serving
+            refusal = await schedule_refusal(pipeline, source_id, services_catalog.get_service, window=sched.get('ttl'))
+            if refusal:
+                await self._pause_unfit(org_id, entry.key, refusal)
+                return
+
+            # The run's row of the unattended rung table (plan 8.3): a personal
+            # (@me) pointer's run is the publisher's, billed to the stamp
+            # written at pointer time (fires only ever read it); a team
+            # pointer's is the team's, with no user; an org or store
+            # pointer's is the org's, with no user and no team. A missing @me
+            # stamp (team deleted, pre-stamp record) is permission-shaped:
+            # permanent until a human re-publishes, so mark errored, don't retry.
+            try:
+                attribution = unattended_attribution(
+                    team_id, org_id=org_id, billing_stamp=str(dep.get('billingTeamId') or '')
+                )
+            except ValueError as e:
+                error(f'[SCHEDULER] {entry.key}: {e}; marking errored')
                 await self._mark_errored(org_id, team_id, project_id)
                 return
 
             try:
                 ttl = sched.get('ttl')
-                task_token = await start_server_task_as_team(
+                # The store listing of the version this run starts (plan 8.4):
+                # the control's store gate holds for anyone who reaches it
+                listing = await listing_of(account, org_id, project_id, dep['version'])
+                control_id = await start_server_task_as_team(
                     self._server,
                     pipeline,
-                    org_id=org_id,
-                    team_id=billing_team,
+                    attribution=attribution,
+                    deployment=DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id),
+                    # A disable/remove between the state read above and the
+                    # registration refuses the run instead of starting it
+                    deployment_epoch=state_epoch,
                     trigger='schedule',
                     ttl=int(ttl) if isinstance(ttl, (int, float)) and ttl else None,
                     # Per-source execution settings ride the schedule record.
                     trace_level=sched.get('traceLevel') or 'full',
                     debug_out=bool(sched.get('debugOut')),
-                    owner_kind=owner_kind,
-                    owner_user_id=owner_user,
+                    listing=listing,
                 )
             except PermissionError as e:
                 # Permission-shaped failures are permanent until a human acts —
@@ -454,16 +474,45 @@ class TaskScheduler:
                 error(f'[SCHEDULER] {entry.key}: dispatch failed: {e}')
                 return
 
-            self._active_tokens[entry.key] = task_token
+            self._active_tokens[entry.key] = control_id
             await account.deployments_mark_run(org_id, team_id, project_id, source_id)
             await self._notify_deploy_changed(org_id, team_id, project_id, 'run')
-            self._debug_dispatch(entry.key, task_token, ttl)
+            self._debug_dispatch(entry.key, control_id, ttl)
         finally:
             # A dispatch that succeeded replaced the in-flight marker with
             # the real token above; every other exit clears the marker so
             # the guard reopens for the next tick.
             if self._active_tokens.get(entry.key) == _DISPATCHING:
                 self._active_tokens.pop(entry.key, None)
+
+    async def _pause_unfit(self, org_id: str, key: RunKey, refusal: str) -> None:
+        """Pause one schedule its source no longer takes, and say so.
+
+        Only that schedule stops: the deployment stays enabled and keeps
+        serving (``_mark_errored`` would take the whole deployment down). The
+        refusal is logged, the paused flag persisted, the heap resynced and
+        the deploy-changed event sent, so the deploy surfaces show it paused.
+
+        Args:
+            org_id: The deployment's organisation.
+            key: The schedule's ``(team, project, source)``.
+            refusal: Why its source takes no schedule (``schedule_refusal``).
+        """
+        team_id, project_id, source_id = key
+
+        # Step 1: the reason, in the server log
+        warning(f'[SCHEDULER] {key}: {refusal}; pausing the schedule')
+
+        # Step 2: persisted, resynced and announced; a failure is logged and
+        # the next tick meets the same rule
+        try:
+            dep = await account.deployments_schedule_set_paused(
+                org_id, team_id, project_id, source_id, True, _SCHEDULER_ACTOR
+            )
+            self.sync(org_id, dep)
+            await self._notify_deploy_changed(org_id, team_id, project_id, 'schedule_pause')
+        except Exception as e:
+            error(f'[SCHEDULER] {key}: failed to pause the schedule: {e}')
 
     async def _mark_errored(self, org_id: str, team_id: str, project_id: str) -> None:
         """Flip a deployment to 'errored' and drop its schedule entries.
@@ -539,9 +588,9 @@ class TaskScheduler:
             running = ''
         debug(f'[SCHEDULER] {key}: previous run still active{running}, skipping')
 
-    def _debug_dispatch(self, key: RunKey, task_token: str, ttl: Any) -> None:
+    def _debug_dispatch(self, key: RunKey, control_id: str, ttl: Any) -> None:
         """Log a successful dispatch with the run window it was given."""
-        ctrl = self._server._task_control.get(task_token)
+        ctrl = self._server._task_control.get(control_id)
         task = f'"{ctrl.id}"' if ctrl else 'started'
         debug(f'[SCHEDULER] {key}: dispatched -> task {task} (ttl: {self._format_ttl(ttl)})')
 

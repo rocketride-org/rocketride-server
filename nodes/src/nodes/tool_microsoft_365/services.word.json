@@ -8,11 +8,32 @@
 	"path": "nodes.tool_microsoft_365.word",
 	"prefix": "word",
 	"icon": "word.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_microsoft_365/word",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/word",
 	"description": ["Exposes Microsoft Word document operations as agent tools.", "Read text, create documents from paragraph lists, append text, find/replace text, and export to PDF. Operates on docx files in the acting user's OneDrive via the Microsoft Graph drive content API, round-tripping through python-docx.", "Authenticates via an Entra app (client credentials) or user OAuth."],
 	"tile": ["Word (${parameters.word.access})"],
 	"lanes": {},
-	"preconfig": {
+	//
+	// Optional:
+	//		Local property definitions. Authentication comes from the shared Microsoft
+	//		definitions (microsoft.authType selects the app or the signed-in user).
+	//
+	"propertyDefinitions": {
+		"word.access": {
+			"type": "string",
+			"title": "Access level",
+			"description": "Graph scopes to request. readonly: read document text only. write: full read/write (create, append, replace text, export PDF).",
+			"param": true,
+			"tool": false,
+			"default": "write",
+			"enum": [
+				["readonly", "Read-only"],
+				["write", "Read/write"]
+			]
+		}
+	},
+	"properties": ["type", "microsoft.authType", "word.access"],
+	"legacy": {
+		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
@@ -25,25 +46,10 @@
 				"userToken": "",
 				"access": "write"
 			}
+		},
+		"dropped": [],
+		"credential": {
+			"userToken": "user.userAuth"
 		}
-	},
-	"fields": {
-		"word.access": {
-			"type": "string",
-			"title": "Access level",
-			"description": "Graph scopes to request. readonly: read document text only. write: full read/write (create, append, replace text, export PDF).",
-			"default": "write",
-			"enum": [
-				["readonly", "Read-only"],
-				["write", "Read/write"]
-			]
-		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Word",
-			"properties": ["type", "microsoft.authType", "word.access"]
-		}
-	]
+	}
 }

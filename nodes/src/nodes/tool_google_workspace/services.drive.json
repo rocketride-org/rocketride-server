@@ -6,13 +6,59 @@
 	"register": "filter",
 	"node": "python",
 	"path": "nodes.tool_google_workspace.drive",
-	"prefix": "drive",
 	"icon": "drive.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_google_workspace/drive",
-	"description": ["Exposes Google Drive operations as agent tools.", "List and search files, read metadata, download binary files and export native Docs/Sheets/Slides, create/update/copy/move files and folders, manage permissions (sharing), trash and untrash, and track changes. Supports My Drive and shared drives.", "Public and external-domain sharing, and permanent delete, are gated behind explicit config flags. Authenticates via a Google service account or user OAuth."],
-	"tile": ["Google Drive (${parameters.drive.access})"],
+	"documentation": "https://docs.rocketride.ai/nodes/tool_google_workspace/drive",
+	"description": [
+		"Exposes Google Drive operations as agent tools.\n",
+		"List and search files, read metadata, download binary files and export native Docs/Sheets/Slides, ",
+		"create/update/copy/move files and folders, manage permissions (sharing), trash and untrash, and track changes. ",
+		"Supports My Drive and shared drives.\n",
+		"Public and external-domain sharing, and permanent delete, are gated behind explicit config flags. Authenticates ",
+		"via a Google service account or user OAuth."
+	],
 	"lanes": {},
-	"preconfig": {
+	"propertyDefinitions": {
+		"access": {
+			"type": "string",
+			"title": "Access level",
+			"description": [
+				"Drive scopes to request. readonly: list, read metadata, download, and export only. write: full read/write ",
+				"(create, update, copy, move, trash, folders, and sharing)."
+			],
+			"param": true,
+			"tool": false,
+			"default": "write",
+			"enum": [
+				["readonly", "Read-only"],
+				["write", "Read/write"]
+			]
+		},
+		"allowPublicSharing": {
+			"type": "boolean",
+			"title": "Allow public / external sharing",
+			"description": [
+				"Off by default. When off, permission_create refuses anyone-with-link grants and grants to a domain or user ",
+				"outside the account's own domain. Turn on to allow sharing files publicly or with external parties."
+			],
+			"param": true,
+			"tool": false,
+			"default": false
+		},
+		"allowHardDelete": {
+			"type": "boolean",
+			"title": "Allow permanent delete",
+			"description": [
+				"Off by default. When off, file_delete (which permanently deletes a file, bypassing Trash and irreversibly) is ",
+				"refused. Turn on to allow permanent deletion; file_trash is the recoverable alternative."
+			],
+			"param": true,
+			"tool": false,
+			"default": false
+		}
+	},
+	"properties": ["type", "google.authType", "access", "allowPublicSharing", "allowHardDelete"],
+	"legacy": {
+		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
@@ -23,37 +69,10 @@
 				"userToken": "",
 				"access": "write"
 			}
-		}
-	},
-	"fields": {
-		"drive.access": {
-			"type": "string",
-			"title": "Access level",
-			"description": "Drive scopes to request. readonly: list, read metadata, download, and export only. write: full read/write (create, update, copy, move, trash, folders, and sharing).",
-			"default": "write",
-			"enum": [
-				["readonly", "Read-only"],
-				["write", "Read/write"]
-			]
 		},
-		"drive.allowPublicSharing": {
-			"type": "boolean",
-			"title": "Allow public / external sharing",
-			"description": "Off by default. When off, permission_create refuses anyone-with-link grants and grants to a domain or user outside the account's own domain. Turn on to allow sharing files publicly or with external parties.",
-			"default": false
-		},
-		"drive.allowHardDelete": {
-			"type": "boolean",
-			"title": "Allow permanent delete",
-			"description": "Off by default. When off, file_delete (which permanently deletes a file, bypassing Trash and irreversibly) is refused. Turn on to allow permanent deletion; file_trash is the recoverable alternative.",
-			"default": false
+		"dropped": ["customerId", "service.customerId"],
+		"credential": {
+			"userToken": "user.userAuth"
 		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Google Drive",
-			"properties": ["type", "google.authType", "drive.access"]
-		}
-	]
+	}
 }

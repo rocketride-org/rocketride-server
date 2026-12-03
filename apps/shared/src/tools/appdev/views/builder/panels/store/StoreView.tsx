@@ -51,6 +51,7 @@ import { EmptyState } from 'shell';
 import { StatusBadge } from 'shell';
 import { commonStyles } from 'shell';
 import { PlanPanel } from './PlanPanel';
+import { RevenueShareBlock } from './RevenueShareBlock';
 import type { AppBuilderStage, AppSummary, BillingPlan, IAppBuilderHost, ListingDraft, PreflightCheck } from '../../../../types';
 
 // =============================================================================
@@ -67,6 +68,11 @@ export interface IStoreViewProps {
 	readOnly?: boolean;
 	/** Switch the builder to another stage — the "Ready to deploy" handoff. */
 	onNavigate?: (stage: AppBuilderStage) => void;
+	/**
+	 * Rendered as the PACKAGE › Store side tab (the only place since
+	 * 2026-11-16): no view header of its own, the PACKAGE page carries it.
+	 */
+	embedded?: boolean;
 }
 
 // =============================================================================
@@ -157,6 +163,14 @@ const styles: Record<string, React.CSSProperties> = {
 	planRow: {
 		...commonStyles.listRow(false),
 		padding: '3px 8px 3px 16px',
+	},
+	// An editable row is a native button (focusable, Enter/Space open it) drawn as the row.
+	planRowButton: {
+		width: '100%',
+		border: 'none',
+		background: 'transparent',
+		font: 'inherit',
+		textAlign: 'left' as const,
 	},
 	planRowStatic: {
 		cursor: 'default',
@@ -306,7 +320,7 @@ function storeFields(d: ListingDraft): string {
  *
  * @param props - See {@link IStoreViewProps}.
  */
-export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNavigate }) => {
+export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNavigate, embedded = false }) => {
 	// ── Data — loaded through the host adapter ───────────────────────────
 	const [draft, setDraft] = useState<ListingDraft | null>(null);
 	// The saved manifest the draft was seeded from — the dirty compare's
@@ -350,15 +364,20 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 		void refresh();
 	}, [refresh]);
 
-	/** Persist the WHOLE form (mode + plans) through the host, then reload —
-	 *  the refresh re-seeds the baseline (the footer dematerializes) and
-	 *  reruns pre-flight so the plan-count check tracks the save. */
+	/** Persist the Store-owned fields (mode + plans) through the host, then
+	 *  reload — the refresh re-seeds the baseline (the footer dematerializes)
+	 *  and reruns pre-flight so the plan-count check tracks the save.
+	 *
+	 *  ONLY this pane's fields are sent: the writer leaves every field the
+	 *  patch omits as it is on disk, so a Package save made since this pane
+	 *  loaded (name, description, assets) is never written back stale, and no
+	 *  read-modify-write of the whole listing happens here at all. */
 	const onSave = useCallback(async (): Promise<void> => {
 		if (!draft || !host.saveListing || readOnly) return;
 		setSaving(true);
 		setError('');
 		try {
-			await host.saveListing(draft);
+			await host.saveListing({ mode: draft.mode, plans: draft.plans });
 			await refresh();
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -390,10 +409,12 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 		return (
 			<div style={styles.wrap}>
 				<div style={styles.scroll}>
-					<div style={styles.head}>
-						<div style={styles.h1}>{app.name}</div>
-						<div style={styles.sub}>Store: the commerce posture and the public rung (pricing mode, plans, and the requirements every public version must pass). Only needed to distribute on the App Store; @me and @team deploys skip all of this.</div>
-					</div>
+					{!embedded && (
+						<div style={styles.head}>
+							<div style={styles.h1}>{app.name}</div>
+							<div style={styles.sub}>Store: the commerce posture and the public rung (pricing mode, plans, and the requirements every public version must pass). Only needed to distribute on the App Store; @me and @team deploys skip all of this.</div>
+						</div>
+					)}
 					<div style={styles.emptyWrap}>
 						<EmptyState title="Store publishing is not wired up yet" description="Once the marketplace flows land, the listing form, pre-flight checks, and the per-version review timeline appear here." />
 					</div>
@@ -418,10 +439,12 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 			    footer bar below stays anchored. */}
 			<div style={styles.scroll}>
 				{/* View header — title + one-line purpose */}
-				<div style={styles.head}>
-					<div style={styles.h1}>{app.name}</div>
-					<div style={styles.sub}>Store: the commerce posture and the public rung (pricing mode, plans, and the requirements every public version must pass). Only needed to distribute on the App Store; @me and @team deploys skip all of this. Every public version is reviewed; submission happens on the Deploy tab.</div>
-				</div>
+				{!embedded && (
+					<div style={styles.head}>
+						<div style={styles.h1}>{app.name}</div>
+						<div style={styles.sub}>Store: the commerce posture and the public rung (pricing mode, plans, and the requirements every public version must pass). Only needed to distribute on the App Store; @me and @team deploys skip all of this. Every public version is reviewed; submission happens on the Deploy tab.</div>
+					</div>
+				)}
 
 				{/* Save failure — the footer stays dirty, so the reason has to
 				    be on screen or the retry looks like a no-op. */}
@@ -471,12 +494,19 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 										return (
 											<div key={key}>
 												<div style={styles.planGroup}>{label}</div>
-												{rows.map(({ plan, idx }) => (
-													<div key={idx} style={readOnly ? { ...styles.planRow, ...styles.planRowStatic } : styles.planRow} onClick={readOnly ? undefined : () => setPlanPanel({ idx })}>
-														<span style={styles.planName}>{plan.nickname}</span>
-														<span style={styles.planPrice}>{priceLabel(plan)}</span>
-													</div>
-												))}
+												{rows.map(({ plan, idx }) =>
+													readOnly ? (
+														<div key={idx} style={{ ...styles.planRow, ...styles.planRowStatic }}>
+															<span style={styles.planName}>{plan.nickname}</span>
+															<span style={styles.planPrice}>{priceLabel(plan)}</span>
+														</div>
+													) : (
+														<button key={idx} type="button" style={{ ...styles.planRow, ...styles.planRowButton }} aria-label={`Edit plan ${plan.nickname}`} onClick={() => setPlanPanel({ idx })}>
+															<span style={styles.planName}>{plan.nickname}</span>
+															<span style={styles.planPrice}>{priceLabel(plan)}</span>
+														</button>
+													)
+												)}
 											</div>
 										);
 									});
@@ -490,6 +520,8 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 								)}
 							</div>
 						)}
+						{/* What the publisher receives: read-only, set by RocketRide. */}
+						<RevenueShareBlock appId={draft?.appId ?? app.id} noun="app" />
 					</Card>
 
 					{/* ── Right: store requirements + the deploy handoff ─────── */}

@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,38 +24,49 @@
 """
 MCP tool client node - global (shared) state.
 
-Step 3: STDIO transport (no external MCP SDK dependency).
-- Spawns MCP server process
-- Performs MCP initialize handshake
-- Discovers tools at startup via tools/list and caches them
+- Reads the selected transport and its connection settings from the resolved
+  config (the active transport branch is flattened in: commandLine for stdio,
+  endpoint/headers/bearer for streamable-http, sse_endpoint/headers/bearer
+  for the legacy SSE transport)
+- Builds MCP clients of that transport; it keeps none. The session is the
+  caller's working area: the instance starts it (or rejoins a remote one by
+  the id kept in the caller's node state) and holds it for one request
+- Discovers tools at startup via tools/list on a session of its own, ended at
+  once, and caches the catalog: the same for every caller of the configuration
 - Re-reads the catalog on every discovery query and on every lookup miss
-  (rate-limited), so tools added or renamed on a running server become
-  callable without restarting the engine (issue #1402)
+  (rate-limited, through the asking request's session), so tools added or
+  renamed on a running server become callable without restarting the engine
+  (issue #1402)
 - Passes configured environment variables to a stdio server, and exposes only
-  the allowed tools when an allow list is set
+  the allowed tools when a call sets an allow list (a per-call parameter the
+  instance reads and passes in; the cached catalog itself stays whole)
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shlex
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
-
+from rocketlib import IGlobalBase, warning
 
 from .mcp_stdio_client import McpStdioClient, McpToolDef
 from .mcp_sse_client import McpSseClient
 from .mcp_streamable_http_client import McpStreamableHttpClient
 
+#: One request's MCP session, started (or rejoined) when first asked for
+Session = Callable[[], Any]
+
+#: Minutes a remote session stays the caller's when the configuration sets none
+DEFAULT_SESSION_KEEP_MINUTES = 30
 
 # The catalog is re-read from the server on every discovery query (a new
 # agent instance building its tool list, or the agent host re-querying this
-# node after a miss) and on every lookup miss — but at most this often, so a
+# node after a miss) and on every lookup miss - but at most this often, so a
 # burst of queries or repeated misses for one unknown tool (schema lookup,
 # then invoke) costs the server a single tools/list.
 REFRESH_MIN_INTERVAL_S = 1.0
@@ -80,200 +89,98 @@ class ToolUnavailableError(Exception):
     """
 
 
+def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
+    """The HTTP headers of the active transport branch, with the bearer token applied."""
+    raw = cfg.get('headers') or None
+    if raw is not None and not (hasattr(raw, 'get') and hasattr(raw, 'items')):
+        raise Exception('mcp_client headers must be a dictionary of strings')
+    headers = {str(k): str(v) for k, v in raw.items()} if raw else None
+    if bearer:
+        headers = dict(headers or {})
+        headers['Authorization'] = f'Bearer {bearer}'
+    return headers
+
+
+def _env(cfg) -> Optional[Dict[str, str]]:
+    """The environment variables of the stdio branch, as strings; None when none are set."""
+    raw = cfg.get('env') or None
+    if raw is not None and not (hasattr(raw, 'get') and hasattr(raw, 'items')):
+        raise Exception('mcp_client env must be a dictionary of strings')
+    return {str(k): str(v) for k, v in raw.items()} if raw else None
+
+
 class IGlobal(IGlobalBase):
-    """Global state for mcp_client."""
-
-    serverName: str = 'mcp'
-
-    @staticmethod
-    def _is_mapping(obj: Any) -> bool:
-        """Check if obj is dict-like (supports .get and .items), including IJson."""
-        return hasattr(obj, 'get') and hasattr(obj, 'items')
+    """Global state for mcp_client: how to reach the server, and its tool catalog keyed by original tool name."""
 
     def beginGlobal(self) -> None:
-        # Skip heavy initialization in CONFIG mode (matches other nodes).
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        # Use the node's catalog name as the tool namespace prefix, falling
-        # back to the legacy serverName config key, then 'mcp'.
-        self.serverName = str((cfg.get('name') or cfg.get('serverName') or 'mcp')).strip()
-        self.transport = str((cfg.get('transport') or 'stdio')).strip().lower()
-
-        # The UI nests transport-specific fields under 'stdio'/'sse'/'http'
-        # objects. Resolve the nested config so field lookups work regardless
-        # of whether the config is flat (preconfig/back-compat) or nested (UI).
-        _transport_key = {'stdio': 'stdio', 'sse': 'sse', 'streamable-http': 'http'}.get(self.transport)
-        _sub = cfg.get(_transport_key) if _transport_key else None
-        tcfg = _sub if self._is_mapping(_sub) else {}
-
-        def _get(key: str, default: str = '') -> str:
-            """Look up a config key from the transport sub-object first, then top-level."""
-            val = tcfg.get(key) if tcfg else None
-            if not val:
-                val = cfg.get(key)
-            return str(val).strip() if val else default
+        """Read the transport and its settings, then read the catalog once on a session ended at once."""
+        # Step 1: the resolved config: the transport branch, its endpoint required by the
+        # schema. serverName is the call's namespace over the catalog, not the control's
+        cfg = self.config
+        self.transport = cfg.transport
 
         try:
-            self._allowed_tools = parse_allowed_tools(cfg.get('allowedTools'))
-
+            # Step 2: what a client of the transport is built from; the bearer
+            # token reaches the node through its config (a
+            # ${ROCKETRIDE_MCP_CLIENT_BEARER} reference resolved per call)
             if self.transport == 'stdio':
-                # Preferred: parse a single command line string.
-                command_line = _get('commandLine')
-                if command_line:
-                    parts = shlex.split(command_line)
-                    if not parts:
-                        raise Exception('mcp_client commandLine must not be empty')
-                    command, args = parts[0], parts[1:]
-                else:
-                    # Back-compat: older configs used `command` + `args`.
-                    command = _get('command', 'python')
-                    args = tcfg.get('args') or cfg.get('args') or []
-                    if isinstance(args, str):
-                        args = [args]
-                    if not isinstance(args, list):
-                        raise Exception('mcp_client args must be a list of strings')
-                    args = [str(a) for a in args]
-
-                env = tcfg.get('env') or cfg.get('env') or None
-                if env is not None and not self._is_mapping(env):
-                    raise Exception('mcp_client env must be a dictionary of strings')
-                if env is not None:
-                    env = {str(k): str(v) for k, v in env.items()}
-
-                self._client = McpStdioClient(command=command, args=args, env=env)
-
-            elif self.transport in ('sse', 'streamable-http'):
-                # Shared auth headers for HTTP transports
-                headers = tcfg.get('headers') or cfg.get('headers') or None
-                if headers is not None and not self._is_mapping(headers):
-                    raise Exception('mcp_client headers must be a dictionary of strings')
-                if self._is_mapping(headers):
-                    headers = {str(k): str(v) for k, v in headers.items()}
-
-                bearer = _get('bearer') or None
-
-                if self.transport == 'sse':
-                    # Legacy HTTP+SSE transport
-                    sse_endpoint = _get('sse_endpoint') or _get('endpoint')
-                    if not sse_endpoint:
-                        raise Exception('mcp_client sse_endpoint is required for sse transport')
-
-                    if bearer:
-                        headers = dict(headers or {})
-                        headers['Authorization'] = f'Bearer {bearer}'
-
-                    self._client = McpSseClient(sse_endpoint=sse_endpoint, headers=headers)
-
-                elif self.transport == 'streamable-http':
-                    endpoint = _get('endpoint')
-                    if not endpoint:
-                        raise Exception('mcp_client endpoint is required for streamable-http transport')
-
-                    if bearer:
-                        headers = dict(headers or {})
-                        headers['Authorization'] = f'Bearer {bearer}'
-
-                    self._client = McpStreamableHttpClient(endpoint=endpoint, headers=headers)
-
+                parts = shlex.split(cfg.commandLine)
+                if not parts:
+                    raise Exception('mcp_client commandLine must not be empty')
+                self._client_args = {'command': parts[0], 'args': parts[1:], 'env': _env(cfg)}
             else:
-                raise Exception(
-                    f'mcp_client transport {self.transport!r} not supported (use stdio, streamable-http, or sse)'
-                )
+                headers = _headers(cfg, str(cfg.get('bearer') or '').strip())
+                endpoint = (cfg.sse_endpoint if self.transport == 'sse' else cfg.endpoint).strip()
+                key = 'sse_endpoint' if self.transport == 'sse' else 'endpoint'
+                self._client_args = {key: endpoint, 'headers': headers}
 
-            self._client.start()
-            tools = self._client.list_tools()
-            self._cache_tools(tools)
-            if self._allowed_tools:
-                missing = sorted(self._allowed_tools - {t.name for t in tools})
-                if missing:
-                    warning(
-                        f"mcp_client '{self.serverName}': allowed tools not on the server: {missing}; "
-                        f'server tools: {sorted(t.name for t in tools)}'
-                    )
+            # Step 3: how long a remote session stays its caller's, and the name it
+            # is kept under in the caller's state: the endpoint and every header,
+            # hashed, so no token appears there
+            keep = cfg.get('sessionKeepMinutes')
+            self.session_keep_minutes = DEFAULT_SESSION_KEEP_MINUTES if keep is None else int(keep)
+            shape = json.dumps([self.transport, self._client_args], sort_keys=True)
+            self.session_area = hashlib.sha256(shape.encode('utf-8')).hexdigest()[:16]
+
+            # Step 4: the catalog, read on a session of the global's own and
+            # ended at once, so a bad endpoint or command stops the pipeline at
+            # start and no caller's session is kept here
+            probe = self.new_client()
+            try:
+                probe.start()
+                self._cache_tools(probe.list_tools())
+            finally:
+                probe.stop()
         except Exception as e:
             warning(str(e))
             raise
 
-    def validateConfig(self) -> None:
-        """
-        Validate config at save-time with quick local checks.
-
-        Matches other nodes: surface issues via warning().
-        """
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            transport = str((cfg.get('transport') or 'stdio')).strip().lower()
-            if transport not in ('stdio', 'sse', 'streamable-http'):
-                warning('transport must be stdio, streamable-http, or sse')
-                return
-
-            _transport_key = {'stdio': 'stdio', 'sse': 'sse', 'streamable-http': 'http'}.get(transport)
-            _sub = cfg.get(_transport_key) if _transport_key else None
-            tcfg = _sub if self._is_mapping(_sub) else {}
-
-            def _vget(key: str) -> str:
-                val = tcfg.get(key) if tcfg else None
-                if not val:
-                    val = cfg.get(key)
-                return str(val).strip() if val else ''
-
-            try:
-                parse_allowed_tools(cfg.get('allowedTools'))
-            except ValueError as e:
-                warning(str(e))
-                return
-
-            if transport == 'stdio':
-                env = tcfg.get('env') or cfg.get('env')
-                if env and not self._is_mapping(env):
-                    warning('env must be a dictionary of strings for stdio transport')
-                    return
-                command_line = _vget('commandLine')
-                if command_line:
-                    try:
-                        parts = shlex.split(command_line)
-                    except Exception:
-                        warning('commandLine is invalid (unable to parse)')
-                        return
-                    if not parts:
-                        warning('commandLine must not be empty')
-                        return
-                else:
-                    # Back-compat: older configs used `command` + `args`.
-                    command = _vget('command')
-                    if not command:
-                        warning('commandLine is required for stdio transport')
-                        return
-                    args = tcfg.get('args') or cfg.get('args') or []
-                    if not isinstance(args, list):
-                        warning('args must be a list for stdio transport')
-                        return
-            elif transport == 'sse':
-                endpoint = _vget('sse_endpoint')
-                if not endpoint:
-                    warning('sse_endpoint is required for sse transport')
-                    return
-            else:
-                endpoint = _vget('endpoint')
-                if not endpoint:
-                    warning('endpoint is required for streamable-http transport')
-                    return
-        except Exception as e:
-            warning(str(e))
-
     def endGlobal(self) -> None:
-        try:
-            client = getattr(self, '_client', None)
-            if client is not None:
-                client.stop()
-        finally:
-            self._client = None
-            self._allowed_tools = None
-            self._tools_by_original = {}
-            self._tools_by_namespaced = {}
+        """Drop the catalog; no session is held here."""
+        self._tools_by_original = {}
+
+    # ------------------------------------------------------------------
+    # Sessions: built here, held by the request
+    # ------------------------------------------------------------------
+
+    @property
+    def keeps_sessions(self) -> bool:
+        """Whether a caller's session outlives a request: a remote (streamable-http) one with a keep time.
+
+        A stdio server is a child process of one engine and a legacy SSE
+        session lives as long as its open stream: neither can be reached
+        again from another request or engine, so each is one request's.
+        """
+        return self.transport == 'streamable-http' and self.session_keep_minutes > 0
+
+    def new_client(self) -> Any:  # noqa: ANN401
+        """An MCP client of the configured transport, not started: a stdio one spawns its server on start."""
+        if self.transport == 'stdio':
+            return McpStdioClient(**self._client_args, process=self.process)
+        if self.transport == 'sse':
+            # Legacy HTTP+SSE transport
+            return McpSseClient(**self._client_args, process=self.process)
+        return McpStreamableHttpClient(**self._client_args)
 
     # ------------------------------------------------------------------
     # Tool cache + accessors for IInstance hooks
@@ -281,104 +188,151 @@ class IGlobal(IGlobalBase):
     def _cache_tools(self, tools: List[McpToolDef]) -> None:
         """Replace the cached catalog atomically.
 
-        When an allow list is set, tools outside it are left out, so the agent
-        never sees them and a call to one is refused as unknown. Both maps are
-        built locally and swapped in with plain attribute assignment, so a
-        reader iterating the previous maps never observes a half-filled
-        catalog.
+        Both maps are built locally and swapped in with plain attribute
+        assignment, so a reader iterating the previous maps never observes a
+        half-filled catalog.
         """
-        allowed = getattr(self, '_allowed_tools', None)
         by_original: Dict[str, McpToolDef] = {}
-        by_namespaced: Dict[str, McpToolDef] = {}
         for t in tools:
-            if allowed and t.name not in allowed:
-                continue
             by_original[t.name] = t
-            by_namespaced[f'{self.serverName}.{t.name}'] = t
         self._tools_by_original = by_original
-        self._tools_by_namespaced = by_namespaced
         self._catalog_fetched_at = _monotonic()
 
-    def refresh_tools(self, *, reason: str, min_age_s: float = 0.0) -> bool:
-        """Re-read tools/list from the server and swap the cache.
+    def refresh_tools(self, session: Session, *, reason: str, min_age_s: float = 0.0, label: str = 'mcp') -> bool:
+        """Re-read tools/list from the server, through the asking request's session, and swap the cache.
 
-        Returns True when the catalog was refreshed, False when there is no
-        connected client, the catalog is younger than ``min_age_s``, or the
+        ``session`` gives the request's started client; it is asked for only
+        when a refresh is due, so a request whose catalog is fresh starts no
+        session (for stdio, spawns no process) just to look.
+
+        Returns True when the catalog was refreshed, False when the catalog
+        is younger than ``min_age_s``, or no session could be had or the
         server did not answer (the previous catalog is kept in that case).
         Serialized so concurrent misses trigger one tools/list, not a
         stampede. Emits a warning naming the tools that appeared or
         disappeared, so a changed catalog is visible in the run.
         """
-        client = getattr(self, '_client', None)
-        if client is None:
-            return False
         lock = self.__dict__.setdefault('_refresh_lock', threading.Lock())
         with lock:
+            # Step 1: a catalog read within the interval is served as it is
             fetched_at = getattr(self, '_catalog_fetched_at', None)
             if fetched_at is not None and min_age_s > 0 and (_monotonic() - fetched_at) < min_age_s:
                 return False
+
+            # Step 2: the request's session and the server's list; a failure keeps the old catalog
             try:
-                tools = client.list_tools()
+                tools = session().list_tools()
             except Exception as e:
-                warning(f"mcp_client '{self.serverName}': tool catalog refresh ({reason}) failed: {e}")
+                warning(f"mcp_client '{label}': tool catalog refresh ({reason}) failed: {e}")
                 return False
+
+            # Step 3: swap the cache and say what changed, so a changed catalog is visible in the run
             before = set((getattr(self, '_tools_by_original', None) or {}).keys())
             self._cache_tools(tools)
             after = set(self._tools_by_original.keys())
             added, removed = sorted(after - before), sorted(before - after)
             if added or removed:
                 warning(
-                    f"mcp_client '{self.serverName}': tool catalog changed on refresh ({reason}); "
-                    f'added={added} removed={removed}'
+                    f"mcp_client '{label}': tool catalog changed on refresh ({reason}); added={added} removed={removed}"
                 )
             return True
 
-    def list_namespaced_tools(self) -> List[Dict[str, Any]]:
-        self.refresh_tools(reason='catalog query', min_age_s=REFRESH_MIN_INTERVAL_S)
+    def list_namespaced_tools(
+        self, session: Session, server_name: str, allowed: Optional[set] = None
+    ) -> List[Dict[str, Any]]:
+        """The catalog under one call's namespace (``server_name.tool``), refreshed through ``session`` when due.
+
+        ``allowed`` is the call's allow list (``parse_allowed_tools``): when
+        set, tools outside it are left out, so the agent never sees them, and
+        a listed name the server does not offer is reported in a warning
+        together with the names it does offer.
+        """
+        # Step 1: the catalog, re-read when older than the interval
+        self.refresh_tools(session, reason='catalog query', min_age_s=REFRESH_MIN_INTERVAL_S, label=server_name)
+        catalog = getattr(self, '_tools_by_original', None) or {}
+
+        # Step 2: name the allowed tools the server does not offer
+        if allowed is not None:
+            missing = sorted(allowed - set(catalog))
+            if missing:
+                warning(
+                    f"mcp_client '{server_name}': allowed tools not on the server: {missing}; "
+                    f'server tools: {sorted(catalog)}'
+                )
+
+        # Step 3: the allowed tools under the call's namespace
         out: List[Dict[str, Any]] = []
-        for namespaced, tool in (getattr(self, '_tools_by_namespaced', None) or {}).items():
-            out.append({'name': namespaced, 'description': tool.description, 'inputSchema': tool.inputSchema})
+        for name, tool in catalog.items():
+            if allowed is not None and name not in allowed:
+                continue
+            out.append(
+                {'name': f'{server_name}.{name}', 'description': tool.description, 'inputSchema': tool.inputSchema}
+            )
         return out
 
-    def get_tool(self, *, server_name: str, tool_name: str) -> Optional[McpToolDef]:
-        if server_name != self.serverName:
+    def get_tool(
+        self, session: Session, *, server_name: str, tool_name: str, allowed: Optional[set] = None
+    ) -> Optional[McpToolDef]:
+        """One tool of the catalog by original name; ``server_name`` (the call's, already checked) labels a refresh.
+
+        A name outside the call's ``allowed`` list is None, without a refresh.
+        A miss refreshes the catalog through ``session``.
+        """
+        # Step 1: no refresh can make a tool outside allowedTools available
+        if allowed is not None and tool_name not in allowed:
             return None
+
+        # Step 2: the cached tool, or a refresh on a miss
         tool = (getattr(self, '_tools_by_original', None) or {}).get(tool_name)
-        allowed = getattr(self, '_allowed_tools', None)
-        if tool is None and allowed is not None and tool_name not in allowed:
-            # No refresh can make a tool outside allowedTools available.
-            return None
         if tool is None:
-            self.refresh_tools(reason=f'lookup miss for {tool_name!r}', min_age_s=REFRESH_MIN_INTERVAL_S)
+            self.refresh_tools(
+                session, reason=f'lookup miss for {tool_name!r}', min_age_s=REFRESH_MIN_INTERVAL_S, label=server_name
+            )
             # Re-read whatever the attempt returned: False also means "another
             # thread refreshed inside the rate-limit window", and that refresh
             # may be the one carrying this tool.
             tool = (getattr(self, '_tools_by_original', None) or {}).get(tool_name)
         return tool
 
-    def call_tool(self, *, server_name: str, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        if server_name != self.serverName:
-            raise Exception(f'Unknown MCP serverName {server_name!r} (this node configured as {self.serverName!r})')
-        if getattr(self, '_client', None) is None:
-            raise Exception('MCP client is not connected')
-        # A tool the catalog does not know is refreshed once, then refused
+    def call_tool(
+        self,
+        session: Session,
+        *,
+        server_name: str,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        allowed: Optional[set] = None,
+    ) -> Dict[str, Any]:
+        """Call one tool on the request's session; ``server_name`` (the call's, already checked) names the server in errors.
+
+        A tool outside the call's ``allowed`` list is refused as unknown and
+        never sent to the server.
+        """
+        # Step 1: a tool the catalog does not know is refreshed once, then refused
         # loudly rather than handed to the server (whose "not found" a weak
         # planner narrates around).
-        if self.get_tool(server_name=server_name, tool_name=tool_name) is None:
-            known = sorted((getattr(self, '_tools_by_original', None) or {}).keys())
+        if self.get_tool(session, server_name=server_name, tool_name=tool_name, allowed=allowed) is None:
+            known = sorted(
+                name for name in (getattr(self, '_tools_by_original', None) or {}) if allowed is None or name in allowed
+            )
             raise ToolUnavailableError(
-                f"Tool {tool_name!r} is not available on MCP server '{self.serverName}' "
+                f"Tool {tool_name!r} is not available on MCP server '{server_name}' "
                 f'(catalog refreshed; known tools: {known})'
             )
-        return self._client.call_tool(name=tool_name, arguments=arguments or {})
+
+        # Step 2: the call, on the request's own session
+        return session().call_tool(name=tool_name, arguments=arguments or {})
 
 
 def parse_allowed_tools(raw: Any) -> Optional[set]:
-    """Read the allowed tool names from config.
+    """Read the allowed tool names from a call's settings.
 
     Accepts the config panel's rows (``[{'toolName': ...}]``), a list of
     names, or a string of names separated by commas or newlines. Returns
-    ``None`` when no names are set, which allows every tool.
+    ``None`` when no names are set, which allows every tool. An entry that is
+    neither a name nor a row, or a row whose ``toolName`` is not a string,
+    raises ``ValueError``: dropping it could leave the list empty and so
+    expose every tool.
     """
     if raw is None or raw == '':
         return None
@@ -406,7 +360,11 @@ def parse_allowed_tools(raw: Any) -> Optional[set]:
             # key must not leave the list empty and expose every tool.
             if item and item.get('toolName') is None:
                 raise ValueError(f'allowedTools row {item!r} has no toolName')
-            item = item.get('toolName')
+            row, item = item, item.get('toolName')
+            if item is not None and not isinstance(item, str):
+                raise ValueError(f'allowedTools row {row!r} has a toolName that is not a string')
+        elif not isinstance(item, str):
+            raise ValueError(f'allowedTools entry {item!r} is not a tool name')
         name = str(item or '').strip()
         if name:
             names.add(name)

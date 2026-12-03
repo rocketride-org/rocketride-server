@@ -29,7 +29,7 @@ from response.IInstance import IInstance  # noqa: E402
 
 
 class _Obj:
-    """Minimal engine currentObject: a response dict plus the flags close() reads."""
+    """Minimal engine currentObject: a response dict plus the flags flush() reads."""
 
     def __init__(self):
         self.response = {}
@@ -45,10 +45,7 @@ class _Inst:
 
 
 class _Glob:
-    """laneName=None + empty lanes -> _getkey falls back to the lane name itself."""
-
-    laneName = None
-    lanes = None
+    """The control: the instance's call configured no result key, so _getkey falls back to the lane name itself."""
 
 
 def _descriptor_payload(kind, source_mime):

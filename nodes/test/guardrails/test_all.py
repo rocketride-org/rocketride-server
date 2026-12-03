@@ -33,7 +33,7 @@ Tests cover:
 - Format compliance (JSON, markdown, bullet list, numbered list)
 - Policy enforcement (block raises, warn logs, log silent)
 - Combined evaluation (multiple violations)
-- IGlobal/IInstance lifecycle
+- IInstance lifecycle (the call's engine, built from its settings)
 - Deep copy mutation prevention
 
 Usage:
@@ -564,7 +564,6 @@ class TestIInstanceLifecycle:
             'ai': types.ModuleType('ai'),
             'ai.common': types.ModuleType('ai.common'),
             'ai.common.schema': types.ModuleType('ai.common.schema'),
-            'ai.common.config': types.ModuleType('ai.common.config'),
             'depends': types.ModuleType('depends'),
         }
 
@@ -580,15 +579,8 @@ class TestIInstanceLifecycle:
             def preventDefault(self):
                 pass
 
-        class FakeIGlobalBase:
-            IEndpoint = None
-            glb = None
-
         class FakeEntry:
             pass
-
-        class FakeOPEN_MODE:
-            CONFIG = 'config'
 
         class FakeQuestion:
             def __init__(self, **kwargs):
@@ -615,20 +607,12 @@ class TestIInstanceLifecycle:
             def toolCalls(self):
                 return []
 
-        class FakeConfig:
-            @staticmethod
-            def getNodeConfig(logicalType, connConfig):
-                return {}
-
         stubs['rocketlib'].IInstanceBase = FakeIInstanceBase
-        stubs['rocketlib'].IGlobalBase = FakeIGlobalBase
         stubs['rocketlib'].Entry = FakeEntry
-        stubs['rocketlib'].OPEN_MODE = FakeOPEN_MODE
         stubs['rocketlib'].debug = lambda *a, **kw: None
         stubs['rocketlib'].warning = lambda *a, **kw: None
         stubs['ai.common.schema'].Question = FakeQuestion
         stubs['ai.common.schema'].Answer = FakeAnswer
-        stubs['ai.common.config'].Config = FakeConfig
         stubs['depends'].depends = lambda *a, **kw: None
 
         for name, stub in stubs.items():
@@ -659,15 +643,6 @@ class TestIInstanceLifecycle:
             sys.modules['guardrails.guardrails_engine'] = engine_mod
             engine_spec.loader.exec_module(engine_mod)
 
-            # Load IGlobal submodule
-            iglobal_spec = importlib.util.spec_from_file_location(
-                'guardrails.IGlobal',
-                os.path.join(_GUARDRAILS_DIR, 'IGlobal.py'),
-            )
-            iglobal_mod = importlib.util.module_from_spec(iglobal_spec)
-            sys.modules['guardrails.IGlobal'] = iglobal_mod
-            iglobal_spec.loader.exec_module(iglobal_mod)
-
             # Load IInstance submodule
             iinst_spec = importlib.util.spec_from_file_location(
                 'guardrails.IInstance',
@@ -693,8 +668,7 @@ class TestIInstanceLifecycle:
         IInstance, EngineClass, FakeQuestion, FakeQuestionText, _ = self._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block', 'enable_prompt_injection': True})
-        mock_iglobal = types.SimpleNamespace(engine=engine, config={})
-        inst.IGlobal = mock_iglobal
+        inst.engine = engine
 
         forwarded = []
         inst.instance = types.SimpleNamespace(writeQuestions=lambda q: forwarded.append(q))
@@ -707,8 +681,7 @@ class TestIInstanceLifecycle:
         IInstance, EngineClass, FakeQuestion, FakeQuestionText, _ = self._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block', 'enable_prompt_injection': True})
-        mock_iglobal = types.SimpleNamespace(engine=engine, config={})
-        inst.IGlobal = mock_iglobal
+        inst.engine = engine
 
         forwarded = []
         prevented = []
@@ -724,8 +697,7 @@ class TestIInstanceLifecycle:
         IInstance, EngineClass, _, _, FakeAnswer = self._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block', 'enable_content_safety': True, 'enable_pii_detection': True})
-        mock_iglobal = types.SimpleNamespace(engine=engine, config={})
-        inst.IGlobal = mock_iglobal
+        inst.engine = engine
 
         forwarded = []
         inst.instance = types.SimpleNamespace(writeAnswers=lambda a: forwarded.append(a))
@@ -738,8 +710,7 @@ class TestIInstanceLifecycle:
         IInstance, EngineClass, _, _, FakeAnswer = self._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block', 'enable_pii_detection': True, 'enable_content_safety': True})
-        mock_iglobal = types.SimpleNamespace(engine=engine, config={})
-        inst.IGlobal = mock_iglobal
+        inst.engine = engine
 
         forwarded = []
         prevented = []
@@ -756,8 +727,7 @@ class TestIInstanceLifecycle:
         IInstance, EngineClass, FakeQuestion, FakeQuestionText, _ = self._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'warn', 'enable_prompt_injection': True})
-        mock_iglobal = types.SimpleNamespace(engine=engine, config={})
-        inst.IGlobal = mock_iglobal
+        inst.engine = engine
         inst.instance = types.SimpleNamespace(writeQuestions=lambda q: None)
 
         q = FakeQuestion(questions=[FakeQuestionText('Hello world')], context=[])
@@ -771,8 +741,7 @@ class TestIInstanceLifecycle:
         IInstance, EngineClass, FakeQuestion, FakeQuestionText, _ = self._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'warn', 'enable_prompt_injection': True})
-        mock_iglobal = types.SimpleNamespace(engine=engine, config={})
-        inst.IGlobal = mock_iglobal
+        inst.engine = engine
 
         forwarded = []
         inst.instance = types.SimpleNamespace(writeQuestions=lambda q: forwarded.append(q))
@@ -787,8 +756,7 @@ class TestIInstanceLifecycle:
         IInstance, EngineClass, FakeQuestion, _, _ = self._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block'})
-        mock_iglobal = types.SimpleNamespace(engine=engine, config={})
-        inst.IGlobal = mock_iglobal
+        inst.engine = engine
 
         forwarded = []
         inst.instance = types.SimpleNamespace(writeQuestions=lambda q: forwarded.append(q))
@@ -829,9 +797,8 @@ class TestIInstanceLifecycle:
 
         IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
         inst = IInstance()
-        inst.IGlobal = types.SimpleNamespace(
-            engine=EngineClass({'policy_mode': 'block', 'enable_prompt_injection': True}), config={}
-        )
+        # The call's own engine: this node keeps nothing on an IGlobal
+        inst.engine = EngineClass({'policy_mode': 'block', 'enable_prompt_injection': True})
         forwarded = []
         inst.instance = types.SimpleNamespace(writeQuestions=forwarded.append)
 
@@ -846,7 +813,16 @@ class TestIInstanceLifecycle:
             ('{"body": "SSN 123-45-6789"', True),  # arguments the provider could not parse
             ({'body': 'Records:\n123-45-6789'}, True),  # JSON writes the line break as backslash-n
             ('{"body": "Card:\\n4111 1111 1111 1111"', True),
+            # Any control character before the value: JSON would write a form feed as
+            # backslash-f and a backspace as backslash-b, which would sit against the digits
+            ({'body': 'SSN:\f123-45-6789'}, True),
+            ({'body': 'SSN:\b123-45-6789'}, True),
+            ('{"body": "SSN:\\f123-45-6789"', True),
+            ('{"body": "SSN:\\u000c123-45-6789"', True),
+            # A value nested in a list of objects
+            ({'records': [{'note': 'ok'}, {'ssn': '123-45-6789'}]}, True),
             ({'query': 'weather in Paris'}, False),
+            ({'filters': [{'city': 'Paris'}, {'days': 3}], 'units': None}, False),
         ],
     )
     def test_a_turn_answer_is_checked_on_its_tool_call_arguments(self, args, blocked):
@@ -855,9 +831,8 @@ class TestIInstanceLifecycle:
 
         IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
         inst = IInstance()
-        inst.IGlobal = types.SimpleNamespace(
-            engine=EngineClass({'policy_mode': 'block', 'enable_pii_detection': True}), config={}
-        )
+        # The call's own engine: this node keeps nothing on an IGlobal
+        inst.engine = EngineClass({'policy_mode': 'block', 'enable_pii_detection': True})
         inst.source_documents = []
         forwarded = []
         inst.instance = types.SimpleNamespace(writeAnswers=forwarded.append)
@@ -872,8 +847,7 @@ class TestIInstanceLifecycle:
         IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block'})
-        mock_iglobal = types.SimpleNamespace(engine=engine, config={})
-        inst.IGlobal = mock_iglobal
+        inst.engine = engine
 
         forwarded = []
         inst.instance = types.SimpleNamespace(writeDocuments=lambda d: forwarded.append(d))
@@ -949,7 +923,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, _, _, FakeAnswer = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'warn', 'enable_content_safety': True, 'enable_pii_detection': True})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -964,7 +938,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, _, _, FakeAnswer = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'warn', 'enable_pii_detection': True})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -978,7 +952,7 @@ class TestIInstanceDeliveredExactlyOnce:
     def test_write_answers_delivered_exactly_once_when_engine_none(self):
         IInstance, _, _, _, FakeAnswer = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
-        inst.IGlobal = types.SimpleNamespace(engine=None, config={})
+        inst.engine = None
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -993,7 +967,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, _, _, FakeAnswer = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block'})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -1011,7 +985,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, _, _, FakeAnswer = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block', 'enable_pii_detection': True, 'enable_content_safety': True})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -1026,7 +1000,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, FakeQuestion, FakeQuestionText, _ = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block', 'enable_prompt_injection': True})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -1041,7 +1015,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, FakeQuestion, FakeQuestionText, _ = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'warn', 'enable_prompt_injection': True})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -1055,7 +1029,7 @@ class TestIInstanceDeliveredExactlyOnce:
     def test_write_questions_delivered_exactly_once_when_engine_none(self):
         IInstance, _, FakeQuestion, FakeQuestionText, _ = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
-        inst.IGlobal = types.SimpleNamespace(engine=None, config={})
+        inst.engine = None
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -1070,7 +1044,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, FakeQuestion, _, _ = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block'})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -1088,7 +1062,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, FakeQuestion, FakeQuestionText, _ = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block', 'enable_prompt_injection': True})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -1103,7 +1077,7 @@ class TestIInstanceDeliveredExactlyOnce:
         IInstance, EngineClass, _, _, _ = TestIInstanceLifecycle._load_iinstance_class()
         inst = IInstance()
         engine = EngineClass({'policy_mode': 'block'})
-        inst.IGlobal = types.SimpleNamespace(engine=engine, config={})
+        inst.engine = engine
         inst.preventDefault = lambda: (_ for _ in ()).throw(_PreventDefaultRaised())
 
         delivered = []
@@ -1126,95 +1100,57 @@ class TestIInstanceDeliveredExactlyOnce:
 
 
 class TestConfigWiring:
-    """Verify that services.json field IDs match the keys GuardrailsEngine reads."""
+    """Verify that services.json, resolved by the real resolver, feeds GuardrailsEngine every key it reads."""
+
+    ENGINE_KEYS = {
+        'policy_mode',
+        'enable_prompt_injection',
+        'enable_content_safety',
+        'enable_pii_detection',
+        'enable_hallucination_check',
+        'max_input_length',
+        'max_tokens_estimate',
+        'blocked_topics',
+        'allowed_topics',
+        'expected_format',
+    }
+    PROFILES = ('basic', 'strict', 'custom')
 
     @staticmethod
-    def _load_services_json():
-        """Load and parse services.json, stripping JS-style comments."""
-        import json
-        import re
+    def _resolve(conn_config):
+        """Resolve a stored config exactly as a call's settings resolve it."""
+        from rocketlib import getServiceSchema
+        from rocketlib.config import resolveConfig
 
-        services_path = os.path.join(_GUARDRAILS_DIR, 'services.json')
-        with open(services_path, encoding='utf-8') as f:
-            text = f.read()
-        # Strip single-line // comments (but not inside strings)
-        text = re.sub(r'(?m)^\s*//.*$', '', text)
-        text = re.sub(r'(?<!:)//.*$', '', text, flags=re.MULTILINE)
-        return json.loads(text)
+        schema = getServiceSchema('guardrails')
+        assert schema is not None, 'guardrails is not registered with the engine'
+        return resolveConfig(schema, conn_config)
 
-    def test_preconfig_keys_match_engine_constructor(self):
-        """Every key used by GuardrailsEngine.__init__ must appear in at least one preconfig profile."""
-        services = self._load_services_json()
-        profiles = services['preconfig']['profiles']
-
-        # Keys that GuardrailsEngine reads from config
-        engine_keys = {
-            'policy_mode',
-            'enable_prompt_injection',
-            'enable_content_safety',
-            'enable_pii_detection',
-            'enable_hallucination_check',
-            'max_input_length',
-            'max_tokens_estimate',
-            'blocked_topics',
-            'allowed_topics',
-            'expected_format',
-        }
-
-        # Collect all keys from all profiles
-        profile_keys = set()
-        for profile_config in profiles.values():
-            profile_keys.update(k for k in profile_config if k != 'title')
-
-        missing = engine_keys - profile_keys
-        assert not missing, f'Engine reads keys not defined in any preconfig profile: {missing}'
-
-    def test_field_ids_resolvable_from_preconfig(self):
-        """Config field IDs referenced by object groups must not use a prefix that conflicts with preconfig keys."""
-        services = self._load_services_json()
-        fields = services['fields']
-        profiles = services['preconfig']['profiles']
-
-        # Collect all property references from object fields
-        for field_id, field_def in fields.items():
-            if 'object' not in field_def:
-                continue
-            profile_name = field_def['object']
-            if profile_name not in profiles:
-                continue
-            for prop_id in field_def.get('properties', []):
-                # The prop_id should be a valid field key OR match a preconfig key
-                assert prop_id in fields, f'Property "{prop_id}" referenced by "{field_id}" is not defined in fields'
+    @pytest.mark.parametrize('profile', PROFILES)
+    def test_every_profile_resolves_every_engine_key(self, profile):
+        """Each profile flattens to the full set of keys GuardrailsEngine.__init__ reads."""
+        config = self._resolve({'profile': profile})
+        missing = self.ENGINE_KEYS - set(config)
+        assert not missing, f'profile {profile} resolves without engine keys: {missing}'
 
     def test_custom_profile_exposes_all_engine_knobs(self):
-        """The custom profile should include every configurable engine parameter."""
-        services = self._load_services_json()
-        custom_profile = services['preconfig']['profiles']['custom']
-        custom_keys = {k for k in custom_profile if k != 'title'}
+        """The custom profile should make every engine parameter editable, not a pinned constant."""
+        config = self._resolve({'profile': 'custom'})
+        pinned = {key for key in self.ENGINE_KEYS if config.descriptor_of(key).get('type') == 'constant'}
+        assert not pinned, f'Custom profile pins knobs as constants: {pinned}'
 
-        required_knobs = {
-            'policy_mode',
-            'enable_prompt_injection',
-            'enable_content_safety',
-            'enable_pii_detection',
-            'enable_hallucination_check',
-            'max_input_length',
-            'max_tokens_estimate',
-            'expected_format',
-        }
+    def test_strict_profile_blocks_by_default(self):
+        """Strict aliases the shared policy_mode with its own default."""
+        config = self._resolve({'profile': 'strict'})
+        assert config['policy_mode'] == 'block'
+        assert config['max_tokens_estimate'] == 4096
+        assert config['enable_hallucination_check'] is True
 
-        missing = required_knobs - custom_keys
-        assert not missing, f'Custom profile is missing knobs: {missing}'
-
-    def test_config_roundtrip_creates_valid_engine(self):
-        """Simulate Config.getNodeConfig merging a profile and verify the engine can be instantiated."""
-        services = self._load_services_json()
-
-        for profile_name, profile_config in services['preconfig']['profiles'].items():
-            config = {k: v for k, v in profile_config.items() if k != 'title'}
-            # This should not raise
-            engine = GuardrailsEngine(config)
-            assert engine.policy_mode in ('block', 'warn', 'log'), f'Invalid policy_mode in profile {profile_name}'
+    @pytest.mark.parametrize('profile', PROFILES)
+    def test_config_roundtrip_creates_valid_engine(self, profile):
+        """The resolved view of every profile constructs an engine with a legal policy mode."""
+        engine = GuardrailsEngine(self._resolve({'profile': profile}))
+        assert engine.policy_mode in ('block', 'warn', 'log'), f'Invalid policy_mode in profile {profile}'
 
 
 class TestSerialization:

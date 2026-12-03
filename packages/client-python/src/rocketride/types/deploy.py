@@ -74,6 +74,27 @@ class DeployArtifact(TypedDict, total=False):
     publishedAt: float
     # Optional "what changed" note supplied at publish time.
     comment: str
+    # Whether ``deploy.delete`` would take this version right now: no rung
+    # pins it, it is not in review, its build is not queued/running. Computed
+    # by the server on every read; the version card shows its delete mark
+    # only when this is true.
+    deletable: bool
+
+
+class DeployDeleteResult(TypedDict, total=False):
+    """Body of ``deploy.delete``: what was removed from the server."""
+
+    projectId: str
+    version: int
+    # 'pipe' | 'app' | 'node'
+    kind: str
+    # The deleted artifact's content hash — the history row carries it too.
+    sha256: str
+    deleted: bool
+    # Unix timestamp (seconds).
+    deletedAt: float
+    # The organization whose registry the version left.
+    orgId: str
 
 
 class DeploymentSchedule(TypedDict, total=False):
@@ -97,7 +118,19 @@ class DeploymentSchedule(TypedDict, total=False):
 class Deployment(TypedDict, total=False):
     """One team's deployment of a project, joined with registry info."""
 
+    # The publication's audience, composed by the server: '=user/<uid>',
+    # '=team/<tid>', '=org/<oid>' or '@public' (the same string as
+    # 'audience'; the wire keeps this name). Pass it back unchanged; never
+    # parse it.
     teamId: str
+    # The publication's audience (same value as teamId).
+    audience: str
+    # The rung as the reader sees it: 'me' (their own personal space),
+    # 'personal' (another user's), 'team', 'org' or 'public'.
+    rung: Literal['me', 'personal', 'team', 'org', 'public']
+    # What to show for the audience: '@me', '@<team>', '@org', '@public',
+    # '=team/<tid>' for a team the reader cannot name, or 'Personal'.
+    handle: str
     projectId: str
     # The registry version this team currently points at.
     version: int
@@ -128,11 +161,41 @@ class DeployHistoryEntry(TypedDict, total=False):
     seq: int
     # Unix timestamp (seconds).
     at: float
-    # 'pause'/'resume' appear only on rows written before the enable/disable
-    # vocabulary (the trail is immutable).
-    action: Literal['publish', 'deploy', 'rollback', 'enable', 'disable', 'pause', 'resume', 'errored', 'remove']
-    # '' on org-wide rows (publish); the team id on pointer changes.
+    # Pipe rails: 'publish', 'deploy', 'rollback', 'enable', 'disable',
+    # 'errored', 'remove', and 'delete' when a deployed version's storage is
+    # removed; 'pause'/'resume' appear only on rows written before the
+    # enable/disable vocabulary (the trail is immutable). App rails add a
+    # binding's lifecycle as its state ('enabled'/'disabled'/'removed'), the
+    # review transitions ('request'/'approved'/'rejected'/'withdrawn'/
+    # 'failed') and the human 'reply' row.
+    action: Literal[
+        'publish',
+        'deploy',
+        'rollback',
+        'enable',
+        'disable',
+        'pause',
+        'resume',
+        'errored',
+        'remove',
+        'delete',
+        'enabled',
+        'disabled',
+        'removed',
+        'request',
+        'approved',
+        'rejected',
+        'withdrawn',
+        'failed',
+        'reply',
+    ]
+    # '' on org-wide rows (publish); the audience on pointer changes.
     teamId: str
+    # On pointer changes: the audience, the reader's rung and the handle to
+    # show, exactly as on a Deployment row.
+    audience: str
+    rung: Literal['me', 'personal', 'team', 'org', 'public']
+    handle: str
     version: int
     actor: DeployActor
 

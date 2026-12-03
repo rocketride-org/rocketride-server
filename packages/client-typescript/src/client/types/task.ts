@@ -353,6 +353,17 @@ export interface TASK_STATUS {
 	/** Epoch when the longest unused stretch began (0 while none is recorded). */
 	idleLongestAt?: number;
 
+	// Restart Signal
+
+	/**
+	 * True when a restart moved this control off its engine and no request has
+	 * started or joined the engine of its new pipeline yet: the status reads
+	 * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
+	 * time) because nothing of the new pipeline has run, not because a run
+	 * ended. The control's next request (or Play) starts it. Absent from every
+	 * other status, so a server that predates the field never sends it.
+	 */
+	awaitingRequestAfterRestart?: boolean;
 }
 
 /**
@@ -446,10 +457,16 @@ export interface TASK_METRICS {
 	peak_gpu_memory_mb: number;
 
 	// Average values
-	/** Average CPU utilization percentage over task lifetime */
+	/**
+	 * Not computed by the server (always 0): status bodies carry counts and bytes only,
+	 * never server-side averages or rates; derive from samples client-side.
+	 */
 	avg_cpu_percent: number;
 
-	/** Average CPU memory usage in megabytes over task lifetime */
+	/**
+	 * Not computed by the server (always 0): status bodies carry counts and bytes only,
+	 * never server-side averages or rates; derive from samples client-side.
+	 */
 	avg_cpu_memory_mb: number;
 
 	/** Average GPU memory usage in megabytes over task lifetime */

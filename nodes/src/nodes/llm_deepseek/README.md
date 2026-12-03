@@ -1,6 +1,6 @@
 # llm_deepseek
 
-A RocketRide LLM node that connects DeepSeek models to a pipeline, via the DeepSeek cloud API, locally through Ollama, or through OpenRouter.
+A RocketRide LLM node that connects DeepSeek models to a pipeline through the DeepSeek API.
 
 ## What it does
 
@@ -9,14 +9,13 @@ nodes that need an LLM. It can also be used directly via lanes: send a question 
 receive a generated answer out.
 
 Built on **LangChain's `ChatOpenAI`** client (DeepSeek exposes an OpenAI-compatible
-API), so the same node works against the DeepSeek cloud endpoint, a local Ollama
-server, or OpenRouter. Requests are made with **temperature 0**, and `max_tokens` is
-capped at the selected profile's output-token limit.
+API), aimed at the DeepSeek API through the egress proxy on the node's connection (see
+Authentication). Requests are made with **temperature 0**, and `max_tokens` is capped
+at the selected model's output-token limit.
 
-At save time, the node validates cloud configurations (`deepseek-reasoner` and
-`deepseek-chat` only) by sending a minimal 1-token probe to
-`https://api.deepseek.com/v1`. Local/Ollama profiles are intentionally **not**
-validated at save time: a misconfigured local server only surfaces at runtime.
+The node reaches only the DeepSeek API. To run a DeepSeek model on a server of your
+own (Ollama, vLLM or any other OpenAI-compatible server), use the OpenAI-compatible
+node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 ## Lanes
 
@@ -24,85 +23,75 @@ validated at save time: a misconfigured local server only surfaces at runtime.
 |-------------|-----------|------------------------------------------------------|
 | `questions` | `answers` | Send a question directly, receive a generated answer |
 
-## Profiles
+## Configuration
 
-Default: **Cloud Reasoner** (`cloud-reasoner`).
+Choose a model from the **Model** selector. Each listed model pins its model id and
+its context and output limits, and every model is served by the DeepSeek API, so most
+users only need to choose a connection (see Authentication). The default is **Cloud
+Reasoner** (`deepseek-reasoner`).
 
-| Profile | Model | Context tokens | Output tokens |
-| ------- | ----- | -------------- | ------------- |
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
 | Cloud Reasoner **(default)** | `deepseek-reasoner` | 128,000 | 4,096 |
-| DeepSeek: DeepSeek V4 Pro | `deepseek-v4-pro` | 1,048,576 | 384,000 |
-| DeepSeek: DeepSeek V4 Flash | `deepseek-v4-flash` | 1,048,576 | 384,000 |
-| DeepSeek: DeepSeek V3.2 | `deepseek-v3.2` | 163,840 | 65,536 |
-| DeepSeek: DeepSeek V3.2 Exp | `deepseek-v3.2-exp` | 163,840 | 65,536 |
-
-<details>
-<summary><strong>View 25 more models</strong></summary>
-
-| Profile | Model | Context tokens | Output tokens |
-| ------- | ----- | -------------- | ------------- |
 | Cloud Chat | `deepseek-chat` | 163,840 | 16,384 |
-| DeepSeek R1 1.5B (`deepseek-r1-1_5b`) | `deepseek-r1:1.5b` | 128,000 | 4,096 |
-| DeepSeek R1 7B (`deepseek-r1-7b`) | `deepseek-r1:7b` | 128,000 | 4,096 |
-| DeepSeek R1 8B (`deepseek-r1-8b`) | `deepseek-r1:8b` | 128,000 | 4,096 |
-| DeepSeek R1 14B (`deepseek-r1-14b`) | `deepseek-r1:14b` | 128,000 | 4,096 |
-| DeepSeek R1 32B (`deepseek-r1-32b`) | `deepseek-r1:32b` | 128,000 | 4,096 |
-| DeepSeek R1 70B (`deepseek-r1-70b`) | `deepseek-r1:70b` | 128,000 | 4,096 |
-| DeepSeek R1 671B (`deepseek-r1-671b`) | `deepseek-r1:671b` | 128,000 | 4,096 |
-| DeepSeek V3 (`deepseek-v3`) | `deepseek-v3` | 128,000 | 4,096 |
 | DeepSeek: DeepSeek V3 0324 | `deepseek-chat-v3-0324` | 163,840 | 147,456 |
 | DeepSeek: DeepSeek V3.1 | `deepseek-chat-v3.1` | 163,840 | 144,900 |
 | DeepSeek: R1 | `deepseek-r1` | 64,000 | 16,000 |
 | DeepSeek: R1 0528 | `deepseek-r1-0528` | 163,840 | 32,768 |
 | DeepSeek: R1 Distill Llama 70B | `deepseek-r1-distill-llama-70b` | 8,192 | 7,372 |
-| DeepSeek: R1 Distill Qwen 32B | `deepseek-r1-distill-qwen-32b` | 32,768 | 32,768 |
-| TNG: DeepSeek R1T2 Chimera | `deepseek-r1t2-chimera` | 163,840 | 163,840 |
-| Nex AGI: DeepSeek V3.1 Nex N1 | `deepseek-v3.1-nex-n1` | 131,072 | 163,840 |
 | DeepSeek: DeepSeek V3.1 Terminus | `deepseek-v3.1-terminus` | 163,840 | 32,768 |
-| DeepSeek: DeepSeek V3.2 Speciale | `deepseek-v3.2-speciale` | 163,840 | 163,840 |
-| `deepseek-v4-flash-0731` | `deepseek-v4-flash-0731` | 1,310,720 | 131,072 |
-| `deepseek-v4-flash-0731-batch` | `deepseek-v4-flash-0731:batch` | 1,048,576 | 943,718 |
-| `deepseek-v4-flash-latest` | `deepseek-v4-flash-latest` | 1,310,720 | 393,216 |
-| `deepseek-v4-flash-vision-exp` | `deepseek-v4-flash-vision-exp` | 1,048,576 | 384,000 |
-| `deepseek-v4-pro-0813` | `deepseek-v4-pro-0813` | 1,048,576 | 384,000 |
-| `deepseek-v4-pro-0813-batch` | `deepseek-v4-pro-0813:batch` | 1,048,576 | 943,718 |
+| DeepSeek: DeepSeek V3.2 | `deepseek-v3.2` | 163,840 | 65,536 |
+| DeepSeek: DeepSeek V3.2 Exp | `deepseek-v3.2-exp` | 163,840 | 65,536 |
+| DeepSeek: DeepSeek V4 Flash | `deepseek-v4-flash` | 1,048,576 | 384,000 |
+| DeepSeek: DeepSeek V4 Pro | `deepseek-v4-pro` | 1,048,576 | 384,000 |
+| DeepSeek: DeepSeek V4 Flash 0731 | `deepseek-v4-flash-0731` | 1,310,720 | 131,072 |
+| DeepSeek V4 Flash Latest | `deepseek-v4-flash-latest` | 1,310,720 | 393,216 |
+| DeepSeek: DeepSeek V4 Flash Vision Exp | `deepseek-v4-flash-vision-exp` | 1,048,576 | 384,000 |
+| DeepSeek: DeepSeek V4 Pro 0813 | `deepseek-v4-pro-0813` | 1,048,576 | 384,000 |
+| Custom model | _(user-specified)_ | editable | editable |
 
-</details>
+### Custom model
 
-Cloud profiles use the DeepSeek API, local profiles use an Ollama-compatible
-endpoint, and OpenRouter profiles use OpenRouter credentials.
-
-## Configuration
-
-Choose a profile for the provider and deployment you intend to use. Each profile
-sets the model, model source, context and output limits, and—where applicable—the
-endpoint; most users only need to provide the corresponding API key.
-
-### Endpoint
-
-Local profiles use the OpenAI-compatible `serverbase`, which defaults to
-`http://localhost:11434/v1` for Ollama. The selected model must already be pulled
-into Ollama. An empty endpoint raises `DeepSeek serverbase is required.` Cloud and
-OpenRouter profiles supply their own endpoints.
+Select **Custom model** to enter a model id the DeepSeek API serves, its total token
+limit (128,000 by default) and its output limit (4,096 by default).
 
 ## Authentication
 
-DeepSeek cloud profiles require a key beginning with `sk-`; another format raises
-`Invalid DeepSeek API key format` at startup. OpenRouter profiles require an
-OpenRouter API key. Local profiles need no credential, so the node supplies the
-placeholder `sk-local-dummy-key` required by the OpenAI client.
+The node has no `apikey` field and holds no key. Its service declares a `deepseek`
+credential, so the key is the one held by an **Agent Connections** connection of the
+DeepSeek type: add one in Settings → Agent Connections with your DeepSeek API key,
+then choose it for the node (for yourself, your team or the workspace). The node
+reaches the DeepSeek API through the egress proxy, which writes the connection's key
+into each request; the node's client carries only a placeholder key. A pipeline
+started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
+naming the node ("no connection chosen").
 
 ## Notes
 
+### Pipes saved before connections
+
+A pipe saved before connections existed still opens when it used the DeepSeek API:
+the `apikey` and `serverbase` it stored are dropped when it is converted, with a
+warning naming them. DeepSeek's API counts however its URL was written:
+`api.deepseek.com` over https or http, with or without `:443`, bare or with `/v1` or
+`/beta`. A pipe that used one of the Ollama-served models (`deepseek-r1:1.5b` through
+`deepseek-r1:671b`, and `deepseek-v3`) or their profiles is refused with "this node now
+reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an
+OpenAI-compatible connection". A server URL other than DeepSeek's API, a `${...}`
+reference included, is refused with "this node now reaches only DeepSeek's API: remove
+the serverbase to use DeepSeek's API, or for your own server use the OpenAI-compatible
+node with an OpenAI-compatible connection": move that component to `llm_openai_api`. A
+block left behind by an earlier selection (the Custom model's, after switching to a
+cloud model) is never read, so it refuses nothing.
+
 ### Save-time validation
 
-When a pipeline is saved, `validateConfig` runs a 1-token probe (`"Hi"`) against the
-DeepSeek cloud API using the official `openai` SDK, but only when the configured model
-is `deepseek-reasoner` or `deepseek-chat`. Provider errors are surfaced as warnings
-with the HTTP status, error type, and message preserved (e.g.
-`Error 401: authentication_error - ...`); they do not block the save. All other
-profiles (local and OpenRouter) are skipped at save time and will only fail at runtime
-if misconfigured.
+Saving the node checks its configuration against the schema and no longer test-calls
+DeepSeek: a connection's key is tested in Agent Connections.
 
 ## Upstream docs
 

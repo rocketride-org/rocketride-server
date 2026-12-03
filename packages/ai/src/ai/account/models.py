@@ -38,9 +38,33 @@ else:
     # come from typing_extensions on older interpreters.
     from typing_extensions import NotRequired, TypedDict
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError, field_validator
+from rocketlib import warning
 
 from rocketride.types.client import AppManifestEntry
+
+from .audience import AudienceError, org_audience, team_audience
+from .roots import team_name_key
+
+#: One app entry as the SDK's ``AppManifestEntry`` declares it: what
+#: ``AccountInfo.apps`` validates each entry against at sign-in, and what the
+#: app deploy door holds a manifest's fields to (``app_deploy.manifest_errors``).
+APP_ENTRY_ADAPTER = TypeAdapter(AppManifestEntry)
+
+
+def entry_error_fields(exc: ValidationError) -> list[str]:
+    """
+    The fields a failed ``AppManifestEntry`` validation names, as dotted paths.
+
+    Args:
+        exc: The validation failure.
+
+    Returns:
+        Each failing location once (``shells``, ``categories.0``), sorted;
+        ``(entry)`` for a failure of the entry as a whole.
+    """
+    # One dotted path per error location, the entry itself named when it has none
+    return sorted({'.'.join(str(part) for part in error['loc']) or '(entry)' for error in exc.errors()})
 
 
 # =============================================================================
@@ -58,6 +82,9 @@ class TeamInfo(TypedDict):
     id: str
     name: str
     permissions: list[str]
+    # The team's audience (plan 2.5, '=team/<tid>'), composed by
+    # to_connect_result: a client passes it back unchanged and parses none.
+    audience: NotRequired[str]
 
 
 class OrgInfo(TypedDict):
@@ -67,14 +94,16 @@ class OrgInfo(TypedDict):
     name: str
     permissions: list[str]
     teams: list[TeamInfo]
-    # Public developer slug — the app publisher identity. Absent/None on OSS
-    # and task-scoped synthetic orgs, and on orgs not registered as developers.
+    # Public developer slug — the address namespace every task and artifact
+    # of this org lives under (``{developerId}.{pipeId}[.source]``). Fixed on
+    # OSS; on SaaS absent/None until an org admin claims one, and nothing
+    # that needs an address runs until then.
     developerId: NotRequired[Optional[str]]
     # The org's default DEVELOPMENT team (a team id): the one an invite records
     # for an admin, or among several eligible teams, and the one the shell
-    # pre-checks in the invite form. Absent/None on OSS and task-scoped
-    # synthetic orgs, and on orgs that have no teams (or whose default team
-    # was deleted).
+    # pre-checks in the invite form. Absent/None on OSS and on the deploy
+    # dispatch's synthetic orgs, and on orgs that have no teams (or whose
+    # default team was deleted).
     defaultDevTeamId: NotRequired[Optional[str]]
     # True when this user is the org's only active admin — leaving is refused
     # until another member is promoted. Absent on OSS and synthetic orgs.
@@ -89,7 +118,9 @@ class OrgInfo(TypedDict):
 class AccountInfo(BaseModel):
     """Internal representation of an authenticated session."""
 
-    # Raw credential that was used to authenticate (pk_/tk_ for task-scoped)
+    # Raw credential that was used to authenticate (an rr_ key or the
+    # session's bearer) — the ONLY kind of credential; tasks are addressed by
+    # name and authorized by this account on every request.
     auth: str = ''
 
     # Persistent per-user credential (rr_<user_token>)
@@ -109,20 +140,36 @@ class AccountInfo(BaseModel):
     phoneNumberVerified: bool = False
     locale: str = ''
 
-    # The session's DEVELOPMENT team (pre-resolved server-side): the team a
-    # dev-mode run is billed to and whose environment layer applies. Carries
-    # NO authorization meaning — permission checks resolve the union of
-    # memberships (has_permission) or the addressed team
+    # The session's HOME team (the first of ``teamOrder``, pre-resolved
+    # server-side): the team a dev-mode run is billed to and whose environment
+    # layer applies. Carries NO authorization meaning — permission checks
+    # resolve the union of memberships (has_permission) or the addressed team
     # (verify_team_permission), never this field.
     devTeam: str = ''
+    #: The caller's TEAM ORDER in the selected org (``org_members.team_order``,
+    #: B39): the teams ``@team`` resolution walks, first to last; the first is
+    #: the HOME team. Empty when the backend carries no stored order (the
+    #: order is then derived from the membership list, ``team_order``).
+    teamOrder: list[str] = []
 
     # Single org/team/permissions structure — all permission checks resolve through this.
     # None when the user has no org membership (e.g. freshly invited, not yet provisioned).
     organization: Optional[OrgInfo] = None
 
+    # The API key's ``endpoints`` scope: address patterns this credential may
+    # send to (``developerId.pipelineId.source`` or ``developerId.pipelineId.*``).
+    # None = unscoped (every address the account may reach). Loaded at
+    # hydration; ENFORCED where the task address is resolved (the shared
+    # resolver and the HTTP door). A scoped key never attaches to the owner's
+    # @spec presence.
+    endpoints: Optional[list[str]] = None
+
     # Apps on the user's desktop — full manifest entries with appStatus + onDesktop.
-    # OSS: all apps with appStatus="free", onDesktop=True.
+    # OSS: every reachable app with appStatus="free"; onDesktop from the user's
+    # stored desktop list (account/desktop.py), seeded with the inventory.
     # SaaS: populated from app_users table, enriched with full manifest + billing info.
+    # An entry whose stored values the type cannot carry is left out
+    # (``_leave_out_malformed_apps``), never the reason a sign-in fails.
     apps: list[AppManifestEntry] = []
 
     # Server capability tags — 'oss' or 'saas' depending on the account provider
@@ -146,6 +193,49 @@ class AccountInfo(BaseModel):
     # for "existing user"; never persisted.
     isNewUser: Optional[bool] = None
 
+    @field_validator('apps', mode='before')
+    @classmethod
+    def _leave_out_malformed_apps(cls, apps: Any) -> Any:
+        """
+        Leave out of the account any app entry the ``AppManifestEntry`` type cannot carry, with a logged warning.
+
+        Every entry comes from a published manifest, so one malformed value
+        already stored (a ``shells`` that is a string, a category that is a
+        number) would otherwise fail the whole account's validation, and with
+        it the sign-in of every user that app reaches. The deploy door refuses
+        such values now (``app_deploy.manifest_errors``); this keeps a value
+        stored before it from costing anyone more than that one app. The
+        entry is dropped whole rather than repaired: a field taken out of it
+        could change what it means (a ``mode`` gone reads free, a
+        ``requiredPermissions`` gone reads none).
+
+        Args:
+            apps: The ``apps`` value as given.
+
+        Returns:
+            The list without the malformed entries; anything but a list as
+            given, for the field's own validation to answer.
+        """
+        # Step 1: only a list is filtered; the field's validation answers anything else
+        if not isinstance(apps, list):
+            return apps
+
+        # Step 2: each entry on its own, as the field will validate it
+        kept = []
+        for entry in apps:
+            try:
+                APP_ENTRY_ADAPTER.validate_python(entry)
+            except ValidationError as exc:
+                # Step 3: a malformed entry is named in the log and left out
+                app_id = entry.get('id') if isinstance(entry, dict) else None
+                warning(
+                    f'App {app_id!r} was left out of the account: its entry has values the app entry type '
+                    f'cannot carry ({", ".join(entry_error_fields(exc))}); publish a corrected version'
+                )
+                continue
+            kept.append(entry)
+        return kept
+
     def to_connect_result(self) -> dict:
         """
         Serialize to ConnectResult dict sent to the client (excludes auth).
@@ -153,13 +243,35 @@ class AccountInfo(BaseModel):
         The ``auth`` field is intentionally excluded so that the raw credential
         is never echoed back over the wire to a connecting client.
 
+        Each team entry carries its ``audience`` (plan 2.5): the string a
+        client passes back unchanged wherever a deploy verb takes ``teamId``,
+        so no client composes or parses one; the organization carries its
+        own (``=org/<oid>``, the org rung's audience, C.35).
+
         Returns:
             dict: All AccountInfo fields except ``auth``, suitable for sending
                   as the body of a DAP connect response.
         """
         # Use pydantic's model_dump with an explicit exclusion set so that the
         # raw authentication credential is never returned to the client.
-        return self.model_dump(exclude={'auth'})
+        data = self.model_dump(exclude={'auth'})
+
+        # Stamp each team's audience, composed by the one composer. A team id
+        # the grammar cannot carry gets none: it is addressable by no client.
+        org = data.get('organization')
+        if isinstance(org, dict):
+            try:
+                if org.get('id'):
+                    org['audience'] = org_audience(str(org['id']))
+            except AudienceError:
+                org.pop('audience', None)
+            for team in org.get('teams') or []:
+                if isinstance(team, dict) and team.get('id'):
+                    try:
+                        team['audience'] = team_audience(str(team['id']))
+                    except AudienceError:
+                        team.pop('audience', None)
+        return data
 
     def to_push_result(self) -> dict:
         """
@@ -168,12 +280,13 @@ class AccountInfo(BaseModel):
 
         A pushed account update fans out to every open connection of a user,
         matched by userId only. Unlike the connect/auth response, it must NOT
-        carry the user's real ``rr_`` session credential: a task-scoped
-        (``pk_``/``tk_``) connection matched by userId would otherwise ADOPT it
-        client-side, escalating a deliberately minimal task identity into the
-        full user. ``userToken`` is kept as an EMPTY STRING rather than removed
-        so the shell's ``isConnectResult`` guard (which requires ``userToken``
-        to be a string) still accepts the body and re-emits the update.
+        carry the user's real ``rr_`` session credential: a connection authed
+        with a narrower key (a scoped PAT) matched by userId would otherwise
+        ADOPT it client-side, escalating a deliberately minimal identity into
+        the full user. ``userToken`` is kept as an EMPTY STRING rather than
+        removed so the shell's ``isConnectResult`` guard (which requires
+        ``userToken`` to be a string) still accepts the body and re-emits the
+        update.
 
         Returns:
             dict: ``to_connect_result()`` with ``userToken`` blanked.
@@ -219,9 +332,10 @@ class RequestContext:
 
     Attributes:
         account_info: The authenticated user's AccountInfo.  None only for
-                      pre-auth commands (``on_auth``) and for engine-subprocess
-                      contexts (``RequestContext.engine()`` — no account exists
-                      in that process; the storage layer sandboxes it instead).
+                      pre-auth commands (``on_auth``) and for engine contexts
+                      (``RequestContext.engine()``, a node's ``self.files`` —
+                      no account exists for a node; the storage layer
+                      sandboxes it instead).
         conn_id:      Stable identifier for the originating client connection,
                       e.g. ``"orch-1:4527"`` (pod mode) or ``"conn-5"`` (OSS).
                       Used to scope and clean up per-connection resources.
@@ -235,9 +349,10 @@ class RequestContext:
     source: str = 'local'
 
     # ── Additions on this branch (see MERGE NOTE above) ──────────────────────
-    # source == 'engine' marks an ENGINE-SUBPROCESS context (tool nodes): no
-    # account exists in that process and its paths originate from LLM tool
-    # calls, so the storage layer sandboxes it to plain user-scope paths.
+    # source == 'engine' marks an ENGINE context (a node's self.files, built
+    # by the server for a binding): no account exists for a node and its
+    # paths originate from LLM tool calls, so the storage layer sandboxes it
+    # to plain paths under the binding owner's anchor.
 
     @classmethod
     def internal(cls, subsystem: str) -> 'RequestContext':
@@ -264,17 +379,20 @@ class RequestContext:
         )
 
     @classmethod
-    def engine(cls, client_id: str) -> 'RequestContext':
-        """Identity for engine-subprocess tool nodes (most restricted).
+    def engine(cls, client_id: str, conn_id: Optional[str] = None) -> 'RequestContext':
+        """Identity for a node's ``self.files``, built by the server for a binding (most restricted).
 
-        No account exists in the subprocess and paths come from LLM tool
-        calls: the storage layer allows plain user-scope paths only — every
-        ``@`` scope and reserved subtree is rejected.
+        No account exists for a node and its paths come from LLM tool calls:
+        the storage layer allows plain user-scope paths only — every ``@``
+        scope and reserved subtree is rejected.
 
         Args:
-            client_id: The task owner's client id (path scoping only).
+            client_id: The binding owner's client id (path scoping only).
+            conn_id: Whose file handles these are (the engine they were
+                opened from, so they close with it); ``engine:<client_id>``
+                when not given.
         """
-        return cls(account_info=None, conn_id=f'engine:{client_id}', source='engine')
+        return cls(account_info=None, conn_id=conn_id or f'engine:{client_id}', source='engine')
 
 
 # =============================================================================
@@ -317,7 +435,7 @@ def resolve_task_permissions(account_info: AccountInfo, task_team_id: str) -> li
 
     Args:
         account_info: The authenticated caller's session.
-        task_team_id: The ``teamId`` from the task's TASK_CONTROL.
+        task_team_id: The ``teamId`` from the task's TaskControl.
 
     Returns:
         Effective permission list, or empty list if the caller has no
@@ -340,83 +458,92 @@ def resolve_task_permissions(account_info: AccountInfo, task_team_id: str) -> li
     return []
 
 
-def public_key_reaches(control: Any) -> bool:
-    """Whether a run's ``pk_`` may authenticate: its source is a public endpoint.
-
-    Both pipelines must say so: the control's, and the one its task holds.
-    ``restart_task`` hands the task the new pipeline before the restart runs
-    and updates the control only once it has succeeded, so while a restart
-    runs, or after one failed, the two can differ. Requiring both keeps a
-    restart onto a private source from being reachable by the old ``pk_``
-    for even that window.
-    """
-    from ai.common.rocketride_db import source_is_public
-
-    source = getattr(control, 'source', None)
-    if not source_is_public(getattr(control, 'pipeline', None), source):
-        return False
-    task = getattr(control, 'task', None)
-    return task is None or source_is_public(getattr(task, '_pipeline', None), source)
-
-
 def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str]:
     """
-    Return the caller's effective permissions for one RUN (a TASK_CONTROL).
+    Return the caller's effective permissions for one RUN (a TaskControl).
 
     CONTRACT — RETURNS ``[]`` on no access (never raises), like
     ``resolve_task_permissions``.
 
-    USER-owned runs (interactive dev runs and personal @me deploys) are
-    PRIVATE: the owner holds full permissions, everyone else none — the
-    run's billing ``teamId`` NEVER grants visibility into a personal run.
-    TEAM-owned runs resolve through team membership exactly as before.
+    The watchers of plan 8.3 follow the run's OWNER:
+
+    - USER-owned runs (interactive dev runs, personal @me deploys, a caller's
+      own @public control) are PRIVATE: the owner holds full permissions,
+      everyone else none — the run's billing ``teamId`` NEVER grants
+      visibility into a personal run.
+    - TEAM-owned runs resolve through team membership: members with
+      ``task.monitor`` on the team watch every caller's control of it.
+    - ORG-owned runs (@org, an unattended @public run) are watched by the
+      org's admins (full permissions); the caller a control runs for holds
+      ``task.data`` on it and nothing more, so a member calls an org
+      publication without watching anyone else's run of it.
+
     sys.admin and internal (pod service) credentials keep full access to
-    both (resolved here for user-owned runs, inside
+    every kind (resolved here for user- and org-owned runs, inside
     ``resolve_task_permissions`` for team-owned ones).
 
-    Anonymous/legacy controls with no owner id (OSS single-user runs)
-    fall through to the team resolution so the synthetic local grants
-    keep working.
+    The key's ``endpoints`` scope is NOT applied here — it binds a
+    credential to ADDRESSES, which the resolver checks once the address is
+    known (``address.check_endpoint_scope``), and which every path that
+    walks many runs at once (task listings, the dashboard snapshot, monitor
+    event delivery) applies beside this call (``address.in_endpoint_scope``).
 
     Args:
         account_info: The authenticated caller's session.
-        control: The run's TASK_CONTROL (or any object carrying
-            ``owner_kind``/``owner_id``/``run_kind``/``teamId``).
+        control: The run's TaskControl (or any object carrying
+            ``owner_kind``/``owner_id``/``run_kind``/``teamId``, and
+            ``caller_id`` for an org-owned run).
 
     Returns:
         Effective permission list, or empty list if the caller may not
         reach the run.
     """
-    # Task-scoped credentials (pk_/tk_) NEVER inherit owner identity: their
-    # synthetic AccountInfo copies the owner's userId for attribution, so the
-    # owner-private branch below would hand a pk_ public key the full owner
-    # permission set on a user-owned run. The key's grant is its capability
-    # set on exactly the run it was minted for — any other run resolves
-    # nothing, including other runs billed to the same team.
-    auth = getattr(account_info, 'auth', '') or ''
-    if auth.startswith(('pk_', 'tk_')):
-        if auth == (getattr(control, 'token', '') or None):
-            return resolve_task_permissions(account_info, getattr(control, 'teamId', ''))
-        # A pk_ is derivable from the run's identity, so it reaches only a run
-        # whose source is a public endpoint, the one thing it is minted for.
-        if auth == (getattr(control, 'public_auth', '') or None) and public_key_reaches(control):
-            return resolve_task_permissions(account_info, getattr(control, 'teamId', ''))
-        return []
+    # Every control carries its owner (plan 1): the kind decides the rule
+    owner_kind = control.owner_kind
+    owner_id = control.owner_id
+    if owner_kind not in ('user', 'org'):
+        return resolve_task_permissions(account_info, getattr(control, 'teamId', ''))
+    sys_perms = getattr(account_info, 'sysPermissions', []) or []
+    if 'sys.admin' in sys_perms or 'internal' in sys_perms:
+        return list(_FULL_TEAM_PERMISSIONS)
+    user_id = getattr(account_info, 'userId', None)
+    if owner_kind == 'user':
+        return list(_FULL_TEAM_PERMISSIONS) if owner_id == user_id else []
 
-    # Owner scope: explicit stamp wins; fall back to the run_kind default
-    # for controls built before owner_kind existed.
-    owner_kind = getattr(control, 'owner_kind', '') or (
-        'team' if getattr(control, 'run_kind', '') == 'deploy' else 'user'
-    )
-    owner_id = getattr(control, 'owner_id', '') or ''
-    if owner_kind == 'user' and owner_id:
-        sys_perms = getattr(account_info, 'sysPermissions', []) or []
-        if 'sys.admin' in sys_perms or 'internal' in sys_perms:
-            return list(_FULL_TEAM_PERMISSIONS)
-        if owner_id == getattr(account_info, 'userId', None):
-            return list(_FULL_TEAM_PERMISSIONS)
+    # An org-owned run: the active org's admins watch it, its caller uses it
+    org = getattr(account_info, 'organization', None) or {}
+    if not owner_id or str(org.get('id') or '') != owner_id:
         return []
-    return resolve_task_permissions(account_info, getattr(control, 'teamId', ''))
+    if 'org.admin' in (org.get('permissions') or []):
+        return list(_FULL_TEAM_PERMISSIONS)
+    caller_id = getattr(control, 'caller_id', '')
+    return ['task.data'] if caller_id and caller_id == user_id else []
+
+
+def resolve_org_permissions(account_info: AccountInfo) -> list[str]:
+    """
+    Return the caller's permissions on the ORG rung of their active org (plan 3.2, 8.3).
+
+    CONTRACT — RETURNS ``[]`` when the caller is no org admin (never raises).
+    The org rung is published, disabled, removed, scheduled and run-now'd by
+    org admins only, and a version other than its published one needs
+    ``task.control`` there: an org admin (and sys.admin, internal) holds the
+    full set, every other member none. Calling an org publication needs no
+    permission beyond membership, so the data path does not ask this.
+
+    Args:
+        account_info: The authenticated caller's session.
+
+    Returns:
+        Effective permission list, or empty list.
+    """
+    sys_perms = getattr(account_info, 'sysPermissions', []) or []
+    if 'sys.admin' in sys_perms or 'internal' in sys_perms:
+        return list(_FULL_TEAM_PERMISSIONS)
+    org = getattr(account_info, 'organization', None) or {}
+    if org.get('id') and 'org.admin' in (org.get('permissions') or []):
+        return list(_FULL_TEAM_PERMISSIONS)
+    return []
 
 
 def resolve_team_permissions(account_info: AccountInfo, team_id: str) -> list[str]:
@@ -449,7 +576,7 @@ def resolve_team_permissions(account_info: AccountInfo, team_id: str) -> list[st
     """
     # sys.admin and internal (pod service) credentials get full access
     # regardless of team membership — mirrors resolve_task_permissions so the
-    # team-scoped and task-scoped permission surfaces agree for these callers.
+    # team-scoped and run-scoped permission surfaces agree for these callers.
     # Identical lines exist on feat/alb; dedupe on merge.
     sys_perms = getattr(account_info, 'sysPermissions', []) or []
     if 'sys.admin' in sys_perms or 'internal' in sys_perms:
@@ -466,3 +593,95 @@ def resolve_team_permissions(account_info: AccountInfo, team_id: str) -> list[st
                 # Otherwise return the permissions explicitly stored on the team.
                 return list(team.get('permissions', []))
     raise PermissionError(f'No membership in team {team_id!r}')
+
+
+# =============================================================================
+# TEAM ORDER (plan 3.2, 6.2, 8.3)
+# =============================================================================
+
+
+def team_order(account_info: AccountInfo) -> list[str]:
+    """
+    The caller's TEAM ORDER: the teams ``@team`` resolution walks, first to last.
+
+    The first team in the order that holds a name answers for it; teams that
+    hold nothing are skipped; the order is total, so there is no tie rule. The
+    first entry is the caller's HOME team (``home_team``): the team layer of
+    the caller's environment on every rung, and the ledger team of a
+    ``@spec`` run (plan 8.3; the other rungs bill the team whose publication
+    served).
+
+    Source of the order: the STORED order on the membership
+    (``org_members.team_order``, carried as ``AccountInfo.teamOrder``), with
+    the teams the caller joined since appended in membership order. Every
+    backend carries one (the saas account stores it per membership, the OSS
+    account's is the single ``local`` team, a team-owned deploy identity's is
+    its one team); an empty stored order falls back to membership order.
+
+    A key with an ``endpoints`` scope resolves through its FROZEN team only
+    (plan 2.4): hydration narrows the session's teams to the key's pinned
+    team, so its order is that one team; a scoped key that is not pinned to
+    exactly one team resolves no team at all (fail closed), never through the
+    owner's order.
+
+    Args:
+        account_info: The request's account.
+
+    Returns:
+        Team ids, the home team first; empty when the caller has no team.
+    """
+    org = getattr(account_info, 'organization', None) or {}
+    teams = [str(team.get('id')) for team in org.get('teams') or [] if team.get('id')]
+
+    # A scoped key: its frozen team, or nothing
+    if getattr(account_info, 'endpoints', None) is not None:
+        return teams if len(teams) == 1 else []
+
+    # The STORED order (org_members.team_order, B39): the teams of it the
+    # caller still belongs to, in that order, then any team joined since
+    stored = [str(t) for t in (getattr(account_info, 'teamOrder', None) or []) if str(t) in teams]
+    return stored + [t for t in teams if t not in stored]
+
+
+def home_team(account_info: AccountInfo) -> str:
+    """
+    The caller's HOME team: the first team in their team order ('' when none).
+
+    Args:
+        account_info: The request's account.
+
+    Returns:
+        The home team id.
+    """
+    order = team_order(account_info)
+    return order[0] if order else ''
+
+
+def team_id_of_name(account_info: AccountInfo, name: str) -> str:
+    """
+    The id of the caller's team called ``name``, matched ignoring case (plan 2.5).
+
+    Names compare by ``roots.team_name_key``, the key the teams table is
+    unique on, so ``@development`` and ``@Development`` are one team. Only the
+    caller's own membership is consulted, so another org's names are
+    inexpressible by construction.
+
+    Args:
+        account_info: The request's account.
+        name: A team name as typed (the ``<team>`` of ``@<team>``).
+
+    Returns:
+        The team id, or ``''`` when no team, or more than one, carries the
+        name (two teams whose names differ only by case predate the rule;
+        they stay reachable by id).
+    """
+    org = getattr(account_info, 'organization', None) or {}
+    teams = org.get('teams') if isinstance(org, dict) else getattr(org, 'teams', None)
+    key = team_name_key(name)
+    matches = []
+    for team in teams or []:
+        team_id = team.get('id') if isinstance(team, dict) else getattr(team, 'id', None)
+        team_name = team.get('name') if isinstance(team, dict) else getattr(team, 'name', None)
+        if team_id and team_name_key(team_name or '') == key:
+            matches.append(str(team_id))
+    return matches[0] if len(matches) == 1 else ''

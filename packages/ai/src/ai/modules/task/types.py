@@ -44,7 +44,54 @@ All enumerations provide type-safe constants preventing invalid state transition
 and ensuring consistent event handling across the distributed system.
 """
 
+import os
 from enum import Enum
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import quote, urlencode
+
+from ai.constants import CONST_TASK_CANCELLED_CODE
+
+#: The cloud app the link opens, with Settings at the Agent Connections
+#: group (a built-in group of the shell's Settings, listed in every app).
+CONNECTIONS_APP_ID = 'rocketride.pipeBuilder'
+
+#: The query parameter the cloud shell opens Settings by, at the section it
+#: names (``packages/shell/src/util/settingsLink.ts``).
+SETTINGS_LINK_PARAM = 'settings'
+
+#: The Agent Connections group's Agents page, the link's section without an agent.
+CONNECTIONS_LANDING_SECTION = 'agent-connections:agents'
+
+#: An agent's section id is this prefix and its key, as ``encodeURIComponent``
+#: writes it (the client SDKs' ``agentConnectionsSection`` /
+#: ``agent_connections_section``, which the shell's Settings names it by).
+CONNECTIONS_AGENT_SECTION = 'agent-connections:agent:'
+
+
+class EngineState(Enum):
+    """
+    The lifecycle state of a TaskEngine (the process), owned by the engine (plan 7.2).
+
+    One variable answers every "is it safe to attach / stop / roll back to this
+    engine" question that was spread over flags before:
+
+    - ``NEW``: built, not yet started.
+    - ``STARTING``: launched; the pipeline has not reported its service up.
+    - ``RUNNING``: confirmed running; takes requests and holds.
+    - ``STOPPING``: a stop was requested; takes no new holds.
+    - ``STOPPED``: the process is gone after it had run (a clean exit, the
+      inactivity timer, an operator, a crash); a control's next request may
+      start the key again.
+    - ``FAILED``: the process ended before it ever confirmed running; a start
+      that is not retried (``engine_start_failed``).
+    """
+
+    NEW = 'new'
+    STARTING = 'starting'
+    RUNNING = 'running'
+    STOPPING = 'stopping'
+    STOPPED = 'stopped'
+    FAILED = 'failed'
 
 
 class LAUNCH_TYPE(Enum):
@@ -103,19 +150,182 @@ class TaskError(RuntimeError):
     existing ``except RuntimeError`` handling is unchanged.
 
     Codes:
-    - TASK_NOT_REGISTERED: the token, public key or project/source names no live
-      task — never started, terminated, replaced, or the engine restarted and
-      rebuilt its in-memory registry
-    - TASK_AMBIGUOUS: an unscoped lookup matched several running tasks
+    - TASK_NOT_REGISTERED: the address or project/source names no live task
+      on any rung the caller may reach — never started, terminated,
+      replaced, or the engine restarted and rebuilt its in-memory registry
     - TASK_COMPLETED: the task finished before the request could be served
     - TASK_STOPPED: the task was stopped or cancelled before the request
+    - TASK_INVALID_ARGUMENT: a request value breaks the grammar — an address
+      that is not 2 or 3 dot-free segments, a component or project id with
+      a character outside ``[A-Za-z0-9_-]``, an identity carrying ``/``,
+      whitespace or ``~``, or a client trying to name the registry key
+    - TASK_SOURCE_REQUIRED: a two-segment address names a pipe with several
+      live sources and no default; ``sources`` lists them
+    - TASK_CANCELLED: the caller cancelled the request (``pipe.cancel()``);
+      the write or tool call it interrupted fails with it at the next node
+      boundary, and the pipe's close still runs
+    - TASK_PAYLOAD_TOO_LARGE: inline ``submit()`` data over
+      ``CONST_SUBMIT_INLINE_MAX``; ``limit``
+    - TASK_ENGINE_UNAVAILABLE: the engine under the caller's hold was stopped
+      by an operator; ``engineKey`` and ``reason`` say which and why. Told
+      once per control: the next call re-resolves
+    - TASK_ENGINE_START_FAILED: an engine never confirmed running (plan 3.8,
+      7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
+      spec that cannot be keyed; ``engineKey``
+    - TASK_PARAM_REJECTED: per-call ``params`` named a public name the
+      pipeline's ``parameters`` map does not expose (plan 5.4 item 5);
+      ``errors`` lists ``{name, reason}`` per rejected key
+    - TASK_VERSION_MISMATCH: a login named a wire protocol this server does
+      not speak (plan 3.8, 11.2), or named none while protocol 1 is no
+      longer accepted; ``serverProtocol`` and ``clientProtocol``
+    - TASK_ENV_CHANGED: a ``use`` of a spec whose live ``@spec`` control
+      runs with other ``${ROCKETRIDE_*}`` values than the call resolves;
+      ``names`` lists the variables that differ (never a value), and rides
+      the error packet beside ``code`` and ``message`` (``wire_fields``).
+      Restart the task to apply the new values, or pass ``useExisting`` to
+      use it as it runs; a ``submit`` applies them in place instead
+    - TASK_AUTH_REQUIRED: nodes whose services declare ``credentials`` have
+      no keyring row the caller picked, and none could be picked for them
+      (egress proxy plan §4, credentials add-on spec §6); ``missing`` rides
+      the error packet, one ``{node, type, reason}`` per node, so a client
+      asks for those nodes alone, all at once. ``pipelineKey`` names the
+      agent whose choices the run read, and ``authUrl`` the page where they
+      are made, on a host with a public origin only (:func:`connections_url`)
+
+    Extra keyword fields (``field``, ``address``, ``sources``, …) become
+    attributes so a caller can classify on more than the code. Only the ones
+    ``WIRE_FIELDS`` names for the code reach a client, beside ``code``.
     """
 
     NOT_REGISTERED = 'TASK_NOT_REGISTERED'
-    AMBIGUOUS = 'TASK_AMBIGUOUS'
     COMPLETED = 'TASK_COMPLETED'
     STOPPED = 'TASK_STOPPED'
+    INVALID_ARGUMENT = 'TASK_INVALID_ARGUMENT'
+    SOURCE_REQUIRED = 'TASK_SOURCE_REQUIRED'
+    ENGINE_UNAVAILABLE = 'TASK_ENGINE_UNAVAILABLE'
+    CANCELLED = CONST_TASK_CANCELLED_CODE
+    PAYLOAD_TOO_LARGE = 'TASK_PAYLOAD_TOO_LARGE'
+    ENGINE_START_FAILED = 'TASK_ENGINE_START_FAILED'
+    PARAM_REJECTED = 'TASK_PARAM_REJECTED'
+    VERSION_MISMATCH = 'TASK_VERSION_MISMATCH'
+    ENV_CHANGED = 'TASK_ENV_CHANGED'
+    AUTH_REQUIRED = 'TASK_AUTH_REQUIRED'
 
-    def __init__(self, code: str, message: str):
+    #: The fields an error of each code carries on its DAP error packet, beside
+    #: ``code`` and ``message``, as structured values a client reads instead of
+    #: the prose. A field not named here stays on the exception only.
+    WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {
+        ENV_CHANGED: ('names',),
+        AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
+        # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
+        # never its value: a form shows the refusal at that field (R307)
+        INVALID_ARGUMENT: ('field',),
+    }
+
+    def __init__(self, code: str, message: str, **fields: Any):
+        """Keep the code beside the message, and every extra field as an attribute."""
+        # Step 1: the prose for people, the code a client classifies on
         super().__init__(message)
         self.code = code
+
+        # Step 2: every extra field, readable by name on the exception
+        for name, value in fields.items():
+            setattr(self, name, value)
+
+        # Step 3: a refusal for credentials points at the page where they are
+        # chosen, derived here so every raise carries it; a host with no
+        # public origin has no such page, and the field stays off
+        if code == self.AUTH_REQUIRED and 'authUrl' not in fields:
+            url = connections_url(fields.get('pipelineKey'))
+            if url:
+                self.authUrl = url
+
+    def wire_fields(self) -> Dict[str, Any]:
+        """
+        The structured fields this error's DAP packet carries beside ``code`` and ``message``.
+
+        ``TASK_ENV_CHANGED`` carries ``names``: the variables whose values
+        differ, as a list of names (never a value).
+
+        Returns:
+            ``{field: value}`` for each field ``WIRE_FIELDS`` names for this
+            code and this error carries; a list value is copied. Empty for
+            any other code.
+        """
+        # Step 1: the fields this code puts on the wire, as the error holds them
+        fields: Dict[str, Any] = {}
+        for name in self.WIRE_FIELDS.get(self.code, ()):
+            if not hasattr(self, name):
+                continue
+
+            # Step 2: a list goes out as a copy, so the packet shares nothing with the exception
+            value = getattr(self, name)
+            fields[name] = list(value) if isinstance(value, (list, tuple)) else value
+        return fields
+
+
+class SessionChanged(PermissionError):
+    """
+    A handler's session was replaced while it awaited, so what it began is refused (R314).
+
+    A second ``auth`` on a connection replaces ``_account_info`` and bumps
+    ``_session_epoch`` (``TaskConn._end_session``) while handlers dispatched
+    under the previous session may still be suspended at an await. A handler
+    that takes its identity from one snapshot and refuses with this before
+    it commits its effect never mixes two sessions: one session's team or
+    org beside another's user, credential or resolved target.
+
+    The message says the session changed and what to do again. It quotes no
+    identity and no value, so it is never redacted (``on_rrext_validate``
+    raises it as it is, even when its pipeline carried resolved values).
+    """
+
+
+def require_session(conn: Any, epoch: int, message: str) -> None:
+    """
+    Refuse unless the connection's session is still the one a handler snapshotted.
+
+    Args:
+        conn: The connection (a ``TaskConn``).
+        epoch: ``conn._session_epoch`` as the handler read it with its
+            snapshot of ``conn._account_info``, before its first await.
+        message: The refusal: that the session changed, and what to do again.
+
+    Raises:
+        SessionChanged: The epoch moved: the session was ended or replaced.
+    """
+    if getattr(conn, '_session_epoch', 0) != epoch:
+        raise SessionChanged(message)
+
+
+def connections_url(pipeline_key: Optional[str] = None) -> Optional[str]:
+    """
+    Where a person chooses the connections an agent's nodes use: the cloud's Settings, at Agent Connections.
+
+    Only a host with a public origin has that page to point at: ``RR_APP_URL``
+    pins it, on SaaS only. OSS and desktop engines get none; their clients
+    open their own Settings. The link opens the Rocket Builder app with
+    Settings at the agent's page (the shell's ``settings`` deep link; the
+    group is built into the shell's Settings).
+
+    Args:
+        pipeline_key: The agent's key (``task_credentials.pipeline_key``);
+            None or '' opens the group's Agents page instead.
+
+    Returns:
+        ``<RR_APP_URL>/?appid=rocketride.pipeBuilder&settings=<section>``, or
+        None when ``RR_APP_URL`` is not set.
+    """
+    # Step 1: no public origin, no page to point at
+    origin = os.environ.get('RR_APP_URL', '').rstrip('/')
+    if not origin:
+        return None
+
+    # Step 2: the agent's section, its key escaped as encodeURIComponent
+    # escapes it (the section id the UI builds), or the Agents page
+    if pipeline_key:
+        section = CONNECTIONS_AGENT_SECTION + quote(pipeline_key, safe="!~*'()")
+    else:
+        section = CONNECTIONS_LANDING_SECTION
+    query = urlencode({'appid': CONNECTIONS_APP_ID, SETTINGS_LINK_PARAM: section})
+    return f'{origin}/?{query}'

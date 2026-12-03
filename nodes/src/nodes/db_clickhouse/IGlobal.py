@@ -21,9 +21,21 @@
 # SOFTWARE.
 # =============================================================================
 
+import os
 import re
 import urllib.parse
 from typing import Any, Dict, Optional
+
+from depends import depends
+
+# SQLAlchemy loads the clickhouse driver when the engine connects, so the
+# requirements are installed before that happens. This module is only imported
+# on the run path (config mode imports the validator alone), so the install
+# never runs while a user is merely opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
+
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from ai.common.database import DatabaseGlobalBase
 
@@ -74,13 +86,36 @@ def _server_exception(exc: Exception) -> Optional[BaseException]:
     return None
 
 
+def _disconnect_driver(dbapi_connection: Any, connection_record: Any) -> None:
+    """Close the TCP connection behind a DBAPI connection SQLAlchemy is closing.
+
+    clickhouse-sqlalchemy's native DBAPI connection does nothing on ``close()``, and clickhouse-driver's client has
+    no finalizer, so without this the socket of a pipe that ended would stay open until the garbage collector freed
+    the client. SQLAlchemy fires the pool ``close`` event for every connection it closes, an invalidated one too.
+
+    Args:
+        dbapi_connection: The clickhouse-sqlalchemy connection, whose ``transport`` is the driver's client.
+        connection_record: SQLAlchemy's record of it; not used.
+    """
+    # Step 1: the driver's client, when the connection carries one (a connect that failed half-way may not)
+    transport = getattr(dbapi_connection, 'transport', None)
+    if transport is None:
+        return
+    # Step 2: disconnect it; a socket the server already dropped is no failure of the close
+    try:
+        transport.disconnect()
+    except Exception:
+        pass
+
+
 class IGlobal(DatabaseGlobalBase):
     """ClickHouse-specific global state.
 
     Implements the two abstract methods that carry ClickHouse knowledge:
     how to read connection params from the node config, and how to build a
     clickhouse-sqlalchemy DSN from those params.  Everything else (schema
-    reflection, type inference, session lifecycle) lives in the base.
+    reflection, type inference, each pipe's connection) lives in the base;
+    ``_create_engine`` adds only the driver disconnect ClickHouse needs.
 
     The DSN uses the native TCP interface (``clickhouse+native://``, default
     port 9000) via the ``clickhouse-driver`` backend.  ClickHouse has no
@@ -88,40 +123,40 @@ class IGlobal(DatabaseGlobalBase):
     best-effort primary key, so the dialect-agnostic base works unchanged.
     """
 
-    @staticmethod
-    def _normalize_field(value: Any, default: str) -> str:
-        """Coerce a config value to a stripped string, returning ``default`` when it is None or empty.
+    def _create_engine(self, url: str, **kwargs: Any) -> Engine:
+        """Return the base's engine, made to disconnect the driver whenever SQLAlchemy closes a connection.
 
-        Non-string values are coerced via ``str()`` first, so a stored null or a
-        non-string (e.g. a number) can never raise ``AttributeError`` on ``.strip()``.
+        Args:
+            url: The SQLAlchemy DSN.
+            **kwargs: Further ``create_engine`` arguments.
+
+        Returns:
+            The engine.
         """
-        if value is None:
-            return default
-        text = str(value).strip()
-        return text or default
+        # The base pools nothing; the listener makes "closed" mean the socket is closed for this driver too
+        engine = super()._create_engine(url, **kwargs)
+        event.listen(engine, 'close', _disconnect_driver)
+        return engine
 
     def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:
-        """Map the node's stored config to a flat ClickHouse connection-params dict."""
-        # Config.getNodeConfig() strips the node namespace prefix before returning;
-        # keys are unprefixed here by design (e.g. 'host', not 'clickhouse.host').
-        # 'tls' is a ClickHouse-specific option (not present on the MySQL/PostgreSQL
-        # nodes). It is distinct from the field-level "secure": true attribute on the
-        # password field — that attribute only marks the value as a masked secret and
-        # is shared identically across all three database nodes.
-        tls = config.get('tls', False)
-        if isinstance(tls, str):
-            # Config values may arrive as strings ('true'/'false'); 'false' must
-            # not be truthy, so don't use bool() directly.
-            tls = tls.strip().lower() in {'1', 'true', 'yes', 'on'}
+        """Map the resolved node config to a flat ClickHouse connection-params dict.
+
+        The resolver has applied the schema defaults (host, user, database,
+        table, tls) and flattened the keys to their short names ('host', not
+        'clickhouse.host'); the password has no default, so an unset one is None.
+        'tls' is a ClickHouse-specific option (not present on the MySQL/PostgreSQL
+        nodes). It is distinct from the "secret" flag on the password property,
+        which only marks the value as a masked secret.
+        """
         return {
-            'host': self._normalize_field(config.get('host'), 'localhost'),
-            'user': self._normalize_field(config.get('user'), 'default'),
-            'password': config.get('password') or '',  # Do not strip — whitespace is valid in passwords
-            'database': self._normalize_field(config.get('database'), 'default'),
-            'table': self._normalize_field(config.get('table'), 'table'),
+            'host': config['host'].strip(),
+            'user': config['user'].strip(),
+            'password': config['password'] or '',  # Do not strip: whitespace is valid in passwords
+            'database': config['database'].strip(),
+            'table': config['table'].strip(),
             # Normalised to a flag string so the params dict stays Dict[str, str];
             # consumed by _build_connection_url below.
-            'tls': 'true' if tls else '',
+            'tls': 'true' if config['tls'] else '',
         }
 
     def _build_connection_url(self, params: Dict[str, str]) -> str:
@@ -154,21 +189,12 @@ class IGlobal(DatabaseGlobalBase):
         return f'clickhouse+native://{user}:{password}@{host}/{database}'
 
     def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
-        """Return the EXPLAIN-validation retry count, clamped to the documented 1..20 range."""
-        try:
-            value = int(config.get('max_attempts', 5))
-        except (ValueError, TypeError):
-            return 5
-        # Clamp to the documented 1..20 range (services.json minimum/maximum) so
-        # a value supplied directly (bypassing UI validation) can't request 0,
-        # negative, or excessive EXPLAIN-validation retries.
-        return max(1, min(20, value))
+        """Return the EXPLAIN-validation retry count; the resolver bounded it to the schema's 1..20."""
+        return config['max_attempts']
 
     def _db_description(self, config: Dict[str, Any]) -> str:
         """Return the user-provided database description, always as a string."""
-        # A stored null (or non-string) must not violate the -> str contract.
-        value = config.get('db_description')
-        return value if isinstance(value, str) else ''
+        return config['db_description'] or ''
 
     def _format_db_error(self, exc: Exception) -> str:
         """Return ``Error <code>: <class>: <sentence>`` for a ClickHouse server error.

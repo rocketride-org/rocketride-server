@@ -31,7 +31,7 @@
 	//     The node is the actual physical node to instantiate - if
 	//     not specified, the protocol will be used
 	//
-	"node": "python", //ai
+	"node": "python", //ai,
 	//
 	// Optional:
 	//     The path is the executable/script code - it is node dependent
@@ -53,14 +53,14 @@
 	//	  The icon is the icon to display in the UI for this node
 	//
 	"icon": "postgres.svg",
-	"documentation": "https://docs.rocketride.org/nodes/store_postgres",
+	"documentation": "https://docs.rocketride.ai/nodes/store_postgres",
 	//
 	//
 	//  Optional:
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
 	//
-	"tile": ["Host/Port: ${parameters.postgres.${profile}.host}:${parameters.postgres.${profile}.port}", "Database: ${parameters.postgres.${profile}.database}", "Table: ${parameters.postgres.${profile}.collection}"],
+	"tile": ["Database: ${parameters.postgres.database}", "Table: ${parameters.postgres.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -74,7 +74,19 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none), its fields and secret fields
+		// as rrext_credentials create takes them. Its scopes allow the write
+		// tier and the node's default database. The cases run on the psycopg2
+		// mock (nodes/test/mocks), so the login never reaches a database: the
+		// password only has to be one, since a connection's secret fields are
+		// never empty
+		//
+		"connection": {
+			"fields": { "host": "localhost", "port": 5432, "user": "postgres", "scopes": ["write", "postgres"] },
+			"secretFields": { "password": "mock-password" } // gitleaks:allow
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -125,11 +137,83 @@
 		]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
+	// Optional:
+	//     Local property definitions. Every property is stored flat. The node
+	//     holds no host, port, user or password: those are its connection's.
 	//
-	"preconfig": {
+	"propertyDefinitions": {
+		"postgres.database": {
+			"type": "string",
+			"title": "Database",
+			"description": "Name of the database. The node's connection must allow it.",
+			"default": "postgres"
+		},
+		"postgres.collection": {
+			"base": "vector.collection",
+			"title": "Table",
+			"description": "Name of the table to store vectors.",
+			"default": "rocketride",
+			"param": true,
+			"tool": false
+		},
+		"postgres.similarity": {
+			"type": "string",
+			"title": "Similarity Metric",
+			"description": "The similarity metric to use for vector search",
+			"default": "cosine",
+			"enum": [
+				["cosine", "Cosine"],
+				["l2", "L2 (Euclidean)"],
+				["inner_product", "Inner product"]
+			],
+			"param": true
+		},
+		"postgres.serverName": {
+			"type": "string",
+			"title": "Tool Server Name",
+			"description": "Label for this store in tool-response messages (for example, a refused write names postgres.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
+			"default": "postgres",
+			"minLength": 1,
+			"param": true,
+			"tool": false
+		}
+	},
+	//
+	// Required:
+	//     Defines the properties shown in the node's config panel, in order
+	//
+	"properties": [
+		"postgres.database",
+		"postgres.collection",
+		{ "base": "vector.score", "param": true },
+		"postgres.similarity",
+		"postgres.serverName"
+	],
+	//
+	// Optional:
+	//     The connection this node reaches PostgreSQL with: a keyring
+	//     connection of the shared "postgres" type
+	//     (core/services.credentials.json), which holds the server's address,
+	//     its user and password and the databases it may open. The node's
+	//     config names none: each level (a person, a team, the workspace)
+	//     chooses one for the node, and the node logs in through the egress
+	//     proxy's login lane, which logs in to PostgreSQL for it. "write" is
+	//     the tier it asks for (it creates its table and writes chunks); the
+	//     database is its scope, so it is configuration, never a per-call
+	//     parameter, and the connection must allow it.
+	//
+	"credentials": {
+		"type": "postgres",
+		"scopes": ["write", { "field": "database" }]
+	},
+	//
+	// The old "local" profile kept results scoring 0.5 and up, which is no value
+	// of the score field's enum: it converts to 0.6 ("Possibly related"), the
+	// threshold that, like 0.5, keeps possibly related results and drops those
+	// likely not related (0.4).
+	//
+	"legacy": {
+		"selector": "profile",
 		"default": "local",
 		"profiles": {
 			"local": {
@@ -141,126 +225,18 @@
 				"password": "",
 				"database": "rocketride",
 				"collection": "rocketride",
-				"score": 0.5,
+				"score": 0.6,
 				"similarity": "cosine",
 				"serverName": "postgres"
 			}
-		}
-	},
-	//
-	// Optional:
-	//     Local fields definitions - these define fields only for the
-	//     current service. You may specify them here, or directly
-	//     in the shape
-	//
-	"fields": {
-		"vector.collection": {
-			"title": "Table",
-			"description": "Name of the table to store vectors.",
-			"type": "string",
-			"default": "rocketride"
 		},
-		"vector.local.host": {
-			"title": "Host",
-			"description": "Host name or IP address of the PostgreSQL server",
-			"default": "your-postgres-host.example.com"
-		},
-		"vector.local.port": {
-			"title": "Port",
-			"description": "Port number of the PostgreSQL server",
-			"default": 5432
-		},
-		"vector.local.user": {
-			"title": "User",
-			"description": "User to connect to the PostgreSQL server",
-			"default": "postgres",
-			"type": "string"
-		},
-		"vector.local.password": {
-			"title": "Password",
-			"description": "Password to connect to the PostgreSQL server",
-			"type": "string",
-			"format": "password",
-			"secure": true
-		},
-		"vector.local.database": {
-			"title": "Database",
-			"description": "Name of the database",
-			"default": "postgres",
-			"type": "string"
-		},
-		"vector.similarity": {
-			"title": "Similarity Metric",
-			"description": "The similarity metric to use for vector search",
-			"type": "string",
-			"default": "cosine",
-			"enum": ["cosine", "l2", "inner_product"]
-		},
-		"postgres.serverName": {
-			"type": "string",
-			"title": "Tool Server Name",
-			"description": "Label for this store in tool-response messages (for example, a refused write names postgres.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
-			"default": "postgres",
-			"minLength": 1
-		},
-		"postgres.local": {
-			"object": "local",
-			"properties": ["vector.local.host", "vector.local.port", "vector.local.user", "vector.local.password", "vector.local.database", "vector.collection", "vector.score", "vector.similarity", "postgres.serverName"]
-		},
-		"postgres.profile": {
-			"hidden": true,
-			"title": "Type of PostgreSQL host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "local",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "local",
-					"properties": ["postgres.local"]
-				}
-			]
-		},
-		"postgres.provider": {
-			"type": "string",
-			"const": "postgres",
-			"default": "postgres"
-		},
-		"postgres.postgres": {
-			"object": "postgres",
-			"properties": ["postgres.profile"]
-		},
-		"postgres.store": {
-			"object": "store",
-			"title": "Store",
-			"properties": ["postgres.provider", "postgres.postgres"]
-		},
-		"postgres.target.autopipe": {
-			"object": "parameters",
-			"title": "Parameters",
-			"properties": ["remote", "postgres.store", "all.embedding"]
-		},
-		"postgres.target.parameters": {
-			"object": "parameters",
-			"title": "Parameters",
-			"properties": ["postgres.target.autopipe"]
-		}
-	},
-	//
-	// Required:
-	//     Defines the fields (shape) of the service. Either source or target
-	//     map be specified, or both, but at least one is required
-	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "PostgreSQL Vector Store",
-			"properties": ["postgres.profile"]
-		},
-		{
-			"section": "Transform",
-			"title": "PostgreSQL",
-			"properties": ["type", "postgres.target.parameters"]
-		}
-	]
+		"dropped": [
+			"mode",
+			"provider",
+			"host",
+			"port",
+			"user",
+			"password"
+		]
+	}
 }

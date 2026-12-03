@@ -119,7 +119,8 @@ def _dispatch(source: Any, event: Any) -> None:
     Singleton handler registered on every relevant event class.
 
     Reads the originating run's AgentContext from the `crewContext` contextvar
-    and forwards a 'thinking' SSE message to that run's invoker.  Events
+    and forwards a 'thinking' SSE message, marked with that run's `run_id`, to
+    the run's invoker.  Events
     emitted from outside our `CrewRunner.submit()` (e.g. CrewAI library
     internals during initialization) resolve to `crewContext = None` and are
     silently dropped -- they aren't ours to route.
@@ -150,14 +151,24 @@ def _dispatch(source: Any, event: Any) -> None:
     if isinstance(data, dict) and 'type' in data:
         data = {k: v for k, v in data.items() if k != 'type'}
 
-    invoker = getattr(context, 'invoker', None)
-    instance = getattr(invoker, 'instance', None)
-    if instance is None:
+    # The run's binding, captured inside its call (AgentContext.binding): the bus
+    # delivers some events after the kickoff returned, when the invoker's instance
+    # refuses any use because its pipe may already serve another caller (R325).
+    # Only a context built without one falls back to the instance
+    sender = getattr(context, 'binding', None)
+    if sender is None:
+        sender = getattr(getattr(context, 'invoker', None), 'instance', None)
+    if sender is None:
         return
+    # Merged rather than passed as a second keyword: an event field of the same name
+    # would otherwise raise below and lose the event.
+    payload = {**(data or {}), 'run_id': context.run_id}
     try:
-        instance.sendSSE('thinking', message=message, **(data or {}))
+        sender.sendSSE('thinking', message=message, **payload)
     except Exception:
-        # Never let an SSE write failure bubble up into CrewAI internals.
+        # Never let an SSE write failure bubble up into CrewAI internals: an event
+        # for a finished call with no captured binding is dropped here, never sent
+        # to the slot's next caller
         pass
 
 

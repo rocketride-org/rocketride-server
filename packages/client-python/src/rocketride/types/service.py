@@ -37,7 +37,9 @@ Usage:
 """
 
 from enum import Flag
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional, TypedDict
+
+from .pipeline import PipelineConfig
 
 
 # ============================================================================
@@ -93,6 +95,7 @@ class SERVICE_SUMMARY(TypedDict, total=False):
     lanes: Dict[str, List[str]]  # Lane mapping: input lane name -> list of output lane names
     input: List[SERVICE_INPUT_LANE]  # Structured input/output lane definitions
     invoke: Dict[str, SERVICE_INVOKE_SLOT]  # Control-plane invoke slot definitions
+    sourceKind: Literal['request', 'listener', 'scan']  # How work reaches a source (sources only; none = 'scan')
     tile: Dict[str, Any]  # Tile/card rendering hint for the pipeline editor
     icon: str  # Opaque id into the response's 'icons' table (absent = no icon)
     documentation: str  # External documentation URL
@@ -100,12 +103,14 @@ class SERVICE_SUMMARY(TypedDict, total=False):
 
 class SERVICE_DEFINITION(SERVICE_SUMMARY, total=False):
     """
-    A FULL service definition, returned by ``get_service()``.
+    A FULL service definition, returned by ``get_service()`` or
+    ``get_services(definitions=True)``.
 
-    Extends the summary with dynamic configuration section keys (e.g.
-    "Pipe", "Source", "Global") that each hold a SERVICE_SECTION with
-    ``schema`` and ``ui``. TypedDict cannot express dynamic keys, so
-    access sections via ``definition.get(section_name)``.
+    Extends the summary with the resolved configuration: ``properties``
+    (every leaf with its dotted ``path``) and ``params`` (the
+    param-flagged property descriptors, in schema order). TypedDict does
+    not declare these keys; read them with ``definition.get('properties')``
+    and ``definition.get('params')``.
     """
 
 
@@ -143,6 +148,23 @@ class VALIDATION_RESULT(TypedDict, total=False):
 
     errors: List[VALIDATION_ERROR]  # Validation errors — a run can start despite a wiring error
     warnings: List[VALIDATION_ERROR]  # Validation warnings — pipeline may still execute
+    converted: PipelineConfig  # The pipeline rewritten to the current config format, when it was in the old one
+    conversion: List[VALIDATION_ERROR]  # What the conversion changed or dropped, when it ran
+
+
+class CONVERT_RESULT(TypedDict):
+    """
+    Result of ``convert()``: a pipeline rewritten from the old node-config format.
+
+    ``pipeline`` is the text to use (unchanged when ``touched`` is False);
+    ``errors`` names every component the converter would not guess at, which
+    keeps its original config.
+    """
+
+    pipeline: PipelineConfig  # The converted pipeline (the input when nothing changed)
+    warnings: List[VALIDATION_ERROR]  # What was changed, dropped or filled in, per component
+    errors: List[VALIDATION_ERROR]  # Components that could not be converted
+    touched: bool  # Whether anything changed
 
 
 # ============================================================================
@@ -172,3 +194,4 @@ class PROTOCOL_CAPS(Flag):
     FOCUS = 1 << 14  # Focus on this driver
     DEPRECATED = 1 << 15  # Driver is deprecated
     EXPERIMENTAL = 1 << 16  # Driver is experimental
+    MULTITENANT = 1 << 17  # Retired: the server sets it on no node and reads it nowhere (engines share by shape)

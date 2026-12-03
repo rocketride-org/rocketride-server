@@ -59,18 +59,23 @@ This design provides a single connection point while maintaining separation
 of concerns through specialized command handler classes.
 """
 
+import asyncio
 import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional
 from rocketride import EVENT_TYPE
 from ai.common.dap import DAPConn, TransportBase
-from ai.constants import CONST_AUTH_MAX_ATTEMPTS_PER_CONN
+from ai.constants import CONST_ACCEPT_PROTOCOL_1, CONST_AUTH_MAX_ATTEMPTS_PER_CONN, CONST_WIRE_PROTOCOL
+from . import legacy_wire
+from .types import TaskError
 from .commands.cmd_task import TaskCommands
 from .commands.cmd_data import DataCommands
+from .commands.cmd_submit import SubmitCommands
 from .commands.cmd_monitor import MonitorCommands
 from .commands.cmd_misc import MiscCommands
 from .commands.cmd_cprofile import CProfileCommands
 from .commands.cmd_account import AccountCommands
 from .commands.cmd_app import AppCommands
+from .commands.cmd_credentials import CredentialsCommands
 from .commands.cmd_public import PublicCommands
 from .commands.cmd_deploy import DeployCommands
 from .commands.cmd_pipe import DeployPipeCommands
@@ -79,7 +84,6 @@ from .commands.cmd_store import StoreCommands
 from ai.account.models import (
     AccountInfo,
     RequestContext,
-    resolve_run_permissions,
     resolve_task_permissions,
     resolve_team_permissions,
 )
@@ -87,7 +91,8 @@ from ai.common.account import AccountPipelineValidation
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
-    from .task_engine import Task
+    from .task_control import TaskControl
+    from .task_engine import TaskEngine
     from .task_server import TaskServer
 
 """
@@ -101,70 +106,76 @@ task.debug          Allow debugging a specific task
 
 
 # ---------------------------------------------------------------------------
-# Credential-class gate for task-capability sockets
+# Command gate for endpoints-scoped API keys
 # ---------------------------------------------------------------------------
 #
-# ``pk_`` (public key; the credential embedded in the chat widget) and ``tk_``
-# (private task token) authenticate a synthetic identity that still carries the
-# LAUNCHING user's ``userId`` and org (``TaskServer._build_task_account_info``).
-# Handlers that act on that identity (account, deploy, app pins, history,
-# key issuance, the user's file/pipeline stores) cannot tell such a socket
-# from the user, so the socket's command set is fixed here, at dispatch, as an
-# explicit allow-list. Everything else -- including commands added later --
-# is refused (fail closed). Full-user credentials are not affected.
+# A key with an ``endpoints`` scope (a machine webhook's key, the MCP widget's
+# caller-minted upload key) is the OWNER's ``rr_`` key: its session carries
+# the owner's ``userId`` and org. The scope binds it to addresses, and only
+# the commands that resolve runs apply that binding. Handlers that act on the
+# account itself (account and key issuance, deploy, app pins, history, the
+# user's file and pipeline stores, the profiler, starting a new run) check
+# only the identity and never look at the scope, so a key that is public by
+# nature (configured into a third party, handed to a sandboxed widget) would
+# reach them. The socket's command set is therefore fixed here, at dispatch,
+# as an explicit allow-list. Everything else -- including commands added
+# later -- is refused (fail closed). Unscoped credentials are not affected.
 #
-# Both classes: the SDK handshake (``auth``/``deauth``), liveness and identity,
-# the data pipe (``rrext_process``) and the per-pipe event subscription the
-# data pipe opens (``rrext_monitor``; ``get_task_token`` binds it to the
-# credential's own task). That is everything the chat widget
-# (packages/chat-widget) and chat UI (apps/chat-ui) send through the SDK.
-TASK_CREDENTIAL_PREFIXES = ('pk_', 'tk_')
-TASK_KEY_COMMANDS = frozenset(
+# Allowed: the SDK handshake (``auth``/``deauth``), liveness and identity, and
+# every command whose targets are runs and which applies the scope to each of
+# them -- through the shared resolver (``get_control``: the data pipe, the
+# per-pipe monitor subscription, status, pipeline, terminate, restart) or the
+# listing filters (``rrext_get_tasks``, ``rrext_list_tasks``, the run-log
+# streams). Each of those still applies its own run-scoped permission check.
+# Not allowed although run-shaped: ``rrext_get_token`` (resolves by project
+# and source without the scope), ``rrext_dashboard`` and
+# ``rrext_list_connections`` (they list the owner's connections, which the
+# scope does not filter). ``rrext_monitor`` is allowed, but a ``'*'``
+# subscription on a scoped socket delivers only task events inside the scope:
+# ``MonitorCommands.send_server_event`` drops every server event (dashboard,
+# deploy, billing) for it, for the same reason the dashboard commands are out.
+SCOPED_KEY_COMMANDS = frozenset(
     {
         'auth',
         'deauth',
         'rrext_ping',
         'rrext_identify',
         'rrext_process',
+        'rrext_submit',
         'rrext_monitor',
-    }
-)
-# ``tk_`` carries the full scope of its ONE task (task.control/monitor): it
-# may also read that task's status and pipeline and stop or restart it. Each of
-# these resolves its task through ``get_task``/``get_task_token``, which ignore
-# any caller-supplied token for pk_/tk_ and use the credential's own.
-TASK_TOKEN_COMMANDS = TASK_KEY_COMMANDS | frozenset(
-    {
         'rrext_get_task_status',
         'rrext_get_pipeline',
         'terminate',
         'restart',
+        'rrext_get_tasks',
+        'rrext_list_tasks',
+        'rrext_log',
     }
 )
 
 
-def task_credential_commands(account_info: Any) -> Optional[frozenset]:
-    """Return the allowed command set for a task-capability identity, else None.
+def scoped_key_commands(account_info: Any) -> Optional[frozenset]:
+    """Return the allowed command set for an endpoints-scoped key, else None.
 
-    ``None`` means the identity is a full-user credential and is not gated here.
-    The class is read from the raw credential recorded on the identity at
-    authentication (``AccountInfo.auth``), the same marker ``get_task`` and
-    ``resolve_run_permissions`` use to bind pk_/tk_ to their task.
+    ``None`` means the session is unscoped and is not gated here. The scope is
+    read from the session (``AccountInfo.endpoints``, loaded at hydration),
+    the same field the resolver and the listing filters enforce.
     """
-    auth = getattr(account_info, 'auth', '') or ''
-    if not isinstance(auth, str) or not auth.startswith(TASK_CREDENTIAL_PREFIXES):
+    if getattr(account_info, 'endpoints', None) is None:
         return None
-    return TASK_TOKEN_COMMANDS if auth.startswith('tk_') else TASK_KEY_COMMANDS
+    return SCOPED_KEY_COMMANDS
 
 
 class TaskConn(
     TaskCommands,
     DataCommands,
+    SubmitCommands,
     MonitorCommands,
     MiscCommands,
     CProfileCommands,
     AccountCommands,
     AppCommands,
+    CredentialsCommands,
     PublicCommands,
     DeployCommands,
     DeployPipeCommands,
@@ -192,6 +203,7 @@ class TaskConn(
     - DAP standard commands (initialize, terminate, etc.) → specialized handlers
     - Task commands (launch, execute, attach) → TaskCommands mixin
     - Data commands (ext_process) → DataCommands mixin
+    - rrext_submit (resolve + one request) → SubmitCommands mixin
     - Monitor commands (ext_monitor) → MonitorCommands mixin
     - Generic task commands → delegated to task instances
 
@@ -203,6 +215,7 @@ class TaskConn(
     - CProfileCommands: cProfile process profiling (start, stop, status, report)
     - AccountCommands: Account management (profile, keys, organizations, teams, billing)
     - AppCommands: App marketplace (developer, submission, catalog, admin, pricing)
+    - CredentialsCommands: rrext_credentials, the caller's keyring (picking and managing credentials)
     - DAPConn: Base DAP protocol implementation and transport handling
 
     Attributes:
@@ -256,6 +269,7 @@ class TaskConn(
         CProfileCommands.__init__(self, connection_id, server, transport, **kwargs)
         AccountCommands.__init__(self, connection_id, server, transport, **kwargs)
         AppCommands.__init__(self, connection_id, server, transport, **kwargs)
+        CredentialsCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployPipeCommands.__init__(self, connection_id, server, transport, **kwargs)
         LogCommands.__init__(self, connection_id, server, transport, **kwargs)
@@ -274,6 +288,20 @@ class TaskConn(
         self._account_info: Optional[AccountInfo] = None
         self._authenticated = False
 
+        # Session generation: bumped by _end_session so a handler that was
+        # awaiting when its session ended (a store open) can tell, once it
+        # resumes, that what it acquired belongs to an ended session.
+        self._session_epoch: int = 0
+
+        # Serialises session transitions (on_auth, on_deauth, _end_session).
+        # The transport dispatches requests concurrently, so without it an
+        # auth could install a new identity while the previous session's
+        # cleanup is still closing handles and detaching debuggers.
+        self._session_lock = asyncio.Lock()
+        # True while a replacing auth ends the previous session: the dispatch
+        # gate answers "session changing" instead of serving or disconnecting
+        self._session_transition: bool = False
+
         # Client IP — set by task_server.listen() immediately after construction,
         # used for per-IP unauthenticated connection tracking.
         self._client_ip: str = ''
@@ -285,10 +313,41 @@ class TaskConn(
         self._last_activity: float = time.time()
         self._client_info: Dict[str, str] = {}
 
+        # The wire protocol this connection speaks, negotiated at login
+        # (on_auth). Until a login says otherwise it is the server's own, so
+        # the commands served before authentication are never translated.
+        self._protocol: int = CONST_WIRE_PROTOCOL
+
         # Brute-force guard: per-connection lifetime count of auth requests.
         # Enforced in on_auth against CONST_AUTH_MAX_ATTEMPTS_PER_CONN so a
         # single WebSocket cannot submit an unbounded stream of credentials.
         self._auth_attempts: int = 0
+
+    def build_exception(self, request: Dict[str, Any], e: Exception) -> Dict[str, Any]:
+        """
+        Build the DAP error packet for a failed request, with a task error's structured fields beside its code.
+
+        The base packet carries ``message`` and, for an exception that has
+        one, ``code``. A ``TaskError`` adds the fields its code declares for
+        the wire (``TaskError.wire_fields``): ``TASK_ENV_CHANGED`` carries
+        ``names``, the variables whose values differ, so a client names them
+        without reading the prose; ``TASK_AUTH_REQUIRED`` carries ``missing``,
+        ``pipelineKey`` and, on a host with a public origin, ``authUrl``.
+
+        Args:
+            request: The request that failed.
+            e: What it raised.
+
+        Returns:
+            The error packet.
+        """
+        # Step 1: the packet every failure gets: message, code, trace
+        response = super().build_exception(request, e)
+
+        # Step 2: a task error's structured fields, beside its code
+        if isinstance(e, TaskError):
+            response.update(e.wire_fields())
+        return response
 
     async def send(self, message: Dict[str, Any]) -> None:
         """
@@ -298,6 +357,10 @@ class TaskConn(
         timestamp before delegating to the parent DAPConn send implementation.
         This ensures dashboard metrics remain accurate for every message sent.
 
+        This is the single outbound seam of the connection, and the outbound
+        protocol-1 guard: a protocol-1 connection receives the 1.x spellings
+        beside the server's own (``legacy_wire.encode``).
+
         Args:
             message (Dict[str, Any]): The fully-formed DAP message dict to transmit.
                 Must be JSON-serialisable; encoding is handled by the transport layer.
@@ -306,6 +369,9 @@ class TaskConn(
         self._messages_out += 1
         # Update last activity timestamp so idle-time tracking stays accurate
         self._last_activity = time.time()
+        # A 1.x client reads the old field spellings: add them at the edge
+        if self._protocol == 1:
+            message = legacy_wire.encode(message)
         # Delegate to the parent transport send implementation
         await super().send(message)
 
@@ -316,9 +382,17 @@ class TaskConn(
 
         The rrext_public_* prefix convention lets public commands (catalog
         browsing, server probe) bypass auth without maintaining a whitelist.
+
+        This is the single inbound seam of the connection, and the inbound
+        protocol-1 guard: a protocol-1 connection's requests are renamed to
+        the server's spellings (``legacy_wire.decode``) before any handler
+        sees them.
         """
         if message is None:
             message = {}
+        # A 1.x client writes the old field spellings: rename them at the edge
+        if self._protocol == 1:
+            message = legacy_wire.decode(message)
         self._messages_in += 1
         self._last_activity = time.time()
         cmd = message.get('command', '')
@@ -335,16 +409,24 @@ class TaskConn(
             self._transport.disconnect()
             return
 
-        # Task-capability sockets (pk_/tk_) may only send their allow-listed
-        # commands. Checked on the same ``command`` string DAPConn turns into
+        # A replacing auth is ending the previous session: nothing is served
+        # under the old identity (it could re-create the monitors and handles
+        # being cleared) and nothing is created for the new one until the
+        # switch completes. The caller retries; the connection is kept.
+        if self._session_transition:
+            await self.send(self.build_error(message, 'Session is changing; retry'))
+            return
+
+        # Endpoints-scoped keys may only send their allow-listed commands.
+        # Checked on the same ``command`` string DAPConn turns into
         # ``on_<command>``, before any handler is looked up.
-        allowed = task_credential_commands(self._account_info)
+        allowed = scoped_key_commands(self._account_info)
         if allowed is not None:
             if message.get('type') != 'request':
                 # Nothing but requests is dispatched; do not forward the rest.
                 return
             if not isinstance(cmd, str) or cmd not in allowed:
-                err = self.build_error(message, 'Command not permitted for task-scoped credentials')
+                err = self.build_error(message, 'Command not permitted for an API key with an endpoints scope')
                 await self.send(err)
                 return
 
@@ -359,6 +441,11 @@ class TaskConn(
         auth attempt count exceeds the cap, further auth requests are rejected and
         the connection is scheduled for disconnect. Successful auth does not reset
         the counter: the cap is a per-connection lifetime limit.
+
+        The login also negotiates the wire protocol (``_negotiate_protocol``):
+        a ``protocol`` this server does not speak is refused with
+        ``TASK_VERSION_MISMATCH`` before the credential is looked at, and the
+        connection is scheduled for disconnect.
         """
         args = request.get('arguments') or {}
 
@@ -370,63 +457,137 @@ class TaskConn(
             self._transport.disconnect()
             return
 
-        credential = args.get('auth') or ''
+        # Negotiate the wire protocol before anything else: a client this
+        # server cannot talk to is told so, whatever its credential is
+        try:
+            protocol = self._negotiate_protocol(args)
+        except TaskError as e:
+            err = self.build_exception(request, e)
+            await self.send(err)
+            self._transport.disconnect()
+            return
 
-        result = await self._server._server.authenticate_credential(credential)
-        if isinstance(result, tuple):
-            error_code, error_message = result
+        # Session transitions run one at a time: an auth that arrives while a
+        # previous session is being ended waits for that cleanup to finish
+        async with self._session_lock:
+            credential = args.get('auth') or ''
+
+            result = await self._server._server.authenticate_credential(credential)
+            if isinstance(result, tuple):
+                error_code, error_message = result
+                await self._server.broadcast_server_event(
+                    EVENT_TYPE.DASHBOARD,
+                    {
+                        'event': 'apaevt_dashboard',
+                        'body': {
+                            'action': 'auth_failed',
+                            'timestamp': time.time(),
+                            'connectionId': self.get_connection_id(),
+                            'reason': error_message,
+                            'code': error_code,
+                        },
+                    },
+                )
+
+                # Send an error message
+                err = self.build_error(request, error_message)
+                await self.send(err)
+
+                # Schedules the disconnect after we return
+                self._transport.disconnect()
+                return
+
+            # A replacement identity on a live connection ends the previous
+            # session first: its handles, monitors and debugger attachments are
+            # owned by the connection, so they would otherwise pass to the new
+            # identity. The connection already gave up its unauthenticated slot
+            # when that session began, so the slot is released only on a first
+            # authentication.
+            replacing = self._authenticated
+            if replacing:
+                try:
+                    await self._end_session(replacing=True)
+                    self._account_info = result
+                finally:
+                    self._session_transition = False
+            else:
+                self._account_info = result
+            self._authenticated = True
+            if not replacing:
+                self._server.release_unauthed_slot(self._client_ip)
+
+            # Capture optional client identification from auth arguments
+            if args.get('clientName'):
+                self._client_info['name'] = str(args['clientName'])
+            if args.get('clientVersion'):
+                self._client_info['version'] = str(args['clientVersion'])
+
+            # The session speaks the protocol its login negotiated: from here
+            # the two guards (on_receive, send) translate for protocol 1
+            self._protocol = protocol
+
+            # Notify dashboard subscribers
             await self._server.broadcast_server_event(
                 EVENT_TYPE.DASHBOARD,
                 {
                     'event': 'apaevt_dashboard',
                     'body': {
-                        'action': 'auth_failed',
+                        'action': 'connection_added',
                         'timestamp': time.time(),
                         'connectionId': self.get_connection_id(),
-                        'reason': error_message,
-                        'code': error_code,
+                        'clientName': self._client_info.get('name'),
+                        'clientVersion': self._client_info.get('version'),
+                        # Which wire protocol the login negotiated: the count
+                        # of protocol-1 logins decides when the translator goes
+                        'protocol': self._protocol,
+                        'clientId': self._account_info.userId if self._account_info else None,
                     },
                 },
+                user_id=self._account_info.userId,
             )
 
-            # Send an error message
-            err = self.build_error(request, error_message)
-            await self.send(err)
+            # Apps are already populated in AccountInfo by the account service
+            # (desktop apps with full manifest + subscription status).
+            return self.build_response(request, body=result.to_connect_result())
 
-            # Schedules the disconnect after we return
-            self._transport.disconnect()
-            return
+    @staticmethod
+    def _negotiate_protocol(args: Dict[str, Any]) -> int:
+        """
+        Decide the wire protocol of a login from its ``protocol`` argument.
 
-        self._account_info = result
-        self._authenticated = True
-        self._server.release_unauthed_slot(self._client_ip)
+        A 1.x SDK sends no ``protocol``: that is protocol 1, served through
+        ``legacy_wire`` while ``CONST_ACCEPT_PROTOCOL_1`` is on. The integer
+        ``CONST_WIRE_PROTOCOL`` is this server's own protocol. Every other
+        value, and a missing one once protocol 1 is no longer accepted, is
+        refused.
 
-        # Capture optional client identification from auth arguments
-        if args.get('clientName'):
-            self._client_info['name'] = str(args['clientName'])
-        if args.get('clientVersion'):
-            self._client_info['version'] = str(args['clientVersion'])
+        Args:
+            args: The login arguments.
 
-        # Notify dashboard subscribers
-        await self._server.broadcast_server_event(
-            EVENT_TYPE.DASHBOARD,
-            {
-                'event': 'apaevt_dashboard',
-                'body': {
-                    'action': 'connection_added',
-                    'timestamp': time.time(),
-                    'connectionId': self.get_connection_id(),
-                    'clientName': self._client_info.get('name'),
-                    'clientVersion': self._client_info.get('version'),
-                    'clientId': self._account_info.userId if self._account_info else None,
-                },
-            },
-            user_id=self._account_info.userId,
+        Returns:
+            int: 1 or ``CONST_WIRE_PROTOCOL``.
+
+        Raises:
+            TaskError: ``TASK_VERSION_MISMATCH`` with ``serverProtocol`` and
+                ``clientProtocol`` (None when the login named none).
+        """
+        if 'protocol' not in args:
+            if CONST_ACCEPT_PROTOCOL_1:
+                return 1
+            client_protocol = None
+        else:
+            client_protocol = args['protocol']
+            # bool is an int in Python: True must not pass for a number
+            if type(client_protocol) is int and client_protocol == CONST_WIRE_PROTOCOL:
+                return CONST_WIRE_PROTOCOL
+
+        named = 'no protocol' if client_protocol is None else f'protocol {client_protocol!r}'
+        raise TaskError(
+            TaskError.VERSION_MISMATCH,
+            f'This server speaks protocol {CONST_WIRE_PROTOCOL}; the client sent {named}',
+            serverProtocol=CONST_WIRE_PROTOCOL,
+            clientProtocol=client_protocol,
         )
-
-        # Apps are already populated in AccountInfo by the account service
-        # (desktop apps with full manifest + subscription status).
-        return self.build_response(request, body=result.to_connect_result())
 
     async def on_deauth(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -434,21 +595,106 @@ class TaskConn(
 
         Reverts the connection to unauthenticated mode so only
         ``rrext_public_*`` commands are accepted. The WebSocket stays
-        open — callers can re-authenticate later via ``auth``.
+        open — callers can re-authenticate later via ``auth``. The
+        session's subscriptions, debugger attachments and open file-store
+        handles end with it (see ``_end_session``).
         """
-        # Nothing to do if not authenticated
+        async with self._session_lock:
+            await self._sign_out_locked()
+
+        return self.build_response(request, body={})
+
+    async def _sign_out_locked(self) -> None:
+        """
+        Sign the connection out: what a deauth does. The caller holds ``_session_lock``.
+
+        Does nothing on a connection that is not authenticated.
+        """
         if not self._authenticated:
-            return self.build_response(request, body={})
+            return
 
         # Re-acquire an unauthenticated slot for this IP
         if self._client_ip:
             self._server._unauthed_by_ip[self._client_ip] = self._server._unauthed_by_ip.get(self._client_ip, 0) + 1
 
-        # Clear authentication state
-        self._authenticated = False
-        self._account_info = None
+        # End the session: identity, subscriptions, attachments, handles
+        await self._end_session()
 
-        return self.build_response(request, body={})
+    async def sign_out_identity(self, expected_info: AccountInfo) -> bool:
+        """
+        Sign the connection out and close it, if it still acts as ``expected_info``.
+
+        For the server, when the account store says the identity a connection
+        holds no longer exists (``TaskServer._refresh_identity``): the session
+        ends as on a deauth (identity, subscriptions, file-store handles), and
+        the socket is closed. The client's reconnect then authenticates again
+        or fails authentication, which is how clients already show a
+        signed-out user.
+
+        A connection that was signed out or authenticated as someone else in
+        the meantime is left alone: the decision was about ``expected_info``.
+
+        Args:
+            expected_info: The identity the caller decided on.
+
+        Returns:
+            bool: True when this call signed the connection out.
+        """
+        async with self._session_lock:
+            if not self._authenticated or self._account_info is not expected_info:
+                return False
+            await self._sign_out_locked()
+        self._transport.disconnect()
+        return True
+
+    async def _end_session(self, replacing: bool = False) -> None:
+        """
+        End the connection's current session: on deauth, and on an auth that
+        replaces the identity of a live connection.
+
+        Args:
+            replacing: True when a new identity is about to be installed on
+                this same connection. The connection then enters a transition:
+                the dispatch gate answers every request with "Session is
+                changing; retry" and keeps the socket, so the old identity can
+                neither be served nor re-create what is being cleared, and the
+                socket is not dropped. The caller clears the transition once
+                the new identity is installed. On deauth the identity is
+                cleared first instead.
+
+        Everything the session acquired on the socket is owned by the
+        connection rather than the identity, so whatever is left behind would
+        be usable by whoever authenticates next: every monitor is dropped and
+        its open file-store handles are closed.
+
+        The caller holds ``_session_lock``, so no new session can start until
+        this cleanup has finished.
+        """
+        # Step 1: end the session before the first await. The transport
+        # dispatches requests concurrently: on deauth, clearing the identity
+        # makes the dispatch gate refuse every request that arrives from here
+        # on; on a replacing auth the old identity stays until the new one is
+        # installed, so an in-window request is served rather than dropped.
+        # Either way the epoch bump lets a store open still in flight see,
+        # when it resumes, that its session ended (StoreCommands._store_fs_open)
+        if replacing:
+            self._session_transition = True
+        else:
+            self._authenticated = False
+            self._account_info = None
+        self._session_epoch += 1
+
+        # Step 2: drop every subscription made under the ending session.
+        # Event delivery filters by the session's account, so one retained
+        # past it would keep receiving: a '*' monitor would get every server
+        # event (no account left to scope it)
+        self._monitors.clear()
+
+        # Step 3: close the session's file-store handles, as disconnect does
+        try:
+            await self._server.store.close_all_handles(self._connection_id)
+        except Exception as e:
+            self.debug_message(f'Error closing file handles on session end: {e}')
 
     def has_permission(self, perm: Union[list, str]) -> bool:
         """Check if the user holds the permission on ANY of their membership teams.
@@ -461,8 +707,8 @@ class TaskConn(
         environment layering only. Commands that target a SPECIFIC object
         use verify_team_permission against the addressed team instead.
 
-        Task-scoped synthetic identities are unchanged by the union: their
-        organization carries exactly the run's one team.
+        The deploy dispatch's synthetic identities are unchanged by the union:
+        their organization carries exactly the run's one team.
         """
         if not self._account_info:
             return False
@@ -604,84 +850,73 @@ class TaskConn(
 
         return True
 
-    def get_task_token(self, request: Dict[str, Any], permissions: str = '') -> str:
+    def get_token_slot(self, request: Dict[str, Any]) -> str:
         """
-        Retrieve the task token associated with a command request and verify permissions if needed.
+        Read a command request's token slot.
+
+        Clients send the control id (plan section 1) in ``arguments.token``,
+        the slot that once carried a task token; the verbs that also take an
+        address (a standalone ``tool`` borrow, a monitor subscription) tell
+        the two apart by shape. No credential type locks a connection to a
+        task: every request names its control and is authorized against it.
 
         Args:
-            request (Dict[str, Any]): The command request containing task token
-            token (str): The task token to look up.
+            request (Dict[str, Any]): The command request.
 
         Returns:
-            TASK: The task instance corresponding to the token.
+            str: The token slot as sent (checked by the lookup).
 
         Raises:
-            KeyError: If the task with the specified token does not exist.
+            PermissionError: The connection is not authenticated.
         """
         if not self._account_info:
             raise PermissionError('Not authenticated')
-        # If we authenticated with a public key, we are locked to that task
-        if self._account_info.auth.startswith('pk_'):
-            control = self._server.get_task_control_by_public_key(self._account_info.auth)
-            return control.token
-
-        # If we authenticated with a task token, we are locked to that task
-        if self._account_info.auth.startswith('tk_'):
-            return self._account_info.auth
-
-        # Extract token from arguments, falling back to request root
-        # for backward compatibility with older clients.
         args = request.get('arguments') or {}
-        token = args.get('token') or request.get('token')
+        return args.get('token') or ''
 
-        # Permission checks are deferred to get_task() / callers where the
-        # task's team is known, so we can resolve against the correct team.
-        return token
-
-    def get_task(self, request: Dict[str, Any], permissions: str = '') -> 'Task':
+    def get_control(self, request: Dict[str, Any], permissions: str = '') -> 'TaskControl':
         """
-        Retrieve the task instance associated with the given request.
+        The control a command request names by its id, under this connection's account.
 
-        If a task token is specified in request.arguments:
-            - If the initial auth token is an apikey, no problem
-            - If the initial auth token is a task or public key token,
-            the token pass here must match (no cross task access)
-        If a task token is not specfied, we use the initial auth token
+        ONE path for every control-addressed command (send/pipe, terminate,
+        status, pipeline, restart, the profiler): the control id from the
+        token slot, the request's account and the required permission go
+        through ``TaskServer.control_by_id``, which re-checks the caller on
+        EVERY call (the owner, team membership, sys.admin) and enforces a
+        scoped key's endpoints. An address in the slot is refused: a name is
+        resolved by ``TaskServer.resolve_target`` for ``submit()`` and for the
+        frames that start a binding (a data ``open``, a standalone ``tool``
+        borrow), whose answer carries the control id (plan section 1).
 
         Args:
-            apikey (str): API key for authentication.
-            token (str): The task token to look up.
+            request (Dict[str, Any]): The command request.
+            permissions (str): The permission the command needs.
 
         Returns:
-            TASK: The task instance corresponding to the token.
+            TaskControl: The control.
 
         Raises:
-            KeyError: If the task with the specified token does not exist.
+            PermissionError: Unauthenticated, not a control id, not the
+                caller's control, no permission, or outside the key's
+                endpoints scope.
         """
-        # Get the token
-        token = self.get_task_token(request, permissions)
+        return self._server.control_by_id(self.get_token_slot(request), self._account_info, permissions or None)
 
-        # Get the task control and verify access for API key auth
-        control = self._server.get_task_control(token)
+    def get_task(self, request: Dict[str, Any], permissions: str = '') -> 'TaskEngine':
+        """
+        Retrieve the task instance a command request addresses.
 
-        # pk_ and tk_ auth are already scoped to their task by get_task_token.
-        # For all other auth types, resolve permissions against the task's team.
-        # sys.admin bypasses all team permission checks.
-        if self._account_info and not self._account_info.auth.startswith(('pk_', 'tk_')):
-            if 'sys.admin' not in (self._account_info.sysPermissions or []):
-                # Run-scoped resolution: a USER-owned run (dev or @me deploy)
-                # is private — full access for its owner (surviving an org
-                # switch: the owner is unchanged even when the run's team is
-                # now foreign), none for anyone else, and the billing teamId
-                # never grants a teammate access. Team-owned runs resolve
-                # through team membership.
-                perms = resolve_run_permissions(self._account_info, control)
-                if not perms:
-                    raise PermissionError('Access denied: no permissions for this task')
-                if permissions and permissions not in perms:
-                    raise PermissionError(f'Permission {permissions!r} denied for this task')
+        Args:
+            request (Dict[str, Any]): The command request (the control id in ``arguments.token``).
+            permissions (str): The permission the command needs.
 
-        return control.task
+        Returns:
+            TaskEngine: The engine the control holds.
+
+        Raises:
+            PermissionError: As ``get_control``.
+        """
+        return self.get_control(request, permissions).task
 
     def get_connection_id(self) -> int:
         """

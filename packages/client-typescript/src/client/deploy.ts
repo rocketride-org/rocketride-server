@@ -42,10 +42,11 @@
  */
 
 import type { RocketRideClient } from './client.js';
-import type { DeployHistoryEntry, DeployListEnvelope, DeployListParams, Deployment, DeployArtifact, PipelineConfig, PublishResult, SchedulePreview } from './types/deploy.js';
+import type { DeployDeleteResult, DeployHistoryEntry, DeployListEnvelope, DeployListParams, Deployment, DeployArtifact, PipelineConfig, PublishResult, SchedulePreview } from './types/deploy.js';
+import type { PipelineTraceLevel } from './types/pipeline.js';
 import { getRegisteredAppPack } from './app-pack-registry.js';
 import type { AppPackModule } from './app-pack-registry.js';
-import type { AppVerifyReport, CreatedApp } from '../app-pack/index.js';
+import type { AppVerifyReport, CreatedApp, CreatedPipe } from '../app-pack/index.js';
 
 // =============================================================================
 // HELPERS
@@ -119,7 +120,7 @@ export class DeployApi {
 	 * @param options.metadata - Optional metadata blob (e.g. projectId
 	 *   provenance, appRoot for workspace-relative app zips).
 	 * @param options.comment - "What changed" note kept in the registry.
-	 * @param options.deployTo - Team id to deploy the new version to
+	 * @param options.deployTo - The target to deploy the new version to (`'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@public'`)
 	 *   immediately (one-step add+deploy; pipes only).
 	 * @returns The artifact entry, plus the deployment when `deployTo` was given.
 	 */
@@ -196,6 +197,39 @@ export class DeployApi {
 	}
 
 	/**
+	 * Packs one pipeline and deploys it as the next immutable registry
+	 * version — the call behind the DEPLOY card and the CLI's
+	 * `deploy add <pipe>` (Node.js only; plan §9).
+	 *
+	 * The pipe rides as the artifact; the zip beside it carries the pipe at
+	 * its root plus the readme and icon its `store` block declares and every
+	 * file the README references, laid out relative to the pipe file's
+	 * directory. A pipe without a `store` block is packed with the default
+	 * block added (its `readme` kept only when README.md sits beside the
+	 * pipe); the file on disk is left as it is. A declared or referenced file
+	 * that is missing, or that resolves outside the pipe's directory, is
+	 * refused by name before any call; `deploy.add({ kind: 'pipe', pipeline })`
+	 * stays the raw door for a pipeline dict.
+	 *
+	 * @param pipePath - The `.pipe` file.
+	 * @param options.comment - "What changed" note kept in the registry.
+	 * @param options.deployTo - The target to deploy the new version to (`'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@public'`)
+	 *   immediately (one-step add+deploy).
+	 * @returns The artifact entry, plus the deployment when `deployTo` was given.
+	 */
+	async addPipe(pipePath: string, options: { comment?: string; deployTo?: string } = {}): Promise<PublishResult> {
+		const pack = await this.loadAppPack();
+		const packed = pack.packPipe(pipePath);
+		return this.add({
+			kind: 'pipe',
+			pipeline: packed.pipeline as unknown as PipelineConfig & { name: string },
+			data: packed.data,
+			...(options.comment !== undefined && { comment: options.comment }),
+			...(options.deployTo !== undefined && { deployTo: options.deployTo }),
+		});
+	}
+
+	/**
 	 * Scaffolds a new app in the workspace — the programmatic twin of the
 	 * App Builder's New App wizard, rendering the identical templates
 	 * (Node.js only). Writes `./apps/<slug>-ui`, ensures the pnpm workspace
@@ -205,16 +239,35 @@ export class DeployApi {
 	 * `addApp` → `publishApp`) follows.
 	 *
 	 * @param slug - The app-name slug (lowercase; digits/-/_ after the
-	 *   first character). The id becomes `<developerId>.<slug>`.
-	 * @param options - Template, display name, developer id (default: this
-	 *   client's organization developer id, else 'local' — the same
-	 *   resolution as the New App wizard and `rocketride app create`),
+	 *   first character). The files carry the slug alone; the organization
+	 *   that deploys the app attaches its developer id, so the registry
+	 *   name becomes `<developerId>.<slug>` at deploy.
+	 * @param options - Template, display name,
 	 *   frame options, install toggle, `onProgress`, and
 	 *   `workspaceRoot` (default `process.cwd()`). The server base URL for
-	 *   vendoring defaults to this client's own connection.
+	 *   vendoring defaults to this client's own connection. `developerId`
+	 *   is deprecated and ignored: it was the namespace an SDK 1.x caller
+	 *   typed, and the namespace now comes from the organization that
+	 *   deploys the app. The option stays so that code written for 1.x
+	 *   compiles and runs.
 	 * @returns The created app's identity and a report of what ran.
 	 */
-	async createApp(slug: string, options: { workspaceRoot?: string; template?: 'Blank' | 'Dashboard'; displayName?: string; developerId?: string; sidebar?: boolean; statusFooter?: boolean; docTabs?: boolean; install?: boolean; serverBaseUrl?: string; onProgress?: (line: string) => void } = {}): Promise<CreatedApp> {
+	async createApp(
+		slug: string,
+		options: {
+			workspaceRoot?: string;
+			template?: 'Blank' | 'Dashboard';
+			displayName?: string;
+			/** @deprecated Ignored. The organization that deploys the app attaches its developer id. */
+			developerId?: string;
+			sidebar?: boolean;
+			statusFooter?: boolean;
+			docTabs?: boolean;
+			install?: boolean;
+			serverBaseUrl?: string;
+			onProgress?: (line: string) => void;
+		} = {}
+	): Promise<CreatedApp> {
 		const pack = await this.loadAppPack();
 		// Vendor from the server THIS client talks to unless overridden —
 		// ws(s) URIs map onto the http(s) origin serving /client/*. This is
@@ -228,9 +281,34 @@ export class DeployApi {
 				serverBaseUrl = uri.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:').replace(/\/task\/service\/?$/i, '').replace(/\/+$/, '');
 			}
 		}
-		const { workspaceRoot, onProgress, ...rest } = options;
-		const developerId = options.developerId ?? pack.resolveDeveloperId(this.client) ?? undefined;
-		return pack.createAppWorkspace(workspaceRoot ?? process.cwd(), slug, { ...rest, developerId, serverBaseUrl, onProgress });
+		// `developerId` is taken out of what the scaffold receives: accepted
+		// for SDK 1.x callers, never written into the app's files
+		const { workspaceRoot, onProgress, developerId: _developerId, ...rest } = options;
+		return pack.createAppWorkspace(workspaceRoot ?? process.cwd(), slug, { ...rest, serverBaseUrl, onProgress });
+	}
+
+	/**
+	 * Scaffolds a new pipeline in the workspace — the programmatic twin of
+	 * `rocketride pipe new` and `createApp`'s pipeline counterpart (Node.js
+	 * only). Writes `<dir>/<pipeId>/<pipeId>.pipe` carrying the default
+	 * `store` block, a `README.md` stub and an empty `assets/` directory; no
+	 * icon file is written. Scaffolding only — nothing is deployed; the
+	 * normal lifecycle (edit → `addPipe` → publish) follows.
+	 *
+	 * @param pipeId - The pipeline id: one dot-free segment of letters,
+	 *   digits, `_` or `-`. The file carries the id alone; the organization
+	 *   that deploys the pipe attaches its developer id.
+	 * @param options.workspaceRoot - The workspace folder (default
+	 *   `process.cwd()`).
+	 * @param options.name - Display name (default: the id).
+	 * @param options.dir - The pipelines directory, workspace-relative
+	 *   (default `pipelines`).
+	 * @returns The created folder, pipe path and files, workspace-relative.
+	 */
+	async createPipe(pipeId: string, options: { workspaceRoot?: string; name?: string; dir?: string } = {}): Promise<CreatedPipe> {
+		const pack = await this.loadAppPack();
+		const { workspaceRoot, ...rest } = options;
+		return pack.scaffoldPipe(workspaceRoot ?? process.cwd(), pipeId, rest);
 	}
 
 	/**
@@ -258,15 +336,22 @@ export class DeployApi {
 	// =========================================================================
 
 	/**
-	 * Points a team at a published version.
+	 * Points an audience at a published version.
 	 *
 	 * Promotion (Staging → Production) and rollback (v3 → v2) are both this
-	 * call — the team's pointer moves, nothing else changes. The team is
-	 * always explicit; requires `task.control` on it.
+	 * call — the audience's pointer moves, nothing else changes. The audience
+	 * is always explicit: a team (requires `task.control` on it), `'@me'`
+	 * (your own space), or `'@public'` (the store: on a server that reviews,
+	 * only an approved `'ready'` version; your organization needs a developer
+	 * id). When its schedules or a run-now fire a pointer, the run is billed
+	 * by its rung (plan 8.3): an `'@me'` pointer to your development team as
+	 * stamped when you published it; a team's to that team; an `'@public'`
+	 * (or `'@org'`) one to the organization, with no ledger team.
 	 *
 	 * @param projectId - The project whose artifact to deploy.
-	 * @param version - The registry version to point the team at.
-	 * @param teamId - The target team (the environment).
+	 * @param version - The registry version to point the audience at.
+	 * @param teamId - The target (plan 2.5): `'@me'`, `'@<team>'` (a team by name), `'=team/<tid>'` (or a row's
+	 *   `teamId`, its audience, passed back unchanged) or `'@public'`; a bare team id is refused.
 	 * @returns The updated deployment record, registry-joined.
 	 */
 	async deploy(projectId: string, version: number, teamId: string): Promise<Deployment> {
@@ -286,9 +371,10 @@ export class DeployApi {
 	 * Deployments visible to the caller, as the standard list envelope.
 	 *
 	 * @param params - Optional team scope + list-API params.
-	 * @param params.teamId - Restrict to one team; omitted = the visibility
-	 *   model: the caller's member teams plus their own personal space, and
-	 *   the whole org for an org admin.
+	 * @param params.teamId - Restrict to one team, `'@me'` or `'@public'`;
+	 *   omitted = the visibility model: the caller's member teams, their own
+	 *   personal space and the organization's store rows (`teamId: '@public'`),
+	 *   and the whole org for an org admin.
 	 * @returns `{rows, total, page, pageSize}` of {@link Deployment} rows.
 	 */
 	async list(params: DeployListParams & { teamId?: string } = {}): Promise<DeployListEnvelope<Deployment>> {
@@ -333,18 +419,24 @@ export class DeployApi {
 	/**
 	 * Starts one deployed source NOW (manual trigger).
 	 *
-	 * The same trusted team dispatch the scheduler uses — the run executes
-	 * as the team and carries NO human identity; billing attributes to the
-	 * org and team, and who fired it is recorded only in the deployment's
-	 * audit history. The deployment must be enabled.
+	 * The same trusted dispatch the scheduler uses — the run has no CALLER:
+	 * who fired it is recorded only in the deployment's audit history, never
+	 * as the run's identity. Its owner and ledger follow the rung it runs on
+	 * (plan 8.3): a team publication is that team's (billed to it, no ledger
+	 * user); an `@org` or `@public` one is the org's, with no ledger team and
+	 * no user; an `@me` one is the publisher's, who is its ledger user, billed
+	 * to the team stamped when it was published. The deployment must be
+	 * enabled.
 	 *
 	 * @param projectId - The deployed project.
 	 * @param sourceId - The pipeline source to fire.
 	 * @param teamId - The team whose deployment to run.
-	 * @returns The started run's token and the version that ran.
+	 * @returns The started run's `token` (the control id: opaque, transient,
+	 *          valid for the life of the control; never persist it), its
+	 *          `address` beside it, and the version that ran.
 	 */
-	async run(projectId: string, sourceId: string, teamId: string): Promise<{ token?: string; version?: number }> {
-		return this.client.call<{ token?: string; version?: number }>('rrext_deploy_pipe', {
+	async run(projectId: string, sourceId: string, teamId: string): Promise<{ token?: string; address?: string; version?: number }> {
+		return this.client.call<{ token?: string; address?: string; version?: number }>('rrext_deploy_pipe', {
 			subcommand: 'run',
 			projectId,
 			sourceId,
@@ -451,11 +543,43 @@ export class DeployApi {
 	}
 
 	// =========================================================================
+	// DELETE — remove one deployed version from the server
+	// =========================================================================
+
+	/**
+	 * Deletes one deployed version from the server (apps and pipes alike).
+	 *
+	 * Allowed only while nothing points at the version: refused with a clear
+	 * message when any rung pins it (unpublish it first), when it is in the
+	 * review queue (withdraw it first), or while its build is queued or
+	 * running. What goes is ALL of the version's server storage (the registry
+	 * JSON, its content dir, its registry entry); the history keeps the
+	 * deploy line and gains a delete line, and the version number is never
+	 * reused. {@link versions} rows carry `deletable`: whether this call
+	 * would succeed right now.
+	 *
+	 * @param projectId - The project (a pipe's short id, or an app id).
+	 * @param version - The registry version to delete.
+	 * @returns What was removed (`{ projectId, version, kind, sha256, deleted, orgId }`).
+	 */
+	async delete(projectId: string, version: number): Promise<DeployDeleteResult> {
+		return this.client.call<DeployDeleteResult>('rrext_deploy', {
+			subcommand: 'delete',
+			projectId,
+			version,
+		});
+	}
+
+	// =========================================================================
 	// SCHEDULES
 	// =========================================================================
 
 	/**
-	 * Sets (or clears) one source's schedule on a team deployment.
+	 * Sets (or clears) one source's schedule on a deployment: a team's,
+	 * `'@me'`, `'@org'` or `'@public'` — any publication of the pipe can run
+	 * on a schedule. Attribution follows the rung, as for `run()`: a team's
+	 * schedule bills that team, an `@org` or `@public` one is the org's with
+	 * no ledger team, an `@me` one bills the team stamped when it was published.
 	 *
 	 * The paused flag is untouched — editing cron/ttl preserves it (a new
 	 * schedule starts unpaused); {@link pauseSchedule}/{@link resumeSchedule}
@@ -465,7 +589,7 @@ export class DeployApi {
 	 * @param sourceId - The pipeline source the schedule fires.
 	 * @param schedule - 5-field cron expression; `null` or `'manual'` clears
 	 *   the schedule.
-	 * @param teamId - The team whose deployment to schedule.
+	 * @param teamId - The deployment to schedule: a target as for `deploy()` (a row's `teamId` passed back unchanged).
 	 * @param options - Optional schedule options.
 	 * @param options.ttl - Run window in seconds ('fixed window'); omitted
 	 *   runs each task until the pipeline finishes.
@@ -498,7 +622,7 @@ export class DeployApi {
 	 * @param options.debugOut - Full task debug output (--trace=debugOut).
 	 * @returns The updated deployment record.
 	 */
-	async setSourceConfig(projectId: string, sourceId: string, teamId: string, options: { traceLevel?: 'none' | 'metadata' | 'summary' | 'full' | null; debugOut?: boolean } = {}): Promise<Deployment> {
+	async setSourceConfig(projectId: string, sourceId: string, teamId: string, options: { traceLevel?: PipelineTraceLevel | null; debugOut?: boolean } = {}): Promise<Deployment> {
 		return this.client.call<Deployment>('rrext_deploy_pipe', {
 			subcommand: 'source_config',
 			projectId,

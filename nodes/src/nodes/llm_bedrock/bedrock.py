@@ -28,7 +28,7 @@ Bedrock binding for the ChatLLM.
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Dict, Optional
 from ai.common.chat import ChatBase
-from ai.common.config import Config, check_credential_resolved
+from ai.common.config import check_credential_resolved
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
 from langchain_aws import ChatBedrock
 from packaging.version import InvalidVersion, Version
@@ -149,9 +149,13 @@ class _ChatBedrock(ChatBedrock):
 class Chat(ChatBase):
     """
     Create a Bedrock chat bot.
-    """
 
-    _llm: ChatBedrock
+    langchain-aws fixes the model id and the output window of a ``ChatBedrock``
+    when it is built, and words the window per model family in the request
+    body, so the driver keeps a bounded keyed cache of ``_ChatBedrock`` objects,
+    one per (model id, output window) a call asks for, all over the same two
+    boto3 clients built from the control's credentials and region.
+    """
 
     # Bedrock's own caching of Claude prompts is best effort. The driver marks the end
     # of the prompt's unchanging start so that part is eligible on every call; models
@@ -166,41 +170,76 @@ class Chat(ChatBase):
         super().__init__(provider, connConfig, bag)
 
         # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        config = self._config
 
-        # Get the AWS access Key, don't save it
-        accessKey = config.get('accessKey')
+        # Get the AWS access Key
+        self._access_key = config.get('accessKey')
 
-        # Get the AWS access Key, don't save it
-        secretKey = config.get('secretKey')
+        # Get the AWS secret Key
+        self._secret_key = config.get('secretKey')
 
         # ChatBase checks apikey only: an AWS key left as ${ROCKETRIDE_...} would sign requests.
-        check_credential_resolved(provider, 'accessKey', accessKey, connConfig)
-        check_credential_resolved(provider, 'secretKey', secretKey, connConfig)
+        check_credential_resolved(provider, 'accessKey', self._access_key)
+        check_credential_resolved(provider, 'secretKey', self._secret_key)
 
         # Get the AWS region, save it
         self.region = config.get('region')
 
-        # Setup
-        model_prefix = 'us.'
-        if self.region[:2] == 'eu':
-            model_prefix = 'eu.'
-        elif self.region[:2] == 'ap':
-            model_prefix = 'apac.'
+        # The boto3 clients of the model objects built so far, by the credentials and
+        # region they were built with: a model object shares clients only with one built
+        # with the same ones (_build)
+        self._clients: Dict[tuple, tuple] = {}
 
-        # Get the llm
-        self._llm = _ChatBedrock(
-            model=model_prefix + self._model,
-            aws_access_key_id=accessKey,
-            aws_secret_access_key=secretKey,
-            region=self.region,
-            temperature=0,
-            max_tokens=self._modelOutputTokens,
-            custom_get_token_ids=self._estimate_token_ids,
+        # The cross-region inference prefix of the region
+        self._model_prefix = 'us.'
+        if self.region[:2] == 'eu':
+            self._model_prefix = 'eu.'
+        elif self.region[:2] == 'ap':
+            self._model_prefix = 'apac.'
+
+    def _llm_for(self) -> ChatBedrock:
+        """Return the ``_ChatBedrock`` of this call's model and output window (keyed cache)."""
+        call = self.call
+        model_id = self._model_prefix + call.model
+        return self._keyed_handle(
+            ('llm', model_id, call.output_tokens), lambda: self._build(model_id, call.output_tokens)
         )
 
-        # Save our chat class into the bag
-        bag['chat'] = self
+    def _build(self, model_id: str, output_tokens: int) -> ChatBedrock:
+        """Build one model's object, sharing boto3 clients only with an object built with the same credentials.
+
+        A boto3 client signs with the credentials and region it was made with, so one
+        built for other credentials must never serve this object; until credentials can
+        differ within one driver, every object here shares the first object's clients.
+        Runs under the keyed cache's lock, like every build.
+        """
+        # Step 1: the clients of an object already built with these credentials and region, if any
+        credentials = (self._access_key, self._secret_key, self.region)
+        shared = self._clients.get(credentials)
+        # Step 2: the model object; without shared clients it opens its own
+        llm = _ChatBedrock(
+            model=model_id,
+            aws_access_key_id=self._access_key,
+            aws_secret_access_key=self._secret_key,
+            region=self.region,
+            temperature=0,
+            max_tokens=output_tokens,
+            custom_get_token_ids=self._estimate_token_ids,
+            client=shared[0] if shared is not None else None,
+            bedrock_client=shared[1] if shared is not None else None,
+        )
+        # Step 3: the first object of these credentials lends its clients to the next ones
+        if shared is None:
+            self._clients[credentials] = (llm.client, llm.bedrock_client)
+        return llm
+
+    def call_kwargs(self) -> Dict[str, Any]:
+        """Return nothing to bind: the cached object already carries the call's model and output window."""
+        return {}
+
+    def getTokens(self, value: str) -> int:
+        """Count tokens with the four-characters-a-token estimate, the same for every model."""
+        return len(self._estimate_token_ids(value))
 
     @staticmethod
     def _estimate_token_ids(text: str) -> list:

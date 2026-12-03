@@ -25,7 +25,7 @@
 /**
  * SDK version — automatically synced from package.json during build.
  */
-export const SDK_VERSION = '1.5.0';
+export const SDK_VERSION = '2.0.0';
 
 /**
  * Default protocol for connections when none is specified.
@@ -64,6 +64,20 @@ export const CONST_DEFAULT_SERVICE = CONST_DEFAULT_WEB_CLOUD;
  * If no communication occurs within this period, the connection may be considered stale.
  */
 export const CONST_SOCKET_TIMEOUT = 180;
+
+/**
+ * submit() data up to this many bytes travels inline in ONE request; larger
+ * payloads (and every call with onSSE) stream through pipe open/write/close.
+ * One shared constant with the server and the Python SDK (1 MiB).
+ */
+export const SUBMIT_INLINE_MAX = 1024 * 1024;
+
+/**
+ * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
+ * arguments; the server refuses a login whose protocol it does not speak.
+ * One shared constant with the server and the Python SDK.
+ */
+export const WIRE_PROTOCOL = 2;
 
 /**
  * WebSocket ping interval in seconds.

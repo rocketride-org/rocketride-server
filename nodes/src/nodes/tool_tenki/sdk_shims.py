@@ -23,14 +23,21 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The two places tool_tenki reaches into tenki SDK internals, kept engine-free so test_tool_tenki_sdk.py runs them."""
+"""The places tool_tenki reaches into Luxor SDK internals, kept engine-free so test_tool_tenki_sdk.py runs them."""
 
 from __future__ import annotations
 
 import functools
+import threading
+import time
+from contextlib import contextmanager
+from typing import Callable, Iterator
 
 # The file calls that return one answer. The streaming read and write are left alone: the node uses neither.
 UNARY_FILE_CALLS = frozenset({'stat', 'read_file', 'write_file', 'list', 'mkdir', 'remove'})
+
+#: The least time a file call is sent with inside a ``calls_until`` block; with less left it is not sent at all.
+MIN_CALL_SECS = 2.0
 
 
 class DiscardStream:
@@ -58,7 +65,7 @@ class DiscardStream:
 def stop_keeping_output(process) -> None:
     """Make the SDK drop everything ``process`` prints from now on, and end the streams its readers block on."""
     # The SDK keeps every chunk until the command exits, with no limit, but looks the streams up on the process for
-    # each frame (Process._pump, tenki 1.4.1), so swapping them is what stops the keeping.
+    # each frame (Process._pump, luxor-ai 1.5.2), so swapping them is what stops the keeping.
     replaced = (process.stdout, process.stderr)
     process.stdout, process.stderr = DiscardStream(), DiscardStream()
     for stream in replaced:
@@ -66,20 +73,88 @@ def stop_keeping_output(process) -> None:
 
 
 class FileCallDeadline:
-    """Stands in for the object a session's file API sends its calls through, adding a gRPC deadline."""
+    """Stands in for the object a session's file API sends its calls through, adding a gRPC deadline.
+
+    Every unary call gets the session's deadline. Inside a ``calls_until``
+    block a call made on that thread gets less, so it ends by the block's
+    moment, and one made with too little time left is not sent: the block's
+    ``refuse`` builds the error raised instead. Other threads' calls on the
+    same session keep the session's deadline.
+    """
 
     def __init__(self, rpc, timeout: float) -> None:
+        """Wrap ``rpc``, sending each unary call with ``timeout`` seconds unless a block on its thread says less."""
+        # Step 1: the SDK's own call object and the session's deadline
         self._rpc = rpc
         self._timeout = timeout
+        # Step 2: per thread, (moment, refuse) of the ``calls_until`` block the thread is in, if any
+        self._block = threading.local()
 
     def __getattr__(self, name: str):
+        """The SDK's call ``name``, given its deadline when it is a unary file call."""
+        # Step 1: the deadline is worked out as the call is made, so it counts the time left at that moment
         call = getattr(self._rpc, name)
-        return functools.partial(call, timeout=self._timeout) if name in UNARY_FILE_CALLS else call
+        return functools.partial(call, timeout=self._deadline(name)) if name in UNARY_FILE_CALLS else call
+
+    def _deadline(self, name: str) -> float:
+        """The seconds a call made now is sent with; raises the block's error when too little is left to send it."""
+        # Step 1: outside a block every call gets the session's deadline
+        block = getattr(self._block, 'value', None)
+        if block is None:
+            return self._timeout
+
+        # Step 2: inside one the call must end by the block's moment, and is not sent when it could only time out
+        moment, refuse = block
+        left = moment - time.monotonic()
+        if left < MIN_CALL_SECS:
+            raise refuse(name)
+        return min(self._timeout, left)
+
+    @contextmanager
+    def ending_by(self, moment: float, refuse: Callable[[str], Exception]) -> Iterator[None]:
+        """Make this thread's calls in the block end by ``moment`` (a ``time.monotonic()`` value)."""
+        # Step 1: the block's bound, restoring an enclosing block's when it ends
+        prior = getattr(self._block, 'value', None)
+        self._block.value = (moment, refuse)
+        try:
+            yield
+        finally:
+            self._block.value = prior
 
 
 def bound_file_calls(session, timeout: float) -> None:
     """Send every unary file call of ``session`` with a deadline; raises AttributeError if the SDK changed shape."""
-    # The SDK sends file calls with no deadline (tenki 1.0.6 to 1.4.1) and its file API takes none, so one stalled
-    # connection would hang them for good; SandboxFS._rpc is the one object they all go out through.
+    # The SDK sends file calls with no deadline (tenki 1.0.6 to luxor-ai 1.5.2) and its file API takes none, so one
+    # stalled connection would hang them for good; SandboxFS._rpc is the one object they all go out through.
     files = session.fs
     files._rpc = FileCallDeadline(files._rpc, timeout)
+
+
+@contextmanager
+def calls_until(session, moment: float, refuse: Callable[[str], Exception]) -> Iterator[None]:
+    """Make the unary file calls of ``session`` this thread makes in the block end by ``moment``.
+
+    Args:
+        session: A session whose file calls ``bound_file_calls`` bounded, as every session the node uses is.
+        moment: The ``time.monotonic()`` value each call must end by.
+        refuse: Builds the error for a call not sent because too little time is left, from the call's name.
+    """
+    # Step 1: the session's deadline wrapper carries the block; it is there on every session the node uses
+    with session.fs._rpc.ending_by(moment, refuse):
+        yield
+
+
+def run_ended(process) -> bool:
+    """Whether ``process``'s exit or run error is in: the SDK records either before it ends the streams."""
+    # Not _done alone: luxor-ai 1.5.2 sets it only after ending the streams, which a reader sees first.
+    if getattr(process, '_result', None) is not None or getattr(process, '_error', None) is not None:
+        return True
+    done = getattr(process, '_done', None)
+    return done is not None and done.is_set()
+
+
+def reset_data_plane(session) -> None:
+    """Drop ``session``'s data-plane connection so its next use connects afresh, as a resume that returns does."""
+    # Sandbox._resume (luxor-ai 1.5.2) raises ResumeWaitTimeoutError before its own reset, though the resume may still
+    # land, possibly on another host; wait_ready keeps the old connection if the endpoint reads the same.
+    session._reset_data_plane()

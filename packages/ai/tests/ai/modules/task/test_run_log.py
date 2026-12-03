@@ -34,6 +34,7 @@ segment read leases with deferred deletes, and spool startup hygiene.
 """
 
 import os
+import asyncio
 import json
 import time
 import shutil
@@ -58,6 +59,9 @@ from ai.account.models import RequestContext
 from ai.account.store_providers.filesystem import FilesystemStore
 
 CLIENT = 'user-1'
+# The owner every writer here writes for, and its spool / registry scope id (scope_paths)
+OWNER = f'=user/{CLIENT}'
+SCOPE_ID = f'user-{CLIENT}'
 PROJECT = 'proj-1'
 SOURCE = 'chat_1'
 KIND = 'dev'
@@ -82,7 +86,7 @@ def make_stamp(start: int = SEED):
     state = {'next': start, 'floor_calls': []}
 
     def stamp(message, *, event_time=None):
-        # Mirror Task.stamp_log_event: the stamps ride in the BODY (the DAP
+        # Mirror TaskEngine.stamp_log_event: the stamps ride in the BODY (the DAP
         # envelope is pure protocol); eventTime once; logSeq assigned once.
         body = message.get('body')
         if not isinstance(body, dict):
@@ -96,7 +100,7 @@ def make_stamp(start: int = SEED):
         return message
 
     def raise_floor(floor):
-        # Mirror Task.raise_log_seq_floor: only ever move forward.
+        # Mirror TaskEngine.raise_log_seq_floor: only ever move forward.
         state['floor_calls'].append(floor)
         if floor > state['next']:
             state['next'] = floor
@@ -119,8 +123,8 @@ def flow_event(data=None):
 
 
 def flow_op(op, pid=1, component='x', data=None, pipes=None):
-    """A flow event with an explicit op/component/data (unstamped)."""
-    body = {'id': pid, 'op': op, 'component': component, 'pipes': pipes or ['base', component]}
+    """A flow event with an explicit op/component/data (unstamped); its request tree is derived from the slot."""
+    body = {'id': pid, 'op': op, 'component': component, 'pipes': pipes or ['base', component], 'traceId': f'1.1.{pid}'}
     if op in ('enter', 'leave'):
         body['trace'] = {'lane': 'open', 'data': data}
     else:
@@ -150,7 +154,7 @@ async def open_writer(istore, spool_root, stamp=None, raise_floor=None, kind=KIN
         stamp, raise_floor, _ = make_stamp()
     writer = RunLogWriter(
         make_file_store(istore),
-        CLIENT,
+        OWNER,
         PROJECT,
         SOURCE,
         kind,
@@ -170,7 +174,7 @@ def read_spool_lines(spool_root, stream=STREAM, *, decode=True, keep_keyframes=F
     full events through a per-segment SegmentDecoder and keyframe preambles
     are dropped (pass decode=False / keep_keyframes=True for the raw form).
     """
-    prefix = f'{CLIENT}.{stream}.'
+    prefix = f'{SCOPE_ID}.{stream}.'
     lines = []
     for name in sorted(os.listdir(spool_root)):
         if not (name.startswith(prefix) and name.endswith('.jsonl')):
@@ -429,7 +433,7 @@ class TestSegmentCodec:
         # must be marked incomplete (pre-existing open state is unknown).
         writer2 = RunLogWriter(
             make_file_store(istore),
-            CLIENT,
+            OWNER,
             PROJECT,
             SOURCE,
             KIND,
@@ -473,7 +477,7 @@ class TestSealing:
         assert first['chapterStart'] is True
 
         # Sealed spool file parses line-by-line (line-boundary cut).
-        path = spool_path(spool_root, CLIENT, STREAM, 0)
+        path = spool_path(spool_root, SCOPE_ID, STREAM, 0)
         with open(path, encoding='utf-8') as f:
             for line in f:
                 json.loads(line)
@@ -523,7 +527,7 @@ class TestUpload:
         for line in data.splitlines():
             json.loads(line)
         # Spool copy deleted (no lease held).
-        assert not os.path.exists(spool_path(spool_root, CLIENT, STREAM, seg['id']))
+        assert not os.path.exists(spool_path(spool_root, SCOPE_ID, STREAM, seg['id']))
         await writer.end_run('ok')
 
     @pytest.mark.asyncio
@@ -545,7 +549,7 @@ class TestUpload:
         await writer._drain_uploads()
         seg = writer._control['segments'][0]
         assert seg['state'] == 'spooled'
-        seg_spool = spool_path(spool_root, CLIENT, STREAM, seg['id'])
+        seg_spool = spool_path(spool_root, SCOPE_ID, STREAM, seg['id'])
         assert os.path.exists(seg_spool)
 
         # Store recovers: retry succeeds and completes the transition.
@@ -576,7 +580,7 @@ class TestContinuum:
         stamp2, raise_floor2, state2 = make_stamp()
         writer2 = RunLogWriter(
             make_file_store(istore),
-            CLIENT,
+            OWNER,
             PROJECT,
             SOURCE,
             KIND,
@@ -602,22 +606,6 @@ class TestContinuum:
         assert raise_floor2 is not None
         assert state2['floor_calls'] and state2['floor_calls'][0] == run1_last + 1
         assert int(control['lastSeq']) > run1_last
-
-    @pytest.mark.asyncio
-    async def test_restart_marker_does_not_open_new_chapter(self, istore, spool_root):
-        stamp, raise_floor, _ = make_stamp()
-        writer = await open_writer(istore, spool_root, stamp, raise_floor)
-        writer.note_restart()
-        await writer.end_run('ok')
-
-        control = writer._control
-        assert len(control['chapters']) == 1
-        actions = [
-            ln['body']['action']
-            for ln in await read_stream_lines(istore, spool_root)
-            if ln['event'] == 'apaevt_log_lifecycle'
-        ]
-        assert actions == ['run-begin', 'restart', 'run-end']
 
 
 # =============================================================================
@@ -686,7 +674,7 @@ class TestRetention:
         for i in range(5):
             writer = RunLogWriter(
                 make_file_store(istore),
-                CLIENT,
+                OWNER,
                 PROJECT,
                 SOURCE,
                 KIND,
@@ -734,7 +722,7 @@ class TestRecovery:
             stamp2, raise_floor2, state2 = make_stamp()
             writer2 = RunLogWriter(
                 make_file_store(istore),
-                CLIENT,
+                OWNER,
                 PROJECT,
                 SOURCE,
                 KIND,
@@ -854,3 +842,162 @@ class TestWriterControlLoad:
         monkeypatch.setattr(FileStore, 'read', failing_read)
         with pytest.raises(StorageError, match='boom'):
             await open_writer(istore, spool_root)
+
+
+# =============================================================================
+# ONE LIVE WRITER PER STREAM
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_older_writer_closing_leaves_the_newer_one_registered(istore, spool_root):
+    """Two writers opened on one stream (the engine a dormant control held still closing while the one started
+    again for it serves): the registry names the newer one, and the older one's end_run deregisters only itself.
+    """
+    older = await open_writer(istore, spool_root)
+    newer = await open_writer(istore, spool_root)
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is newer
+    await older.end_run('ok', '', reason='ttl')
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is newer
+    await newer.end_run('ok', '', reason='user')
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+
+# =============================================================================
+# THE GRAMMAR: projectId.source.runKind, never the control id (plan 15 item 20)
+# =============================================================================
+
+
+def test_the_continuum_is_named_by_the_stable_identity_never_the_control_id():
+    """C.22 changes no run-log grammar: the stream, control and segment paths are built from the project,
+    the source and the run kind alone; the transient control id (32 hex) never enters a stored name.
+    """
+    from ai.modules.task.task_control import CONTROL_ID, mint_control_id
+
+    control_id = mint_control_id()
+    assert CONTROL_ID.match(control_id)
+    assert stream_name(PROJECT, SOURCE, KIND) == 'proj-1.chat_1.dev'
+    assert control_store_path(PROJECT, SOURCE, KIND) == '.logs/proj-1/chat_1.dev.json'
+    assert segment_store_path(PROJECT, SOURCE, KIND, 7) == '.logs/proj-1/chat_1.dev.000007.jsonl'
+    assert spool_path('/spool', CLIENT, STREAM, 7) == os.path.join('/spool', 'user-1.proj-1.chat_1.dev.000007.jsonl')
+    # Nothing in the writer's signature takes a control id: the identity is (owner, project, source, kind)
+    import inspect
+
+    assert 'control_id' not in inspect.signature(RunLogWriter.__init__).parameters
+    assert all(
+        control_id not in name
+        for name in (stream_name(PROJECT, SOURCE, KIND), control_store_path(PROJECT, SOURCE, KIND))
+    )
+
+
+# =============================================================================
+# THE SHARED CONTINUUM (two engines of one control, one closing while the next starts)
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_delta_encoded_status_advances_the_continuums_last_seq(istore, spool_root):
+    """The codec may store a status body as a delta; the sequence bookkeeping reads the event as stamped."""
+    stamp, raise_floor, _ = make_stamp(start=10)
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(status_event(completedCount=1), event_time=1000.0))
+    writer.append(stamp(status_event(completedCount=2), event_time=2000.0))
+    assert writer.last_seq == 12
+    await writer.end_run('ok', '')
+
+
+@pytest.mark.asyncio
+async def test_a_writer_announces_its_open_before_its_first_storage_read(istore, spool_root):
+    """A second engine joining the continuum finds the opening writer and waits for it, never opening a twin."""
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+    # The storage read is held, as a slow store would hold it
+    gate = asyncio.Event()
+    real_load = writer._load_control
+
+    async def held_load():
+        await gate.wait()
+        return await real_load()
+
+    writer._load_control = held_load
+    opening = asyncio.create_task(
+        writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc', trace_level='summary')
+    )
+    await asyncio.sleep(0)
+    found = run_log.live_writer(OWNER, PROJECT, SOURCE, KIND)
+    assert found is writer and writer.is_opening and not writer.is_live
+    gate.set()
+    assert await writer.wait_opened() is True and writer.is_live
+    await opening
+    await writer.end_run('ok', '')
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+
+@pytest.mark.asyncio
+async def test_the_run_end_is_numbered_above_everything_the_continuum_recorded(istore, spool_root):
+    """Another engine appended through this writer: the owner's synthetic run-end lifts its floor first."""
+    stamp, raise_floor, state = make_stamp(start=10)
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append({'type': 'event', 'event': 'output', 'body': {'eventTime': 1000.0, 'logSeq': 500, 'output': 'x'}})
+    await writer.end_run('ok', '')
+    assert state['floor_calls'][-1] == 501
+    # The run-end itself carried 501: it is the last sequence the continuum recorded
+    assert writer.last_seq == 501
+
+
+@pytest.mark.asyncio
+async def test_a_reader_never_takes_an_opening_writers_empty_catalog(istore, spool_root):
+    """While a writer's open awaits storage, a reader of the stream reads the persisted history, not the
+    writer's not-yet-loaded catalog.
+    """
+    first = await open_writer(istore, spool_root)
+    first.append(first._stamp({'type': 'event', 'event': 'output', 'body': {'output': 'x'}}))
+    await first.end_run('ok', '')
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+    gate = asyncio.Event()
+    real_load = writer._load_control
+
+    async def held_load():
+        await gate.wait()
+        return await real_load()
+
+    writer._load_control = held_load
+    opening = asyncio.create_task(
+        writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc', trace_level='summary')
+    )
+    await asyncio.sleep(0)
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    catalog = await reader._load_control()
+    assert catalog.get('chapters'), "the persisted history, not the opening writer's empty catalog"
+    gate.set()
+    await opening
+    await writer.end_run('ok', '')
+
+
+@pytest.mark.asyncio
+async def test_a_failed_open_leaves_no_writer_behind(istore, spool_root):
+    """An open that fails after marking the writer open reports not open, deregisters, and closes what it opened."""
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+    real_write = writer._write_control
+    calls = {'n': 0}
+
+    async def failing_write():
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise RuntimeError('storage refused the control record')
+        return await real_write()
+
+    writer._write_control = failing_write
+    with pytest.raises(RuntimeError):
+        await writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc', trace_level='summary')
+    assert writer.is_live is False and await writer.wait_opened() is False
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+    assert writer._active_file is None and writer._worker is None

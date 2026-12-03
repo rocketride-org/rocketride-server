@@ -43,6 +43,7 @@ the obsolete style (see ``tool_v0/IInstance.py`` for the same rationale).
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Dict
 
 from rocketlib import Entry, IInstanceBase, tool_function
@@ -54,7 +55,38 @@ from . import guild_client
 from .IGlobal import IGlobal
 
 
+# One check-then-increment at a time: tool calls of one wave run on worker
+# threads, and a lock built per instance would itself be built in a race
+_BUDGET_LOCK = threading.Lock()
+
+
 class IInstance(IInstanceBase):
+    """One request's Guild calls; its session budget is its own (plan 12 B)."""
+
+    #: Sessions this request has started against ``maxSessions``
+    _sessions_started: int = 0
+
+    #: True while the object holds lane input no flush has answered. open() sets it,
+    #: so an object's first flush checks the agent setting even when no input arrived,
+    #: as the node always did
+    _unflushed: bool = True
+
+    def _max_sessions(self) -> int:
+        """The per-request cap: the call's settings (a caller may raise it per call)."""
+        return int(self.settings.maxSessions)
+
+    def _claim_session_slot(self) -> None:
+        """Reserve one session against this request's budget, or raise."""
+        limit = self._max_sessions()
+        with _BUDGET_LOCK:
+            if self._sessions_started >= limit:
+                raise ValueError(
+                    f'Guild session budget exhausted: this request has already started '
+                    f'{self._sessions_started} session(s), the configured maximum. Raise "Max sessions '
+                    'per run" if this is expected - each session is a billed Guild automation.'
+                )
+            self._sessions_started += 1
+
     """Dual node: exposes Guild.ai as an agent tool and as a pipeline step."""
 
     IGlobal: IGlobal
@@ -88,7 +120,7 @@ class IInstance(IInstanceBase):
 
         # Reserve budget BEFORE the POST — the cap exists to stop a runaway loop
         # from billing automations, so it has to gate the billable call itself.
-        g.claim_session_slot()
+        self._claim_session_slot()
 
         session = guild_client.start_session(
             g.base_url,
@@ -98,7 +130,7 @@ class IInstance(IInstanceBase):
             g.workspace,
             text,
             agent=agent,
-            verify=g.verify_tls,
+            verify=self.settings.verifyTls,
         )
         session_id = guild_client.session_id_of(session)
         if not session_id:
@@ -108,9 +140,16 @@ class IInstance(IInstanceBase):
             return {'success': True, 'session_id': session_id, 'status': guild_client.RUNNING, 'output': None}
 
         guild_client.wait_for_session(
-            g.base_url, g.key_id, g.key_secret, session_id, timeout=g.timeout, verify=g.verify_tls
+            g.base_url,
+            g.key_id,
+            g.key_secret,
+            session_id,
+            timeout=self.settings.timeout,
+            verify=self.settings.verifyTls,
         )
-        events = guild_client.get_session_events(g.base_url, g.key_id, g.key_secret, session_id, verify=g.verify_tls)
+        events = guild_client.get_session_events(
+            g.base_url, g.key_id, g.key_secret, session_id, verify=self.settings.verifyTls
+        )
         return {
             'success': True,
             'session_id': session_id,
@@ -161,9 +200,9 @@ class IInstance(IInstanceBase):
         """Start a Guild agent session and return its answer."""
         args = normalize_tool_input(args, tool_name='tool_guild')
         text = require_str(args, 'input', tool_name='run_agent')
-        agent = str(args.get('agent') or self.IGlobal.default_agent or '').strip()
+        agent = str(args.get('agent') or self.settings.agent or '').strip()
         wait = args.get('wait')
-        wait = self.IGlobal.result_mode == 'wait' if wait is None else bool(wait)
+        wait = self.settings.resultMode == 'wait' if wait is None else bool(wait)
         return self._run_agent(text, agent, wait=wait)
 
     @tool_function(
@@ -192,7 +231,9 @@ class IInstance(IInstanceBase):
         session_id = require_str(args, 'session_id', tool_name='get_session')
         # No workspace check: GET /api/sessions/{id} is addressed by session id alone,
         # so an agent can follow up with only the id from an earlier run_agent.
-        session = guild_client.get_session(g.base_url, g.key_id, g.key_secret, session_id, verify=g.verify_tls)
+        session = guild_client.get_session(
+            g.base_url, g.key_id, g.key_secret, session_id, verify=self.settings.verifyTls
+        )
         return {
             'success': True,
             'session_id': session_id,
@@ -244,7 +285,7 @@ class IInstance(IInstanceBase):
                 hi=guild_client.MAX_EVENT_LIMIT,
                 tool_name='get_session_events',
             ),
-            verify=g.verify_tls,
+            verify=self.settings.verifyTls,
         )
         return {'success': True, 'events': events, 'output': guild_client.extract_output(events)}
 
@@ -254,8 +295,10 @@ class IInstance(IInstanceBase):
 
     def open(self, obj: Entry):
         """Reset the per-object input accumulators."""
+        # Nothing collected yet for the new object, and its first flush is owed
         self._text_parts = []
         self._documents = []
+        self._unflushed = True
 
     # The engine forwards a handler's raw input unless preventDefault() raises, so each handler ends with it.
 
@@ -265,8 +308,10 @@ class IInstance(IInstanceBase):
         Args:
             text: A chunk of text from the text lane.
         """
+        # Keep non-empty text for the next flush, which owes the agent a run for it
         if text:
             self._text_parts.append(text)
+            self._unflushed = True
         return self.preventDefault()
 
     def writeQuestions(self, question):
@@ -275,10 +320,12 @@ class IInstance(IInstanceBase):
         Args:
             question: The question from the questions lane.
         """
+        # The question's prompt text is the input; non-empty text owes a flush
         getter = getattr(question, 'getPrompt', None)
         value = (getter() if callable(getter) else str(question)) or ''
         if value:
             self._text_parts.append(value)
+            self._unflushed = True
         return self.preventDefault()
 
     def writeDocuments(self, documents):
@@ -287,10 +334,12 @@ class IInstance(IInstanceBase):
         Args:
             documents: The documents from the documents lane.
         """
+        # Each document's non-empty content is input, and owes a flush
         for doc in documents or []:
             content = getattr(doc, 'page_content', '') or ''
             if content:
                 self._documents.append(content)
+                self._unflushed = True
         return self.preventDefault()
 
     def _build_input(self) -> str:
@@ -302,14 +351,28 @@ class IInstance(IInstanceBase):
         """
         return '\n'.join(self._text_parts + self._documents)
 
-    def closing(self):
-        """Run the configured Guild agent with the accumulated input and emit its answer."""
-        g = self.IGlobal
-        agent = g.default_agent
+    def flush(self):
+        """Run the configured Guild agent with the input accumulated since the last flush and emit its answer.
+
+        A flush may run more than once per object: each one sends only what
+        arrived after the previous one, and one with nothing new starts no
+        session (each session is billed) and emits nothing.
+        """
+        # Nothing arrived since the last flush: the agent already answered it
+        if not self._unflushed:
+            return
+
+        # Take the input and start the next batch empty, so the same input never
+        # starts a second billed session whatever this flush does
+        text = self._build_input()
+        self._text_parts, self._documents = [], []
+        self._unflushed = False
+
+        # A pipeline step without an agent is misconfigured, input or not
+        agent = str(self.settings.agent or '').strip()  # this call's agent
         if not agent:
             raise ValueError('tool_guild pipeline step: no agent configured — set the Agent field.')
 
-        text = self._build_input()
         if not text:
             # Nothing arrived on any lane; starting a billed session with empty
             # input helps nobody.
@@ -320,6 +383,7 @@ class IInstance(IInstanceBase):
         result = self._run_agent(text, agent, wait=True)
         output = result.get('output') or ''
 
+        # The answer goes to each connected lane, in its shape
         if self.instance.hasListener('text'):
             self.instance.writeText(output)
         if self.instance.hasListener('answers'):

@@ -6,13 +6,36 @@
 	"register": "filter",
 	"node": "python",
 	"path": "nodes.tool_google_workspace.docs",
-	"prefix": "docs",
 	"icon": "docs.svg",
-	"documentation": "https://docs.rocketride.org/nodes/tool_google_workspace/docs",
-	"description": ["Exposes Google Docs operations as agent tools.", "Read a document's text; create documents; append and replace text; insert images and tables; and run arbitrary batchUpdate requests (styling, named ranges, positioned inserts).", "Authenticates via a Google service account or user OAuth."],
-	"tile": ["Google Docs (${parameters.docs.access})"],
+	"documentation": "https://docs.rocketride.ai/nodes/tool_google_workspace/docs",
+	"description": [
+		"Exposes Google Docs operations as agent tools.\n",
+		"Read a document's text; create documents; append and replace text; ",
+		"insert images and tables; and run arbitrary batchUpdate requests ",
+		"(styling, named ranges, positioned inserts).\n",
+		"Authenticates via a Google service account or user OAuth."
+	],
 	"lanes": {},
-	"preconfig": {
+	"propertyDefinitions": {
+		"access": {
+			"type": "string",
+			"title": "Access level",
+			"description": [
+				"Docs scopes to request. readonly: read document text and metadata only. write: full read/write (create ",
+				"documents, append and replace text, insert images and tables, and run arbitrary batchUpdate requests)."
+			],
+			"param": true,
+			"tool": false,
+			"default": "write",
+			"enum": [
+				["readonly", "Read-only"],
+				["write", "Read/write"]
+			]
+		}
+	},
+	"properties": ["type", "google.authType", "access"],
+	"legacy": {
+		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
@@ -23,25 +46,10 @@
 				"userToken": "",
 				"access": "write"
 			}
+		},
+		"dropped": ["customerId", "service.customerId"],
+		"credential": {
+			"userToken": "user.userAuth"
 		}
-	},
-	"fields": {
-		"docs.access": {
-			"type": "string",
-			"title": "Access level",
-			"description": "Docs scopes to request. readonly: read document text and metadata only. write: full read/write (create documents, append and replace text, insert images and tables, and run arbitrary batchUpdate requests).",
-			"default": "write",
-			"enum": [
-				["readonly", "Read-only"],
-				["write", "Read/write"]
-			]
-		}
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Google Docs",
-			"properties": ["type", "google.authType", "docs.access"]
-		}
-	]
+	}
 }

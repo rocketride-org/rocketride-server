@@ -10,7 +10,22 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Protocol, TypedDict, overload
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Protocol,
+    TypedDict,
+    overload,
+)
+
+from .process import ProcessApi
 
 # ---------------------------------------------------------------------------
 # Re-exports — everything listed in __all__
@@ -579,14 +594,17 @@ class IServiceEndpoint(Protocol):
     parameters: Dict[str, Any]
     bag: Dict[str, Any]
     target: Any
-    debugger: Any
 
     def insertFilter(self, filterName: str, filterConfig: Dict[str, Any]) -> None: ...
     def getToken(self, serviceConfig: 'IServiceEndpoint.IServiceEndpoint_ServiceConfig', key: str) -> str: ...
     def setToken(
         self, serviceConfig: 'IServiceEndpoint.IServiceEndpoint_ServiceConfig', key: str, value: str
     ) -> None: ...
-    def getPipe(self) -> 'IServiceFilterPipe': ...
+    def getPipe(
+        self, traceLevel: Optional[str] = None, parent: Optional['IServiceFilterPipe'] = None
+    ) -> 'IServiceFilterPipe':
+        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); no parent starts a new tree, a node's self.instance joins the tree its binding serves (same id, inherited level). A tree is never named by its id; one no pipe holds is refused; an instance kept past its call is refused (RuntimeError, R325)."""
+        ...
     def putPipe(self, pipe: 'IServiceFilterPipe') -> None: ...
 
 class IServiceFilterPipe(Protocol):
@@ -597,11 +615,19 @@ class IServiceFilterPipe(Protocol):
         logicalType: str
         physicalType: str
         capabilities: int
-        connConfig: Dict[str, Any]
 
     currentObject: Entry
     pipeType: 'IServiceFilterPipe.IServiceFilterInstance_PipeType'
     pipeId: int
+    traceId: int
+    traceLevel: str
+    #: Whether this instance is bound to the pipe's current binding (a component
+    #: the binding never touched is never constructed).
+    bound: bool
+    #: The binding's caller context, held on the pipe: set by the opener right
+    #: after getPipe(), bound once into each instance at construction (where it
+    #: freezes into a Caller), cleared by putPipe(). None = no caller.
+    caller: Optional[Dict[str, Any]]
     next: Optional['IServiceFilterPipe']
     targetObjectPath: str
     targetObjectUrl: str
@@ -662,11 +688,35 @@ class IServiceFilterPipe(Protocol):
         classificationsRules: Dict[str, Any],
     ) -> None: ...
     def writeClassificationContext(self, classifications: Dict[str, Any]) -> None: ...
-    def closing(self) -> None: ...
-    def close(self) -> None: ...
+    def closing(self) -> None:
+        """Run the flush pass on the nodes below; refused with Ec.Cancelled once the request is cancelled."""
+        ...
+    def close(self) -> None:
+        """Run the close pass on the nodes below: each releases what it holds. Never refused."""
+        ...
+    def cancel(self) -> bool:
+        """Cancel the request: True when it is cancelled, False once the close pass has begun (too late)."""
+        ...
+
+    def sendSSE(self, type: str, **data: Any) -> None:
+        """Send a real-time SSE event for the binding this pipe serves; the engine stamps its slot and request tree."""
+        ...
+    def emitTrace(self, op: str, component: str, trace: Optional[Dict[str, Any]] = None) -> None:
+        """Emit one trace line (BEGIN/ENTER/LEAVE/END) for the binding this pipe serves, stamped and gated on its trace level by the engine."""
+        ...
+    def captureBinding(self) -> 'IBindingStamp':
+        """Capture the binding this pipe serves now, for a worker that outlives the call."""
+        ...
 
     # Monkey-patched by _patch_classes() in filters.py
     def invoke(self, param: Any, component_id: str = '') -> Any: ...
+
+class IBindingStamp:
+    """A binding the engine captured (captureBinding()): read-only, never constructed from Python."""
+
+    pipeId: int
+    traceId: int
+
     def sendSSE(self, type: str, **data: Any) -> None: ...
 
 class IEndpointBase:
@@ -675,6 +725,18 @@ class IEndpointBase:
     endpoint: IServiceEndpoint
 
     def preventDefault(self) -> None: ...
+    @property
+    def files(self) -> NodeFiles:
+        """The .node-storage folder for engine-level work (a source's scan): the rung's scope, on an engine one control holds."""
+        ...
+    @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy, for engine-level work (the same object as every node's self.server)."""
+        ...
+    @property
+    def process(self) -> ProcessApi:
+        """Processes, threads and event loops for engine-level work (a listener's connection, a source's scan); charged to no request."""
+        ...
     def beginEndpoint(self) -> None: ...
     def getConfigSubKey(self) -> str: ...
     def validateConfig(self, syntaxOnly: bool) -> None: ...
@@ -682,23 +744,256 @@ class IEndpointBase:
     def scanObjects(self, path: str, callback: Callable[[Dict[str, Any]], int]) -> None: ...
     def endEndpoint(self) -> None: ...
 
+# ---- doors.py ----
+
+class DoorError(RuntimeError):
+    """The server refused a state or files request, or the process has no data channel."""
+
+def setNodeChannel(
+    request: Optional[Callable[[str, Dict[str, Any], Optional[bytes]], Any]], chunk: int = 1048576
+) -> None:
+    """Install the transport self.state and self.files send over (the task's data server does this)."""
+    ...
+
+class NodeState:
+    """
+    self.state: small JSON values that survive a call, in the scope the server resolves for the binding (plan 5.7).
+
+    One pool of at most 64 keys per scope, shared by every node reaching it:
+    name keys ``<provider>.<key>``. ``at('@team')`` (``@me``, ``@org``,
+    ``@<team name>``) is the binding's door to another scope.
+    """
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeState:
+        """This binding's door to another scope (@me, @team, @org, @<team name>; '' for the default); one per word."""
+        ...
+    def get(self, key: str, default: Any = None) -> Any: ...
+    def put(self, key: str, value: Any, ttl: Optional[float] = None) -> None: ...
+    def delete(self, key: str) -> bool: ...
+    def incr(self, key: str, amount: int = 1, ttl: Optional[float] = None) -> int: ...
+    def lock(self, key: str, timeout: float = ...) -> Any:
+        """Context manager holding ``key`` for a read-modify-write."""
+        ...
+
+class NodeFiles:
+    """
+    self.files: the .node-storage folder of the scope the server resolves for the binding (plan 5.7).
+
+    Any path inside the folder, nothing outside it. The scope is the default
+    one, a door's ``at('@team')``, or the word a path begins with
+    (``'@team/x.txt'``), never two.
+    """
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeFiles:
+        """This binding's door to another scope's .node-storage (@me, @team, @org, @<team name>; '' for the default)."""
+        ...
+    def read(self, path: str, max_size: int = ...) -> bytes: ...
+    def write(self, path: str, data: bytes) -> None: ...
+    def put_json(self, path: str, value: Any) -> int: ...
+    def create_json(self, path: str, value: Any) -> bool:
+        """Create a JSON document only when no file is at ``path``, atomically; True when this call created it."""
+        ...
+    def get_json(self, path: str) -> Any: ...
+    def open_write(self, path: str) -> str: ...
+    def write_chunk(self, handle: str, data: bytes) -> int: ...
+    def close_write(self, handle: str) -> None: ...
+    def delete(self, path: str) -> None: ...
+    def list_dir(self, path: str = '') -> Dict[str, Any]: ...
+    def mkdir(self, path: str) -> None: ...
+    def stat(self, path: str) -> Dict[str, Any]: ...
+    def rename(self, old_path: str, new_path: str, overwrite: bool = False) -> None: ...
+    def get_url(self, path: str, expires_in: Optional[int] = None, download_name: Optional[str] = None) -> str: ...
+
+# ---- gateway.py ----
+
+class GatewayError(RuntimeError):
+    """This engine has no egress proxy, so self.server has nothing to build clients from."""
+
+def setNodeGateway(gateway: Optional[Any]) -> None:
+    """Install what self.server builds clients with (the task's data server does this, from the task file)."""
+    ...
+
+class NodeServer:
+    """
+    self.server: clients aimed at the egress proxy, built with no round trip (egress proxy plan §5).
+
+    Each method takes a credential's resolved value; a node with a credential
+    of its own gets a server bound to it (``account``), which ``credential()``
+    uses when given none. Hand an SDK the client ``http`` returns: its hook
+    adds the label and the engine's token, so neither sits in a node variable.
+    """
+
+    def __init__(self, account: Optional[Mapping[str, Any]] = None) -> None: ...
+    @property
+    def account(self) -> Optional[Mapping[str, Any]]:
+        """The node's own credential's resolved value; None when it has none."""
+        ...
+    def credential(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = ()) -> Any:
+        """The credential's proxy URL (``url``), label (``key``) and TLS context (``verify``); the node's own when none is given."""
+        ...
+    def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
+        """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password."""
+        ...
+    def db_engine(self, database: str, **kwargs: Any) -> Any:
+        """A SQLAlchemy engine for the node's own database connection, through the proxy's login lane; no password in its URL."""
+        ...
+    def db_connect(self, connect: Callable[..., Any], database: str, **kwargs: Any) -> Any:
+        """A raw driver connection (``connect`` is e.g. ``psycopg2.connect``) for the node's own database connection, through the login lane."""
+        ...
+    def http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
+        """An httpx.Client aimed at the proxy for the account; with none, open egress to the platform hosts."""
+        ...
+    def async_http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
+        """The asyncio form of http: an httpx.AsyncClient."""
+        ...
+
+# ---- config.py ----
+
+class ConfigError(ValueError):
+    """A node configuration does not fit its schema, or a param-flagged key was read from IGlobal.config."""
+
+    #: For a refused parameter overlay: the reason per key the caller named.
+    problems: Dict[str, str]
+
+class NodeInfo(NamedTuple):
+    """The reserved ``config.node`` record: the node's identity, filled by the engine (plan 5.6.4)."""
+
+    id: str
+    name: str
+    provider: str
+    physicalType: str
+    capabilities: int
+    controlId: str
+
+class ConfigView(Mapping[str, Any]):
+    """Read-only, schema-only node configuration with attribute and item access; ``node`` is the identity record."""
+
+    node: NodeInfo
+    def __getitem__(self, key: str) -> Any: ...
+    def __getattr__(self, name: str) -> Any: ...
+    def __iter__(self) -> Iterator[str]: ...
+    def __len__(self) -> int: ...
+    @property
+    def param_keys(self) -> frozenset[str]: ...
+    @property
+    def param_paths(self) -> frozenset[str]: ...
+    @property
+    def env_keys(self) -> frozenset[str]: ...
+    @property
+    def params(self) -> List[Dict[str, Any]]: ...
+    @property
+    def capabilities(self) -> int: ...
+    def path_of(self, key: str) -> str: ...
+    def descriptor_of(self, key: str) -> Dict[str, Any]: ...
+    def leaf_path(self, key: str) -> Optional[str]: ...
+    def to_dict(self) -> Dict[str, Any]: ...
+    def restricted(self, *, refuse_params: bool) -> ConfigView: ...
+    def overlay(self, params: Optional[Mapping[str, Any]]) -> ConfigView:
+        """The call's view: selector params first (re-resolving, cached per params map), then reachable leaves."""
+        ...
+
+def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView: ...
+
 class IGlobalBase:
-    """Base class for all Python global driver implementations."""
+    """Base class for all Python global driver implementations: one object per GLOBAL KEY per node, shared by the controls of one resolved configuration."""
 
     IEndpoint: IEndpointBase
-    glb: Any  # IFilterGlobal Protocol — logicalType, physicalType, connConfig
+    # IFilterGlobal: controlId ('' for an IGlobal shared under a global key), id, name,
+    # logicalType, physicalType, capabilities (the config.node record) and connConfig,
+    # the configuration as an owned dict
+    glb: Any
 
+    @property
+    def config(self) -> ConfigView: ...
+    @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy; build them in beginGlobal from the credential's resolved value."""
+        ...
+    @property
+    def process(self) -> ProcessApi:
+        """Processes, threads, event loops and pools for this node, charged to the request current at each call; iglobal pools close after endGlobal."""
+        ...
     def preventDefault(self) -> None: ...
     def beginGlobal(self) -> None: ...
     def endGlobal(self) -> None: ...
+
+class IValidatorBase(IGlobalBase):
+    """Framework default IValidator: resolving self.config is the schema validation."""
+
+    def validateConfig(self, syntaxOnly: bool = ...) -> None: ...
+
+class BindingLogger:
+    """A node's message channel captured for ONE binding (IInstanceBase.logger())."""
+
+    pipeId: int
+    traceId: int
+
+    def __init__(self, stamp: IBindingStamp) -> None: ...
+    def debug(self, *args: Any) -> None: ...
+    def warning(self, *args: Any) -> None: ...
+    def error(self, *args: Any) -> None: ...
+    def sendSSE(self, type: str, **data: Any) -> None: ...
+
+class Caller(NamedTuple):
+    """Who a binding serves: the server-set caller context, frozen and read-only (plan 4.1 rule 7)."""
+
+    controlId: str
+    globalKey: str
+    userId: str
+    teamId: str
+    orgId: str
+    address: str
+    rung: str
+    traceLevel: str
+    correlationId: str
+    params: Mapping[str, Mapping[str, Any]]
+    env: Mapping[str, str]
+
+NO_CALLER: Caller
+
+def freeze_caller(envelope: Any) -> Caller: ...
 
 class IInstanceBase:
     """Base class for all Python instance driver implementations."""
 
     IEndpoint: IEndpointBase
-    IGlobal: IGlobalBase
+    IGlobal: IGlobalBase  # The IGlobal of this binding's control
     instance: IServiceFilterPipe
+    _settings: Optional[ConfigView]
 
+    @property
+    def _caller(self) -> Optional[Caller]:
+        """The engine's write-once door: the pipe's caller context, frozen on the one write."""
+        ...
+    @_caller.setter
+    def _caller(self, envelope: Any) -> None: ...
+    @property
+    def caller(self) -> Caller:
+        """Who this binding serves (NO_CALLER when none); never what persists or bills."""
+        ...
+    @property
+    def settings(self) -> ConfigView: ...
+    @property
+    def state(self) -> NodeState: ...
+    @property
+    def files(self) -> NodeFiles: ...
+    @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy (plan §5); build them in beginGlobal and keep them there."""
+        ...
+    @property
+    def process(self) -> ProcessApi:
+        """This binding's node global's self.process: each call charges the request current when it is made."""
+        ...
+    @property
+    def traceId(self) -> int: ...
+    def getPipe(self, traceLevel: Optional[str] = None) -> IServiceFilterPipe:
+        """Open a sub-pipe in this binding's tree (same traceId, inherited trace level, caller set on the pipe)."""
+        ...
+    def putPipe(self, pipe: IServiceFilterPipe) -> None: ...
+    def logger(self) -> BindingLogger: ...
     def preventDefault(self) -> None: ...
     def invoke(self, *args: Any, **kwargs: Any) -> Any: ...
     def control(self, control: IControl) -> None: ...
@@ -725,8 +1020,15 @@ class IInstanceBase:
         classificationsRules: Dict[str, Any],
     ) -> None: ...
     def writeClassificationContext(self, classifications: Dict[str, Any]) -> None: ...
-    def closing(self) -> None: ...
-    def close(self) -> None: ...
+    def flush(self) -> None:
+        """Finish producing this node's output; may run more than once between open and close; releases nothing."""
+        ...
+    def closing(self) -> None:
+        """Deprecated older name of flush(): define flush()."""
+        ...
+    def close(self) -> None:
+        """Release what this node holds; always runs, completed, failed or cancelled."""
+        ...
 
     # Internal dispatch helpers (not typically overridden)
     def _collect_invoke_methods(self) -> Dict[str, Callable]: ...
@@ -779,12 +1081,16 @@ def monitorMetrics(*args: Any) -> None:
     """Emit arbitrary metrics to the monitor."""
     ...
 
-def monitorOther(*args: Any) -> None:
-    """Emit any other monitor information."""
+def busyCpuMs() -> float:
+    """The engine's busy CPU in milliseconds: this process's CPU while at least one pipe was out (a running total)."""
     ...
 
-def monitorSSE(pipe_id: int, type: str, data: Optional[Dict[str, Any]] = None) -> None:
-    """Send a real-time SSE event to the UI for the current pipe."""
+def monitorOther(*args: Any) -> None:
+    """Emit a monitor line with a tag node code may write (CHN); every other tag is refused with ValueError."""
+    ...
+
+def monitorUser(notes: Optional[List[Dict[str, Any]]] = None) -> None:
+    """Publish a source's notes for the status panel, or clear them with None."""
     ...
 
 def isLevelEnabled(level: Lvl) -> bool:
@@ -827,12 +1133,20 @@ def resolveSecureParameters(pipeline: Dict[str, Any]) -> Dict[str, Any]:
     """Return the pipeline with its secure parameter tokens replaced by the values they hold."""
     ...
 
+def getServiceSchema(logicalType: str) -> Dict[str, Any]:
+    """The RESOLVED schema (properties with `path`, `params`, `capabilities` bitmask); None for an unknown type."""
+    ...
+
 def getServiceDefinition(logicalType: str) -> Dict[str, Any]:
     """Return the service definition for the given logical type name."""
     ...
 
-def getServiceDefinitions(custom: List[Dict[str, Any]] = ...) -> Dict[str, Any]:
-    """Return all registered service definitions, plus the custom ones passed in."""
+def getServiceDefinitions(custom: List[Dict[str, Any]] = ..., internal: bool = ...) -> Dict[str, Any]:
+    """Return all registered service definitions, plus the custom ones passed in; internal ones only when asked for."""
+    ...
+
+def getCredentialTypes(custom: List[Dict[str, Any]] = ...) -> Dict[str, Dict[str, Any]]:
+    """Every credential type, resolved, by name: shared, declared by registered nodes, and by the custom ones passed in."""
     ...
 
 def getVersion() -> Dict[str, Any]:
@@ -851,13 +1165,17 @@ def isCancelled() -> bool:
     """Return whether the engine or the calling engine thread is cancelled."""
     ...
 
+def releaseGlobals(globalKey: str) -> None:
+    """Release one global key's IGlobals on every node: idle ones end now, held ones at their last binding's release."""
+    ...
+
 def getTask() -> Optional[Dict[str, Any]]:
     """Return the complete task-file JSON of the task currently executing
     in this process, or None when no task is running.
 
-    Trusted point-to-point task data (identity, storage anchor) for
-    subprocess python — published by the engine around the task's
-    begin/end window, never sourced from the environment.
+    Published by the engine around the task's begin/end window, never
+    sourced from the environment. It carries no identity: whose state and
+    files a node reaches is decided by the server per binding.
     """
     ...
 
@@ -896,12 +1214,11 @@ def shorten_path_components(path: str, max_len: int = ...) -> str:
 # ---- C++ engLib classes (imported directly in __init__.py) ----
 
 class IPipeType:
-    """Pipeline node metadata (C++ class exposed via PyBind11)."""
+    """Pipeline node metadata (C++ class exposed via PyBind11); the configuration itself rides glb.connConfig."""
 
     id: str
     logicalType: str
     physicalType: str
-    connConfig: IJson
 
 class IOBuffer:
     """Target-mode I/O buffer (C++ class exposed via PyBind11)."""

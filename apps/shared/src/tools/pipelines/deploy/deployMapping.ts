@@ -15,9 +15,9 @@
 
 import type { Deployment, DeployArtifact, DeployHistoryEntry } from 'rocketride';
 import type { DeployTeamRefDTO, DeployVersionCardDTO, TeamDeploymentRowDTO, DeployHistoryRowDTO, DeployScheduleRowDTO, DeploymentInfoDTO } from './deployTypes';
-// Team resolution (roster, display names, '@me' addressing) is the SDK's —
-// one implementation shared with the `rocketride` CLI and every host.
-import { teamNameOf } from 'rocketride';
+// Rows name their audience themselves (plan 2.5): the server composes each
+// row's `rung` and `handle` for its reader, so nothing here parses a
+// `teamId` — it is shown by its handle and passed back unchanged.
 
 // =============================================================================
 // REGISTRY MAPPERS
@@ -36,24 +36,46 @@ export function mapVersionCards(rows: DeployArtifact[]): DeployVersionCardDTO[] 
 		publishedAt: v.publishedAt ?? 0,
 		publishedBy: v.publishedBy?.display || v.publishedBy?.userId || '',
 		...(v.comment ? { comment: v.comment } : {}),
+		// The server's own delete check; an older row source carries none,
+		// and a card without the flag draws no mark (never a guess).
+		...(v.deletable !== undefined ? { deletable: v.deletable } : {}),
 	}));
 }
 
 /**
- * Maps audit-trail rows into history rows with resolved team names.
+ * Joins each version card with its review state from the version rail
+ * (`client.listDeployments`: the read the App Builder's DEPLOY view and the
+ * pipeline's PACKAGE › Review make; `rrext_deploy_app` reads pipe artifacts
+ * since C.17). A card the rail does not name keeps no state, so it shows no
+ * badge and offers no review verb: never a guessed 'draft'.
+ *
+ * @param cards - The version cards, newest first.
+ * @param rail - The rail rows (`registryVersion` + `state`).
+ * @returns The cards, each with its state when the rail names one.
+ */
+export function withReviewStates(cards: DeployVersionCardDTO[], rail: ReadonlyArray<{ registryVersion: number; state?: string }>): DeployVersionCardDTO[] {
+	const states = new Map(rail.map((row) => [row.registryVersion, row.state ?? '']));
+	return cards.map((card) => {
+		const state = states.get(card.version);
+		// A state the server adds later passes through: the badge shows its
+		// raw name, muted (versionBadgeOf), as on the App Builder's cards.
+		return state ? { ...card, state: state as DeployVersionCardDTO['state'] } : card;
+	});
+}
+
+/**
+ * Maps audit-trail rows into history rows named by the server's handle.
  *
  * @param rows - `client.deploy.history()` rows, newest first.
- * @param teams - The resolved team refs (name lookup).
- * @param ownUserId - The caller's user id (personal-row labeling).
  * @returns History rows for the merged audit grid.
  */
-export function mapHistoryRows(rows: DeployHistoryEntry[], teams: DeployTeamRefDTO[], ownUserId = ''): DeployHistoryRowDTO[] {
+export function mapHistoryRows(rows: DeployHistoryEntry[]): DeployHistoryRowDTO[] {
 	return rows.map((row) => ({
 		seq: row.seq ?? 0,
 		at: row.at ?? 0,
 		action: (row.action ?? 'deploy') as DeployHistoryRowDTO['action'],
 		teamId: row.teamId ?? '',
-		teamName: row.teamId ? teamNameOf(teams, row.teamId, ownUserId) : '',
+		teamName: row.teamId ? row.handle || row.teamId : '',
 		version: row.version ?? 0,
 		actor: row.actor?.display || row.actor?.userId || '',
 	}));
@@ -63,29 +85,36 @@ export function mapHistoryRows(rows: DeployHistoryEntry[], teams: DeployTeamRefD
 // DEPLOYMENT MAPPERS
 // =============================================================================
 
+/** The rungs the where-live panel draws; the org rung arrives with C.35. */
+const DRAWN_RUNGS: ReadonlySet<string> = new Set<string>(['me', 'personal', 'team', 'org', 'public']);
+
 /**
  * Maps deployment rows into the file view's "where live" facts for ONE
  * project — removed rows are hidden. RAW facts only: source names are
  * resolved by the shared ProjectView against the pipeline it holds.
  *
  * @param deployments - `client.deploy.list()` rows (all projects).
- * @param projectId - The project whose deployments to keep.
- * @param teams - The resolved team refs (name lookup).
- * @param ownUserId - The caller's user id (personal-row labeling).
+ * @param registryId - The pipe's registry name (`registryIdOf`), the id every row carries.
+ * @param teams - The caller's team refs, whose ids are the teams' audiences:
+ *                a team row is named by its ref, any other row by its handle.
+ *                Every row keeps the server's handle for the table to show.
  * @returns The "where live" rows for the lifecycle panel.
  */
-export function mapTeamDeploymentRows(deployments: Deployment[], projectId: string, teams: DeployTeamRefDTO[], ownUserId = ''): TeamDeploymentRowDTO[] {
+export function mapTeamDeploymentRows(deployments: Deployment[], registryId: string, teams: DeployTeamRefDTO[]): TeamDeploymentRowDTO[] {
 	return (
 		deployments
 			// A row without a teamId has no identity to key or address in the
-			// where-live panel — drop it (same guard resolveDeployTeams applies).
-			.filter((dep) => dep.projectId === projectId && dep.state !== 'removed' && Boolean(dep.teamId))
+			// where-live panel, and one on a rung it does not draw has no place
+			// in it — drop both.
+			.filter((dep) => dep.projectId === registryId && dep.state !== 'removed' && Boolean(dep.teamId) && DRAWN_RUNGS.has(dep.rung ?? ''))
 			.map((dep) => {
 				// Normalize the schedule records (cron string, enabled default).
 				const schedules = (dep.schedules ?? {}) as Record<string, { cron?: string; paused?: boolean; ttl?: number; lastRunAt?: number }>;
 				return {
 					teamId: dep.teamId as string,
-					teamName: teamNameOf(teams, dep.teamId as string, ownUserId),
+					teamName: teams.find((team) => team.id === dep.teamId)?.name ?? (dep.handle || (dep.teamId as string)),
+					handle: dep.handle ?? '',
+					rung: dep.rung as TeamDeploymentRowDTO['rung'],
 					version: dep.version ?? 0,
 					// A record without a state stamp is a live pointer — 'enabled'
 					// is the only default inside the state vocabulary.

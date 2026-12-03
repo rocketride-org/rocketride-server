@@ -9,19 +9,31 @@ import ipaddress
 import json
 import os
 import socket
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 from urllib.parse import urlparse
 
-import requests
+import httpx
 
 from ai.common.chat import ChatBase
-from ai.common.config import Config
 from ai.common.schema import Answer, Question
+from ai.egress.client import Credential, http_client, proxy_refusal
 
-from ai.common.utils import parse_bool
 
-_EXA_SEARCH_URL = 'https://api.exa.ai/search'
+#: The search endpoint under the connection's URL (the exa type has no clientBase).
+_EXA_SEARCH_PATH = '/search'
+
+#: Each search request's timeout, in seconds: the node's own, as before the proxy.
+_HTTP_TIMEOUT_SEC = 30
+
 _URL_FIELDS = {'url', 'image', 'favicon'}
+
+#: The resolver errors that mean the engine cannot resolve names at all (no
+#: answer for now, or no DNS server), as opposed to a host that does not exist.
+_RESOLVER_UNAVAILABLE = frozenset(getattr(socket, name) for name in ('EAI_AGAIN', 'EAI_FAIL') if hasattr(socket, name))
+
+
+class ResolverUnavailableError(RuntimeError):
+    """The engine's DNS resolver cannot answer, so the result URLs cannot be checked: the search fails."""
 
 
 def _get_question_texts(question: Question) -> List[str]:
@@ -42,34 +54,48 @@ def _get_question_texts(question: Question) -> List[str]:
 
 
 class ExaSearch(ChatBase):
-    """Search backend that sends a single user query to Exa and returns raw JSON."""
+    """Search backend that sends a single user query to Exa and returns raw JSON.
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    It holds no key: its client is aimed at the node's connection at the
+    egress proxy, which writes the connection's key into each request.
+    """
+
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], credential: Credential):
         """
         Initialize the ExaSearch node.
 
         Args:
             provider: The provider name.
-            connConfig: The connection configuration.
-            bag: The bag to store the node instance.
+            config: The control's resolved config. The search knobs (type,
+                numResults, includeHighlights, highlightChars) are each call's:
+                ``chat`` takes them.
+            bag: The endpoint bag (read-only; the backend lives on the IGlobal).
+            credential: The node's connection at the proxy (``self.server.credential()``).
         """
-        super().__init__(provider, connConfig, bag)
-        config = Config.getNodeConfig(provider, connConfig)
-        self._apikey = str(
-            config.get('apikey') or connConfig.get('apikey') or os.environ.get('ROCKETRIDE_EXA_KEY') or ''
-        ).strip()
-        self._search_type = str(config.get('type') or 'auto').strip() or 'auto'
-        self._num_results = int(config.get('numResults') or 5)
-        self._include_highlights = parse_bool(config.get('includeHighlights'), True)
-        self._highlight_chars = int(config.get('highlightChars') or 600)
-        bag['search_exa'] = self
+        super().__init__(provider, config, bag)
+
+        # The client's base URL is Exa's API at the proxy, and its hook adds
+        # the label and the engine's token to each request
+        self._client = http_client(credential)
+
+    def close(self) -> None:
+        """Close the HTTP client."""
+        self._client.close()
 
     def getTokens(self, value: str) -> int:
         """Estimate token usage for the given text using a word-based heuristic."""
         return max(1, int(len(str(value).split()) / 0.75))
 
-    def chat(self, question: Question) -> Answer:
-        """Execute one Exa search request and return the raw result payload as an answer."""
+    def chat(self, question: Question, settings: Any) -> Answer:
+        """Execute one Exa search request and return the raw result payload as an answer.
+
+        Args:
+            question: The call's question; exactly one question text.
+            settings: The call's settings (type, numResults, includeHighlights, highlightChars).
+
+        Returns:
+            The raw Exa result as a JSON answer.
+        """
         queries = _get_question_texts(question)
         if not queries:
             raise ValueError('search_exa requires a non-empty question')
@@ -79,34 +105,32 @@ class ExaSearch(ChatBase):
 
         payload: Dict[str, Any] = {
             'query': query,
-            'type': self._search_type,
-            'numResults': self._num_results,
+            'type': settings.type,
+            'numResults': int(settings.numResults),
         }
-        if self._include_highlights:
+        if settings.includeHighlights:
             payload['contents'] = {
                 'highlights': {
-                    'maxCharacters': self._highlight_chars,
+                    'maxCharacters': int(settings.highlightChars),
                 }
             }
 
+        # No key goes with the request: the proxy writes the connection's
+        # into the x-api-key header
         try:
-            response = requests.post(
-                _EXA_SEARCH_URL,
-                headers={
-                    'x-api-key': self._apikey,
-                    'Content-Type': 'application/json',
-                },
-                json=payload,
-                timeout=30,
-            )
-        except requests.Timeout as e:
+            response = self._client.post(_EXA_SEARCH_PATH, json=payload, timeout=_HTTP_TIMEOUT_SEC)
+        except httpx.TimeoutException as e:
             raise TimeoutError('Exa request timed out') from e
-        except requests.ConnectionError as e:
+        except (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError) as e:
+            # A connection refused, reset or dropped mid-response: requests'
+            # ConnectionError ("connection aborted") covered all of these
             raise ConnectionError('Unable to connect to Exa') from e
-        except requests.RequestException as e:
+        except httpx.HTTPError as e:
             raise RuntimeError(f'Exa request failed: {e}') from e
 
-        if response.status_code >= 400:
+        # Any status but a 2xx fails the search: httpx follows no redirect, so
+        # a 3xx's body is never taken for a result
+        if not 200 <= response.status_code < 300:
             raise self._map_error(response)
 
         body = response.json()
@@ -116,7 +140,7 @@ class ExaSearch(ChatBase):
         return answer
 
     def _sanitize_result_urls(self, value: Any) -> Any:  # noqa: ANN401
-        if os.environ.get('ROCKETRIDE_MOCK'):
+        if os.environ.get('RR_MOCK'):
             return value
 
         if isinstance(value, list):
@@ -144,6 +168,14 @@ class ExaSearch(ChatBase):
         return value
 
     def _validate_public_url(self, raw_url: str) -> str:
+        """
+        Return the URL when it is http(s) and every address of its host is public.
+
+        Raises:
+            ValueError: The URL is invalid, its host does not resolve, or an address is not public.
+            ResolverUnavailableError: The resolver itself cannot answer (no DNS
+                server, or no answer for now): no result is dropped for that.
+        """
         parsed = urlparse(raw_url)
         if parsed.scheme not in ('http', 'https') or not parsed.hostname:
             raise ValueError(f'Exa returned an invalid URL: {raw_url}')
@@ -151,6 +183,10 @@ class ExaSearch(ChatBase):
         try:
             addrinfo = socket.getaddrinfo(parsed.hostname, None, type=socket.SOCK_STREAM)
         except socket.gaierror as e:
+            if e.errno in _RESOLVER_UNAVAILABLE:
+                raise ResolverUnavailableError(
+                    f"cannot check the result URLs: the engine's DNS resolver is unavailable ({e})"
+                ) from e
             raise ValueError(f'Exa returned an unresolved URL host: {parsed.hostname}') from e
 
         for _, _, _, _, sockaddr in addrinfo:
@@ -167,7 +203,13 @@ class ExaSearch(ChatBase):
 
         return raw_url
 
-    def _map_error(self, response: requests.Response) -> Exception:
+    def _map_error(self, response: httpx.Response) -> Exception:
+        """The failure a response that is not a 2xx raises: the egress proxy's refusal with its reason, 401 and 429 by name, any other with its status."""
+        # The proxy's own refusal (its 401 included: a bad engine token, never Exa's
+        # verdict on the key) names why, in the proxy's words (R344 L2)
+        refused = proxy_refusal(response)
+        if refused:
+            return RuntimeError(f'Exa request refused by the egress proxy: {refused}')
         try:
             payload = response.json()
         except ValueError:

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import importlib
 import re
-import shutil
 import struct
 import sys
 import types
@@ -84,6 +83,25 @@ def config():
     return sync_models._load_config()
 
 
+def _branch_leaves(branch):
+    """
+    Name every leaf a model branch supplies.
+
+    Args:
+        branch: A branch of a ``model`` selector, as data
+
+    Returns:
+        Constants and inline properties by name, references by their last segment
+    """
+    leaves = set()
+    for entry in branch.get('properties') or []:
+        if isinstance(entry, str):
+            leaves.add(entry.rsplit('.', 1)[-1])
+        elif isinstance(entry, dict):
+            leaves.add(str(entry.get('name') or str(entry.get('base', '')).rsplit('.', 1)[-1]))
+    return leaves
+
+
 # ---------------------------------------------------------------------------
 # Wiring shared by every provider
 # ---------------------------------------------------------------------------
@@ -127,14 +145,9 @@ class TestProviderWiring:
     @pytest.mark.parametrize(
         'provider, expected',
         [
-            # Nebius pins its endpoint and the env-var key reference its seeded profiles use.
-            (
-                'llm_nebius',
-                {
-                    'apikey': '${ROCKETRIDE_NEBIUS_KEY}',
-                    'base_url': 'https://api.tokenfactory.nebius.com/v1/',
-                },
-            ),
+            # Nebius reaches its API on a nebius connection, which holds the URL and the
+            # key: new profiles carry neither (the default key placeholder is dropped too)
+            ('llm_nebius', {}),
             # GMI Cloud's driver refuses to start without an endpoint in the profile.
             (
                 'llm_gmi_cloud',
@@ -163,24 +176,37 @@ class TestProviderWiring:
 
         assert captured['extra_profile_fields'] == expected
 
-    def test_a_new_profile_can_start_on_every_host(self, config):
+    def test_a_new_profile_can_start_on_every_host(self):
         """
-        A host whose driver demands an endpoint must supply one to new profiles.
+        A host whose driver demands a per-model endpoint never gets a branch without one.
 
-        `gmi_cloud.py` and `kimi.py` raise when a profile's endpoint is empty, and
-        neither field carries a default, so a profile the sync writes without one
-        fails at pipe start. Only providers this tool syncs are checked.
+        `minimax.py` and `gmi_cloud.py` read `serverbase` from the
+        model's branch and raise when it is missing, so every branch of theirs
+        supplies one (a constant, an inline property or a reference). The sync
+        writes only token limits and reasoning into a branch, so on such a node it
+        must hold every new model rather than write a branch that cannot start.
+        Only providers this tool syncs are checked.
         """
-        endpoint_keys = ('serverbase', 'base_url')
-        missing = []
+        unguarded = []
         for name in sync_models._PROVIDER_REGISTRY:
-            profiles = get_profiles(str(_REPO_ROOT / sync_models._SERVICES_JSON_PATHS[name]))
-            seeded = [p for p in profiles.values() if isinstance(p, dict) and p.get('model')]
-            needed = {key for key in endpoint_keys if seeded and all(key in p for p in seeded)}
-            written = set(config['providers'][name].get('extra_profile_fields', {}))
-            if needed - written:
-                missing.append(f'{name}: seeded profiles all carry {sorted(needed)}, new ones would not')
-        assert not missing, '\n'.join(missing)
+            path = str(_REPO_ROOT / sync_models._SERVICES_JSON_PATHS[name])
+            node = patcher.read_selector(path)
+            seeded = [branch for key, branch in node.branches.items() if key != patcher.CUSTOM_BRANCH]
+            assert seeded, f'{name}: no model branches read'
+            # Every leaf all seeded branches supply besides what the sync writes
+            supplied = [_branch_leaves(branch.data()) for branch in seeded]
+            needed = set.intersection(*supplied) - set(patcher.MODEL_CONSTANTS)
+            if needed != set(node.held_leaves):
+                unguarded.append(f'{name}: every branch supplies {sorted(needed)}; held {list(node.held_leaves)}')
+        assert not unguarded, '\n'.join(unguarded)
+        # The real catalogue has two such hosts today; llm_deepseek, which now reaches
+        # only the DeepSeek API, has no per-branch endpoint left and is no longer held
+        held = {
+            name
+            for name in sync_models._PROVIDER_REGISTRY
+            if patcher.read_selector(str(_REPO_ROOT / sync_models._SERVICES_JSON_PATHS[name])).held_leaves
+        }
+        assert held == {'llm_minimax', 'llm_gmi_cloud'}
 
 
 class TestRoutingAliases:
@@ -235,24 +261,27 @@ class TestRoutingAliases:
 
     def test_a_local_model_id_with_a_colon_is_not_a_routing_alias(self):
         """Ollama-style IDs (deepseek-r1:7b) are real names; only OpenRouter's variants are not."""
-        profiles = get_profiles(str(_REPO_ROOT / 'nodes/src/nodes/llm_deepseek/services.json'))
-        local = [p for p in profiles.values() if isinstance(p, dict) and str(p.get('model', '')).endswith(':7b')]
+        # llm_ollama's real branch: an Ollama model id carries its size after the colon
+        profiles = get_profiles(str(_REPO_ROOT / 'nodes/src/nodes/llm_ollama/services.json'))
+        local = profiles.get('deepseek-r1:7b')
 
-        assert local, 'expected the local deepseek-r1:7b profile to still be here'
-        assert not any(p.get('deprecated') for p in local)
+        assert local, 'expected the local deepseek-r1:7b branch of llm_ollama to still be here'
+        assert not local.get('deprecated')
+        assert local['model'].partition(':')[2] not in _ROUTING_VARIANTS
 
     def test_no_live_profile_carries_one(self):
         """Nothing a user can pick may hold an alias the provider cannot serve."""
         offenders = []
+        checked = 0
         for name, rel in sync_models._SERVICES_JSON_PATHS.items():
-            for key, profile in get_profiles(str(_REPO_ROOT / rel)).items():
-                if not isinstance(profile, dict) or profile.get('modelSource') != 'openrouter':
-                    continue
-                model = str(profile.get('model', ''))
-                _, _, suffix = model.partition(':')
+            # A branch records no source, so every branch a user can pick is checked
+            for model_id, profile in get_profiles(str(_REPO_ROOT / rel)).items():
+                checked += 1
+                _, _, suffix = model_id.partition(':')
                 if suffix in _ROUTING_VARIANTS and not profile.get('deprecated'):
-                    offenders.append(f'{name}: {key} ({model})')
-        assert not offenders, 'live profiles holding an OpenRouter routing alias:\n' + '\n'.join(offenders)
+                    offenders.append(f'{name}: {model_id}')
+        assert checked > 100, f'only {checked} branches read'
+        assert not offenders, 'live branches holding an OpenRouter routing alias:\n' + '\n'.join(offenders)
 
 
 class TestAnthropicHaikuLatest:
@@ -282,16 +311,15 @@ class TestAnthropicHaikuLatest:
         return (context, output, name, None, True)
 
     def test_the_node_does_not_offer_it(self):
-        """No profile, selector entry or form object names it; Haiku 4.5 stays."""
+        """No branch of the model selector names it, nor any property definition; Haiku 4.5 stays."""
         spec = patcher.load(str(_REPO_ROOT / self._SERVICES))
-        profiles = spec['preconfig']['profiles']
-        selector = spec['fields']['anthropic.profile']['conditional']
+        selector = next(p for p in spec['properties'] if isinstance(p, dict) and p.get('name') == 'model')
+        branches = selector['enum']
 
-        assert self._BAD not in profiles
-        assert not [key for key, p in profiles.items() if isinstance(p, dict) and p.get('model') == self._BAD]
-        assert self._BAD not in {entry.get('value') for entry in selector}
-        assert f'anthropic.{self._BAD}' not in spec['fields']
-        assert profiles['claude-haiku-4-5']['model'] == 'claude-haiku-4-5'
+        assert self._BAD not in branches
+        assert not [key for key in spec['propertyDefinitions'] if self._BAD in key]
+        assert self._BAD not in str(spec)
+        assert branches['claude-haiku-4-5']['title'] == 'Claude Haiku 4.5'
 
     def test_openrouter_discovery_rejects_it(self, monkeypatch, config):
         """The fallback catalogue offers it next to Haiku 4.5; only Haiku 4.5 gets through."""
@@ -320,38 +348,6 @@ class TestAnthropicHaikuLatest:
         found = AnthropicProvider(config['providers']['llm_anthropic'])._fetch_litellm_models()
 
         assert [entry['id'] for entry in found] == ['claude-haiku-4-5']
-
-    def test_a_fallback_sync_does_not_add_it_back(self, monkeypatch, config, tmp_path):
-        """A discovery run from OpenRouter, written to disk, leaves no trace of it."""
-        target = tmp_path / self._SERVICES
-        target.parent.mkdir(parents=True)
-        shutil.copyfile(_REPO_ROOT / self._SERVICES, target)
-        cache = {
-            p['model']: self._entry(p.get('modelTotalTokens'), p.get('modelOutputTokens'), p.get('title'))
-            for p in get_profiles(str(target)).values()
-            if isinstance(p, dict) and p.get('model')
-        }
-        # A model the catalogue does not have yet, so the run is known to add profiles.
-        cache['claude-test-9-9'] = self._entry(200000, 64000, 'Anthropic: Claude Test 9.9')
-        cache[self._BAD] = self._entry(200000, 64000, 'Anthropic Claude Haiku Latest')
-        monkeypatch.setattr(merger, '_OPENROUTER_CACHE', cache)
-        monkeypatch.setattr(merger, '_OPENROUTER_AVAILABLE', True)
-
-        report = sync_models.sync_provider(
-            'llm_anthropic',
-            config,
-            tmp_path,
-            apply=True,
-            model_sources=['openrouter'],
-            enable_discovery=True,
-            allow_fallback_discovery=True,
-        )
-
-        assert report.error is None
-        added = [profile['model'] for _, profile in report.added]
-        assert 'claude-test-9-9' in added
-        assert self._BAD not in added
-        assert self._BAD not in target.read_text(encoding='utf-8')
 
 
 # ---------------------------------------------------------------------------

@@ -107,13 +107,31 @@ future). Learn it once:
   changes nothing a user sees. For apps the server also *builds* the deployed
   source; a failed build leaves the version unservable, with a build log to
   read. The registry version is not your semver — your package's display
-  version rides along as metadata.
+  version rides along as metadata. A **pipeline deploys per `.pipe`**: the
+  file itself (what runs) plus what its root `store` block names — the store
+  listing (`tagline`, `categories`, `tags`, `icon`, `readme`, `links`,
+  `mode`, `billing`; `project_id`, `name` and `description` stay at the
+  pipe's root). `icon` and `readme` are paths relative to the pipe file, and
+  the pack carries them with every file the README references, laid out as
+  they sit beside the pipe; two pipes in one folder are two pipes and may
+  share files. Every pipeline carries the block when it is deployed (a version
+  stored by an earlier release can lack it): `rocketride pipe
+  new` writes it, and a pipe deployed without one (`rocketride deploy add
+  <pipe>`, the DEPLOY card, a pipeline dict sent to `deploy.add`) gets the
+  default block. `icon` is optional: a pipeline without one leaves it
+  unset. A short id is one thing per
+  developer id across apps, pipes and nodes: the first deploy fixes the
+  kind, and version numbers are never reused.
 - **Publish** — bind one deployed version to one **audience rung**. The same
   verb covers first release, update, promotion, and rollback: publishing is
   *repointing*, never rebuilding.
-- **Rungs** — `@me` (only you), `@team/<name>` (a team in your org),
-  `@public` (the store). There is no org-wide rung. Internal rungs serve
-  immediately; the public rung adds a **review ladder**.
+- **Rungs** — `@me` (only you), `@<team>` (a team in your org, by name in
+  any case; `=team/<tid>` by id), `@public` (the store). `@org` parses but
+  nothing publishes there yet. Internal rungs serve immediately; the public
+  rung adds a **review ladder**. The retired `@team/<name>` and `@user` are
+  refused, naming their replacement. A row's `audience` (`=user/<uid>`,
+  `=team/<tid>`, `@public`) is a valid target too: pass it back unchanged and
+  show its `handle`.
 - **Review state vs build status — two independent axes.** Review state is
   the human ladder: `private` → `submit` → `ready` (approved) or `rejected`, with a
   two-way message thread between developer and reviewer. Build status is the
@@ -151,7 +169,7 @@ an app package can never be scheduled) can run on a schedule:
 | registry version | server-assigned integer (v1, v2 …) | your package semver |
 | review state | private / submit / ready / rejected | build status |
 | build status | queued / building / ok / failed | review state |
-| rung | `@me`, `@team/<name>`, `@public` | orgs (no org rung exists) |
+| rung | `@me`, `@<team>` / `=team/<tid>`, `@public` | orgs (the `@org` rung is not served yet) |
 | pipeline component | a node in a `.pipe` (`provider`) | UI component |
 | UI component | a shell React component in an app | pipeline component |
 | `.pipe` | the pipeline file format (JSON) | `client.use()` — the verb that runs one |
@@ -168,6 +186,20 @@ or requesting signed entry URLs, it predates the current platform.
 - **Pipelines run on the server** — always. Your script or app is a remote
   control holding a task token, not the executor. Closing your laptop does
   not stop a server task (unless its ttl ends it).
+- **Engines are shared by shape.** An engine process is keyed by the
+  pipeline's SHAPE (its nodes, wiring and source), never by configuration.
+  Your own runs (`@spec`: Play, `use(spec)`) get an engine per shape that is
+  yours alone. A published pipe (`@me`, `@<team>`, `@public`) runs on
+  ONE engine per shape for every caller: each caller has their own control,
+  configuration, environment and billing, and each control its own set of
+  node globals inside that process. Two exceptions keep an engine per owner
+  on every rung: a source that drives itself (a listener or poller such as
+  Discord, Telegram, a mailbox or a scan; any source that is not a webhook,
+  chat, dropper or tools door) and a pipe using a RocketRide cloud database
+  node. Nothing else decides sharing: there is no certification. On a shared
+  engine, engine-level output (bare `print`, counts, exit codes) goes to the
+  operators' ops stream, never to a caller: debug your node in your own
+  `@spec` run and report to callers through `self.debug/warning/error`.
 - **Apps run in the browser** (or a VS Code webview) against the shell.
   During development the App Builder serves your app live with hot reload;
   deployed versions are served from the store's immutable version

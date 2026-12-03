@@ -44,7 +44,8 @@ from core.merger import (
     get_openrouter_cache,
     is_openrouter_available,
 )
-from core.patcher import get_profiles
+from core.patcher import FormatError, get_profiles, read_selector
+from core.patcher import load as load_services
 from core.reporter import SyncReport, format_console, format_pr_body
 from providers.base import _active_protected_profiles
 
@@ -106,7 +107,43 @@ _SERVICES_JSON_PATHS: Dict[str, str] = {
 
 # Default extra fields added to every new profile (placeholder for API key).
 # A provider's "extra_profile_fields" config entry adds to or replaces these.
+# new_profile_fields leaves out any the node no longer takes.
 _DEFAULT_EXTRA_FIELDS: Dict[str, Any] = {'apikey': ''}
+
+
+def new_profile_fields(provider_config: Dict[str, Any], services_path: Path) -> Dict[str, Any]:
+    """
+    The extra fields every NEW profile gets, less any the node no longer takes (R270).
+
+    A node whose service declares a ``credentials`` block (converted to the
+    egress proxy) holds no key: its key is the connection's, kept in the
+    keyring, so a profile must never get an ``apikey`` field again. And a
+    field the node's ``legacy.dropped`` lists (``apikey``, a ``base_url`` or
+    ``serverbase`` that moved into the connection) is gone from its schema,
+    so writing it into a profile would bring it back. Both are left out,
+    whatever the defaults or the provider's ``extra_profile_fields`` say.
+
+    These fields stay on the new profile the merger builds. None of them
+    reaches the services file: a branch of the ``model`` selector is written
+    from its constants alone (``patcher.ModelSelector.render``).
+
+    Args:
+        provider_config: The provider's entry in sync_models.config.json.
+        services_path: The node's services file.
+
+    Returns:
+        The fields to add to every new profile.
+    """
+    fields = {**_DEFAULT_EXTRA_FIELDS, **provider_config.get('extra_profile_fields', {})}
+    service = load_services(str(services_path))
+    gone = set()
+    if isinstance(service, dict):
+        if isinstance(service.get('credentials'), dict):
+            gone.add('apikey')
+        legacy = service.get('legacy')
+        if isinstance(legacy, dict):
+            gone.update(str(name).split('.')[-1] for name in legacy.get('dropped') or [])
+    return {name: value for name, value in fields.items() if name.split('.')[-1] not in gone}
 
 
 def _load_config() -> Dict[str, Any]:
@@ -213,6 +250,16 @@ def sync_provider(
         r.error = f'services.json not found: {services_path}'
         return r
 
+    # The node's models are the branches of its "model" selector. A file without one,
+    # or in the pre-B6 format, is refused before any provider is asked, so the run
+    # reports it and exits 1 (patch() refuses it too, for every other writer)
+    try:
+        node = read_selector(str(services_path))
+    except FormatError as e:
+        r = ProviderReport(provider=provider_name)
+        r.error = str(e)
+        return r
+
     class_spec = _PROVIDER_REGISTRY.get(provider_name)
     if class_spec is None:
         r = ProviderReport(provider=provider_name)
@@ -227,13 +274,7 @@ def sync_provider(
         return r
 
     provider = ProviderClass(provider_config)
-
-    try:
-        current_profiles = get_profiles(str(services_path))
-    except Exception as e:
-        r = ProviderReport(provider=provider_name)
-        r.error = f'Failed to read current profiles: {e}'
-        return r
+    current_profiles = node.profiles()
 
     title_mappings = config.get('title_mappings', {})
     output_token_overrides = config.get('model_output_tokens', {}).get('overrides', {})
@@ -250,7 +291,7 @@ def sync_provider(
         title_mappings=title_mappings,
         output_token_overrides=output_token_overrides,
         default_output_tokens=default_output_tokens,
-        extra_profile_fields={**_DEFAULT_EXTRA_FIELDS, **provider_config.get('extra_profile_fields', {})},
+        extra_profile_fields=new_profile_fields(provider_config, services_path),
         apply=apply,
         services_json_path=str(services_path),
         model_sources=model_sources,
@@ -259,6 +300,7 @@ def sync_provider(
         use_config_overrides=use_config_overrides,
         global_protected_profiles=global_protected,
         verify_existing=verify_existing,
+        node=node,
     )
 
 
@@ -266,13 +308,14 @@ def check_swapped_outputs(
     repo_root: Path, provider_names: List[str], config: Dict[str, Any], use_config_overrides: bool = True
 ) -> tuple[List[tuple], List[tuple]]:
     """
-    Find catalogue profiles whose ``modelOutputTokens`` equals ``modelTotalTokens``.
+    Find model branches whose ``modelOutputTokens`` equals ``modelTotalTokens``.
 
     Equality only proves a broken value on a provider that caps completions below
-    its context window (``output_limit_below_context``), and only for profiles that
-    came from that provider's own API — an OpenRouter or LiteLLM alias is served
-    elsewhere. Everything else is reported but does not fail the run: on providers
-    with no separate completion limit the two values are legitimately equal.
+    its context window (``output_limit_below_context``). There every active branch
+    fails the run: the node calls each of its models through that provider, and a
+    branch records no other source it could have come from. Elsewhere it is
+    reported but does not fail the run: on providers with no separate completion
+    limit the two values are legitimately equal.
 
     Args:
         repo_root: Repository root.
@@ -283,12 +326,12 @@ def check_swapped_outputs(
             play must not count as a confirmed limit and silence the check.
 
     Returns:
-        (errors, warnings), each a list of (provider_name, profile_key, value).
+        (errors, warnings), each a list of (provider_name, model_id, value).
     """
     providers_config = config.get('providers', {})
-    confirmed = (
-        set((config.get('model_output_tokens', {}) or {}).get('overrides', {}) or {}) if use_config_overrides else set()
-    )
+    # model id -> the output limit a human stated; a branch is confirmed only while it stores exactly that
+    overrides = (config.get('model_output_tokens', {}) or {}).get('overrides', {}) or {}
+    confirmed = {model_id: int(value) for model_id, value in overrides.items()} if use_config_overrides else {}
     errors: List[tuple] = []
     warnings: List[tuple] = []
     for provider_name in provider_names:
@@ -298,14 +341,13 @@ def check_swapped_outputs(
         services_path = repo_root / rel_path
         if not services_path.exists():
             continue
-        profiles = get_profiles(str(services_path))
+        try:
+            profiles = get_profiles(str(services_path))
+        except FormatError:
+            continue  # sync_provider has reported the file already, and the run exits 1
         capped = bool(providers_config.get(provider_name, {}).get('output_limit_below_context', False))
-        failing = (
-            {key for key, _ in find_swapped_output_profiles(profiles, confirmed, native_only=True)} if capped else set()
-        )
-        for profile_key, value in find_swapped_output_profiles(profiles, confirmed):
-            target = errors if profile_key in failing else warnings
-            target.append((provider_name, profile_key, value))
+        for model_id, value in find_swapped_output_profiles(profiles, confirmed):
+            (errors if capped else warnings).append((provider_name, model_id, value))
     return errors, warnings
 
 
@@ -327,7 +369,7 @@ def _format_gate_markdown(errors: List[tuple], warnings: List[tuple]) -> str:
         return ''
     lines = ['', '---', '']
     if errors:
-        lines.append('### Blocking: profiles sending the context window as `max_tokens`')
+        lines.append('### Blocking: models sending the context window as `max_tokens`')
         lines.append('')
         lines.append('Their provider caps completions below its window and rejects the call. ')
         lines.append("Set the model's real limit in `model_output_tokens.overrides`.")
@@ -336,7 +378,7 @@ def _format_gate_markdown(errors: List[tuple], warnings: List[tuple]) -> str:
             lines.append(f'- `{provider_name}` — `{profile_key}` ({value:,} / {value:,})')
         lines.append('')
     if warnings:
-        lines.append('### Profiles with `modelOutputTokens` equal to `modelTotalTokens`')
+        lines.append('### Models with `modelOutputTokens` equal to `modelTotalTokens`')
         lines.append('')
         lines.append(
             'Legitimate where the provider has no separate completion limit. '
@@ -508,7 +550,7 @@ def main() -> int:
         )
         report.add(pr)
 
-    # Catalogue gate — on a provider that caps completions, a native profile sending
+    # Catalogue gate — on a provider that caps completions, a model branch sending
     # its whole context window as max_tokens is rejected at run time. Fail on those;
     # report the rest, where the equality may well be legitimate. Rendered into the PR
     # body too, so a scheduled run puts the findings in front of whoever reviews it.
@@ -527,7 +569,7 @@ def main() -> int:
     else:
         print(format_console(report))
         if warnings:
-            print(f'\nNote: {len(warnings)} profile(s) have modelOutputTokens equal to modelTotalTokens.')
+            print(f'\nNote: {len(warnings)} model(s) have modelOutputTokens equal to modelTotalTokens.')
             print('      Legitimate where the provider has no separate completion limit; confirm a')
             print('      value by adding it to model_output_tokens.overrides to silence this.')
             for provider_name, profile_key, value in warnings:
@@ -539,7 +581,7 @@ def main() -> int:
 
     if errors:
         print(
-            f'\nERROR: {len(errors)} profile(s) send the whole context window as max_tokens.\n'
+            f'\nERROR: {len(errors)} model(s) send the whole context window as max_tokens.\n'
             '       Their provider caps completions below the window and rejects the call.\n'
             "       Set the model's real completion limit in sync_models.config.json under\n"
             '       model_output_tokens.overrides.',

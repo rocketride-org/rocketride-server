@@ -1,13 +1,12 @@
 {
 	"name": "@rocketride/test-ui",
-	"version": "1.2.0",
+	"version": "2.0.0",
 	"private": true,
 	"description": "Stress & chaos testing dashboard for the RocketRide TypeScript client SDK",
 	"license": "MIT",
 	"appManifest": {
-		"id": "rocketride.test",
+		"id": "test",
 		"projectId": "31909e81-237c-4057-89ea-5474fa5b5a08",
-		"publisher": "RocketRide",
 		"name": "Test UI",
 		"description": "Stress-test and chaos-test dashboard for the RocketRide backend",
 		"icon": "./src/icon.svg",

@@ -30,8 +30,9 @@ import logging
 from pathlib import PurePosixPath
 import re
 import sys
+import threading
 import traceback
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, unquote
 
 from .filters import IEndpointBase
@@ -98,30 +99,38 @@ def monitorMetrics(*args) -> None:
 globals()['monitorMetrics'] = engLib.monitorMetrics  # noqa
 
 
+def busyCpuMs() -> float:
+    """
+    The engine's busy CPU in milliseconds: the CPU this process used while at least one pipe was out (a running total).
+    """
+
+
+globals()['busyCpuMs'] = engLib.busyCpuMs  # noqa
+
+
 def monitorOther(*args) -> None:
     """
-    Output any monitor info.
+    Output a monitor line with a tag node code may write (``CHN``); every other tag is refused.
+
+    An SSE event goes through the instance's ``sendSSE``, a trace line through
+    the pipe's ``emitTrace`` and user notes through ``monitorUser``: the engine
+    stamps those with the binding itself.
     """
 
 
 globals()['monitorOther'] = engLib.monitorOther  # noqa
 
 
-def monitorSSE(pipe_id: int, type: str, data: dict = None) -> None:
+def monitorUser(notes: list = None) -> None:
     """
-    Send a real-time SSE event to the UI for the current pipe.
+    Publish a source's notes for the status panel, or clear them with ``None`` when it shuts down.
 
     Args:
-        pipe_id: The current pipe's ID (self.instance.pipeId)
-        type:    Event type string (e.g. 'thinking', 'acting', 'confirm')
-        data:    Optional dict payload to include in the event (passed as-is from kwargs)
+        notes: The note objects (dicts), or None to clear them.
     """
-    import json
 
-    payload = {'pipe_id': pipe_id, 'type': type}
-    if data:
-        payload['data'] = data
-    engLib.monitorOther('SSE', json.dumps(payload, separators=(',', ':')))
+
+globals()['monitorUser'] = engLib.monitorUser  # noqa
 
 
 class Lvl(Enum):
@@ -261,6 +270,52 @@ def configureLogger(name_: (str | tuple), level: Lvl):
                 handler.setLevel(logging.WARNING)
 
 
+# -----------------------------------------------------------------------------
+# Python's own writes to stderr in the engine process: a node thread's uncaught
+# exception and a logger nothing configured. The server reads the engine's
+# stderr like its stdout, a line beginning with '>' as a monitor frame, so text
+# a node chose (an exception's message) must never begin a line with it
+# -----------------------------------------------------------------------------
+def _escapeFrameStarts(text: str) -> str:
+    """
+    Give every line of ``text`` that begins with '>' a backslash before it, so it never reads as a monitor frame.
+
+    Args:
+        text: Text bound for the engine's stderr.
+
+    Returns:
+        The text, escaped; unchanged when no line begins with '>'.
+    """
+    return re.sub(r'(?m)^>', r'\\>', text)
+
+
+def _threadExcepthook(args: Any) -> None:
+    """
+    Write a thread's uncaught exception to stderr as Python's default hook does, escaped.
+
+    Args:
+        args: The ``threading.ExceptHookArgs`` of the exception.
+    """
+    if args.exc_type is SystemExit or sys.stderr is None:
+        return
+    name = args.thread.name if args.thread is not None else threading.get_ident()
+    text = ''.join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+    sys.stderr.write(_escapeFrameStarts(f'Exception in thread {name}:\n{text}'))
+    sys.stderr.flush()
+
+
+class _EscapedStderrHandler(logging._StderrHandler):
+    """Python's last-resort handler (a record on a logger nothing configured), its text escaped."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Format the record as the last-resort handler does, escaped."""
+        return _escapeFrameStarts(super().format(record))
+
+
+threading.excepthook = _threadExcepthook
+logging.lastResort = _EscapedStderrHandler(logging.WARNING)
+
+
 def expand(value: str) -> str:
     """
     Expand %key% values in the engine environment to a string.
@@ -274,6 +329,12 @@ expand = engLib.expand  # noqa
 def validatePipeline(config: dict, custom: list = []) -> dict:
     """
     Validate the pipeline configuration, with the caller's custom service definitions if any.
+
+    ``custom`` is a list of service definitions in the services.json
+    format, seen by this call only. A non-empty list replaces the custom
+    services of any call this one runs inside; an empty list brings none,
+    so a call made from a node's code during a call with custom services
+    still sees those. A definition may nest at most 64 levels deep.
     """
     pass
 
@@ -301,14 +362,63 @@ def getServiceDefinition(logicalType: str) -> Dict:
 getServiceDefinition = engLib.getServiceDefinition  # noqa
 
 
-def getServiceDefinitions(custom: list = []) -> Dict:
+def getServiceSchema(logicalType: str) -> Dict:
+    """
+    Return the RESOLVED service schema for a logical name: ``properties``
+    with a ``path`` on every leaf, the ``params`` descriptors and the
+    ``capabilities`` bitmask. This is what ``resolveConfig`` consumes.
+    """
+    ...
+
+
+getServiceSchema = engLib.getServiceSchema  # noqa
+
+
+def getServiceDefinitions(custom: list = [], internal: bool = False) -> Dict:
     """
     Return every service schema, plus the caller's custom service definitions if any.
+
+    ``custom`` is a list of service definitions in the services.json
+    format, seen by this call only. A non-empty list replaces the custom
+    services of any call this one runs inside; an empty list brings none,
+    so a call made from a node's code during a call with custom services
+    still sees those. A definition may nest at most 64 levels deep.
+
+    A service marked ``internal`` is left out, since the listing is what a
+    UI shows, unless ``internal`` is true. A caller that serves custom
+    definitions asks for them: ``getServiceSchema`` sees only registered
+    services, so the listing is the one source of a custom service's
+    resolved schema.
     """
     ...
 
 
 getServiceDefinitions = engLib.getServiceDefinitions  # noqa
+
+
+def getCredentialTypes(custom: list = []) -> Dict[str, Dict]:
+    """
+    Return every credential type, resolved, by name.
+
+    The shared types (``services.credentials.json``), the ones registered
+    nodes declare for themselves, and the ones the ``custom`` service
+    definitions declare (seen by this call only). Each is a dict:
+    ``type``, ``label``, ``description``, ``properties`` (the connection's
+    fields, expanded as in a resolved schema: ``name``, ``path``, ``type``,
+    ``title``, ``secret`` ...), ``origin`` (a fixed URL or ``$field``; a
+    login type's ``{"host": ..., "port": ...}``), ``auth`` (where the
+    credential goes), and ``allow``, ``deny``, ``bodyTargets``, ``usage``,
+    ``includeUsage``, ``clientBase``, ``authorize``, ``token``, ``refresh``,
+    ``protocol`` and ``tiers`` when the type has them. A login type (one
+    with a ``protocol``, the database wire protocol the egress proxy's login
+    lane speaks) has ``protocol`` and, optionally, ``tiers`` (its read-only
+    user), and none of the HTTP lane's members. The engine is the one parser
+    of the types; a custom service that does not parse raises.
+    """
+    ...
+
+
+getCredentialTypes = engLib.getCredentialTypes  # noqa
 
 
 def getVersion() -> dict:
@@ -334,9 +444,10 @@ processArguments = engLib.processArguments  # noqa
 def getTask() -> 'Optional[dict]':
     """
     Return the complete task-file JSON of the task currently executing in
-    this process, or None when no task is running. Trusted point-to-point
-    task data (identity, storage anchor) — published by the engine around
-    the task's begin/end window, never sourced from the environment.
+    this process, or None when no task is running. Published by the engine
+    around the task's begin/end window, never sourced from the environment.
+    It carries no identity: whose state and files a node reaches is decided
+    by the server per binding (``self.state`` / ``self.files``).
     """
     ...
 
@@ -353,12 +464,39 @@ def isCancelled() -> bool:
     return engLib.isCancelled()
 
 
+def releaseGlobals(globalKey: str) -> None:
+    """Release the IGlobals of one global key on every node of this engine.
+
+    A slot no binding holds is ended (``endGlobal``) now; a held one ends at
+    its last binding's release, and the next open under the key builds a
+    fresh one. The server sends this, over the data channel, when the last
+    control using the key on this engine ends. An unknown key does nothing,
+    and the empty key (the default slot) is never released. Blocking: call
+    it off the event loop.
+
+    Args:
+        globalKey: The key whose IGlobals are released.
+    """
+    # Bound at call time, as isCancelled is: an engine without the function
+    # fails the call, never the import of rocketlib
+    engLib.releaseGlobals(globalKey)
+
+
 # -----------------------------------------------------------------------------
 # Additional functionality
 # -----------------------------------------------------------------------------
+def _masked(value: Any) -> Any:
+    """A config with every scalar leaf replaced by ***: its keys and shape only (a config may carry secrets)."""
+    if isinstance(value, dict):
+        return {key: _masked(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_masked(item) for item in value]
+    return value if value is None else '***'
+
+
 def outputEndpointParameters(endpoint: IEndpointBase):
     """
-    Output all the configuration parameters passed.
+    Output all the configuration parameters passed, the service config and parameters as keys only.
     """
     debug(endpoint.protocol + endpoint.name)
     debug('    openMode          :', endpoint.openMode)
@@ -373,8 +511,8 @@ def outputEndpointParameters(endpoint: IEndpointBase):
     debug('    segmentSize       :', endpoint.segmentSize)
     debug('    storePath         :', endpoint.storePath)
     debug('    commonTargetPath  :', endpoint.commonTargetPath)
-    debug('    serviceConfig     :', endpoint.serviceConfig)
-    debug('    parameters        :', endpoint.parameters)
+    debug('    serviceConfig     :', _masked(endpoint.serviceConfig))
+    debug('    parameters        :', _masked(endpoint.parameters))
 
 
 def outputField(object: Entry, item):

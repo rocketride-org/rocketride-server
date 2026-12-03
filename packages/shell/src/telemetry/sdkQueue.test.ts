@@ -242,6 +242,33 @@ test('a capture is mirrored AT ENQUEUE: a torn-down page leaves it in storage fo
 	assert.equal((JSON.parse(raw as string) as unknown[]).length, 1);
 });
 
+test('a capture held before the start is reduced before it is mirrored: no raw callback query reaches storage', () => {
+	const storage = memoryStorage();
+	const first = heldHarness(storage, () => 1_000_000);
+	first.queue.capture('app:action', { url: 'https://cloud.rocketride.ai/cb?code=secret&utm_source=s', detail: { next: 'account?code=secret' } });
+	const raw = storage.getItem(HOLD_STORAGE_KEY) as string;
+	assert.equal(raw.includes('secret'), false, 'the mirror holds the reduced properties only');
+	assert.ok(raw.includes('utm_source=s'), 'the utm parameters survive the reduction');
+	first.queue.start();
+	const replayed = captures(first.calls).find((c) => c.event === 'app:action');
+	assert.deepEqual(replayed?.props, { url: 'https://cloud.rocketride.ai/cb?utm_source=s', detail: { next: 'account' } });
+});
+
+test('a held capture owns its properties: the caller’s objects are not mutated and cannot change the hold afterwards', () => {
+	const storage = memoryStorage();
+	const first = heldHarness(storage, () => 1_000_000);
+	const detail: Record<string, unknown> = { next: 'account?code=first', page: new URL('https://x.test/?code=url') };
+	first.queue.capture('app:action', { detail });
+	assert.equal(detail.next, 'account?code=first', 'the reduction does not reach into the caller’s object');
+	detail.next = 'account?code=second';
+	first.queue.capture('cta:click', { intent: 'register' });
+	const raw = storage.getItem(HOLD_STORAGE_KEY) as string;
+	assert.equal(raw.includes('code='), false, 'neither the first value, the later mutation nor the URL instance reaches storage raw');
+	first.queue.start();
+	const replayed = captures(first.calls).find((c) => c.event === 'app:action');
+	assert.deepEqual(replayed?.props, { detail: { next: 'account', page: 'https://x.test/' } });
+});
+
 test('the next page load drains the inherited hold with original timestamps and the fact id as uuid, then clears it', () => {
 	const storage = memoryStorage();
 	const first = heldHarness(storage, () => 1_000_000);
@@ -305,6 +332,33 @@ test('the hold is bounded: oldest entries are dropped first beyond HOLD_MAX', ()
 	const held = JSON.parse(storage.getItem(HOLD_STORAGE_KEY) as string) as Array<{ event: string }>;
 	assert.equal(held.length, HOLD_MAX);
 	assert.equal(held[0].event, 'e5', 'the oldest were dropped first');
+});
+
+test('a pending capture and its mirrored entry share one uuid: a load that died before clearing the mirror is deduped at the next drain', () => {
+	const storage = memoryStorage();
+	const first = heldHarness(storage, () => 1_000_000);
+	first.queue.capture('cta:click', { intent: 'register' });
+	const snapshot = storage.getItem(HOLD_STORAGE_KEY) as string;
+	const mirrored = (JSON.parse(snapshot) as Array<{ id: string }>)[0].id;
+	// This load replays its queue, then dies before clearMirror() took effect (simulated by restoring the mirror).
+	first.queue.start();
+	storage.setItem(HOLD_STORAGE_KEY, snapshot);
+	assert.equal((captures(first.calls)[0].options as { uuid?: string }).uuid, mirrored, 'the original capture carries the mirrored uuid');
+	// The next load drains the stale mirror with the same uuid, so PostHog dedupes it.
+	const second = heldHarness(storage, () => 1_010_000);
+	second.queue.start();
+	assert.equal((captures(second.calls)[0].options as { uuid?: string }).uuid, mirrored);
+});
+
+test('clearHold drops pending captures too: an event queued before sign-out never reaches a later start', () => {
+	const storage = memoryStorage();
+	const h = heldHarness(storage, () => 1_000_000);
+	h.queue.capture('cta:click', { cta_id: 'nav' });
+	h.queue.clearHold(); // sign-out before the SDK started
+	assert.deepEqual(h.queue.peekPending(), []);
+	h.queue.start(); // the next account's session starts the SDK on this tab
+	assert.deepEqual(captures(h.calls), [], 'the earlier session capture is not forwarded');
+	assert.equal(storage.getItem(HOLD_STORAGE_KEY), null);
 });
 
 test('clearHold drops the hold and its mirror without delivering (sign-out)', () => {

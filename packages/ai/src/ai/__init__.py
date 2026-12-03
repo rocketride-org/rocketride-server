@@ -113,14 +113,17 @@ depends(CONST_AI_REQUIREMENTS)
 def install_node_baseline() -> None:
     """Install the baseline every node assumes (numpy, requests, ...) from each `nodes` root.
 
-    Runs on `import ai`. `eaas.py` and `node.py` import `ai` first, so the server and
-    every task process install it before any node module loads. The engine run directly
-    on a task file does not import `ai` first; there a node finds the baseline only if it
-    is already installed (the Docker image installs it at build time, as does a server start).
+    `nodes` is a namespace package, so it may have more than one root (the server's
+    nodes and the ones a run unpacks); a root without a `requirements.txt` is skipped.
+
+    `node.py` calls this on the engine's run path, before the pipeline loads. It never
+    runs on `import ai`: installing packages is run-path work, and the server imports a
+    node's `IValidator` in CONFIG mode, which must resolve no pip. The engine run directly
+    on a task file does not go through `node.py`; there a node finds the baseline only if
+    it is already installed (the Docker image installs it at build time).
     """
     spec = importlib.util.find_spec('nodes')
     for root in (spec.submodule_search_locations if spec else None) or ():
-        depends(join(root, 'requirements.txt'))
-
-
-install_node_baseline()
+        requirements = join(root, 'requirements.txt')
+        if os.path.exists(requirements):
+            depends(requirements)

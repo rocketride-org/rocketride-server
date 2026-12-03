@@ -32,7 +32,7 @@ import type { NewAppIdentity } from '../../types';
 
 /** An identity at a revision. */
 function at(revision: number | undefined, over: Partial<NewAppIdentity> = {}): NewAppIdentity {
-	return { developerId: 'local', source: 'default', workspaceOpen: true, existingFolders: [], revision, ...over };
+	return { developerId: '', source: 'default', workspaceOpen: true, existingFolders: [], revision, ...over };
 }
 
 test('identity gate: a pushed identity is not overwritten by the initial pull', () => {

@@ -39,9 +39,10 @@ Usage:
 
 from typing import Dict, Any, Optional
 
-from ..core import DAPClient
-from ..types.pipeline import PipelineConfig
-from ..types.service import SERVICES_RESPONSE, SERVICE_DEFINITION, VALIDATION_RESULT
+from ..core import CommandException, DAPClient
+from ..types.pipeline import AppPipeRef, PipelineConfig
+from .execution import _app_argument
+from ..types.service import CONVERT_RESULT, SERVICES_RESPONSE, SERVICE_DEFINITION, VALIDATION_RESULT
 
 
 class ServicesMixin(DAPClient):
@@ -62,7 +63,7 @@ class ServicesMixin(DAPClient):
         """Initialize services functionality."""
         super().__init__(**kwargs)
 
-    async def get_services(self) -> SERVICES_RESPONSE:
+    async def get_services(self, *, definitions: bool = False) -> SERVICES_RESPONSE:
         """
         Retrieve all service summaries from the server.
 
@@ -72,6 +73,12 @@ class ServicesMixin(DAPClient):
         'version'. The configuration schema is served by get_service()
         on demand.
 
+        Args:
+            definitions: When True, every entry is the FULL definition
+                (configuration schema included) and there is no 'icons'
+                table — the bulk form of get_service(), for callers that
+                need every service's properties at once.
+
         Returns:
             Dict containing 'services', 'icons', and 'version'. Returns
             {} if the response has no body.
@@ -79,6 +86,8 @@ class ServicesMixin(DAPClient):
         Raises:
             RuntimeError: If the server returns an error.
         """
+        if definitions:
+            return await self.call('rrext_services', definitions=True)
         return await self.call('rrext_services')
 
     async def get_service(self, service: str) -> SERVICE_DEFINITION:
@@ -109,21 +118,24 @@ class ServicesMixin(DAPClient):
         """
         Resolve a component config the way the node will receive it.
 
-        Applies the engine's own profile and default merging, so an author can
-        see the effective config instead of inferring it. Resolution is
-        engine-side because the service catalog does not carry ``preconfig``.
+        Runs the engine's own resolver on the node's schema: defaults applied,
+        the selected branch flattened, so an author can see the effective
+        config instead of inferring it.
 
         Args:
             provider: Component provider, e.g. 'llm_openai'.
             config: The component's config block. Defaults to empty.
 
         Returns:
-            ``{'provider', 'profile', 'resolved', 'dropped'}``, where ``dropped``
-            lists top-level keys the resolver discarded.
+            ``{'provider', 'resolved', 'paths', 'params', 'paramKeys', 'envKeys'}``:
+            the resolved values by key, each key's stored path, the node's
+            parameter descriptors, the keys that are per-call parameters and
+            the keys the caller's environment fills at run time.
 
         Raises:
             ValueError: If provider is empty.
-            RuntimeError: If the service is unknown or has no preconfig section.
+            RuntimeError: If the service is unknown or the config does not fit
+                its schema (the message names the key).
         """
         if not provider:
             raise ValueError('Provider name is required')
@@ -134,9 +146,10 @@ class ServicesMixin(DAPClient):
 
     async def validate(
         self,
-        pipeline: PipelineConfig,
+        pipeline: Optional[PipelineConfig] = None,
         *,
         source: Optional[str] = None,
+        app: Optional[AppPipeRef] = None,
     ) -> VALIDATION_RESULT:
         """
         Validate a pipeline configuration.
@@ -154,9 +167,16 @@ class ServicesMixin(DAPClient):
         2. ``source`` field inside the pipeline config
         3. Implied source: the single component whose config.mode is 'Source'
 
+        An app's own pipe validates by reference too (``app`` in place of
+        ``pipeline``, as on ``use()``): the server loads it from the app's
+        version exactly as a run does, and checks its connections, and
+        records what its nodes need, under the app's agent key
+        (``app:<appId>/<project_id>``).
+
         Args:
-            pipeline: Pipeline configuration to validate.
+            pipeline: Pipeline configuration to validate (XOR with ``app``).
             source: Optional override for the source component ID.
+            app: An app's own pipe, by reference: ``{'appId', 'pipe', 'version'}``.
 
         Returns:
             Validation result containing errors and warnings. Both keys
@@ -164,7 +184,11 @@ class ServicesMixin(DAPClient):
             absent.
 
         Raises:
-            RuntimeError: If the server returns a validation error.
+            ValueError: Not exactly one of ``pipeline`` or ``app``, or an
+                ``app`` that lacks a member.
+            CommandException: If the server refuses the command (``code`` says why, when it
+                sends one); a pipeline that fails validation returns, with its problems in
+                ``errors``.
 
         Example:
             result = await client.validate(
@@ -172,8 +196,10 @@ class ServicesMixin(DAPClient):
                 source='webhook_1',
             )
         """
+        if (pipeline is None) == (app is None):
+            raise ValueError('Pass exactly one of pipeline or app')
+        kwargs: Dict[str, Any] = {'app': _app_argument(app)} if app is not None else {'pipeline': pipeline}
         try:
-            kwargs: Dict[str, Any] = {'pipeline': pipeline}
             if source is not None:
                 kwargs['source'] = source
 
@@ -184,5 +210,53 @@ class ServicesMixin(DAPClient):
             result.setdefault('errors', [])
             result.setdefault('warnings', [])
             return result
+        except CommandException as err:
+            # Keep the server's code with the message
+            raise CommandException({**err.dap_result, 'message': f'Pipeline validation failed: {err}'}) from err
         except Exception as err:
             raise RuntimeError(f'Pipeline validation failed: {err}') from err
+
+    async def convert(self, pipeline: PipelineConfig, name_hint: Optional[str] = None) -> CONVERT_RESULT:
+        """
+        Rewrite a pipeline from the old node-config format to the current one.
+
+        A ``.pipe`` saved against the old ``profile``-based node configuration
+        is converted by the server from each node's migration data; the
+        server also converts on its own at validate, start and publish, so this
+        call is for writing the converted text back to a file. Nothing is
+        stored server-side.
+
+        Args:
+            pipeline: Pipeline configuration, flat or in the ``.pipe`` file envelope.
+            name_hint: The name a nameless pipeline takes when the conversion
+                fills it in: pass the file's name without its extension. Without
+                one the server uses the ``project_id``, never a GUID.
+
+        Returns:
+            ``{'pipeline', 'warnings', 'errors', 'touched'}``: the pipeline to
+            use (the input when ``touched`` is False), what changed per
+            component, and the components that could not be converted (they
+            keep their original config). ``warnings`` and ``errors`` are
+            ALWAYS lists.
+
+        Raises:
+            CommandException: If the server refuses the command (``code`` says why, when it
+                sends one). It is a ``RuntimeError``, as this call raised before.
+
+        Example:
+            result = await client.convert(pipeline, name_hint='docBrain')
+            if result['touched'] and not result['errors']:
+                save(result['pipeline'])
+        """
+        try:
+            hint = {'nameHint': name_hint} if name_hint is not None else {}
+            result = await self.call('rrext_convert', pipeline=pipeline, **hint)
+            result.setdefault('warnings', [])
+            result.setdefault('errors', [])
+            result.setdefault('touched', False)
+            return result
+        except CommandException as err:
+            # Keep the server's code with the message, as validate() does
+            raise CommandException({**err.dap_result, 'message': f'Pipeline conversion failed: {err}'}) from err
+        except Exception as err:
+            raise RuntimeError(f'Pipeline conversion failed: {err}') from err

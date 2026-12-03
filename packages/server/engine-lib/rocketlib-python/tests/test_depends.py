@@ -56,6 +56,23 @@ class TestFindRequirementFiles:
     def test_empty_when_nothing_matches(self, exe_dir):
         assert depends._find_requirement_files() == []
 
+    def test_a_node_unpacked_at_run_time_leaves_the_lock_hash_as_it_was(self, exe_dir):
+        _write(exe_dir / 'nodes' / 'node-requirements' / 'llm_x' / 'requirements.txt')
+        _write(exe_dir / 'nodes' / 'node-requirements' / 'llm_x' / 'overrides.txt')
+        shipped = depends._find_requirement_files() + depends._find_override_files()
+        assert sorted(os.path.relpath(f, exe_dir) for f in shipped) == [
+            os.path.join('nodes', 'node-requirements', 'llm_x', 'overrides.txt'),
+            os.path.join('nodes', 'node-requirements', 'llm_x', 'requirements.txt'),
+        ]
+        before = depends._compute_hash(shipped)
+
+        _write(exe_dir / 'nodes' / 'llm_x' / '.rrnode.sha256', 'abc')
+        _write(exe_dir / 'nodes' / 'llm_x' / 'requirements.txt')
+        _write(exe_dir / 'nodes' / 'llm_x' / 'overrides.txt')
+        _write(exe_dir / 'nodes' / 'llm_x' / 'sub' / 'requirements_gpu.txt')
+
+        assert depends._compute_hash(depends._find_requirement_files() + depends._find_override_files()) == before
+
 
 class TestComputeHash:
     def test_stable_for_same_inputs_and_order_independent(self, tmp_path):
@@ -141,7 +158,7 @@ class TestWriteExcludesFile:
         path = depends._write_excludes_file()
 
         assert path == str(exe_dir / 'cache' / 'excludes.txt')
-        assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8') == 'uv\n'
+        assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()[0] == 'uv'
 
     def test_excludes_plain_onnxruntime_off_darwin(self, exe_dir, monkeypatch):
         depends.engine_cache_dir(create=True)
@@ -149,7 +166,20 @@ class TestWriteExcludesFile:
 
         depends._write_excludes_file()
 
-        assert (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8') == 'uv\nonnxruntime\n'
+        assert 'onnxruntime' in (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()
+
+    @pytest.mark.parametrize('system', ['Darwin', 'Linux', 'Windows'])
+    def test_only_the_contrib_opencv_wheel_can_be_resolved(self, exe_dir, monkeypatch, system):
+        """Every opencv wheel but opencv-contrib-python is excluded on every platform, so one wheel owns cv2."""
+        depends.engine_cache_dir(create=True)
+        monkeypatch.setattr(depends.platform, 'system', lambda: system)
+
+        depends._write_excludes_file()
+
+        excluded = (exe_dir / 'cache' / 'excludes.txt').read_text(encoding='utf-8').splitlines()
+        assert {'opencv-python', 'opencv-python-headless', 'opencv-contrib-python-headless'} <= set(excluded)
+        assert 'opencv-contrib-python' not in excluded
+        assert ('onnxruntime' in excluded) == (system != 'Darwin')
 
 
 class TestEnsureConstraints:

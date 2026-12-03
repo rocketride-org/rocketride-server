@@ -1,3 +1,25 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
 """
 FileStore - General-purpose binary file system interface for RocketRide.
 
@@ -20,7 +42,7 @@ Usage:
     await fs.write('data/input.csv', b'col1,col2\\n1,2\\n')
     data = await fs.read('data/input.csv')
     entries = await fs.list_dir('data/')
-    shared = await fs.list_dir('@/Team/Development/reports')
+    shared = await fs.list_dir('@Development/reports')
 """
 
 import json
@@ -28,9 +50,24 @@ import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
-from .models import RequestContext, resolve_task_permissions
+from .audience import AudienceError, parse_owner
+from .models import RequestContext, resolve_task_permissions, team_id_of_name
+from .roots import (
+    KIND_CONTROL,
+    KIND_ME,
+    KIND_NONE,
+    KIND_ORG,
+    KIND_PUBLIC,
+    KIND_SPEC,
+    KIND_TEAM,
+    KIND_USER,
+    Root,
+    format_root,
+    parse_root,
+    team_name_key,
+)
 from .store import IStore, StorageError
 
 # Sentinel file used to represent empty directories on object stores
@@ -135,27 +172,28 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
 # RequestContext the FileStore was constructed with (the same per-request
 # identity every on_* handler carries — see models.RequestContext).
 #
-# Scope grammar (wire paths) — the JOINED filesystem rooted at '@':
-#   <rest>                   → users/<client_id>/files/<rest>  (simple mode)
-#   @/User/<rest>            → users/<client_id>/files/<rest>  (same tree,
-#                              joined-mode spelling — @/User is implicitly ME)
-#   @/Team/<ref>/<rest>      → teams/<teamId>/files/<rest>     (ref required:
-#                              a display name from my membership, or =<id>)
-#   @/Org/<rest>             → orgs/<myOrgId>/files/<rest>     (implicitly MY
-#                              org — org.admin only)
-#   @/User/=<uid>/<rest>, @/Org/=<oid>/<rest> → cross-boundary id references,
-#                              sys.admin/internal only (support access).
-# '@' itself is a virtual mount listing served by cmd_store, never resolved
-# here; its children compose by ordinary path joining (listing '@' returns
-# 'User'/'Team'/'Org', join gives '@/Team', and so on down the tree). The
-# spellings are case-exact and alias-free — one location, one path string.
-# @/User and @/Org take no name reference — each caller has exactly one of
-# both, so a '='-free next segment is already the path; @/Team keeps its
-# mandatory reference (N teams). Names on the wire, ids on disk; name
-# resolution consults ONLY the caller's own membership. Unknown, foreign,
-# permission-less, and ambiguous references deny with ONE identical message
-# (no existence leak). Top-of-scope entry names may not start with '=' (so
-# id references can never be shadowed by real files) or '@' (grammar room).
+# Store paths open with an optional ROOT, the first part before the first
+# '/', which says whose tree is meant (plan 2.5). The grammar is read by
+# ``roots.parse_root`` alone; this module only decides which roots are
+# storage places and who may resolve them:
+#   <rest>               → users/<client_id>/files/<rest>   (the caller's own)
+#   @me/<rest>           → users/<client_id>/files/<rest>   (the same tree)
+#   @<team>/<rest>       → teams/<teamId>/files/<rest>      (a team, by name,
+#                          from the caller's own membership, ignoring case)
+#   @org/<rest>          → orgs/<myOrgId>/files/<rest>      (the caller's
+#                          active org; org.admin only)
+#   =team/<tid>/<rest>   → teams/<tid>/files/<rest>         (a team, by id)
+#   =org/<oid>/<rest>    → orgs/<oid>/files/<rest>          (an org, by id)
+#   =user/<uid>/<rest>   → users/<uid>/files/<rest>         (a user, by id:
+#                          sys.admin and internal subsystems only)
+# '@spec', '@public' and '=control/<id>' are roots of the grammar but no
+# storage places, and are refused. '@' itself is a virtual listing served by
+# cmd_store (one entry per root the caller can open), never resolved here.
+# Names on the wire, ids on disk; name resolution consults ONLY the caller's
+# own membership. Unknown, foreign, permission-less, and ambiguous references
+# deny with ONE identical message (no existence leak). Under any root the
+# first entry name may not start with '=' or '@' (so a root can never be
+# shadowed by a real file).
 # =============================================================================
 
 # SYSTEM-OWNED subtrees: written by the engine, served by their own domain
@@ -166,12 +204,22 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
 # invisible in listings (cmd_store filters) and denied on access.
 SYSTEM_TREES = frozenset({'.logs', '.deployments'})
 
+# The NODES' folder at the root of every file space (a user's, a team's, an
+# org's), beside .projects and .agents: a node's self.files reaches this
+# folder of the scope its binding resolves to, any path inside it and nothing
+# outside it. Not a system tree: whoever may open the file space sees it and
+# may read what nodes left there through the file API like any folder.
+NODE_STORAGE = '.node-storage'
+
 # Everything outside the system trees requires the file-storage permission.
 _DEFAULT_PERMISSION = 'task.store'
 
 # The uniform denial for scoped paths — identical for unknown, foreign,
 # permission-less, and ambiguous references so nothing leaks existence.
 _DENIED = 'Access denied for scoped path'
+
+# The physical top directory of each id root's tree.
+_PHYSICAL_ROOTS = {KIND_TEAM: 'teams', KIND_ORG: 'orgs', KIND_USER: 'users'}
 
 
 def _audit_crossing(ctx: 'RequestContext', client_id: str, target: str) -> None:
@@ -200,8 +248,8 @@ def normalize_path(path: str) -> str:
     Every consumer that makes a decision about a wire path (the resolver
     below via ``FileStore._validate_path``, cmd_store's scope-root filter)
     must run this SAME routine first, so no two components can ever disagree
-    about which location a spelling addresses ('@//User', '@/./User' and
-    '\\@\\User' all normalize to '@/User' — deciding on the raw spelling
+    about which location a spelling addresses ('@me//x', '@me/./x' and
+    '\\@me\\x' all normalize to '@me/x' — deciding on the raw spelling
     while resolving the normalized one is a filter bypass).
 
     Rules: backslashes become '/', leading slashes drop, '..' and control /
@@ -230,91 +278,33 @@ def normalize_path(path: str) -> str:
     return normalized
 
 
-def parse_scope(normalized: str) -> 'tuple[str, Optional[str], str]':
-    """Split a NORMALIZED path into (scope_kind, scope_ref, rest).
+def parse_scope(normalized: str) -> Root:
+    """Split a NORMALIZED path into its storage root and the rest.
 
-    Must be fed the output of ``_validate_path`` — normalizing first is what
-    defeats the ``\\@\\Team\\...``, ``/@/Team/...``, ``./@/Team/...`` bypass
-    family (all of those normalize INTO the ``@`` grammar and are parsed
-    here, never around it).
+    Must be fed the output of ``_validate_path``: normalizing first is what
+    defeats the ``\\=team\\x``, ``/=team/x``, ``./@me/x`` bypass family (all
+    of those normalize INTO the root grammar and are parsed there, never
+    around it). The grammar itself is ``roots.parse_root``; this function
+    only refuses the roots that are not storage places.
 
-    Grammar v3 — the joined filesystem rooted at '@'. Scope references:
-      bare segment  = display NAME, resolved through the caller's own
-                      membership (the canonical, round-trippable spelling)
-      ``=<id>``     = literal id, stripped and used as-is (scripts and
-                      cross-boundary sys.admin access) — ids can never
-                      collide with names by construction.
-    @/Team takes a MANDATORY reference (a caller has N teams); @/User and
-    @/Org take NONE (a caller has exactly one of each — they are implicitly
-    "me" / "my org"), so their next segment is already the path UNLESS it
-    starts with '=' (a cross-boundary id reference, sys.admin/internal).
-    Spellings are case-exact ('@/team' is an error, not an alias).
+    Kinds returned (``Root.kind``, with ``by_id`` and ``ref``):
+      - ``none``                    the caller's own tree (a plain path)
+      - ``me``                      the caller's own tree (``@me/``)
+      - ``team`` by name or by id   ``@<team>/`` or ``=team/<tid>/``
+      - ``org`` by word or by id    ``@org/`` or ``=org/<oid>/``
+      - ``user`` by id              ``=user/<uid>/``
 
-    Kinds:
-      - no leading '@'            -> ('own',  None, path) (caller's namespace)
-      - '@/User[/rest]'           -> ('user', None, rest) (alias of own tree)
-      - '@/User/=<uid>[/rest]'    -> ('user', '=uid', rest)
-      - '@/Team/<ref>[/rest]'     -> ('team', ref,  rest)
-      - '@/Org[/rest]'            -> ('org',  None, rest) (caller's own org)
-      - '@/Org/=<oid>[/rest]'     -> ('org',  '=oid', rest)
-      - bare '@' (a virtual mount listing owned by cmd_store), any other
-        '@*' first segment, an unknown '@/<Child>', or '@/Team' without a
-        reference -> ValueError.
-    To keep id references unshadowable, the FIRST rest segment of any scope
-    may not start with '=' -> ValueError (such names cannot be created, so
-    they never appear in listings either).
+    Raises:
+        ValueError: The path is not in the root grammar (bare ``@``, the
+            retired ``@/User``, ``@/Team/<ref>`` and ``@/Org`` spellings, an
+            unknown ``=`` kind, a first entry starting with ``@`` or ``=``),
+            or its root is no storage place (``@spec``, ``@public``,
+            ``=control/<id>``).
     """
-    if not normalized.startswith('@'):
-        kind, ref, rest = 'own', None, normalized
-    else:
-        parts = normalized.split('/')
-        if parts[0] != '@':
-            # '@team', '@foo', ... — the whole '@*' family stays reserved.
-            raise ValueError(f'Reserved path segment: {parts[0]!r} (the joined filesystem lives under @/)')
-        if len(parts) < 2:
-            raise ValueError("Reserved path segment: '@' is the virtual mount root (list it, not resolve it)")
-        child = parts[1]
-        if child not in ('User', 'Team', 'Org'):
-            raise ValueError(f'Unknown scope {child!r} (only @/User, @/Team and @/Org exist — case-exact)')
-        if child == 'Team':
-            # N teams — the reference segment is mandatory.
-            if len(parts) < 3 or not parts[2]:
-                raise ValueError('@/Team/ requires a reference segment')
-            kind, ref, rest = 'team', parts[2], '/'.join(parts[3:])
-        elif len(parts) >= 3 and parts[2].startswith('='):
-            # @/User/@/Org with an explicit cross-boundary id reference.
-            kind, ref, rest = child.lower(), parts[2], '/'.join(parts[3:])
-        else:
-            # @/User/@/Org implicit self — everything after is already path.
-            kind, ref, rest = child.lower(), None, '/'.join(parts[2:])
-
-    # Reserve the '=' and '@' sigils at the top of every scope: a real entry
-    # named '=x' would shadow (or be shadowed by) an id reference and become
-    # unaddressable/ambiguous, and '@*' is grammar room (a plain path can
-    # never start with '@' — it parses as scope grammar above — but a scoped
-    # rest could smuggle one in). Denied on creation => never listed either.
-    first = rest.split('/', 1)[0] if rest else ''
-    if first.startswith('='):
-        raise ValueError("Names starting with '=' are reserved for id references")
-    if first.startswith('@'):
-        raise ValueError("Names starting with '@' are reserved (scope grammar)")
-    return (kind, ref, rest)
-
-
-def _split_ref(ref: str) -> 'tuple[bool, str]':
-    """Split a scope reference into (is_id, value) per the ``=`` rule.
-
-    ``=<id>`` means literal id: strip the sigil, then VALIDATE the id as a
-    path-safe segment — ``=..`` / ``=.`` / ``=`` would otherwise traverse out
-    of the scope tree when embedded into the physical path (slashes are
-    already impossible post-normalization).
-    """
-    if not ref.startswith('='):
-        return (False, ref)
-    ident = ref[1:]
-    if not ident or ident in ('.', '..'):
-        raise ValueError(f'Invalid id reference: {ref!r}')
-    return (True, ident)
+    root = parse_root(normalized)
+    if root.kind in (KIND_SPEC, KIND_PUBLIC, KIND_CONTROL):
+        raise ValueError(f'{format_root(root.kind, root.ref, root.by_id)} is not a storage place')
+    return root
 
 
 def _team_ids(account_info) -> 'set[str]':
@@ -324,13 +314,12 @@ def _team_ids(account_info) -> 'set[str]':
 
 
 def validate_storage_root(root: str) -> str:
-    """Validate a task-file storage anchor and return it normalized.
+    """Validate an engine storage anchor and return it normalized.
 
-    The anchor is produced by trusted server code (``_build_task``) and
-    carried in the task file — but the subprocess feeds it back to us, so
-    validate shape defensively: a physical path of the form
-    ``users|teams|orgs/<id>/files[/<subtree>]`` built from path-safe
-    segments. Anything else raises ValueError.
+    The anchor is built by trusted server code (``storage_root_for``) from
+    identifiers that came in with a request, so validate shape defensively:
+    a physical path of the form ``users|teams|orgs/<id>/files[/<subtree>]``
+    built from path-safe segments. Anything else raises ValueError.
     """
     if not isinstance(root, str) or not root:
         raise ValueError('storage root must be a non-empty string')
@@ -343,21 +332,156 @@ def validate_storage_root(root: str) -> str:
     return '/'.join(segments)
 
 
+def node_storage_root(owner: str) -> str:
+    """
+    Where a node's ``self.files`` resolves for one scope: the ``.node-storage`` folder of that scope's file space.
+
+    One folder per file space, shared by every node of every pipeline that
+    resolves to the scope (no per-node or per-pipeline subfolder): nodes
+    keep apart by the names they choose, as tables of one database do.
+
+    Args:
+        owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>``
+            or ``=org/<oid>``, ``door_scope.DoorScope.owner``).
+
+    Returns:
+        ``users/<uid>/files/.node-storage``, ``teams/<tid>/files/.node-storage``
+        or ``orgs/<oid>/files/.node-storage``, validated.
+
+    Raises:
+        ValueError: The owner is not kind-qualified, or its id is not a
+            path-safe segment.
+    """
+    # Step 1: the scope's kind and id; parse_owner refuses a bare id and every other spelling
+    try:
+        decoded = parse_owner(str(owner or ''))
+    except AudienceError:
+        raise ValueError(f'a node storage scope is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
+
+    # Step 2: the reserved folder at the root of that kind's file space,
+    # validated as every engine anchor is (an id that is no path segment fails)
+    return validate_storage_root(f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files/{NODE_STORAGE}')
+
+
 def _resolve_team_name(account_info, name: str) -> str:
     """Resolve a team display name to its id — caller's own org ONLY.
 
-    Names are case-sensitive and must be unique among the caller's teams
-    (per-org uniqueness is DB-enforced, but fail closed anyway). Unknown or
-    ambiguous names raise the SAME uniform error — and a foreign org's names
-    are inexpressible by construction, since the only dictionary consulted is
-    the caller's own membership list.
+    Names match ignoring case (``models.team_id_of_name``, by the key the
+    teams table is unique on) and must name exactly one of the caller's teams
+    (fail closed on a duplicate). Unknown or ambiguous names raise the SAME
+    uniform error — and a foreign org's names are inexpressible by
+    construction, since the only dictionary consulted is the caller's own
+    membership list.
     """
-    org = getattr(account_info, 'organization', None) or {}
-    teams = org.get('teams', []) if isinstance(org, dict) else []
-    matches = [t for t in teams if t.get('name') == name]
-    if len(matches) == 1 and matches[0].get('id'):
-        return matches[0]['id']
-    raise PermissionError(_DENIED)
+    team_id = team_id_of_name(account_info, name)
+    if not team_id:
+        raise PermissionError(_DENIED)
+    return team_id
+
+
+class DeclaredRoot(NamedTuple):
+    """
+    One root a pipeline declared (``"roots": ["@Development/kb"]``), resolved through its run's owner (plan 2.5).
+
+    Resolved when a control starts, so a root the owner could not reach
+    refuses the start. ``self.files`` does not read it: a node's files are
+    the ``.node-storage`` folder of the scope its binding resolves to.
+
+    Attributes:
+        kind: ``team`` or ``org``.
+        ref_id: The team or org id the root resolved to.
+        name_key: The casefolded team name it was declared by ('' when by id, or the org).
+        rest: The path under the tree the declaration names ('' for the whole tree).
+        physical: The tree's physical root (``teams/<tid>/files``, ``orgs/<oid>/files``).
+        text: The declaration as written, for messages.
+    """
+
+    kind: str
+    ref_id: str
+    name_key: str
+    rest: str
+    physical: str
+    text: str
+
+
+def declared_roots(
+    roots: Any,
+    *,
+    owner_kind: str,
+    owner_id: str,
+    org_id: str,
+    account_info: Any = None,
+) -> 'tuple[DeclaredRoot, ...]':
+    """
+    Resolve a pipeline's declared ``roots`` through the run's OWNER, refusing what the owner could not reach (plan 2.5).
+
+    Called when a control starts. Each entry is a storage path whose first
+    segment is a team or org root (``@Development/kb``, ``=team/<tid>/kb``,
+    ``@org/shared``). The owner reaches what it could reach in a session: a
+    USER its own tree (no declaration needed), the teams where it holds
+    ``task.store`` and the org with ``org.admin``, judged on its own session
+    (``account_info``); a TEAM its own tree; the ORG the org tree. ``@me/``
+    and ``=user/`` are never declarable, and neither are the store words.
+
+    Args:
+        roots: The spec's ``roots`` value (absent: None or empty).
+        owner_kind: ``user``, ``team`` or ``org``.
+        owner_id: The owning user, team or org id.
+        org_id: The run's org.
+        account_info: The session a team NAME resolves through and, for a
+            user owner, whose reach is judged: the caller of the run (a user
+            owner is its caller). None for a run with no caller.
+
+    Returns:
+        The resolved declarations, in the spec's order.
+
+    Raises:
+        ValueError: ``roots`` is not a list of non-empty strings, or an entry
+            is outside the grammar or names no team or org tree.
+        PermissionError: The owner could not reach an entry (the start is
+            refused, naming it).
+    """
+    if roots is None or roots == []:
+        return ()
+    if not isinstance(roots, list) or not all(isinstance(entry, str) and entry for entry in roots):
+        raise ValueError('"roots" must be a list of storage paths such as "@Development/kb"')
+    out = []
+    for text in roots:
+        root = parse_scope(normalize_path(text))
+        rest = root.rest
+        if root.kind not in (KIND_TEAM, KIND_ORG):
+            raise ValueError(
+                f'roots: {text!r} names no team or org tree (declare @<team>/..., =team/<tid>/... or @org/...)'
+            )
+        if _system_tree(rest):
+            raise PermissionError(f'roots: {text!r} enters a system tree')
+        refused = PermissionError(f"roots: {text!r} is outside what this run's owner may reach")
+
+        # The org tree: the run's own org, for an org owner or an org admin
+        if root.kind == KIND_ORG:
+            if root.by_id and root.ref != org_id:
+                raise refused
+            if owner_kind == KIND_USER:
+                org = getattr(account_info, 'organization', None) or {}
+                if str(org.get('id') or '') != org_id or 'org.admin' not in (org.get('permissions') or []):
+                    raise refused
+            elif owner_kind != KIND_ORG:
+                raise refused
+            out.append(DeclaredRoot(KIND_ORG, org_id, '', rest, f'orgs/{org_id}/files', text))
+            continue
+
+        # A team tree: by id, or by name through the owner's session
+        team_id = root.ref if root.by_id else (team_id_of_name(account_info, root.ref) if account_info else '')
+        if not team_id:
+            raise refused
+        if owner_kind == KIND_USER:
+            if account_info is None or 'task.store' not in resolve_task_permissions(account_info, team_id):
+                raise refused
+        elif owner_kind != KIND_TEAM or team_id != owner_id:
+            raise refused
+        name_key = '' if root.by_id else team_name_key(root.ref)
+        out.append(DeclaredRoot(KIND_TEAM, team_id, name_key, rest, f'teams/{team_id}/files', text))
+    return tuple(out)
 
 
 def resolve_scope(
@@ -370,46 +494,54 @@ def resolve_scope(
 
     THE enforcement point: called for every path of every operation, against
     the bound RequestContext. Returns ``(kind, scope_root, rest)`` — kind is
-    the parsed scope kind ('own'/'user'/'team'/'org'), returned so callers
+    whose tree resolved ('own'/'team'/'org'/'user'), returned so callers
     never re-parse a path this function already parsed.
 
-    Identity handling:
-      - ``ctx.source == 'engine'`` (subprocess tool nodes): plain paths only;
-        every ``@`` spelling (including the harmless-looking ``@/User`` alias)
-        and every system tree is rejected — LLM-generated paths can never
-        wander out of the task owner's namespace.
-      - ``'internal'`` sysPermission (trusted subsystems): mechanical, id
-        (``=``) references only, no checks — system trees included (the
-        run-log writer and the domain APIs act through this identity).
-      - sys.admin sessions: full access everywhere, system trees included;
-        team names still resolve in their OWN org only, ``=id`` references
-        cross boundaries mechanically (the platform support capability).
-      - ordinary sessions: the OWN tree (plain paths and the ``@/User/<rest>``
-        alias) is unconditional — ownership is the authorization, no team or
-        org grant consulted; team references (name or ``=id``) resolve
-        strictly within their own membership and require ``task.store``;
-        ``@/Org`` (implicitly their one org) needs ``org.admin``; SYSTEM
-        TREES ARE FULLY DENIED — logs/deployments are reachable only through
-        their domain APIs (rrext_log / rrext_deploy), never the file API.
+    Who may resolve what (plan 2.5):
+      - ``ctx.source == 'engine'`` (a node's ``self.files``): plain paths
+        only, landing in the ``.node-storage`` folder the door resolved
+        (``engine_root``, ``node_storage_root``); every root is rejected
+        (the door consumed the one scope word a path may begin with), so
+        an LLM-generated path never leaves that folder.
+      - ``'internal'`` sysPermission (trusted subsystems: the run-log writer,
+        the deploy commands): they hold ids, so they write ``=`` roots,
+        resolved by id with no checks, system trees included. A team name or
+        ``@org/`` means nothing to them and is refused.
+      - sys.admin sessions: everything, system trees included; a team of
+        their own org by name, any team, org or user by id. Every non-member
+        or foreign crossing is audited.
+      - ordinary sessions: the OWN tree (plain paths and ``@me/``) is
+        unconditional — ownership is the authorization, no team or org grant
+        consulted; ``@<team>/`` and ``=team/<tid>/`` as a member holding
+        ``task.store``; ``@org/`` and ``=org/<oid>/`` in their own org with
+        ``org.admin``; ``=user/<uid>/`` never. SYSTEM TREES ARE FULLY DENIED —
+        logs/deployments are reachable only through their domain APIs
+        (rrext_log / rrext_deploy), never the file API.
 
     Raises:
         PermissionError: Identity may not touch the addressed location (or
             the reference is unknown/foreign/ambiguous — uniform message).
-        ValueError: Malformed scope grammar or id reference.
+        ValueError: The path is not in the root grammar, or its root is no
+            storage place.
     """
-    kind, ref, rest = parse_scope(normalized)
+    root = parse_scope(normalized)
+    rest = root.rest
+    own = root.kind in (KIND_NONE, KIND_ME)
 
-    # -- Engine subprocess: most restricted — plain paths, no system trees ---
-    # Every path is relative to the task's storage anchor (chroot
-    # semantics): the task file's storage.root — the owner's whole tree for
-    # dev runs, a task-specific team subtree for deploy runs — so node-level
-    # paths are identical in both modes and can never leave the anchor.
+    # -- Engine (a node's self.files): most restricted — plain paths under .node-storage
+    # Every path is relative to the .node-storage folder of the scope the
+    # door resolved (chroot semantics, node_storage_root). The root kinds are
+    # refused here whatever the door did before: normalization already
+    # refused '..', so nothing a node writes resolves outside that folder.
     if ctx.source == 'engine':
-        if kind != 'own':
-            raise PermissionError('Scoped (@) paths are not available in the engine context')
-        if _system_tree(rest):
-            raise PermissionError(f'{_system_tree(rest)}/ is not available in the engine context')
-        return (kind, engine_root or f'users/{client_id}/files', rest)
+        if root.kind != KIND_NONE:
+            raise PermissionError(
+                f'{format_root(root.kind, root.ref, root.by_id)}/ leaves {NODE_STORAGE}: a node reaches only '
+                f'the {NODE_STORAGE} folder of its scope (name a scope word at most, first, as "@team/x")'
+            )
+        if not engine_root:
+            raise PermissionError(f'a node has no {NODE_STORAGE} folder to resolve {normalized!r} in')
+        return ('own', engine_root, rest)
 
     account_info = ctx.account_info
     if account_info is None:
@@ -425,77 +557,72 @@ def resolve_scope(
     # rrext_deploy) write .logs/.deployments through exactly this identity —
     # pinned by test_internal_identity_writes_logs.
     if is_internal:
-        if kind == 'own' or (kind == 'user' and ref is None):
-            return (kind, f'users/{client_id}/files', rest)
-        if ref is None:
-            raise PermissionError(_DENIED)  # internal has no org context
-        is_id, value = _split_ref(ref)
-        if not is_id:
-            raise PermissionError(_DENIED)  # internal has no name dictionary
-        root = {'team': 'teams', 'org': 'orgs', 'user': 'users'}[kind]
-        return (kind, f'{root}/{value}/files', rest)
+        if own:
+            return ('own', f'users/{client_id}/files', rest)
+        if not root.by_id:
+            raise PermissionError(_DENIED)  # internal has no name dictionary and no org context
+        return (root.kind, f'{_PHYSICAL_ROOTS[root.kind]}/{root.ref}/files', rest)
 
     # -- System trees: sys.admin may do anything, everyone else nothing ------
     # (Checked before scope resolution so the denial is uniform and early.)
     if _system_tree(rest) and not is_sys_admin:
         raise PermissionError(f'{_system_tree(rest)}/ is system-owned (use its API)')
 
-    # -- Own namespace: plain paths and their joined-mode alias @/User/<rest> -
+    # -- Own namespace: plain paths and @me/<rest> ---------------------------
     # Ownership IS the authorization: this branch resolves to the caller's
     # own users/<id>/files tree by construction, so an authenticated
     # identity needs no team- or org-carried permission. Personal storage
     # must survive every org/team context switch — routing it through the
     # active org's team grants denied users their own files whenever an
     # org switch landed them somewhere they hold no team membership.
-    if kind == 'own' or (kind == 'user' and ref is None):
-        return (kind, f'users/{client_id}/files', rest)
+    if own:
+        return ('own', f'users/{client_id}/files', rest)
 
-    # -- @/Org: implicitly MY org — org.admin only; =id crosses for sys.admin -
-    if kind == 'org':
+    # -- =user/<uid>: the support spelling — sys.admin only, always audited --
+    if root.kind == KIND_USER:
+        if not is_sys_admin:
+            raise PermissionError(_DENIED)
+        _audit_crossing(ctx, client_id, f'users/{root.ref}')
+        return ('user', f'users/{root.ref}/files', rest)
+
+    # -- @org and =org/<oid>: MY org with org.admin; another org for sys.admin
+    if root.kind == KIND_ORG:
         org = account_info.organization if isinstance(account_info.organization, dict) else {}
-        if ref is not None:
-            value = _split_ref(ref)[1]  # parse guarantees the '=' form here
-            if value != org.get('id'):
-                if is_sys_admin:
-                    _audit_crossing(ctx, client_id, f'orgs/{value}')
-                    return (kind, f'orgs/{value}/files', rest)
+        if root.by_id and root.ref != org.get('id'):
+            if not is_sys_admin:
                 raise PermissionError(_DENIED)
+            _audit_crossing(ctx, client_id, f'orgs/{root.ref}')
+            return ('org', f'orgs/{root.ref}/files', rest)
         if not org.get('id'):
             raise PermissionError(_DENIED)
         if 'org.admin' not in (org.get('permissions') or []) and not is_sys_admin:
             raise PermissionError(_DENIED)
-        return (kind, f'orgs/{org["id"]}/files', rest)
+        return ('org', f'orgs/{org["id"]}/files', rest)
 
-    is_id, value = _split_ref(ref)
-
-    # -- @/User/=<uid>: cross-boundary support spelling — sys.admin only -----
-    if kind == 'user':
-        if not is_sys_admin:
-            raise PermissionError(_DENIED)
-        _audit_crossing(ctx, client_id, f'users/{value}')
-        return (kind, f'users/{value}/files', rest)
-
-    # -- @/Team -----------------------------------------------------------------
-    if is_id:
-        if value in _team_ids(account_info):
-            team_id = value
+    # -- @<team> and =team/<tid> ---------------------------------------------
+    # (parse_scope let only none/me/user/org/team through, so this is a team.)
+    if root.kind != KIND_TEAM:
+        raise ValueError(f'Unknown storage root kind: {root.kind!r}')
+    if root.by_id:
+        if root.ref in _team_ids(account_info):
+            team_id = root.ref
         elif is_sys_admin:
             # A team the caller is NOT a member of — a boundary crossing,
             # unlike the member resolution above (which crosses nothing).
-            _audit_crossing(ctx, client_id, f'teams/{value}')
-            team_id = value
+            _audit_crossing(ctx, client_id, f'teams/{root.ref}')
+            team_id = root.ref
         else:
             raise PermissionError(_DENIED)
     else:
-        team_id = _resolve_team_name(account_info, ref)
+        team_id = _resolve_team_name(account_info, root.ref)
 
     if is_sys_admin:
-        return (kind, f'teams/{team_id}/files', rest)
+        return ('team', f'teams/{team_id}/files', rest)
 
     perms = resolve_task_permissions(account_info, team_id)
     if _DEFAULT_PERMISSION not in perms:
         raise PermissionError(_DENIED)
-    return (kind, f'teams/{team_id}/files', rest)
+    return ('team', f'teams/{team_id}/files', rest)
 
 
 def _sanitize_download_name(name: str) -> str:
@@ -548,8 +675,8 @@ class FileStore:
     against the ``RequestContext`` bound at construction — the SAME
     per-request identity the DAP handlers carry, so identity flows wire →
     handler → store unchanged. Plain paths scope to
-    ``users/<client_id>/files/`` exactly as before; the ``@/Team/<ref>/`` and
-    ``@/Org/`` grammar resolves to ``teams/<id>/files/`` /
+    ``users/<client_id>/files/`` exactly as before; the ``@<team>/``, ``=team/<tid>/`` and
+    ``@org/`` roots resolve to ``teams/<id>/files/`` /
     ``orgs/<id>/files/`` with the policy table deciding the required
     access rule per subtree (system trees are internal/sys.admin only).
 
@@ -567,7 +694,13 @@ class FileStore:
     the owning connection terminates.
     """
 
-    def __init__(self, owner, client_id: str, ctx: RequestContext, root: 'Optional[str]' = None):
+    def __init__(
+        self,
+        owner,
+        client_id: str,
+        ctx: RequestContext,
+        root: 'Optional[str]' = None,
+    ):
         """Bind this instance to its owning Store, account, and identity.
 
         Args:
@@ -577,13 +710,14 @@ class FileStore:
             ctx: REQUIRED per-request identity (the handler's ctx, or
                  RequestContext.internal()/engine() for server subsystems) —
                  omission is a TypeError, not a silently-unauthorized store.
-            root: ENGINE contexts only — the storage anchor from the task
-                  file's ``storage.root``; every plain path the subprocess
-                  speaks resolves relative to it (chroot semantics), so dev
-                  and deploy runs use identical node-level paths. Validated
-                  by ``validate_storage_root``; forbidden for other
+            root: ENGINE contexts only, and required there — the
+                  ``.node-storage`` folder of the scope the binding resolved
+                  (``node_storage_root``); every path a node's ``self.files``
+                  speaks resolves relative to it (chroot semantics).
+                  Validated by ``validate_storage_root``; forbidden for other
                   identities (their anchor is their own namespace).
         """
+        # Step 1: the account id that anchors plain paths, one path-safe segment
         if not client_id:
             raise ValueError('client_id is required')
         if '/' in client_id or '\\' in client_id:
@@ -592,10 +726,17 @@ class FileStore:
             raise ValueError('client_id must not be "." or ".."')
         if not isinstance(ctx, RequestContext):
             raise TypeError('ctx must be a RequestContext')
+
+        # Step 2: an engine context resolves inside its root and nowhere else,
+        # so it cannot be built without one; no other identity takes one
         if root is not None:
             if ctx.source != 'engine':
                 raise ValueError('storage root overrides exist for engine contexts only')
             root = validate_storage_root(root)
+        elif ctx.source == 'engine':
+            raise ValueError(f'an engine context needs its {NODE_STORAGE} root')
+
+        # Step 3: the shared backend and registries, and this view's identity
         self._owner = owner
         self._store: IStore = owner._store
         self._client_id = client_id
@@ -854,17 +995,8 @@ class FileStore:
             StorageError: If the value is not serialisable, exceeds
                 MAX_CHUNK_SIZE, or the write fails.
         """
-        try:
-            # allow_nan=False: NaN/Infinity would serialize to text the
-            # browser's JSON.parse rejects, making the file unreadable.
-            payload = json.dumps(value, indent=2, allow_nan=False).encode('utf-8')
-        except (TypeError, ValueError) as exc:
-            raise StorageError(f'Value is not JSON-serialisable for {path}: {exc}') from exc
-
-        # One message carries the whole document, so it is bounded by the
-        # same chunk ceiling a single fs_write is.
-        if len(payload) > MAX_CHUNK_SIZE:
-            raise StorageError(f'JSON payload for {path} exceeds {MAX_CHUNK_SIZE} bytes; use the streaming handle API')
+        # The document's bytes, refused before any write when the value cannot be stored whole
+        payload = self._json_payload(path, value)
 
         # Go through the raw store operation, not self.write(): the handle
         # API registers a committable handle that disconnect cleanup would
@@ -879,6 +1011,64 @@ class FileStore:
         finally:
             self._write_locks.discard(full_path)
         return len(payload)
+
+    async def create_json(self, path: str, value: Any) -> bool:
+        """
+        Create a JSON document only when no file is at ``path``, atomically.
+
+        Of any number of concurrent calls for one path, from any number of
+        servers sharing the backend, exactly one creates the document and the
+        others leave it as it is: the backend's own create-if-absent primitive
+        decides (``IStore.write_bytes_if_absent``), so a value proposed by
+        several callers at once settles on one. A reader sees no document or
+        the whole of it. A caller that needs the stored value reads it back
+        after a False.
+
+        Args:
+            path: Relative path within the account store.
+            value: Any JSON-serialisable value.
+
+        Returns:
+            True when this call created the document; False when a file was already there.
+
+        Raises:
+            StorageError: If the value is not serialisable, exceeds
+                MAX_CHUNK_SIZE, the path is open for writing here, or the
+                write fails.
+        """
+        # 1. The document, bounded as put_json's is
+        payload = self._json_payload(path, value)
+
+        # 2. The single-process write lock, as put_json holds it, then the backend's atomic create
+        full_path = self._full_path(path)
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._write_locks.add(full_path)
+        try:
+            return await self._store.write_bytes_if_absent(full_path, payload)
+        finally:
+            self._write_locks.discard(full_path)
+
+    @staticmethod
+    def _json_payload(path: str, value: Any) -> bytes:
+        """
+        The bytes a JSON document is stored as, bounded so one channel message carries it whole.
+
+        Raises:
+            StorageError: If the value is not serialisable or exceeds MAX_CHUNK_SIZE.
+        """
+        try:
+            # allow_nan=False: NaN/Infinity would serialize to text the
+            # browser's JSON.parse rejects, making the file unreadable.
+            payload = json.dumps(value, indent=2, allow_nan=False).encode('utf-8')
+        except (TypeError, ValueError) as exc:
+            raise StorageError(f'Value is not JSON-serialisable for {path}: {exc}') from exc
+
+        # One message carries the whole document, so it is bounded by the
+        # same chunk ceiling a single fs_write is.
+        if len(payload) > MAX_CHUNK_SIZE:
+            raise StorageError(f'JSON payload for {path} exceeds {MAX_CHUNK_SIZE} bytes; use the streaming handle API')
+        return payload
 
     async def get_json(self, path: str) -> Any:
         """
@@ -920,22 +1110,29 @@ class FileStore:
             raise StorageError(f'Cannot delete file while it is open for writing: {path}')
         await self._store.delete_file(full_path)
 
-    async def list_dir(self, path: str = '') -> dict:
+    async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
         """
         List immediate children of a directory.
 
         Args:
             path: Relative directory path (default: account root).
+            with_info: False lists names and types only, without the one
+                stat per file that ``size`` and ``modified`` cost (a caller
+                that matches names in a directory of many files).
 
         Returns:
             Dict with keys: entries (list of {name, type, size?, modified?}), count.
-            File entries include size (bytes) and modified (epoch timestamp).
+            File entries include size (bytes) and modified (epoch timestamp)
+            unless ``with_info`` is False.
         """
         prefix = self._full_path(path)
         if not prefix.endswith('/'):
             prefix += '/'
 
-        all_files = await self._store.list_files(prefix)
+        # Only the keys under the directory itself: the S3 and Azure backends
+        # list by a prefix normpath stripped of its '/', so 'kb/' would also
+        # return 'kbx/...' (rmdir filters the same way)
+        all_files = [f for f in await self._store.list_files(prefix) if f.startswith(prefix)]
 
         # Track entries; for files, keep the full path for mtime lookup
         entries_map: dict[str, dict] = {}
@@ -960,7 +1157,7 @@ class FileStore:
         for name in sorted(entries_map):
             meta = entries_map[name]
             entry: dict = {'name': name, 'type': meta['type']}
-            if meta['type'] == 'file':
+            if meta['type'] == 'file' and with_info:
                 try:
                     file_info = await self._store.get_file_info(meta['full_path'])
                     entry['size'] = file_info['size']
@@ -1005,7 +1202,7 @@ class FileStore:
         if not validated:
             raise StorageError('rmdir requires a non-empty path')
 
-        # Scope-root guard: NO root — '@/Team/<ref>', '@/Org', or the
+        # Scope-root guard: NO root — '@<team>', '=team/<tid>', '@org', or the
         # caller's own account root — may be the rmdir target; each would
         # wipe a whole file area. Universal (not kind-conditional) like the
         # delete/rename guards, so it holds even if a future normalization
@@ -1021,7 +1218,12 @@ class FileStore:
         # deleted backend path with undefined behavior.
         self._assert_no_active_handles_under(full_prefix)
 
-        all_files = await self._store.list_files(full_prefix)
+        # Only the keys under the directory itself: the S3 and Azure backends
+        # build the listing prefix with normpath, which drops the trailing '/',
+        # so 'kb/' would also list 'kbx/...' and the loop below would delete it
+        # (and _full_path normalizes the separator away too, so it is restored)
+        directory = full_prefix.rstrip('/') + '/'
+        all_files = [f for f in await self._store.list_files(full_prefix) if f.startswith(directory)]
 
         # Ignore the dirmarker sentinel when checking emptiness
         non_marker = [f for f in all_files if not f.endswith('/' + DIR_MARKER)]
@@ -1298,7 +1500,7 @@ class FileStore:
         # session's identity), and the signed JWT is the capability. The
         # fetch handler serves the claim verbatim — it re-resolves nothing,
         # because its internal identity has no name dictionary and no org
-        # context, so a name-based '@/Team/<name>' or '@/Org' wire path
+        # context, so a name-based '@<team>' or '@org' wire path
         # could never resolve there (it would 500 instead of serving).
         payload = {
             'sub': self._client_id,
@@ -1326,7 +1528,7 @@ class FileStore:
 
         THE single resolver+authorizer: normalization happens FIRST (via
         ``_validate_path`` — the one normalizer, which is what defeats the
-        ``\\@\\Team\\...`` / ``/@/Team/...`` / ``./@/Team/...`` bypass family),
+        ``\\=team\\x`` / ``/=team/x`` / ``./@me/x`` bypass family),
         then ``resolve_scope`` maps the scope grammar to the
         physical root and enforces the policy-required permission for the
         bound identity.
@@ -1349,6 +1551,7 @@ class FileStore:
 
 
 __all__ = [
+    'DeclaredRoot',
     'FileStore',
     'FileHandle',
     'FileHandleMode',

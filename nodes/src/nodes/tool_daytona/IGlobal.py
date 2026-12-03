@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,126 +24,137 @@
 """
 Daytona tool node - global (shared) state.
 
-Reads the Daytona API key from config and creates a Daytona client.
-The sandbox itself is created lazily on the first tool call (creating one
-costs money and time, and a pipeline may never invoke the tool) and is
-deleted in ``endGlobal``. Tool logic lives on IInstance via @tool_function.
+Reads the Daytona API key from the resolved node config and creates a Daytona
+client: what this configuration determines, shared by every caller whose
+resolved configuration is the same. The sandbox is never kept here. It is the
+caller's working area: the instance finds it again by the id kept in the
+caller's node state, or creates it on the first tool call that needs one, and
+holds it for one request. Daytona deletes it once it has been idle for the
+auto-stop interval. Tool logic lives on IInstance via @tool_function.
 """
 
 from __future__ import annotations
 
-import threading
+import hashlib
+import json
+import os
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, debug, warning
+from rocketlib import IGlobalBase, debug
 
-from daytona import CreateSandboxFromSnapshotParams, Daytona, DaytonaConfig, Sandbox
+from depends import depends
 
+# daytona is imported at module scope, so the requirements are installed before
+# that happens. This module is only imported on the run path (config mode
+# imports the validator alone), so the install never runs while a user is merely
+# opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
-def _int_or(value, default: int, *, lo: int, hi: int) -> int:
-    try:
-        n = int(value)
-    except (TypeError, ValueError):
-        return default
-    return max(lo, min(n, hi))
+from daytona import CreateSandboxFromSnapshotParams, Daytona, DaytonaConfig, DaytonaNotFoundError, Sandbox
+from daytona.code_toolbox.sandbox_js_code_toolbox import SandboxJsCodeToolbox
+from daytona.code_toolbox.sandbox_python_code_toolbox import SandboxPythonCodeToolbox
+from daytona.code_toolbox.sandbox_ts_code_toolbox import SandboxTsCodeToolbox
+
+# The SDK's command builder for each sandbox language. A sandbox found again by
+# id comes back with the Python one whatever its language (Daytona.get, SDK
+# 0.140.0), so run_code builds its command from the configured language instead.
+_TOOLBOXES = {
+    'python': SandboxPythonCodeToolbox,
+    'javascript': SandboxJsCodeToolbox,
+    'typescript': SandboxTsCodeToolbox,
+}
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_daytona."""
+    """Global state for tool_daytona: the client and the sandbox shape this configuration determines."""
 
     client: Daytona | None = None
-    sandbox: Sandbox | None = None  # created lazily, deleted in endGlobal
-    # Guards lazy sandbox creation: agents issue parallel tool calls (e.g.
-    # deepagent's asyncio.gather fan-out), and an unsynchronized check-then-act
-    # would create two billed sandboxes and orphan one.
-    _sandbox_lock: threading.Lock | None = None
-    # Safety bounds for agent-driven execution; overridable from config.
+    # The creation arguments of a caller's sandbox; the schema supplies the
+    # defaults and the ranges, so the values arrive validated. The
+    # per-execution bounds (exec_timeout_secs, max_output_chars) are
+    # parameters: the instance reads them from self.settings on every call.
     snapshot: str = ''
     language: str = 'python'
     auto_stop_minutes: int = 5
-    exec_timeout_secs: int = 120
-    max_output_chars: int = 50000
+    # Builds the run_code command for the configured language
+    toolbox: object | None = None
+    # Names this configuration's sandbox in a caller's node state: a digest of
+    # the account and the sandbox shape, so a caller's pipelines with the same
+    # Daytona settings share one sandbox and different settings never do
+    area: str = ''
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Read the resolved config and build the client; no sandbox is created here."""
+        cfg = self.config
 
-        self._sandbox_lock = threading.Lock()
-
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        apikey = str((cfg.get('apikey') or '')).strip()
-
+        # Step 1: the key reaches the node through its config (a
+        # ${ROCKETRIDE_DAYTONA_APIKEY} reference resolved per call); the schema
+        # marks it required
+        apikey = str(cfg.apikey or '').strip()
         if not apikey:
             raise Exception('tool_daytona: apikey is required')
 
-        api_url = str((cfg.get('api_url') or '')).strip()
-        target = str((cfg.get('target') or '')).strip()
-        self.snapshot = str((cfg.get('snapshot') or '')).strip()
-        self.language = str((cfg.get('language') or 'python')).strip() or 'python'
-        # auto_stop_interval=0 would disable the inactivity stop entirely;
-        # floor at 1 minute so an abandoned sandbox always shuts itself down.
-        self.auto_stop_minutes = _int_or(cfg.get('auto_stop_minutes'), 5, lo=1, hi=120)
-        self.exec_timeout_secs = _int_or(cfg.get('exec_timeout_secs'), 120, lo=1, hi=1200)
-        self.max_output_chars = _int_or(cfg.get('max_output_chars'), 50000, lo=1000, hi=1000000)
+        # Step 2: the endpoint and region, and the sandbox's creation arguments
+        api_url = str(cfg.api_url or '').strip()
+        target = str(cfg.target or '').strip()
+        self.snapshot = str(cfg.snapshot or '').strip()
+        self.language = cfg.language
+        # auto_stop_interval=0 would disable the inactivity stop entirely; the
+        # schema minimum of 1 minute keeps an abandoned sandbox shutting down.
+        self.auto_stop_minutes = cfg.auto_stop_minutes
 
+        # Step 3: the client, given the endpoint and region only when configured
+        # so the SDK's defaults apply otherwise
         config_kwargs = {'api_key': apikey}
         if api_url:
             config_kwargs['api_url'] = api_url
         if target:
             config_kwargs['target'] = target
-
         self.client = Daytona(DaytonaConfig(**config_kwargs))
 
-    def get_sandbox(self) -> Sandbox:
-        """Return the shared sandbox, creating it on first use.
+        # Step 4: the run_code command builder, and the name a caller's sandbox
+        # of this configuration is kept under: the account and every creation
+        # argument, hashed, so no key or URL appears in the caller's state
+        self.toolbox = _TOOLBOXES[self.language]()
+        shape = [apikey, api_url, target, self.snapshot, self.language, self.auto_stop_minutes]
+        self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
-        Ephemeral + auto-stop so the sandbox cleans itself up (and stops
-        billing) even if endGlobal never runs, e.g. on a crashed engine.
+    def create_sandbox(self) -> Sandbox:
+        """Create a sandbox of this configuration's shape, for a caller.
+
+        Ephemeral with auto-stop: Daytona stops it after ``auto_stop_minutes``
+        idle and, being ephemeral, deletes it then. That is what ends a
+        caller's sandbox: nothing tells the node a caller has left.
         """
-        sandbox = self.sandbox
-        if sandbox is None:
-            with self._sandbox_lock:
-                if self.sandbox is None:
-                    params_kwargs = {
-                        'ephemeral': True,
-                        'auto_stop_interval': self.auto_stop_minutes,
-                        'language': self.language,
-                    }
-                    if self.snapshot:
-                        params_kwargs['snapshot'] = self.snapshot
-                    self.sandbox = self.client.create(CreateSandboxFromSnapshotParams(**params_kwargs))
-                    debug(f'tool_daytona: created sandbox {getattr(self.sandbox, "id", "?")}')
-                sandbox = self.sandbox
+        # Step 1: the creation arguments; the snapshot only when one is configured
+        params_kwargs = {
+            'ephemeral': True,
+            'auto_stop_interval': self.auto_stop_minutes,
+            'language': self.language,
+        }
+        if self.snapshot:
+            params_kwargs['snapshot'] = self.snapshot
+
+        # Step 2: create it and say which one, for the run's log
+        sandbox = self.client.create(CreateSandboxFromSnapshotParams(**params_kwargs))
+        debug(f'tool_daytona: created sandbox {getattr(sandbox, "id", "?")}')
         return sandbox
 
-    def drop_sandbox(self, sandbox: Sandbox) -> None:
-        """Forget a sandbox the server reports gone.
+    def find_sandbox(self, sandbox_id: str) -> Sandbox | None:
+        """The sandbox ``sandbox_id`` names when it is still running, else None.
 
-        Being ephemeral, the sandbox is deleted server-side once the
-        inactivity auto-stop fires; dropping the stale handle lets the next
-        get_sandbox() call create a fresh one instead of failing forever.
+        A sandbox in any other state is treated as gone: an ephemeral sandbox
+        that stopped is being deleted, and one that failed is no working area.
         """
-        with self._sandbox_lock:
-            if self.sandbox is sandbox:
-                self.sandbox = None
-
-    def validateConfig(self) -> None:
+        # Step 1: look it up by id; Daytona answers not found once it is deleted
         try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str((cfg.get('apikey') or '')).strip()
-            if not apikey:
-                warning('apikey is required')
-        except Exception as e:
-            warning(str(e))
+            sandbox = self.client.get(sandbox_id)
+        except DaytonaNotFoundError:
+            return None
+
+        # Step 2: only a started sandbox is reused
+        return sandbox if getattr(sandbox, 'state', None) == 'started' else None
 
     def endGlobal(self) -> None:
-        if self.sandbox is not None:
-            try:
-                self.sandbox.delete()
-            except Exception as e:
-                # The sandbox is ephemeral with auto-stop, so a failed delete
-                # only delays cleanup until the inactivity timer fires.
-                warning(f'tool_daytona: sandbox delete failed: {e}')
-            finally:
-                self.sandbox = None
+        """Drop the client; callers' sandboxes are not this configuration's to delete."""
         self.client = None
+        self.toolbox = None

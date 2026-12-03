@@ -79,7 +79,9 @@ class IInstance(MediaInstance):
                 if not media.get('has_video'):
                     raise ValueError('The file has no video track')
                 label, at_ms, crop, width = media_lib.still_entry(row)
-                data = media_lib.cut_still(local, at_ms, crop, media=media, width=width, quality=quality)
+                data = media_lib.cut_still(
+                    local, at_ms, crop, process=self.process, media=media, width=width, quality=quality
+                )
             except Exception as exc:  # noqa: BLE001 — one invalid still does not discard others
                 warning(f'{NODE}: no still for {label}: {exc}')
                 failed.append(label)
@@ -140,7 +142,7 @@ class IInstance(MediaInstance):
             debug(f'{NODE}: no image descriptor for {name}: {exc}')
             payload = b''
         mime = 'image/jpeg'
-        chunk_bytes = self.IGlobal.config['chunk_bytes']
+        chunk_bytes = int(self.settings.chunk_kb) * 1024
         self.instance.writeImage(AVI_ACTION.BEGIN, mime, payload)
         try:
             for at in range(0, len(data), chunk_bytes):
@@ -159,7 +161,7 @@ class IInstance(MediaInstance):
         which on a long recording is the difference between a second and a
         minute per ten minutes of picture.
         """
-        cfg = self.IGlobal.config
+        cfg = self.settings
         span = common_media.parse_range(ctx.get('range')) or (0, int(media.get('duration_ms') or 0))
         windows = common_media.parse_ranges(ctx.get('ranges'))
         wanted = as_bool(ctx.get('scan'), True)
@@ -176,6 +178,7 @@ class IInstance(MediaInstance):
             scan = levels_lib.scan_levels(
                 local,
                 work,
+                process=self.process,
                 start_ms=span[0],
                 end_ms=span[1],
                 silence_db=float(ctx.get('silence_db') or cfg['silence_db']),
@@ -189,7 +192,7 @@ class IInstance(MediaInstance):
             )
             if windows:
                 scan['ranges'] = (
-                    levels_lib.measure_ranges(local, windows)
+                    levels_lib.measure_ranges(local, windows, process=self.process)
                     if media.get('has_audio')
                     else [{'start': a, 'end': b, 'rms_db': None} for a, b in windows]
                 )
