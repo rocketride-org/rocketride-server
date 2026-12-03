@@ -107,6 +107,58 @@ def test_a_url_written_at_the_root_is_named_too():
 
 
 # -----------------------------------------------------------------------------
+# Nothing a pipe relied on is dropped without a word (R344 O3, O4, O6)
+# -----------------------------------------------------------------------------
+
+
+def test_an_objstore_pipe_names_its_region_for_the_connection():
+    # A store that checks the region (Wasabi, Ceph zones, R2's auto) refuses a signature made for another
+    config = _saved(
+        'objstore',
+        {'url': 'https://s3.eu-central-2.wasabisys.com', 'region': 'eu-central-2', 'accessKey': 'k', 'secretKey': 's'},
+        ['b/*'],
+    )
+    result, kept = _convert('objstore', config)
+
+    assert not result.errors, result.errors
+    assert any(
+        'used the region eu-central-2: set the region of its S3 connection to eu-central-2' in m
+        for m in _messages(result.warnings)
+    )
+    assert 'parameters' not in kept
+
+
+@pytest.mark.parametrize('provider', _SERVICES)
+@pytest.mark.parametrize('use_ssl, scheme', [(False, 'http://'), (True, 'https://')])
+def test_a_pipe_names_its_use_ssl_and_the_scheme_it_chose(provider, use_ssl, scheme):
+    parameters = {'url': 'minio.lan:9000', 'useSSL': use_ssl, 'accessKey': 'k', 'secretKey': 's'}
+    if provider == 'aws':
+        parameters['region'] = 'us-east-1'
+    result, kept = _convert(provider, _saved(provider, parameters, ['b/*']))
+
+    assert not result.errors, result.errors
+    (message,) = [m for m in _messages(result.warnings) if 'useSSL' in m]
+    assert f'this pipe set useSSL to {use_ssl}:' in message
+    assert f'{scheme} for {use_ssl}' in message
+    assert 'parameters' not in kept
+
+
+def test_an_aws_pipe_names_a_custom_url_ahead_of_the_public_endpoint():
+    # A VPC or FIPS endpoint the node used in place of the region's own
+    url = 'https://bucket.vpce-0123-abcd.s3.us-east-1.vpce.amazonaws.com'
+    config = _saved('aws', {'region': 'us-east-1', 'url': url, 'accessKey': 'k', 'secretKey': 's'}, ['b/*'])
+    result, kept = _convert('aws', config)
+
+    assert not result.errors, result.errors
+    assert any(
+        f"this pipe sent its requests to {url}, not the region's public S3 endpoint: choose an S3 connection "
+        f'whose endpoint is {url}' in m
+        for m in _messages(result.warnings)
+    )
+    assert 'parameters' not in kept
+
+
+# -----------------------------------------------------------------------------
 # aws: the region is named
 # -----------------------------------------------------------------------------
 
@@ -119,7 +171,9 @@ def test_an_aws_pipe_names_its_region(region):
     assert not result.errors, result.errors
     # The endpoint named for the region's partition: a China region's is under .amazonaws.com.cn (R333)
     (message,) = [m for m in _messages(result.warnings) if f'used the region {region}:' in m]
-    assert f'choose an S3 connection whose endpoint is the S3 endpoint of {region}' in message
+    assert (
+        f'choose an S3 connection whose region is {region} and whose endpoint is the S3 endpoint of {region}' in message
+    )
     assert f's3.{region}.amazonaws.com, or s3.{region}.amazonaws.com.cn in a China region' in message
     assert 'https://s3.' not in message
     assert 'parameters' not in kept and 'aws-secret' not in str(kept)

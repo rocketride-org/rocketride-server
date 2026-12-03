@@ -172,6 +172,25 @@
 			{
 				"key": "url",
 				"message": "this pipe used the S3-compatible store {value}: choose an S3 connection with that endpoint in Settings > Agent Connections"
+			},
+			// The region the requests were signed for is the connection's now: a store that checks it
+			// (Wasabi, Ceph zones, R2's "auto") refuses a signature made for another
+			{
+				"key": "parameters.region",
+				"message": "this pipe used the region {value}: set the region of its S3 connection to {value} in Settings > Agent Connections"
+			},
+			{
+				"key": "region",
+				"message": "this pipe used the region {value}: set the region of its S3 connection to {value} in Settings > Agent Connections"
+			},
+			// useSSL chose the scheme of a URL written without one: the connection's endpoint names it now
+			{
+				"key": "parameters.useSSL",
+				"message": "this pipe set useSSL to {value}: its S3 connection's endpoint names the scheme now, https:// for True, http:// for False"
+			},
+			{
+				"key": "useSSL",
+				"message": "this pipe set useSSL to {value}: its S3 connection's endpoint names the scheme now, https:// for True, http:// for False"
 			}
 		],
 		// The buckets a pipe read were the first segments of its include paths: they are the node's scope now
