@@ -90,15 +90,15 @@ The conversion names the account, the suffix and the containers it found, so
 the connection is chosen for them. A pipe whose include path starts with a
 pattern, or with a container its listed containers leave out, is refused.
 
-Two kinds of saved pipe need a change by hand, and the node says which when it
-is validated or started:
+An account's system containers (`$root`, `$web`, `$logs`) are containers like
+any other: list them in `containers` and in the node's connection by those
+names.
 
-- One that read an account's system container (`$root`, `$web`, `$logs`): a
-  connection allows named containers only, so the proxy cannot serve it. Move
-  its blobs to a named container and list that one.
-- One that wrote (an export) with no include paths: the conversion finds no
-  container, so `containers` is empty. The node names the container its store
-  path writes into; list it in `containers` and in the node's connection.
+One kind of saved pipe needs a change by hand, and the node says so when it is
+validated or started: one that wrote (an export) with no include paths. The
+conversion finds no container, so `containers` is empty. The node names the
+container its store path writes into; list it in `containers` and in the
+node's connection.
 
 The node's endpoint is now keyed by the account label and the node's id (it was
 the account name and the endpoint suffix), so a converted pipe keys a new

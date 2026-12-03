@@ -75,21 +75,18 @@ struct BlobConfig {
 
     //---------------------------------------------------------------------
     /// @details
-    ///		Why one of the account's system containers ($root, $web, $logs)
-    ///		cannot be reached, or empty for any other name. The node read
-    ///		them before E5, but a connection allows named containers only,
-    ///		so the proxy can never serve one: said so, never the name rule
-    ///		(R334)
+    ///		Whether a container is one of the account's system containers:
+    ///		$root (the account's default), $web (a static website) and
+    ///		$logs (the service's own logs). The node read them before E5;
+    ///		a connection allows them by name like any other, and the proxy
+    ///		judges them as the SDK sends them, $web or %24web (R344 group 6,
+    ///		replacing R334's refusal)
     ///	@param[in]	container
     ///		The container's name
     //---------------------------------------------------------------------
-    static Text systemContainerProblem(TextView container) noexcept {
-        if (container.empty() || container.front() != '$') return {};
-        return _ts("The account's system container '", container,
-                   "' cannot be reached through the egress proxy, whose "
-                   "connections allow named containers only: move its blobs "
-                   "to a named container, and list that one in containers "
-                   "and in the node's Azure Blob Storage connection");
+    static bool isSystemContainer(TextView container) noexcept {
+        return container == "$root" || container == "$web" ||
+               container == "$logs";
     }
 
     //---------------------------------------------------------------------
@@ -113,7 +110,7 @@ struct BlobConfig {
     /// @details
     ///		Why a container name is not one Azure takes (3 to 63 lowercase
     ///		letters, digits and single hyphens, starting and ending with a
-    ///		letter or digit), or empty when it is
+    ///		letter or digit, or a system container's), or empty when it is
     ///	@param[in]	container
     ///		The container's name
     //---------------------------------------------------------------------
@@ -122,8 +119,7 @@ struct BlobConfig {
             return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
         };
 
-        if (auto problem = systemContainerProblem(container); !problem.empty())
-            return problem;
+        if (isSystemContainer(container)) return {};
 
         if (container.size() < 3)
             return "Container name must be at least 3 characters";
@@ -224,9 +220,6 @@ struct BlobConfig {
             serviceConfig.serviceMode == SERVICE_MODE::TARGET &&
             !serviceConfig.storePath.empty()) {
             const Text container = Path{serviceConfig.storePath.front()}[0];
-            if (auto problem = systemContainerProblem(container);
-                !problem.empty())
-                return APERR(Ec::InvalidParam, problem);
             return APERR(
                 Ec::InvalidParam,
                 _ts("The store path writes into the container '", container,
@@ -245,9 +238,6 @@ struct BlobConfig {
             if (path.empty()) return {};
             Path within{path};
             Text container = within[0];
-            if (auto problem = systemContainerProblem(container);
-                !problem.empty())
-                return APERR(Ec::InvalidParam, problem);
             if (ap::globber::containsWildcard(container))
                 return APERR(
                     Ec::InvalidParam,

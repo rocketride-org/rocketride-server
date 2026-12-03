@@ -854,29 +854,65 @@ TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
 }
 
 TEST_CASE(
-    "azure: a system container or a target with no containers is named, with "
-    "what to do") {
-    // R334: a converted pipe that read $root, or wrote with no include
-    // paths, is told why it cannot start and what to change, never a
-    // generic name rule
+    "azure: the account's system containers are read and written like any "
+    "other") {
+    // R344 group 6: the node read $root, $web and $logs before E5; a
+    // connection allows them by name, so a converted pipe keeps them
+    // (R334 had refused them)
     Rig rig;
+    auto service = rig.settings("source");
+    service["containers"] = json::ValueType::arrayValue;
+    for (const auto *container : {"$root", "$web", "$logs"})
+        service["containers"].append(container);
+    service["include"].append("$web/site");
+    auto endpoint = rig.source(service);
+    REQUIRE_NO_ERROR(endpoint);
 
-    SECTION("a system container in containers, or first in a path") {
-        for (const auto *container : {"$root", "$web", "$logs"}) {
-            INFO("container " << container);
-            auto service = rig.settings("source");
-            service["containers"] = json::ValueType::arrayValue;
-            service["containers"].append(container);
-            REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
-                          _ts("The account's system container '", container,
-                              "' cannot be reached through the egress proxy"));
-        }
-        auto service = rig.settings("source");
-        service["include"].append("$root/docs");
-        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
-                      "The account's system container '$root' cannot be "
-                      "reached through the egress proxy");
-    }
+    // The root lists them, as it lists any listed container
+    std::vector<Text> containers;
+    engine::store::Path root{Account};
+    REQUIRE_NO_ERROR((*endpoint)->scanObjects(root, [&](Entry &entry) -> Error {
+        containers.push_back(entry.name());
+        return {};
+    }));
+    REQUIRE(containers == std::vector<Text>{"$root", "$web", "$logs"});
+
+    // A scan of one goes to the proxy under its own name, as the SDK writes it
+    engine::store::Path path{_ts(Account, "/$web/site")};
+    REQUIRE_NO_ERROR(
+        (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
+    auto requests = rig.proxy.requests();
+    REQUIRE(requests.size() == 1);
+    REQUIRE((requests[0].path == "/h/azure_blob/$web" ||
+             requests[0].path == "/h/azure_blob/%24web"));
+    REQUIRE(requests[0].params()["restype"] == "container");
+    requireEgress(requests);
+    REQUIRE(rig.trap.requests().empty());
+
+    // A target writes into one; a name that only looks like one is refused
+    auto target = rig.settings("target");
+    target["containers"] = json::ValueType::arrayValue;
+    target["containers"].append("$web");
+    target["parameters"]["storePath"] = "$web/out";
+    auto job = Rig::taskOf(target);
+    auto config = job["config"];
+    auto node = config["service"];
+    REQUIRE_NO_ERROR(IServiceEndpoint::getTargetEndpoint(
+        {.jobConfig = job,
+         .taskConfig = config,
+         .serviceConfig = node,
+         .openMode = OPEN_MODE::TARGET}));
+    auto lookalike = rig.settings("source");
+    lookalike["containers"].append("$web2");
+    REQUIRE_ERROR(rig.source(lookalike), Ec::InvalidParam,
+                  "Container name must start and end with a lowercase letter "
+                  "or number");
+}
+
+TEST_CASE("azure: a target with no containers is named, with what to do") {
+    // R334: a converted pipe that wrote with no include paths is told why
+    // it cannot start and what to change, never a generic name rule
+    Rig rig;
 
     SECTION("a target with no containers names its store path's container") {
         auto service = rig.settings("target");
