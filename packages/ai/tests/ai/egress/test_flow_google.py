@@ -197,6 +197,20 @@ def test_each_registered_flow_mints_with_its_own_scope(name):
     assert _decode(endpoint.forms[0]['assertion'].split('.')[1])['scope'] == SCOPES[name]
 
 
+def test_the_read_only_storage_flow_asks_for_read_only_storage_and_nothing_else():
+    # a read-only node's token itself cannot write, whatever a rule lets through
+    clock, endpoint = Clock(), Endpoint()
+
+    async def mint():
+        async with _client(endpoint) as client:
+            await _flow(clock, 'google-service-account-storage-read').fields(grant(), client)
+
+    asyncio.run(mint())
+    scope = _decode(endpoint.forms[0]['assertion'].split('.')[1])['scope']
+    assert scope.split() == ['https://www.googleapis.com/auth/devstorage.read_only']
+    assert 'google-service-account-storage-read' in FLOWS
+
+
 def test_a_flow_name_with_no_scope_is_refused():
     with pytest.raises(ValueError):
         GoogleServiceAccount('google-service-account-gmail')

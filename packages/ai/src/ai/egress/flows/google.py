@@ -106,6 +106,8 @@ ASSERTION_LIFE = 3600
 SCOPES: Mapping[str, str] = {
     'google-service-account-datastore': 'https://www.googleapis.com/auth/datastore',
     'google-service-account-storage': 'https://www.googleapis.com/auth/devstorage.read_write',
+    # for a node that only reads: its token itself cannot write, whatever a rule lets through
+    'google-service-account-storage-read': 'https://www.googleapis.com/auth/devstorage.read_only',
     'google-service-account-cloud-platform': 'https://www.googleapis.com/auth/cloud-platform',
 }
 
