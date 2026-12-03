@@ -125,9 +125,10 @@ def test_the_schema_flags_exactly_the_per_call_knobs(logical_type):
 def test_the_control_config_refuses_every_param(logical_type):
     _require(logical_type)
     stored = DETECT_OPEN_VOCAB if logical_type == 'detect' else {}
-    # Ollama needs no key, and Gemini's and Mistral's are their connections' (Agent Connections)
+    # Ollama needs no key, and the OpenAI, Gemini and Mistral nodes' keys are their connections' (Agent Connections)
     if logical_type.startswith('image_vision_') and logical_type not in (
         'image_vision_ollama',
+        'image_vision_openai',
         'image_vision_gemini',
         'image_vision_mistral',
     ):
@@ -327,7 +328,7 @@ def test_face_detection_formats_landmarks_per_call(monkeypatch):
 
 #: node -> (the control's stored config, the schema's default model, another model a call picks)
 DRIVERS = {
-    'llm_vision_openai': ({'apikey': 'sk-test'}, 'gpt-4.1', 'gpt-4o'),
+    'llm_vision_openai': ({}, 'gpt-4.1', 'gpt-4o'),
     'llm_vision_gemini': ({}, 'models/gemini-2.5-flash', 'models/gemini-2.5-pro'),
     'llm_vision_mistral': ({}, 'mistral-large-2512', 'mistral-small-2506'),
     'llm_vision_ollama': ({}, 'llama3.2-vision:11b', 'llava:7b'),
@@ -516,6 +517,7 @@ THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama
 #: The drivers whose IGlobal passes the node's connection at the egress proxy (``self.server.credential()``),
 #: each with the proxy's URL for its connection type
 EGRESS_DRIVERS = {
+    'llm_vision_openai': 'http://127.0.0.1:7480/h/openai/v1',
     'llm_vision_gemini': 'http://127.0.0.1:7480/h/gemini',
     'llm_vision_mistral': 'http://127.0.0.1:7480/h/mistral',
 }
@@ -592,7 +594,7 @@ def test_the_context_window_is_the_one_the_call_resolved(monkeypatch, node):
 def test_a_vision_chat_outside_a_call_refuses_to_guess_its_model(monkeypatch):
     module, fakes = PROVIDERS['llm_vision_openai']([])
     chat = _load_driver(monkeypatch, 'llm_vision_openai', module, fakes).Chat(
-        'test', _vision_config('llm_vision_openai'), {}, process=ProcessApi()
+        'test', _vision_config('llm_vision_openai'), {}, egress_credential(), process=ProcessApi()
     )
     with pytest.raises(RuntimeError, match='no call is being served'):
         chat.chat(_image_question())

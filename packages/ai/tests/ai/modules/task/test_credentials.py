@@ -220,7 +220,19 @@ class _Egress:
     """The running egress service, as far as a control reads it: each node's value, and every forget."""
 
     #: The types it serves: the tests' store's, and the LLM nodes'
-    SERVED = ('qdrant', 'openai', 'anthropic', 'gemini', 'mistral')
+    SERVED = (
+        'qdrant',
+        'openai',
+        'anthropic',
+        'gemini',
+        'mistral',
+        'xai',
+        'perplexity',
+        'deepseek',
+        'dashscope',
+        'openai_compatible',
+        'nebius',
+    )
 
     def __init__(self) -> None:
         self.forgotten: List[str] = []
@@ -1612,7 +1624,18 @@ async def test_a_literal_scope_field_runs_end_to_end_beside_a_field_no_scope_rea
 
 #: The LLM nodes that reach their providers through a connection, and the type each declares
 #: (``"credentials": {"type": ...}`` in nodes/src/nodes/<node>/services.json): no scopes.
-LLMS = {'llm_openai': 'openai', 'llm_anthropic': 'anthropic', 'llm_gemini': 'gemini', 'llm_mistral': 'mistral'}
+LLMS = {
+    'llm_openai': 'openai',
+    'llm_anthropic': 'anthropic',
+    'llm_gemini': 'gemini',
+    'llm_mistral': 'mistral',
+    'llm_xai': 'xai',
+    'llm_perplexity': 'perplexity',
+    'llm_deepseek': 'deepseek',
+    'llm_qwen': 'dashscope',
+    'llm_openai_api': 'openai_compatible',
+    'llm_nebius': 'nebius',
+}
 
 
 @pytest.fixture

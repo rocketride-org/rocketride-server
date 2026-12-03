@@ -234,7 +234,7 @@ SCHEMAS = {
         {},
     ),
     'audio_tts': (['kokoro_voice'], [], {}),
-    'embedding_openai': (['model'], ['model'], {'apikey': 'k1'}),
+    'embedding_openai': (['model'], ['model'], {}),
     'embedding_transformer': (
         ['custom.truncate_dim', 'custom.document_prefix', 'custom.query_prefix'],
         ['custom.truncate_dim'],

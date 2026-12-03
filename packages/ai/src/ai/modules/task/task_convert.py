@@ -100,6 +100,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from .address import SEGMENT_PATTERN
 
@@ -342,16 +343,55 @@ def _endpoint_text(value: Any) -> str:
     return str(value).strip().rstrip('/').lower() if value is not None else ''
 
 
-def _values_named(config: Mapping[str, Any], key: str) -> List[Any]:
+def _named_value(value: Any) -> str:
     """
-    Every value the stored config holds under ``key``.
+    A stored value as a ``legacy.warn`` message names it: trimmed, and a URL without what could be a secret.
+
+    The message is shown to the person and may be logged, so a URL loses its
+    userinfo, query and fragment (``https://user:secret@host/v1?key=x`` is
+    named ``https://host/v1``). A value that is URL-like but cannot be parsed
+    as one (an unmatched ``[``, or userinfo or a query with no scheme and
+    host) is named by a fixed marker instead, since what in it is a secret
+    cannot be told. Any other value (a region, a ``${...}``) is named as
+    written.
+
+    Args:
+        value: The stored value.
+
+    Returns:
+        The text to name.
+    """
+    text = str(value).strip() if value is not None else ''
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return _UNPARSABLE_URL
+    if parts.scheme and parts.netloc:
+        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+    if '@' in text or '?' in text or '#' in text:
+        return _UNPARSABLE_URL
+    return text
+
+
+#: What a warning names in place of a URL-like value that cannot be parsed (and so cannot be redacted).
+_UNPARSABLE_URL = '(a URL that could not be parsed; open the pipe to see it)'
+
+
+def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List[Any]:
+    """
+    Every value the stored config holds under ``key``, where it takes effect.
 
     Read as a dropped key is: the key itself or a dotted key ending in it at
-    the root, and the key inside any block (a profile- or branch-named group).
+    the root, and the key inside a block (a profile- or branch-named group),
+    but only a block in ``active``. A block no selector names is inactive: a
+    switch of the selector writes one key and leaves the other branch's block
+    in the file, never read, so its values say nothing about where the pipe
+    runs.
 
     Args:
         config: The stored config.
         key: The key's short name.
+        active: The names of the blocks that take effect (``_Component.active_blocks``).
 
     Returns:
         The values found, in no particular order.
@@ -362,7 +402,7 @@ def _values_named(config: Mapping[str, Any], key: str) -> List[Any]:
             continue
         if name == key or name.split('.')[-1] == key:
             found.append(value)
-        elif isinstance(value, dict):
+        elif isinstance(value, dict) and name in active:
             found.extend(inner for inner_name, inner in value.items() if inner_name == key)
     return found
 
@@ -391,6 +431,58 @@ class _Component:
 
     # ---- refusal ------------------------------------------------------------
 
+    def active_blocks(self, config: Mapping[str, Any]) -> Set[str]:
+        """
+        The names of the config's blocks that take effect: the ones a selector names.
+
+        A block is a profile- or branch-named group. It takes effect when a
+        value at the root names it (``"profile": "cloud-chat"`` in an old
+        config, ``"model": "custom"`` in a current one), or when it is the
+        legacy default profile of an old config that stores no selector. Any
+        other block was left by an earlier selection and is never read.
+
+        Fail closed: when a stored selector's value cannot be resolved (not one
+        of the legacy profiles or of the schema selector's branches: an
+        unknown name, a case mismatch, a ``${...}``), which block takes effect
+        is unknown, so EVERY block counts, and an endpoint in any of them is
+        read.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The block names.
+        """
+        if self._selector_unresolved(config):
+            return {name for name, value in config.items() if isinstance(name, str) and isinstance(value, dict)}
+        names = {value for value in config.values() if isinstance(value, str)}
+        default = self.legacy.get('default')
+        if self.selector_key not in config and isinstance(default, str):
+            names.add(default)
+        return names
+
+    def _selector_unresolved(self, config: Mapping[str, Any]) -> bool:
+        """
+        Whether a selector the config stores holds a value that names no profile or branch.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            True when the legacy selector's value is not a legacy profile, or a
+            schema selector's value is not one of its branches.
+        """
+        if self.selector_key in config:
+            value = config[self.selector_key]
+            if not isinstance(value, str) or value not in self.profiles:
+                return True
+        for selector in self.plan.selectors:
+            if selector.path in config:
+                value = config[selector.path]
+                if not isinstance(value, str) or value not in selector.branches:
+                    return True
+        return False
+
     def refusal(self, config: Mapping[str, Any]) -> Optional[str]:
         """
         The fixed message of the first ``legacy.refuse`` rule the stored config meets, or None.
@@ -414,7 +506,10 @@ class _Component:
         """
         # A malformed rule is skipped, never raised on: a refuse block or a value list that is
         # not a list (a string would be read a character at a time). The shipped rules are
-        # checked well formed in CI (test_every_shipped_refuse_rule_is_well_formed)
+        # checked well formed in CI (test_every_shipped_refuse_rule_is_well_formed).
+        # Only the blocks that take effect are read: one an earlier selection left
+        # behind never refuses the pipe
+        active = self.active_blocks(config)
         rules = self.legacy.get('refuse')
         for rule in rules if isinstance(rules, list) else []:
             if not isinstance(rule, dict):
@@ -427,11 +522,48 @@ class _Component:
                 continue
             refused = {_endpoint_text(value) for value in refused_values}
             allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
-            for value in _values_named(config, key):
+            for value in _values_named(config, key, active):
                 text = _endpoint_text(value)
                 if text in refused or (allowed is not None and text and text not in allowed):
                     return message
         return None
+
+    def notices(self, config: Mapping[str, Any]) -> List[str]:
+        """
+        The ``legacy.warn`` messages for the values the stored config holds, each naming its value.
+
+        A key the node dropped whose value said WHERE requests went (a region, a
+        server's URL) is never dropped silently: the conversion reports the
+        value it held, so the person who picks the node's connection picks one
+        for that place. Each rule names a ``key``, matched as a dropped key is,
+        and a ``message`` in which ``{value}`` stands for the stored value
+        (trimmed; a URL without its userinfo, query or fragment, see
+        ``_named_value``). One message per distinct non-empty value. Applies
+        to a current config and an old one alike, reading only the blocks
+        that take effect (``active_blocks``).
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The messages, in rule order.
+        """
+        # A malformed rule is skipped, as a refuse rule is; the shipped ones are checked in CI
+        active = self.active_blocks(config)
+        found: List[str] = []
+        rules = self.legacy.get('warn')
+        for rule in rules if isinstance(rules, list) else []:
+            if not isinstance(rule, dict):
+                continue
+            key, message = rule.get('key'), rule.get('message')
+            if not isinstance(key, str) or not isinstance(message, str) or '{value}' not in message:
+                continue
+            for value in _values_named(config, key, active):
+                text = _named_value(value)
+                notice = message.replace('{value}', text)
+                if text and notice not in found:
+                    found.append(notice)
+        return found
 
     # ---- detection ----------------------------------------------------------
 
@@ -940,6 +1072,8 @@ def convert_pipeline(
         if refusal is not None:
             _note(result.errors, component_id, refusal)
             continue
+        # A dropped key that said where requests went is named, in either shape, never dropped silently
+        notices = worker.notices(config)
         less = worker.current_less_dropped(config)
         if less is not None:
             # Current but for keys the node dropped: they go, and nothing else changes
@@ -951,11 +1085,13 @@ def convert_pipeline(
                 component_id,
                 f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
             )
+            for message in notices:
+                _note(result.warnings, component_id, message)
             continue
         if not worker.is_old_shape(config):
             continue
         converted = worker.convert(config)
-        for message in worker.warnings:
+        for message in [*worker.warnings, *notices]:
             _note(result.warnings, component_id, message)
         for message in worker.errors:
             _note(result.errors, component_id, message)

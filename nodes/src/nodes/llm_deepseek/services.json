@@ -81,16 +81,11 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list.
+	//		(the generation settings) sit at the root and are stored flat.
+	//		The "custom" branch takes a model id the catalog does not list; the
+	//		DeepSeek API serves it.
 	//
 	"propertyDefinitions": {
-		"llm_deepseek.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "DeepSeek API key (cloud models; local models need none)",
-			"env": "ROCKETRIDE_LLM_DEEPSEEK_APIKEY",
-			"required": false
-		},
 		"llm_deepseek.customModel": {
 			"param": true,
 			"tool": false,
@@ -116,12 +111,6 @@
 			"description": "Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it.",
 			"minimum": 1024,
 			"default": 4096
-		},
-		"llm_deepseek.custom.serverbase": {
-			"type": "string",
-			"title": "Server URL",
-			"description": "Base URL of the OpenAI-compatible endpoint serving the model",
-			"default": "https://api.deepseek.com/v1"
 		}
 	},
 	//
@@ -142,88 +131,21 @@
 					"title": "Cloud Reasoner",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
 				"deepseek-chat": {
 					"title": "Cloud Chat",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
-					]
-				},
-				"deepseek-r1:1.5b": {
-					"title": "deepseek-r1-1_5b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" }
-					]
-				},
-				"deepseek-r1:7b": {
-					"title": "deepseek-r1-7b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" }
-					]
-				},
-				"deepseek-r1:8b": {
-					"title": "deepseek-r1-8b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" }
-					]
-				},
-				"deepseek-r1:14b": {
-					"title": "deepseek-r1-14b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" }
-					]
-				},
-				"deepseek-r1:32b": {
-					"title": "deepseek-r1-32b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" }
-					]
-				},
-				"deepseek-r1:70b": {
-					"title": "deepseek-r1-70b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" }
-					]
-				},
-				"deepseek-r1:671b": {
-					"title": "deepseek-r1-671b",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" }
-					]
-				},
-				"deepseek-v3": {
-					"title": "deepseek-v3",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
-						{ "base": "llm.local.serverbase", "default": "http://localhost:11434/v1" }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
 					]
 				},
 				"deepseek-chat-v3-0324": {
 					"title": "DeepSeek: DeepSeek V3 0324",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 147456 },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 147456 }
 					]
 				},
 				"deepseek-chat-v3.1": {
@@ -231,8 +153,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 144900 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-r1": {
@@ -240,8 +161,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 64000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 16000 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-r1-0528": {
@@ -249,8 +169,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-r1-distill-llama-70b": {
@@ -258,8 +177,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 8192 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 7372 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v3.1-terminus": {
@@ -267,8 +185,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v3.2": {
@@ -276,8 +193,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v3.2-exp": {
@@ -285,8 +201,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v4-flash": {
@@ -294,8 +209,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v4-pro": {
@@ -303,8 +217,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v4-flash-0731": {
@@ -312,8 +225,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1310720 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v4-flash-latest": {
@@ -321,8 +233,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1310720 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 393216 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v4-flash-vision-exp": {
@@ -330,8 +241,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v4-pro-0813": {
@@ -339,8 +249,7 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "serverbase", "type": "constant", "default": "https://api.deepseek.com/v1" }
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"custom": {
@@ -348,22 +257,35 @@
 					"properties": [
 						"llm_deepseek.customModel",
 						"llm_deepseek.custom.modelTotalTokens",
-						"llm_deepseek.custom.modelOutputTokens",
-						"llm_deepseek.custom.serverbase"
+						"llm_deepseek.custom.modelOutputTokens"
 					]
 				}
 			}
-		},
-		"llm_deepseek.apikey"
+		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches DeepSeek with: a keyring connection
+	//		of the shared "deepseek" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//		The node reaches only the DeepSeek API: a model on a server of your
+	//		own belongs to llm_openai_api with an OpenAI-compatible connection.
+	//
+	"credentials": { "type": "deepseek" },
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (${NAME} reads the environment).
 	//
 	"test": {
 		"profiles": ["deepseek-reasoner"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -384,82 +306,21 @@
 				"model": "deepseek-reasoner",
 				"modelSource": "manual",
 				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "https://api.deepseek.com/v1",
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"cloud-chat": {
 				"title": "Cloud Chat",
 				"model": "deepseek-chat",
 				"modelSource": "manual",
 				"modelTotalTokens": 163840,
-				"modelOutputTokens": 16384,
-				"serverbase": "https://api.deepseek.com/v1",
-				"apikey": ""
-			},
-			"deepseek-r1-1_5b": {
-				"model": "deepseek-r1:1.5b",
-				"modelSource": "manual",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "http://localhost:11434/v1"
-			},
-			"deepseek-r1-7b": {
-				"model": "deepseek-r1:7b",
-				"modelSource": "manual",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "http://localhost:11434/v1"
-			},
-			"deepseek-r1-8b": {
-				"model": "deepseek-r1:8b",
-				"modelSource": "manual",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "http://localhost:11434/v1"
-			},
-			"deepseek-r1-14b": {
-				"model": "deepseek-r1:14b",
-				"modelSource": "manual",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "http://localhost:11434/v1"
-			},
-			"deepseek-r1-32b": {
-				"model": "deepseek-r1:32b",
-				"modelSource": "manual",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "http://localhost:11434/v1"
-			},
-			"deepseek-r1-70b": {
-				"model": "deepseek-r1:70b",
-				"modelSource": "manual",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "http://localhost:11434/v1"
-			},
-			"deepseek-r1-671b": {
-				"model": "deepseek-r1:671b",
-				"modelSource": "manual",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "http://localhost:11434/v1"
-			},
-			"deepseek-v3": {
-				"model": "deepseek-v3",
-				"modelSource": "manual",
-				"modelTotalTokens": 128000,
-				"modelOutputTokens": 4096,
-				"serverbase": "http://localhost:11434/v1"
+				"modelOutputTokens": 16384
 			},
 			"deepseek-chat-v3-0324": {
 				"title": "DeepSeek: DeepSeek V3 0324",
 				"model": "deepseek-chat-v3-0324",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 163840,
-				"modelOutputTokens": 147456,
-				"apikey": ""
+				"modelOutputTokens": 147456
 			},
 			"deepseek-chat-v3-1": {
 				"title": "DeepSeek: DeepSeek V3.1",
@@ -467,7 +328,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 163840,
 				"modelOutputTokens": 144900,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -478,7 +338,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 64000,
 				"modelOutputTokens": 16000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -489,7 +348,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 163840,
 				"modelOutputTokens": 32768,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -500,7 +358,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 8192,
 				"modelOutputTokens": 7372,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -512,8 +369,7 @@
 				"modelTotalTokens": 32768,
 				"modelOutputTokens": 32768,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"deepseek-r1t2-chimera": {
 				"title": "TNG: DeepSeek R1T2 Chimera",
@@ -522,8 +378,7 @@
 				"modelTotalTokens": 163840,
 				"modelOutputTokens": 163840,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"deepseek-v3-1-nex-n1": {
 				"title": "Nex AGI: DeepSeek V3.1 Nex N1",
@@ -532,8 +387,7 @@
 				"modelTotalTokens": 131072,
 				"modelOutputTokens": 163840,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"deepseek-v3-1-terminus": {
 				"title": "DeepSeek: DeepSeek V3.1 Terminus",
@@ -541,7 +395,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 163840,
 				"modelOutputTokens": 32768,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -552,7 +405,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 163840,
 				"modelOutputTokens": 65536,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -563,7 +415,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 163840,
 				"modelOutputTokens": 65536,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -575,8 +426,7 @@
 				"modelTotalTokens": 163840,
 				"modelOutputTokens": 163840,
 				"deprecated": true,
-				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
-				"apikey": ""
+				"migration": "Model no longer listed in OpenRouter. Please select a current model."
 			},
 			"deepseek-v4-flash": {
 				"title": "DeepSeek: DeepSeek V4 Flash",
@@ -584,7 +434,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 384000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -595,7 +444,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1048576,
 				"modelOutputTokens": 384000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -608,8 +456,7 @@
 				"modelOutputTokens": 131072,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"deepseek-v4-flash-0731-batch": {
 				"title": "DeepSeek: DeepSeek V4 Flash 0731 (batch)",
@@ -621,8 +468,7 @@
 				"migration": "OpenRouter batch routing alias — the DeepSeek API serves no model with this ID. Please use 'deepseek-v4-flash-0731' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"deepseek-v4-flash-latest": {
 				"title": "DeepSeek V4 Flash Latest",
@@ -632,8 +478,7 @@
 				"modelOutputTokens": 393216,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"deepseek-v4-flash-vision-exp": {
 				"title": "DeepSeek: DeepSeek V4 Flash Vision Exp",
@@ -643,8 +488,7 @@
 				"modelOutputTokens": 384000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"deepseek-v4-pro-0813": {
 				"title": "DeepSeek: DeepSeek V4 Pro 0813",
@@ -654,8 +498,7 @@
 				"modelOutputTokens": 384000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"deepseek-v4-pro-0813-batch": {
 				"title": "DeepSeek: DeepSeek V4 Pro 0813 (batch)",
@@ -667,15 +510,70 @@
 				"migration": "OpenRouter batch routing alias — the DeepSeek API serves no model with this ID. Please use 'deepseek-v4-pro-0813' instead.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			}
 		},
 		"dropped": [
+			"apikey",
 			"capabilities",
 			"deprecated",
 			"migration",
-			"modelSource"
+			"modelSource",
+			"serverbase"
+		],
+		//
+		// The node reaches only the DeepSeek API (its "deepseek" connection).
+		// A pipe saved on a server of its own (one of the Ollama-served
+		// profiles or models the node used to offer, or a server URL other
+		// than the DeepSeek API's) is refused with this message, never
+		// re-aimed at the DeepSeek API. A pipe on the DeepSeek API loses its
+		// serverbase with the usual warning.
+		//
+		"refuse": [
+			{
+				"key": "serverbase",
+				// DeepSeek's API however it was written: v1, the beta path, the bare origin, :443 or http
+				"notIn": [
+					"https://api.deepseek.com",
+					"https://api.deepseek.com/v1",
+					"https://api.deepseek.com/beta",
+					"https://api.deepseek.com:443",
+					"https://api.deepseek.com:443/v1",
+					"https://api.deepseek.com:443/beta",
+					"http://api.deepseek.com",
+					"http://api.deepseek.com/v1",
+					"http://api.deepseek.com/beta"
+				],
+				"message": "this node now reaches only DeepSeek's API: remove the serverbase to use DeepSeek's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			},
+			{
+				"key": "profile",
+				"in": [
+					"deepseek-r1-1_5b",
+					"deepseek-r1-7b",
+					"deepseek-r1-8b",
+					"deepseek-r1-14b",
+					"deepseek-r1-32b",
+					"deepseek-r1-70b",
+					"deepseek-r1-671b",
+					"deepseek-v3"
+				],
+				"message": "this node now reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			},
+			{
+				"key": "model",
+				"in": [
+					"deepseek-r1:1.5b",
+					"deepseek-r1:7b",
+					"deepseek-r1:8b",
+					"deepseek-r1:14b",
+					"deepseek-r1:32b",
+					"deepseek-r1:70b",
+					"deepseek-r1:671b",
+					"deepseek-v3"
+				],
+				"message": "this node now reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			}
 		]
 	}
 }

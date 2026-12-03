@@ -47,6 +47,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from ai.common.schema import Question
 
+from ._egress import egress_credential
 from .framework.controls import bind_call, control_config, resolved_config
 
 # ==== Helpers ====================================================================
@@ -487,7 +488,8 @@ class _RecordingEmbeddings:
 
     built = []
 
-    def __init__(self, openai_api_key, model):
+    def __init__(self, model, **connection):
+        # The connection's arguments (the proxy URL, the placeholder key, the egress clients)
         type(self).built.append(model)
         self.model = model
         self.embedding_ctx_length = 8191
@@ -505,8 +507,9 @@ def test_embedding_openai_embeds_each_call_with_its_own_model(monkeypatch):
     module = importlib.import_module('nodes.embedding_openai.OpenAIEmbeddingWrapper')
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _RecordingEmbeddings)
     _RecordingEmbeddings.built = []
-    config = control_config('embedding_openai', {'apikey': 'k1'})
-    glb = SimpleNamespace(config=config, embedding=module.OpenAIEmbeddingWrapper('embedding_openai', config, {}))
+    config = control_config('embedding_openai', {})
+    embedding = module.OpenAIEmbeddingWrapper('embedding_openai', config, {}, egress_credential())
+    glb = SimpleNamespace(config=config, embedding=embedding)
     models = []
     for params in ({}, {'model': 'text-embedding-3-large'}, {}):
         question = Question()
@@ -539,7 +542,7 @@ def test_embedding_openai_probes_a_cold_model_without_holding_up_a_built_one(mon
     module = importlib.import_module('nodes.embedding_openai.OpenAIEmbeddingWrapper')
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _GatedEmbeddings)
     _GatedEmbeddings.built, _GatedEmbeddings.probing, _GatedEmbeddings.gate = [], threading.Event(), threading.Event()
-    wrapper = module.OpenAIEmbeddingWrapper('embedding_openai', {'apikey': 'k1'}, {})
+    wrapper = module.OpenAIEmbeddingWrapper('embedding_openai', {}, {}, egress_credential())
     wrapper.getVectorSize('text-embedding-3-small')
 
     # Two first calls of the large model; the first one's probe is held at the gate.

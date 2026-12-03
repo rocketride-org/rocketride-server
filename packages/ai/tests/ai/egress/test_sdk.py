@@ -198,7 +198,29 @@ def test_chat_openai_kwargs_aim_at_the_connection_with_a_placeholder_key(credent
             'http_client': sync_client,
             'http_async_client': async_client,
             'stream_usage': True,
+            'openai_proxy': None,
         }
+    finally:
+        sync_client.close()
+
+
+def test_a_chat_openai_builds_on_the_kwargs_with_openai_proxy_set(credential, monkeypatch):
+    # LangChain reads OPENAI_PROXY when no proxy is given, and refuses a model with both a
+    # proxy and the clients: the explicit None keeps one in the engine's env from breaking it
+    langchain_openai = pytest.importorskip('langchain_openai')
+    monkeypatch.setenv('OPENAI_PROXY', 'http://proxy.example:3128')
+    sync_client, async_client = sdk_http_clients(credential)
+    try:
+        llm = langchain_openai.ChatOpenAI(model='m', **chat_openai_kwargs(credential, sync_client, async_client))
+        assert llm.openai_proxy is None
+        with pytest.raises(ValueError, match='openai_proxy'):
+            langchain_openai.ChatOpenAI(
+                model='m',
+                base_url=PROXY,
+                api_key=PLACEHOLDER_KEY,
+                http_client=sync_client,
+                http_async_client=async_client,
+            )
     finally:
         sync_client.close()
 

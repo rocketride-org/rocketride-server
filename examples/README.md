@@ -197,6 +197,18 @@ chat -> agent (RocketRide Wave) -> response
 
 **Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GUILD_KEY_ID`, `ROCKETRIDE_GUILD_KEY_SECRET`, `ROCKETRIDE_GUILD_OWNER`, `ROCKETRIDE_GUILD_WORKSPACE`, `ROCKETRIDE_GUILD_AGENT`
 
+### tool-pipe-nested.pipe and tool-pipe-diamond.pipe
+
+**Agents that call other pipelines as tools**: nested (an inner agent pipeline behind a tool), and diamond-shaped (a tool pipeline whose input splits into two prompt branches that join into one LLM call).
+
+The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or URL. Before running either file:
+
+- add an **OpenAI-compatible** connection in Settings > Agent Connections, with Ollama's OpenAI API base as its URL (`http://localhost:11434/v1`) and any placeholder text as its key (Ollama takes none, but the connection needs one for now);
+- choose it for the files' LLM nodes. A run whose node has no connection chosen is refused (`TASK_AUTH_REQUIRED`);
+- run them where the RocketRide server allows private addresses, since `localhost` is one.
+
+**Required env vars:** `ROCKETRIDE_OLLAMA_MODEL` (the Ollama model the LLM nodes run, e.g. `llama3.1`)
+
 ## Getting Started
 
 1. Copy a template to your project directory
