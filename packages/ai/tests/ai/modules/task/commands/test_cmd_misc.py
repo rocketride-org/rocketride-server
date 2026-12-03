@@ -2217,6 +2217,48 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_the_apps_key(monkeypatch):
+    """validate({app}) loads the pipe as a by-reference run does (R252) and keeps its requirements under app:<appId>/<project_id>."""
+    from ai.modules.task import app_pipe
+    from ai.modules.task.task_control import AppPipeRef
+
+    recorded, checked, resolved = [], [], []
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    loaded = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, nodes, user_id))
+
+    async def check(components, *, org_id='', user_id='', team_id='', key='', current=lambda: True):
+        checked.append(key)
+        return task_credentials.CredentialCheck()
+
+    async def resolve(conn, args):
+        resolved.append(dict(args))
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain')
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    conn = _validate_conn(monkeypatch, env={})
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+
+    # The pipe the resolver loaded is what was validated, under the app's key: the org's (the
+    # keyring records a non-dev key for nobody, whoever validated)
+    assert resolved == [{'app': app}]
+    assert checked == ['app:store.viewer/docBrain']
+    assert recorded == [('org-1', 'app:store.viewer/docBrain', [{'node_id': 'qdrant_1'}], 'user-1')]
+    assert not task_credentials.is_dev_key(recorded[0][1])
+    # The resolver's own refusals reach the caller as a run's do
+    assert app_pipe.REFUSED_BESIDE_APP == ('pipeline', 'filepath', 'token', 'appId')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'replacement, kept',
     [

@@ -60,6 +60,7 @@ from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
 from ai.account.models import home_team, resolve_run_permissions
 from ..address import in_endpoint_scope, validate_app_id
+from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
 from ..task_control import RESOLVE_ATTACH
 
@@ -135,7 +136,15 @@ class TaskCommands(DAPConn):
                   attribution only. Its grammar is checked, the run is
                   stamped with it (its usage rows carry ``app_id``) and
                   runs in the app's developer namespace instead of the
-                  caller's. The caller pays exactly as without it
+                  caller's. The caller pays exactly as without it.
+                  ``app`` (``{appId, pipe, version}``, in place of
+                  ``pipeline``) runs the app's OWN pipe by reference
+                  (R252, ``app_pipe.resolve_app_pipe``): the server loads
+                  it from that version, which must be one it serves the
+                  caller, and the control is marked as the app's
+                  (index key ``...@<appId>#ref``, connection choices
+                  under ``app:<appId>/<project_id>``). No ``pipeline``,
+                  ``token`` or ``appId`` beside it
             apply_env: Set by ``submit`` only, never by the DAP dispatch: a
                 live ``@spec`` control of the same spec with other
                 environment values takes the call's values in place
@@ -146,7 +155,9 @@ class TaskCommands(DAPConn):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an
-                ``appId`` that is not an app's registry name
+                ``appId`` that is not an app's registry name, and for the
+                by-reference refusals ``resolve_app_pipe`` names
+            PermissionError: ``app`` names a version the caller is not served
             Exception: If task creation or execution startup fails
         """
         try:
@@ -158,6 +169,11 @@ class TaskCommands(DAPConn):
             # can neither spoof a deploy run nor pick the team, org or user it
             # is billed under or whose environment it runs with
             trusted = getattr(self, '_trusted_attribution', None)
+
+            # A deployment run never names an app's pipe (R252): its artifact is the pipe
+            by_reference = None
+            if trusted is not None and args.get(APP_ARGUMENT) is not None:
+                raise ValueError("A deployment run never names an app's pipe")
 
             # Verify required pipeline plans. The check reads the pipeline
             # object's keys, so anything else (missing, or a .pipe path or list
@@ -218,6 +234,17 @@ class TaskCommands(DAPConn):
             # be the TARGET team's real org.
             org_id = await self.resolve_org_for_team(team_id)
 
+            # An app's own pipe, named by reference (R252): the server loads
+            # it from a version it serves the caller, and the call runs it as
+            # if it had sent it, except that the mark of what was loaded
+            # rides the trusted side alone (start_task's by_reference). Its
+            # plans are verified as a sent pipeline's are, above
+            if args.get(APP_ARGUMENT) is not None:
+                pipeline, by_reference = await resolve_app_pipe(self, args)
+                request = with_loaded_pipeline(request, pipeline)
+                args = request['arguments']
+                self.verify_plans(self._account_info, pipeline)
+
             # The caller's own ROCKETRIDE_* values: the top layer of the
             # control's environment chain (plan 6.2), which start_task
             # resolves once for the control and, for its private engine, at
@@ -239,6 +266,10 @@ class TaskCommands(DAPConn):
             if args.get('appId') is not None:
                 app_id = validate_app_id(args.get('appId'))
                 developer_id = namespace_of(app_id)
+            # A by-reference run is its pipe's app's, in that app's namespace
+            if by_reference is not None:
+                app_id = by_reference.app_id
+                developer_id = namespace_of(app_id)
 
             # Start the task without debugger attachment. The address namespace
             # is the session org's developer id, or the app's for a run
@@ -257,6 +288,7 @@ class TaskCommands(DAPConn):
                 owner_account=self._account_info,
                 apply_env=apply_env,
                 app_id=app_id,
+                by_reference=by_reference,
             )
 
             # Confirm successful task execution startup

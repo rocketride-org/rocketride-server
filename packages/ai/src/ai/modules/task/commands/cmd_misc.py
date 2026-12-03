@@ -54,8 +54,10 @@ from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import home_team, resolve_run_permissions
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
+from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import (
     CredentialCheck,
+    app_key_for,
     check_credentials,
     pipeline_key_for,
     pipeline_requirements,
@@ -395,6 +397,12 @@ class MiscCommands(DAPConn):
                       editor sends on save, passed through unwrapped so the
                       engine's single-component validator runs.
                     - source (str, optional): Override source component ID
+                    - app (Dict[str, Any], optional): ``{appId, pipe,
+                      version}`` in place of ``pipeline``: an app's own pipe,
+                      loaded as a by-reference run loads it (R252,
+                      ``app_pipe.resolve_app_pipe``, its refusals included);
+                      its connections are checked, and its requirements
+                      recorded, under ``app:<appId>/<project_id>``
 
         Returns:
             Dict[str, Any]: DAP response containing:
@@ -410,6 +418,13 @@ class MiscCommands(DAPConn):
 
             args = request.get('arguments', {})
             pipeline = args.get('pipeline', {})
+            # An app's own pipe, named by reference (R252): loaded exactly as
+            # a run loads it, from a version the server serves the caller,
+            # and its requirements kept under the app's key, the org's
+            app_key = ''
+            if args.get(APP_ARGUMENT) is not None:
+                pipeline, ref = await resolve_app_pipe(self, args)
+                app_key = app_key_for(ref.app_id, ref.project_id)
             # Accept the wrapped .pipe file form too — the config is
             # whatever sits under its 'pipeline' key; everything below
             # (env resolution, source inference) walks the flat config.
@@ -595,7 +610,7 @@ class MiscCommands(DAPConn):
             # connection for each node (V4) and what it allows. No message
             # quotes an environment value: scopes are literals of the .pipe.
             # Added to the reply after the last await below
-            credentials = await self._credential_check(submitted, identity, ladder_team)
+            credentials = await self._credential_check(submitted, identity, ladder_team, key=app_key)
 
             if conversion is not None:
                 data = dict(data)
@@ -615,7 +630,7 @@ class MiscCommands(DAPConn):
             # scope field set from the environment refuses the pipeline before
             # any keyring is read (rule 6): nothing is read or recorded then
             if 'components' in submitted and not credentials.from_env:
-                await self._record_validated_requirements(submitted, identity)
+                await self._record_validated_requirements(submitted, identity, key=app_key)
 
             # The last await is behind: the credential findings were read from
             # the validating person's keyring, under their home team, so a
@@ -661,7 +676,7 @@ class MiscCommands(DAPConn):
         return _session_identity(info) == identity and _ladder_team(info) == team_id
 
     async def _credential_check(
-        self, submitted: Dict[str, Any], identity: Optional[Tuple[str, str]], team_id: str = ''
+        self, submitted: Dict[str, Any], identity: Optional[Tuple[str, str]], team_id: str = '', *, key: str = ''
     ) -> CredentialCheck:
         """
         A validation's credential checks, for the person validating (``task_credentials.check_credentials``).
@@ -680,6 +695,9 @@ class MiscCommands(DAPConn):
             identity: ``(user id, org id)`` of the session the validation
                 began for; None for the ``.pipe``'s own checks alone, no keyring read.
             team_id: That person's home team, the ladder's team level.
+            key: The key an app's own pipe (``app``, R252) reads its
+                choices under (``task_credentials.app_key_for``); '' for a
+                pipeline the call sent, whose dev key is derived here.
 
         Returns:
             The errors (``{id, message}``), the warnings (``{message}``) and
@@ -689,8 +707,7 @@ class MiscCommands(DAPConn):
         components = submitted.get('components') if full else [submitted.get('component') or {}]
         user_id, org_id = identity or ('', '')
         project_id = submitted.get('project_id')
-        key = ''
-        if full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):
+        if not key and full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):
             key = pipeline_key_for(project_id)
 
         def current() -> bool:
@@ -706,7 +723,9 @@ class MiscCommands(DAPConn):
             current=current,
         )
 
-    async def _record_validated_requirements(self, pipeline: Dict[str, Any], identity: Tuple[str, str]) -> None:
+    async def _record_validated_requirements(
+        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = ''
+    ) -> None:
         """
         Record a validated dev pipeline's credential requirements in the keyring.
 
@@ -722,10 +741,16 @@ class MiscCommands(DAPConn):
         field is a literal (rule 6). Never raises: a validation does not fail
         over what the connections screens list.
 
+        An app's own pipe (``app``, R252) passes its ``key``
+        (``task_credentials.app_key_for``): its requirements are built from
+        the bytes the server loaded from the app's version and recorded for
+        nobody, the org's, as a run of it records them.
+
         Args:
             pipeline: The pipeline as submitted (after conversion).
             identity: ``(user id, org id)`` of the session the validation
                 began for (:func:`_session_identity`).
+            key: The app pipe's key; '' for a pipeline the call sent (its dev key).
         """
         try:
             user_id, org_id = identity
@@ -742,7 +767,9 @@ class MiscCommands(DAPConn):
             if _session_identity(getattr(self, '_account_info', None)) != identity:
                 self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
                 return
-            await record_requirements(org_id, pipeline_key_for(project_id), pipeline_requirements(pipeline), user_id)
+            await record_requirements(
+                org_id, key or pipeline_key_for(project_id), pipeline_requirements(pipeline), user_id
+            )
         except Exception as e:
             self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
 
