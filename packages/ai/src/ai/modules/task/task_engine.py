@@ -407,6 +407,14 @@ def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
     return allowed
 
 
+# Set in every task subprocess's environment: python-dotenv (1.2+) then loads
+# no .env file. A library that calls load_dotenv() at import (pymilvus does)
+# would otherwise add a .env's names to the child's allowlisted environment:
+# one in its working directory, or the engine's own beside engine.exe, which
+# load_dotenv() reaches walking up from the library's directory.
+CONST_DOTENV_DISABLED_ENV = 'PYTHON_DOTENV_DISABLED'
+
+
 # Deployment secret the engine derives the parameter token key from. Like the
 # other deployment keys it is not in the subprocess allowlist above.
 CONST_PARAM_TOKEN_SECRET_ENV = 'RR_PARAM_TOKEN_SECRET'
@@ -1661,6 +1669,11 @@ class TaskEngine(DAPBase):
         shape with one is owner-qualified (``TaskServer._engine_shape``).
         """
         subprocess_env = filter_subprocess_env(os.environ)
+
+        # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
+        # its environment is the allowlist and what is added below, whatever
+        # the parent's value or an operator's opt-in says
+        subprocess_env[CONST_DOTENV_DISABLED_ENV] = '1'
 
         subprocess_env.pop('ROCKETRIDE_DB_DSNS', None)
         subprocess_env.pop('ROCKETRIDE_DB_DSN', None)
