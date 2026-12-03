@@ -33,12 +33,15 @@ components from natural-language prompts.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from urllib.parse import quote
+
+import httpx
 
 from rocketlib import IInstanceBase, tool_function, warning
 
 from ai.common.utils import normalize_tool_input, post_with_retry
+from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -162,9 +165,23 @@ class IInstance(IInstanceBase):
 
         headers = {'Content-Type': 'application/json'}
 
-        resp = post_with_retry(
-            path, headers=headers, json={'message': prompt}, timeout=V0_REQUEST_TIMEOUT, client=client
-        )
+        # A failed request names v0 and why, never httpx's text, which names the
+        # egress proxy's internal address (R344 L2): the proxy's own refusal in
+        # its words, else v0's status and the message its error body carries
+        try:
+            resp = post_with_retry(
+                path, headers=headers, json={'message': prompt}, timeout=V0_REQUEST_TIMEOUT, client=client
+            )
+        except httpx.HTTPStatusError as exc:
+            refused = proxy_refusal(exc.response)
+            if refused:
+                raise RuntimeError(f'v0 request refused by the egress proxy: {refused}') from None
+            message = _api_message(exc.response)
+            raise RuntimeError(
+                f'v0 request failed (HTTP {exc.response.status_code})' + (f': {message}' if message else '')
+            ) from None
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f'v0 request failed: {type(exc).__name__}') from None
         try:
             body = resp.json()
         except ValueError as exc:
@@ -191,6 +208,28 @@ class IInstance(IInstanceBase):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _api_message(response: httpx.Response) -> Optional[str]:
+    """
+    The message a v0 error body carries (``{"error": {"message": ...}}``), at most 300 characters; None without one.
+
+    Args:
+        response: v0's answer, its body read.
+
+    Returns:
+        The message, or None.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    error = body.get('error') if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        error = error.get('message') or error.get('userMessage') or error.get('code')
+    if not isinstance(error, str) or not error.strip():
+        return None
+    return ' '.join(error.split())[:300]
 
 
 def _shape_chat(body: Dict[str, Any]) -> Dict[str, Any]:

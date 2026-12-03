@@ -142,6 +142,12 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' } });
 	});
 
+	it('update sends the scopes a form loaded beside those it saves (R254)', async () => {
+		const client = fakeClient(record);
+		await new CredentialsApi(client).update('row-1', { fields: { 'url': 'https://q2.example.com', 'scopes': ['docs', 'new'] }, scopesLoaded: ['docs', 'old'] });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', fields: { 'url': 'https://q2.example.com', 'scopes': ['docs', 'new'] }, scopesLoaded: ['docs', 'old'] });
+	});
+
 	it('delete sends the credential and resolves to undefined', async () => {
 		const client = fakeClient({ id: 'row-1' });
 		expect(await new CredentialsApi(client).delete('row-1')).toBeUndefined();

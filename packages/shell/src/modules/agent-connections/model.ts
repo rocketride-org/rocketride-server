@@ -814,7 +814,11 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 	// Step 2: the fields as a create would send them, compared with what is saved
 	if (fields) {
 		const input = buildCreateInput({ type: connection.type, level: connection.level, name, properties: fields, config });
-		if (!sameFields(input.fields, connection.fields)) changes.fields = input.fields;
+		if (!sameFields(input.fields, connection.fields)) {
+			changes.fields = input.fields;
+			// What it allowed as loaded rides beside what is saved: the server applies only this save's scope changes (R254)
+			if (Array.isArray(input.fields.scopes)) changes.scopesLoaded = [...(connection.grants ?? [])];
+		}
 		// Only a secret typed this time is in the config as text: the kept ones are not
 		const replaced = Object.fromEntries(Object.entries(input.secretFields).filter(([path]) => typeof getAtPath(config, path, dottedNames(fields)) === 'string'));
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;

@@ -262,6 +262,21 @@ async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart():
 
 
 @pytest.mark.asyncio
+async def test_update_sends_the_scopes_a_form_loaded_beside_those_it_saves():
+    # R254: the server applies only this edit's removals and additions
+    fake = FakeClient(RECORD)
+    await CredentialsApi(fake).update(
+        'row-1', fields={'url': 'https://q2.example.com', 'scopes': ['docs', 'new']}, scopes_loaded=('docs', 'old')
+    )
+    assert fake.calls[0][1] == {
+        'subcommand': 'update',
+        'credentialId': 'row-1',
+        'fields': {'url': 'https://q2.example.com', 'scopes': ['docs', 'new']},
+        'scopesLoaded': ['docs', 'old'],
+    }
+
+
+@pytest.mark.asyncio
 async def test_delete_sends_the_credential_and_returns_none():
     fake = FakeClient({'id': 'row-1'})
     assert await CredentialsApi(fake).delete('row-1') is None

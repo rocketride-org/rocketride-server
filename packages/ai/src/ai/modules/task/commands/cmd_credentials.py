@@ -68,9 +68,11 @@ says what to do, for the caller of the connection:
     the workspace's), whatever its status, with whether they may change it
     (``canEdit``), how many choices name it (``usedBy``) and, for one the
     proxy will not serve as it was saved, why (``problem``);
-  - ``update`` ``{credentialId, name?, fields?, secretFields?, status?}``:
-    rename it, seal new secret fields, change its fields, or set it
-    ``active`` or ``disabled``;
+  - ``update`` ``{credentialId, name?, fields?, secretFields?, status?,
+    scopesLoaded?}``: rename it, seal new secret fields, change its fields,
+    or set it ``active`` or ``disabled``; with ``scopesLoaded`` (what the
+    form loaded) the scopes among the fields change only by this save's own
+    removals and additions, applied to what the keyring holds then (R254);
   - ``delete`` ``{credentialId}``: remove it, and every choice of it.
 
 Where a connection's requests go is its type's: a fixed origin, or the
@@ -138,7 +140,15 @@ from ai.egress.credential_types import (
     load_credential_types,
     normalize_connection_fields,
 )
-from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
+from ai.egress.keyring import (
+    AccountRef,
+    KeyringAdmin,
+    KeyringBackend,
+    ScopeEdit,
+    StoredRow,
+    keyring_backend,
+    secret_fields,
+)
 from ai.egress.login.lane import rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
@@ -214,7 +224,10 @@ _UPDATABLE = ('name', 'fields', 'secretFields', 'status')
 
 #: The keyring changes an ``update`` makes that the egress proxy must hear of
 #: (``TaskServer.egress_forget_row``): everything but a new name.
-_EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'status'})
+_EGRESS_CHANGES = frozenset({'secret', 'fields', 'scopes', 'scope_edit', 'status'})
+
+#: The refusal of a ``scopesLoaded`` with no scopes saved beside it.
+_LOADED_ALONE = 'scopesLoaded goes with the scopes among the fields: what the form loaded beside what it saves'
 
 
 # =============================================================================
@@ -348,6 +361,30 @@ def _keyring_refusal(error: ValueError) -> TaskError:
     return _refuse(argument, f'The keyring does not keep the {argument} given')
 
 
+async def _audit(caller: _Caller, action: str, data: Dict[str, Any]) -> None:
+    """
+    Record a change to the keyring as a consent receipt (R76): who did what, and when.
+
+    One entry per change made, written as soon as the keyring has made it, as
+    the deploy commands record theirs: a request that fails AFTER a write stood
+    (a later level of ``choose`` refused, the proxy's forget timing out, the
+    read-back of a new row) still leaves the entry of what stood, and a
+    request refused before any write records nothing. The entry
+    names ids and field NAMES only: never a secret, a field's value or a
+    connection's name, which its owner may change and another may not see.
+    The account keeps it where it keeps an audit log (the SaaS
+    ``audit_logs``); one that keeps none (OSS) drops it.
+
+    Args:
+        caller: Who made the change.
+        action: ``create``, ``update``, ``delete``, ``choose`` or ``allow``.
+        data: The ids and names the change touched.
+    """
+    await account.audit(
+        caller.user_id or None, 'credentials', f'credentials_{action}', request_data=data, org_id=caller.org_id
+    )
+
+
 def _credential_type(value: Any) -> str:
     """
     A credential type from a request: the rule a node's declared type follows.
@@ -384,7 +421,7 @@ def _agent_key(value: Any) -> str:
     return value
 
 
-def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[str]:
+def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0, usable: bool = True) -> List[str]:
     """
     Scopes from a request: catalog short names and targets (a collection's name), each once, in the order given.
 
@@ -397,6 +434,9 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
         value: The request's list.
         field: The argument the refusal names.
         least: The fewest it must hold.
+        usable: Whether each must be one the proxy can match. False for a
+            list that only says what a form loaded (``scopesLoaded``): a
+            scope stored before that check may be among them.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not a list of that many texts
@@ -409,7 +449,7 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
         or not all(isinstance(scope, str) and 0 < len(scope) <= _MAX_SCOPE and scope.isprintable() for scope in value)
     ):
         raise _refuse(field, f'{field} is a list of names, each 1 to {_MAX_SCOPE} printable characters')
-    if not all(usable_target(scope) for scope in value):
+    if usable and not all(usable_target(scope) for scope in value):
         raise _refuse(field, target_refusal(field))
     return list(dict.fromkeys(value))
 
@@ -1389,26 +1429,34 @@ class CredentialsCommands(DAPConn):
 
         await asyncio.to_thread(check)
 
-        # Step 4: keep them, each only while the session is still the caller's
-        for kind, owner, chosen in writes:
-            if not self._credentials_acts_for(caller):
-                raise PermissionError(NOT_YOUR_LEVEL)
-            try:
-                await asyncio.to_thread(
-                    backend.set_choice,
-                    org_id=caller.org_id,
-                    owner_kind=kind,
-                    owner_id=owner,
-                    pipeline_key=key,
-                    node_id=node_id,
-                    row_id=chosen,
-                )
-            except KeyError:
-                # Another owner's, deleted or disabled: not told apart
-                raise PermissionError(NOT_YOURS) from None
-            except ValueError as error:
-                # A key or node id the store does not keep, past the checks above
-                raise _keyring_refusal(error) from None
+        # Step 4: keep them, each only while the session is still the caller's. The
+        # receipt names each level's choice that was kept, as ids: a level refused
+        # after earlier ones were kept still leaves the receipt of those that stand
+        kept: List[Dict[str, Any]] = []
+        try:
+            for kind, owner, chosen in writes:
+                if not self._credentials_acts_for(caller):
+                    raise PermissionError(NOT_YOUR_LEVEL)
+                try:
+                    await asyncio.to_thread(
+                        backend.set_choice,
+                        org_id=caller.org_id,
+                        owner_kind=kind,
+                        owner_id=owner,
+                        pipeline_key=key,
+                        node_id=node_id,
+                        row_id=chosen,
+                    )
+                except KeyError:
+                    # Another owner's, deleted or disabled: not told apart
+                    raise PermissionError(NOT_YOURS) from None
+                except ValueError as error:
+                    # A key or node id the store does not keep, past the checks above
+                    raise _keyring_refusal(error) from None
+                kept.append({'level': kind, 'ownerId': owner, 'connectionId': chosen})
+        finally:
+            if kept:
+                await _audit(caller, 'choose', {'agentKey': key, 'nodeId': node_id, 'changes': kept})
 
         # Step 5: the node's choices as the keyring holds them now
         choices = await asyncio.to_thread(_node_choices, backend, reach, key, node_id)
@@ -1476,6 +1524,8 @@ class CredentialsCommands(DAPConn):
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
         except ValueError as error:
             raise _keyring_refusal(error) from None
+        # The scopes given are the caller's own words, now on a connection they may change
+        await _audit(caller, 'allow', {'credentialId': row.id, 'type': row.provider, 'scopes': list(scopes)})
         return self.build_response(request, body=_listed(updated, reach))
 
     async def _credentials_test(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1610,12 +1660,30 @@ class CredentialsCommands(DAPConn):
                 secret=sealed,
                 fields=fields,
                 scopes=tuple(scopes or ()),
+                # Who added it, for a store that records it (R126)
+                created_by=caller.user_id or None,
             )
         except ValueError as error:
             # A name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
 
-        # Step 5: the summary, as the keyring holds the row now
+        # Step 5: the receipt, as soon as the row exists (before the read-back can fail)
+        await _audit(
+            caller,
+            'create',
+            {
+                'credentialId': created.id,
+                'type': kind,
+                'scope': scope_kind,
+                'scopeId': scope_id,
+                'fields': sorted(fields),
+                'secretFields': sorted(secrets),
+                # What the connection allows from the start: the caller's own words, as allow records them
+                'scopes': list(scopes or ()),
+            },
+        )
+
+        # Step 6: the summary, as the keyring holds the row now
         row = await asyncio.to_thread(backend.get, created.id)
         if row is None:
             raise RuntimeError('The credential was added, but the keyring no longer lists it')
@@ -1689,7 +1757,12 @@ class CredentialsCommands(DAPConn):
                 the old, every required one included: ``{}`` clears a key
                 its type does not require, and is refused for one it does;
                 omitted keeps the secret); ``status`` (``active`` or
-                ``disabled``). What is not given is kept.
+                ``disabled``). What is not given is kept. Beside ``fields``
+                holding ``scopes``, ``scopesLoaded`` (R254): the scopes the
+                form loaded. Then only what this save changed (the loaded
+                scopes it dropped, the ones it added) is applied, to the
+                scopes stored at the write, in the same write: a scope
+                another call allowed since the form loaded stays allowed.
 
         Returns:
             The credential as it is now, as ``list`` shows it.
@@ -1730,6 +1803,12 @@ class CredentialsCommands(DAPConn):
             _apart(changes.get('fields') or {}, secrets)
         if not changes:
             raise TaskError(TaskError.INVALID_ARGUMENT, f'update changes at least one of {", ".join(_UPDATABLE)}')
+        # What the form loaded, only beside the fields that carry what it saves
+        loaded = None
+        if args.get('scopesLoaded') is not None:
+            loaded = _scope_list(args['scopesLoaded'], 'scopesLoaded', usable=False)
+            if 'fields' not in changes:
+                raise _refuse('scopesLoaded', _LOADED_ALONE)
 
         # Step 2: only a credential the caller may change, whatever else it is
         backend = _admin('change', 'list', 'update')
@@ -1754,8 +1833,13 @@ class CredentialsCommands(DAPConn):
         await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, normalized)
-            if scopes is not None:
+            if scopes is not None and loaded is not None:
+                # Only this save's changes, applied in the keyring's write to what it holds then (R254)
+                changes['scope_edit'] = ScopeEdit.between(loaded, scopes, _MAX_SCOPES)
+            elif scopes is not None:
                 changes['scopes'] = scopes
+            elif loaded is not None:
+                raise _refuse('scopesLoaded', _LOADED_ALONE)
 
         # Step 3: a field is secret or not, never both, as the credential will
         # be: the fields given, else those it keeps; the secret fields given,
@@ -1778,7 +1862,25 @@ class CredentialsCommands(DAPConn):
             # A new name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
 
-        # Step 6: a change to what the row opens (its secret, fields, scopes
+        # Step 6: the receipt, as soon as the change stands (before anything
+        # after it can fail): what was changed, by name, and what the
+        # connection now allows: this save's own scope changes, or the whole list it set
+        given = [name for name in _UPDATABLE if args.get(name) is not None]
+        receipt: Dict[str, Any] = {
+            'credentialId': row.id,
+            'type': row.provider,
+            'changed': given,
+            'fields': sorted(changes['fields']) if 'fields' in changes else [],
+            'secretFields': sorted(secrets) if secrets is not None else [],
+        }
+        edit = changes.get('scope_edit')
+        if edit is not None:
+            receipt['scopesAdded'], receipt['scopesRemoved'] = list(edit.added), list(edit.removed)
+        elif changes.get('scopes') is not None:
+            receipt['scopes'] = list(changes['scopes'])
+        await _audit(caller, 'update', receipt)
+
+        # Step 7: a change to what the row opens (its secret, fields, scopes
         # or status) reaches the egress proxy before the answer: what it kept
         # from the row goes. A new name alone changes nothing it uses
         if _EGRESS_CHANGES & changes.keys():
@@ -1817,6 +1919,8 @@ class CredentialsCommands(DAPConn):
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
-        # Step 4: the egress proxy drops what it kept from the row before the answer
+        # Step 4: the receipt as soon as the row is gone, then the egress proxy
+        # drops what it kept from the row before the answer
+        await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})
         await self._egress_forget_row(row.id)
         return self.build_response(request, body={'id': row.id})

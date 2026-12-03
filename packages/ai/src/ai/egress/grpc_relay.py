@@ -174,6 +174,7 @@ _READ = 64 * 1024
 
 #: gRPC status codes the relay answers with.
 OK = 0
+UNKNOWN = 2
 INVALID_ARGUMENT = 3
 DEADLINE_EXCEEDED = 4
 PERMISSION_DENIED = 7
@@ -199,6 +200,12 @@ _PROTOCOL_METADATA = frozenset(
 #: Response headers a body cannot be read without: one holding a secret withholds the response.
 _REPRESENTATION = frozenset({b'content-type', b'grpc-encoding'})
 
+#: A response's HTTP status as HTTP/2 carries it: three digits.
+_HTTP_STATUS = re.compile(rb'[0-9]{3}')
+
+#: A ``grpc-status`` as the protocol writes it: a decimal code.
+_GRPC_STATUS = re.compile(rb'[0-9]{1,3}')
+
 #: The characters ``grpc-message`` carries as they are (gRPC's percent-encoding).
 _MESSAGE_SAFE = ''.join(chr(c) for c in range(0x20, 0x7F) if chr(c) != '%')
 
@@ -207,6 +214,10 @@ _SERVICE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*
 
 #: A gRPC method's name in a request's path.
 _METHOD_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+class _Unopened(ConnectionError):
+    """An upstream connection stopped taking streams before a stream sent anything on it."""
 
 
 class _Refusal(Exception):
@@ -353,6 +364,26 @@ class _DrainingStateMachine(h2.connection.H2ConnectionStateMachine):
             h2.connection.ConnectionState.CLIENT_OPEN,
         ),
     }
+
+
+class _DrainingConnection(h2.connection.H2Connection):
+    """
+    An upstream HTTP/2 connection that a provider's GOAWAY drains rather than ends (:class:`_DrainingStateMachine`).
+
+    h2 (4.4.1, measured) also empties what it has queued to send when a
+    GOAWAY arrives. Frames queued from the same read before it would be lost:
+    a SETTINGS acknowledgement (the provider waits for it, and may end the
+    connection without one), a window update, a stream's reset. The streams
+    that finish still need them, so the queue is kept.
+    """
+
+    def __init__(self, config: h2.config.H2Configuration) -> None:
+        """Create the connection with the draining state machine."""
+        super().__init__(config)
+        self.state_machine = _DrainingStateMachine()
+
+    def clear_outbound_data_buffer(self) -> None:
+        """Keep what is queued: h2 calls this only as a GOAWAY arrives, and the relay never does."""
 
 
 class _PendingPool:
@@ -564,14 +595,8 @@ class _Downstream:
                     break
                 if not data:
                     break
-                # A connection that has sent no complete request yet holds no
-                # more than a request's headers: an unfinished header block
-                # held open (CONTINUATION frames) is ended, not buffered
                 if not self._requested:
                     self._before_request += len(data)
-                    if self._before_request > MAX_BEFORE_REQUEST:
-                        self.goaway(h2.errors.ErrorCodes.ENHANCE_YOUR_CALM)
-                        break
                 try:
                     events = self.h2.receive_data(data)
                 except h2.exceptions.ProtocolError as error:
@@ -582,7 +607,13 @@ class _Downstream:
                     break
                 for event in events:
                     self._event(event)
-                if self._calm:
+                # A connection that has sent no complete request yet holds no
+                # more than a request's headers: an unfinished header block
+                # held open (CONTINUATION frames) is ended, not buffered. Judged
+                # once the read is parsed, so the read that completes the first
+                # request is never charged for the DATA after it; h2 buffers at
+                # most one read past the cap
+                if self._calm or (not self._requested and self._before_request > MAX_BEFORE_REQUEST):
                     self.goaway(h2.errors.ErrorCodes.ENHANCE_YOUR_CALM)
                     break
                 self.flush()
@@ -656,7 +687,13 @@ class _Downstream:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + LINGER
         try:
-            await self.writer.drain()
+            # An engine that stopped reading would hold the drain for good: the
+            # deadline bounds it too, and past it the socket is dropped
+            try:
+                await asyncio.wait_for(self.writer.drain(), LINGER)
+            except asyncio.TimeoutError:
+                self.writer.transport.abort()
+                return
             if self.writer.can_write_eof():
                 self.writer.write_eof()
             while (remaining := deadline - loop.time()) > 0:
@@ -1038,8 +1075,16 @@ class _Stream:
             started=started,
         )
         try:
-            self.up = await asyncio.wait_for(self.down.upstream_for(origin), CONNECT_TIMEOUT)
-            self.up_id = await self.up.open_stream(upstream_headers)
+            # A connection that stops taking streams (a provider's GOAWAY) before
+            # this call sent anything leaves it to a replacement, once
+            for attempt in range(2):
+                self.up = await asyncio.wait_for(self.down.upstream_for(origin), CONNECT_TIMEOUT)
+                try:
+                    self.up_id = await self.up.open_stream(upstream_headers)
+                    break
+                except _Unopened:
+                    if attempt:
+                        raise
         except DestinationRefused as refused:
             self.traffic.status = 403
             raise _Refusal(PERMISSION_DENIED, str(refused)) from None
@@ -1227,17 +1272,23 @@ class _Stream:
             if kind == 'headers':
                 headers, ended = rest
                 filtered, withheld = self._filter(headers, leaks, response=True)
+                # the provider's status is metered whatever the engine gets: a
+                # withheld response was answered (the relay's UNAVAILABLE is its
+                # grpc_status, _answer). Only a status shaped as one is recorded,
+                # never other digits (a numeric key the audit line would carry);
+                # the grpc-status is the one the engine is sent (UNKNOWN for no code)
+                status = next((v for k, v in headers if k == b':status'), b'0')
+                if self.traffic is not None:
+                    self.traffic.status = int(status) if _HTTP_STATUS.fullmatch(status) else 0
+                    self.traffic.grpc_status = _grpc_status_of(filtered) if ended else None
                 if withheld:
                     raise _Refusal(
                         UNAVAILABLE,
-                        f'The {provider.name} response was withheld: a header needed to read it held the key',
+                        f'The {provider.name} response was withheld: a header needed to read it held the key '
+                        'or was malformed',
                     )
-                status = next((v for k, v in headers if k == b':status'), b'0')
-                if self.traffic is not None:
-                    self.traffic.status = int(status) if status.isdigit() else 0
-                    self.traffic.grpc_status = _grpc_status_of(headers) if ended else None
                 if ended:
-                    self._forget_refused_token(provider, _grpc_status_of(headers))
+                    self._forget_refused_token(provider, _grpc_status_of(filtered))
                 self.answered = True
                 self.down.send_headers(self.stream_id, filtered, end=ended)
                 if ended:
@@ -1259,9 +1310,10 @@ class _Stream:
             elif kind == 'trailers':
                 (headers,) = rest
                 filtered, _ = self._filter(headers, leaks, response=False)
+                # the status the engine is sent: a grpc-status that is no code went on as UNKNOWN
                 if self.traffic is not None:
-                    self.traffic.grpc_status = _grpc_status_of(headers)
-                self._forget_refused_token(provider, _grpc_status_of(headers))
+                    self.traffic.grpc_status = _grpc_status_of(filtered)
+                self._forget_refused_token(provider, _grpc_status_of(filtered))
                 self.down.send_headers(self.stream_id, filtered, end=True)
                 return
             elif kind == 'reset':
@@ -1287,6 +1339,12 @@ class _Stream:
         a ``grpc-message`` holding one is replaced. A response header a body
         cannot be read without that holds one withholds the response.
 
+        The protocol's own status fields are checked as numbers, never
+        searched for a secret: a short secret equal to one would otherwise
+        take the call's status away. A ``:status`` that is no status
+        withholds the response; a ``grpc-status`` that is no code goes on as
+        UNKNOWN. Neither can carry anything but its digits.
+
         Returns:
             (the headers to send, whether the response is withheld).
         """
@@ -1294,6 +1352,15 @@ class _Stream:
         withheld = False
         for key, value in headers:
             if key in _RESPONSE_DROPPED or (key.startswith(b':') and key != b':status'):
+                continue
+            if key == b':status':
+                if _HTTP_STATUS.fullmatch(value):
+                    kept.append((key, value))
+                else:
+                    withheld = True
+                continue
+            if key == b'grpc-status':
+                kept.append((key, value if _GRPC_STATUS.fullmatch(value) else str(UNKNOWN).encode('ascii')))
                 continue
             if _holds_secret(key, value, leaks):
                 if key == b'grpc-message':
@@ -1355,11 +1422,10 @@ class _Upstream:
     def __init__(self, relay: GrpcRelay, origin: str) -> None:
         self.relay = relay
         self.origin = origin
-        self.h2 = h2.connection.H2Connection(
+        # the streams a provider's GOAWAY lets finish are still read
+        self.h2 = _DrainingConnection(
             h2.config.H2Configuration(client_side=True, header_encoding=None, validate_inbound_headers=True)
         )
-        # the streams a provider's GOAWAY lets finish are still read
-        self.h2.state_machine = _DrainingStateMachine()
         self.reader: Optional[asyncio.StreamReader] = None
         self.writer: Optional[asyncio.StreamWriter] = None
         self.window = _Wake()
@@ -1505,6 +1571,8 @@ class _Upstream:
             # are lost, those under it finish, and with none left it closes
             last = event.last_stream_id or 0
             self.goaway_id = last if self.goaway_id is None else min(self.goaway_id, last)
+            # a call waiting for a slot sent nothing yet: it goes to a replacement now
+            self.slots.wake()
             for stream_id in list(self.queues):
                 if stream_id > self.goaway_id:
                     self._put(stream_id, ('lost',))
@@ -1565,20 +1633,31 @@ class _Upstream:
         """
         Open a stream with its headers, waiting for room under the provider's stream cap.
 
+        The stream is this method's until it returns its id: one that fails
+        or is cancelled after its headers went (while the write drains) is
+        reset and its queue dropped here, since the caller never learns its id.
+
         Raises:
-            ConnectionError: The connection ended first.
+            _Unopened: The connection stopped taking streams (a GOAWAY, a
+                loss) before this one sent anything: a replacement may take it.
+            h2.exceptions.ProtocolError: Headers h2 refuses to send.
         """
         while True:
             if not self.usable:
-                raise ConnectionError('the upstream connection ended')
+                raise _Unopened('the upstream connection takes no new stream')
             if self.h2.open_outbound_streams < self.h2.remote_settings.max_concurrent_streams:
                 break
             await self.slots.wait()
         stream_id = self.h2.get_next_available_stream_id()
         self.queues[stream_id] = asyncio.Queue()
-        self.h2.send_headers(stream_id, headers)
-        self.flush()
-        await self.drain()
+        try:
+            self.h2.send_headers(stream_id, headers)
+            self.flush()
+            await self.drain()
+        except BaseException:
+            self.reset(stream_id, h2.errors.ErrorCodes.CANCEL)
+            self.forget(stream_id)
+            raise
         return stream_id
 
     def events(self, stream_id: int) -> 'asyncio.Queue[Tuple[Any, ...]]':

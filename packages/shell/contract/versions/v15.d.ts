@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-03T06:38:29.668Z
-// Source commit: 0d97be290afa74d588e7935b8f876fe793009bf7
+// Generated:     2026-12-03T18:05:05.710Z
+// Source commit: 178ad593b6e9a22327ac01656ff9738203b4578c
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -212,9 +212,16 @@ export declare class DAPException extends Error {
      */
     readonly pipelineKey?: string;
     /**
+     * The argument a `TASK_INVALID_ARGUMENT` refusal names, by its name
+     * (`name`, `scopes`, a node's id), never its value: the input a form
+     * shows the refusal at, as for a connection name another connection of
+     * the type already has.
+     */
+    readonly field?: string;
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl` and `pipelineKey` are
-     * read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
+     * `field` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1773,6 +1780,13 @@ export interface UpdateCredentialParams {
     secretFields?: Record<string, string>;
     /** Enable or disable it (`auth_required` is the keyring's to set). */
     status?: "active" | "disabled";
+    /**
+     * With `scopes` among the fields: the scopes as read before this edit (what
+     * a form loaded). Then only this edit's removals and additions are applied,
+     * to the scopes stored when the server writes, so a scope allowed meanwhile
+     * by someone else is kept.
+     */
+    scopesLoaded?: string[];
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {

@@ -39,6 +39,7 @@ import httpx
 from rocketlib import IInstanceBase, tool_function, debug
 
 from ai.common.utils import normalize_tool_input
+from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -284,6 +285,10 @@ def _request_with_retry(
         except (httpx.HTTPError, ValueError) as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             detail = f' (HTTP {status})' if status else ''
+            # The egress proxy's own refusal names why (R344 L2)
+            refused = proxy_refusal(exc.response) if isinstance(exc, httpx.HTTPStatusError) else None
+            if refused:
+                raise RuntimeError(f'Exa search request refused by the egress proxy: {refused}') from None
             # A refused status reads HTTPError, as it did with requests
             name = 'HTTPError' if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
             raise RuntimeError(f'Exa search request failed{detail}: {name}') from None

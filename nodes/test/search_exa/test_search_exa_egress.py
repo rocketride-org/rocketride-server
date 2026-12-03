@@ -288,8 +288,23 @@ def _on_upstream(node, monkeypatch, reply):
         (httpx.ReadTimeout('timed out'), TimeoutError, 'Exa request timed out'),
         (httpx.ConnectError('refused'), ConnectionError, 'Unable to connect to Exa'),
         (httpx.RemoteProtocolError('server disconnected'), ConnectionError, 'Unable to connect to Exa'),
+        # R344 L2: the proxy's own refusal in its words (its 401 is never Exa's verdict on the key)
+        (
+            httpx.Response(
+                403,
+                headers={'x-rr-proxy': 'refused'},
+                json={'error': 'request_not_allowed', 'message': 'The exa credential does not allow this request'},
+            ),
+            RuntimeError,
+            r'^Exa request refused by the egress proxy: The exa credential does not allow this request$',
+        ),
+        (
+            httpx.Response(401, headers={'x-rr-proxy': 'refused'}, json={'error': 'unknown_engine', 'message': 'no'}),
+            RuntimeError,
+            r'^Exa request refused by the egress proxy: no$',
+        ),
     ],
-    ids=['401', '429', '503', '302', 'timeout', 'connect', 'dropped'],
+    ids=['401', '429', '503', '302', 'timeout', 'connect', 'dropped', 'proxy-403', 'proxy-401'],
 )
 def test_each_failure_raises_its_own_kind(node, monkeypatch, reply, kind, message):
     iglobal = _on_upstream(node, monkeypatch, reply)
