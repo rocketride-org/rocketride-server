@@ -12,31 +12,24 @@
 	"description": ["Exposes Firecrawl web-scraping operations as agent tools.", "Provides scrape_url (single page) and map_url (site structure discovery)."],
 	"tile": [],
 	"lanes": {},
+	"properties": ["type"],
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies.
+	//		The connection this node reaches Firecrawl with: a keyring connection
+	//		of the shared "firecrawl" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
 	//
-	"propertyDefinitions": {
-		"tool_firecrawl.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Firecrawl API key",
-			"secret": true,
-			"env": "ROCKETRIDE_FIRECRAWL_APIKEY",
-			"required": true
-		}
-	},
-	"properties": ["type", "tool_firecrawl.apikey"],
+	"credentials": { "type": "firecrawl" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
 		"profiles": {
 			"default": {
-				"title": "Firecrawl",
-				"apikey": ""
+				"title": "Firecrawl"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

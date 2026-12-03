@@ -27,7 +27,6 @@ from typing import Any, List
 import numpy as np
 from rocketlib import IGlobalBase, debug
 from ai.common.models import Whisper
-from ai.common.models.base import make_device_lock
 
 
 class IGlobal(IGlobalBase):
@@ -102,15 +101,8 @@ class IGlobal(IGlobalBase):
 
         - Loading the Whisper model via ai.common.models (model server or local) for the
           control's model and precision; the language and the decode values are each call's
-        - Preparing the transcription guard: a lock in-process, a no-op with --modelserver
+        - Preparing the transcription guard: the model's own lock in-process, a no-op with --modelserver
         """
-        # Local inference serializes here: one in-process copy with one CTranslate2
-        # worker (WhisperLoader holds a per-model lock as well). With --modelserver the
-        # transcription runs in the model server, so a node-side lock held across the
-        # round trip would only hold the task to one request in flight:
-        # make_device_lock() is a no-op there.
-        self.transcribe_lock = make_device_lock()
-
         # The resolved config: defaults applied and every value validated
         # against its declared type, so nothing is cast or defaulted here
         config = self.config
@@ -124,6 +116,13 @@ class IGlobal(IGlobalBase):
             output_fields=['$text', '$segments'],
             compute_type=compute_type,
         )
+
+        # Local inference serializes on the model's own lock: one in-process copy with one
+        # CTranslate2 worker serves every control naming it (ai.common.models.shared;
+        # WhisperLoader holds a per-model lock as well). With --modelserver the transcription
+        # runs in the model server, so the facade's lock is a no-op: a node-side lock held across
+        # the round trip would only hold the task to one request in flight.
+        self.transcribe_lock = self._whisper.lock
 
         debug(f'    Audio transcribe: model={self.model_name}, compute_type={compute_type}')
 

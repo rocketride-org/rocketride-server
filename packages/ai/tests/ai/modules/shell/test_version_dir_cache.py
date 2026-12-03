@@ -257,6 +257,23 @@ def test_invalidation_is_scoped_to_one_artifact(monkeypatch):
     assert {entry['appId'] for entry in shell_mod._version_dir_cache.values()} == {'app.y'}
 
 
+def test_a_by_reference_run_reads_the_bundle_routes_own_verdict(monkeypatch):
+    """serving_dirs (R252) is the same cached verdict: one walk serves both, and a deploy change drops it for both.
+
+    The OSS leg of the resolver is what answers here: open serving, every
+    servable version, no binding walk (decision 5).
+    """
+    clock, calls = _setup(monkeypatch, [{1: 'a'}, {1: 'a', 2: 'b'}])
+
+    assert _dirs(want=1) == {1: 'a'}
+    assert asyncio.run(shell_mod.serving_dirs('tok', 'app', 'app.x', want=1)) == {1: 'a'}
+    assert calls == ['app.x']
+
+    shell_mod.invalidate_app_serving('app.x')
+    assert asyncio.run(shell_mod.serving_dirs('tok', 'app', 'app.x', want=2)) == {1: 'a', 2: 'b'}
+    assert calls == ['app.x', 'app.x']
+
+
 def test_the_kind_rides_the_resolver_call(monkeypatch):
     """The serving route names the kind; the resolver receives it (the serving dir differs per kind)."""
     seen = []

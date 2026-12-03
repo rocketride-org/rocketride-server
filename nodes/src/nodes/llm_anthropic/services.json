@@ -81,16 +81,10 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
+	//		(the generation settings) sit at the root and are stored flat.
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_anthropic.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Anthropic API key",
-			"env": "ROCKETRIDE_LLM_ANTHROPIC_APIKEY",
-			"required": true
-		},
 		"llm_anthropic.extendedThinking": {
 			"param": true,
 			"tool": false,
@@ -285,17 +279,29 @@
 				}
 			}
 		},
-		"llm_anthropic.apikey",
 		"llm_anthropic.extendedThinking"
 	],
 	//
 	// Optional:
+	//		The connection this node reaches Anthropic with: a keyring connection
+	//		of the shared "anthropic" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "anthropic" },
+	//
+	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (${NAME} reads the environment).
 	//
 	"test": {
 		"profiles": ["claude-opus-4-5"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "sk-ant-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
@@ -313,8 +319,7 @@
 		"profiles": {
 			"custom": {
 				"model": "",
-				"modelTotalTokens": 200000,
-				"apikey": ""
+				"modelTotalTokens": 200000
 			},
 			"claude-sonnet-4-6": {
 				"title": "Claude Sonnet 4.6",
@@ -322,7 +327,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -333,7 +337,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -344,7 +347,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 200000,
 				"modelOutputTokens": 64000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -355,7 +357,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 64000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -366,7 +367,6 @@
 				"modelSource": "manual",
 				"modelTotalTokens": 200000,
 				"modelOutputTokens": 64000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -377,7 +377,6 @@
 				"modelSource": "openrouter",
 				"modelTotalTokens": 1000000,
 				"modelOutputTokens": 128000,
-				"apikey": "",
 				"capabilities": {
 					"reasoning": true
 				}
@@ -387,8 +386,7 @@
 				"model": "claude-3-haiku",
 				"modelSource": "openrouter",
 				"modelTotalTokens": 200000,
-				"modelOutputTokens": 4096,
-				"apikey": ""
+				"modelOutputTokens": 4096
 			},
 			"claude-fable-5": {
 				"title": "Anthropic: Claude Fable 5",
@@ -398,8 +396,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-fable-latest": {
 				"title": "Anthropic: Claude Fable Latest",
@@ -409,8 +406,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-opus-4": {
 				"title": "Anthropic: Claude Opus 4",
@@ -420,8 +416,7 @@
 				"modelOutputTokens": 32000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-opus-4-1": {
 				"title": "Anthropic: Claude Opus 4.1",
@@ -433,8 +428,7 @@
 				"migration": "Please use 'claude-opus-5' instead",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-opus-4-7-fast": {
 				"title": "Anthropic: Claude Opus 4.7 (Fast)",
@@ -447,8 +441,7 @@
 				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-opus-4-8": {
 				"title": "Anthropic: Claude Opus 4.8",
@@ -458,8 +451,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-opus-4-8-fast": {
 				"title": "Anthropic: Claude Opus 4.8 (Fast)",
@@ -472,8 +464,7 @@
 				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-opus-latest": {
 				"title": "Anthropic: Claude Opus Latest",
@@ -483,8 +474,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-sonnet-4": {
 				"title": "Anthropic: Claude Sonnet 4",
@@ -494,8 +484,7 @@
 				"modelOutputTokens": 64000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-sonnet-5": {
 				"title": "Anthropic: Claude Sonnet 5",
@@ -505,8 +494,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-sonnet-latest": {
 				"title": "Anthropic Claude Sonnet Latest",
@@ -516,8 +504,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-opus-5": {
 				"title": "Claude Opus 5",
@@ -527,8 +514,7 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-opus-5-fast": {
 				"title": "Claude Opus 5 (Fast)",
@@ -541,8 +527,7 @@
 				"migration": "Model no longer listed in OpenRouter. Please select a current model.",
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			},
 			"claude-fable-5-1": {
 				"title": "Anthropic: Claude Fable 5.1",
@@ -552,11 +537,11 @@
 				"modelOutputTokens": 128000,
 				"capabilities": {
 					"reasoning": true
-				},
-				"apikey": ""
+				}
 			}
 		},
 		"dropped": [
+			"apikey",
 			"capabilities",
 			"deprecated",
 			"deprecatedBy",

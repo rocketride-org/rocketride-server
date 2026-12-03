@@ -60,9 +60,10 @@ def test_begin_global_unknown_auth_type_raises(rsa_private_key_pem, auth_type):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with pytest.raises(ConfigError, match=f"'{auth_type}', which is not one of its options") as raised:
+        with pytest.raises(ConfigError, match='is set to a value that is not one of its options') as raised:
             glb.beginGlobal()
         assert "'pat'" in str(raised.value) and "'app'" in str(raised.value)
+        assert f"'{auth_type}'" not in str(raised.value)
 
 
 def test_begin_global_app_missing_fields_raises():
@@ -205,8 +206,9 @@ def test_validate_config_warns_on_missing_pat():
 
 def test_validate_config_refuses_an_unknown_auth_type():
     """The selector is the schema's: an unknown value is a schema error, not a node warning."""
-    with pytest.raises(ConfigError, match="'App', which is not one of its options"):
+    with pytest.raises(ConfigError, match='is set to a value that is not one of its options') as raised:
         _validate_warnings({'authType': 'App', 'token': 'ghp_abc'})
+    assert "'App'" not in str(raised.value)
 
 
 def test_validate_config_warns_on_missing_app_fields():

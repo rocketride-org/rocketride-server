@@ -47,6 +47,7 @@ import types
 from pathlib import Path
 
 import pytest
+from types import SimpleNamespace
 
 _REPO = Path(__file__).resolve().parents[2]
 _AI_SRC = _REPO / 'packages' / 'ai' / 'src'
@@ -670,7 +671,9 @@ def _trash_store(monkeypatch, node):
 
     monkeypatch.setattr(driver.psycopg2, 'connect', lambda *a, **kw: _FakeClient())
     monkeypatch.setattr(driver, 'register_vector', lambda client: None)
-    return driver.Store('postgres', _resolved('postgres', {'collection': 'pg_vec'}), {})
+    # The node reaches its database through its connection's login (E6): the server opens it with the driver's connect
+    server = SimpleNamespace(db_connect=lambda connect, database, **kwargs: connect())
+    return driver.Store('postgres', _resolved('postgres', {'collection': 'pg_vec'}), {}, server)
 
 
 @pytest.mark.parametrize('node', ['rocketride_vector', 'store_postgres'])

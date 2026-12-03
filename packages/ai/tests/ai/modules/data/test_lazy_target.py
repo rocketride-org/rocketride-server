@@ -490,6 +490,10 @@ def test_require_target_called_by_cleanup_pipe(monkeypatch):
 
     conn = _make_data_conn_uninitialized()
     conn._server._target = None
+    holds = []
+    conn._record_hold = lambda started, written, trace_id: holds.append((started, written, trace_id))
+    # Shaped like a real DataConnPipe: the hold's start and the tree's traceId
+    # are always set (None when no pipe was taken or the tree is unknown)
     pipe_conn = SimpleNamespace(
         pipe=MagicMock(),
         pipe_id='p-x',
@@ -497,6 +501,8 @@ def test_require_target_called_by_cleanup_pipe(monkeypatch):
         written=0,
         has_failed=False,
         entry=None,
+        hold_started=12.5,
+        trace_id=4,
     )
 
     # _cleanup_pipe catches and logs exceptions (see existing
@@ -507,6 +513,9 @@ def test_require_target_called_by_cleanup_pipe(monkeypatch):
     # The logged message should reference the underlying error (no source target).
     logged_args = [call.args for call in conn.debug_message.call_args_list]
     assert any('target' in str(args).lower() or 'source' in str(args).lower() for args in logged_args)
+    # The missing target leaves nothing to put the pipe back into, but the hold is
+    # still booked (the request's held-pipe count released, its tree closed)
+    assert holds == [(12.5, 0, 4)]
 
 
 # ---------------------------------------------------------------------------

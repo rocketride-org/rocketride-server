@@ -40,7 +40,10 @@
 //   (their own footer/apply semantics) and never touch the schema draft.
 //   Beside the host's own, the page merges every REGISTERED section source
 //   (registerSettingsSections), and a rich section may carry a nav count,
-//   severity and icon (a group's header totals its members' counts).
+//   severity and icon (a group's header totals its members' counts). The
+//   shell registers one source itself as this module loads (its import of
+//   settingsBuiltins): Agent Connections, so every host's page lists it with
+//   no app loaded first.
 // - store routing: 'host'-scoped entries read/write through the hostStore
 //   adapter (hidden entirely when the host provides none); everything else
 //   rides updateSetting into the workspace.
@@ -81,6 +84,9 @@ import { telemetryEnabled } from '../telemetry/host';
 import { getConsentState } from '../telemetry/consentState';
 import { privacySectionVisible } from '../telemetry/consentUi';
 import { PrivacyPanel } from '../telemetry/PrivacyPanel';
+// The shell's built-in section sources (Agent Connections), registered as
+// this module, which every SettingsPage comes from, loads.
+import './settingsBuiltins';
 
 // =============================================================================
 // CONSTANTS
@@ -984,6 +990,7 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 	// account overlay collapsed to Profile / Billing / API Keys). Section ids
 	// are the deep-link vocabulary the legacy overlay ids map onto.
 	// Nav order (product rule): Account (10), Environment Variables (20),
+	// Agent Connections (25, the shell's registered source: settingsBuiltins),
 	// Integrations (30, VS Code), Connections (40, VS Code), then every other
 	// category at the default (100).
 	// Read per render: telemetry can switch off mid-load (its init failed). An

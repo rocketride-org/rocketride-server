@@ -168,7 +168,7 @@ def _build_rr_env(monkeypatch):
 
     # Step 3: rocketlib. The real IGlobalBase, so a node's `config` resolves glb.connConfig through the engine's
     # schema (defaults applied, a key the schema lacks refused) and endGlobal is the engine's own default. The rest
-    # is stubbed, with every name the loaded modules import: the database instance base imports monitorOther to
+    # is stubbed, with every name the loaded modules import: the database instance base imports monitorUser to
     # announce its Explore button
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase
@@ -177,7 +177,7 @@ def _build_rr_env(monkeypatch):
     rocketlib.debug = lambda *a, **kw: None
     rocketlib.error = lambda *a, **kw: None
     rocketlib.warning = warnings.append
-    rocketlib.monitorOther = lambda *a, **kw: None
+    rocketlib.monitorUser = lambda *a, **kw: None
     rocketlib.OPEN_MODE = types.SimpleNamespace(CONFIG=object())
     rocketlib.Entry = type('Entry', (), {})
     rocketlib_types = types.ModuleType('rocketlib.types')

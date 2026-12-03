@@ -50,12 +50,12 @@ def _instance(monkeypatch, *, response='fake response', listeners=('text',)):
 
     calls = []
 
-    def _fake_process_video(api_key, video_path, instructions):
+    def _fake_process_video(client, video_path, instructions):
         # Read the file now, while it still exists, to prove the bytes already
         # landed on disk at submission time (not held only in a Python list).
         with open(video_path, 'rb') as f:
             data = f.read()
-        calls.append({'api_key': api_key, 'path': video_path, 'instructions': instructions, 'data': data})
+        calls.append({'client': client, 'path': video_path, 'instructions': instructions, 'data': data})
         return response
 
     monkeypatch.setattr(driver_module, 'process_video', _fake_process_video)
@@ -63,7 +63,7 @@ def _instance(monkeypatch, *, response='fake response', listeners=('text',)):
     inst = IInstance()
     inst.beginInstance()
     inst.instance = _Capture(listeners)
-    inst.IGlobal = SimpleNamespace(api_key='fake-key')
+    inst.IGlobal = SimpleNamespace(client='fake-client')
     # The instructions are this call's setting
     inst._settings = SimpleNamespace(instructions=['Describe this video.'])
     inst.driver_calls = calls
@@ -272,7 +272,7 @@ def test_a_driver_error_propagates_and_still_deletes_the_temp_file(monkeypatch):
 
     import twelvelabs.twelvelabs_driver as driver_module
 
-    def _raise(api_key, video_path, instructions):
+    def _raise(client, video_path, instructions):
         raise RuntimeError('boom')
 
     monkeypatch.setattr(driver_module, 'process_video', _raise)

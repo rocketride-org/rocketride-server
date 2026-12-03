@@ -51,7 +51,7 @@ import os
 import socket
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, List, Optional
+from typing import Any, Awaitable, Callable, List, Optional, Set
 
 import uvicorn
 
@@ -233,7 +233,9 @@ class ProxyCore:
 
         uvicorn runs with ``proxy_headers`` off: the proxy recognises a calling
         engine by the address its connection comes from, so an
-        ``X-Forwarded-For`` header must never stand in for that address.
+        ``X-Forwarded-For`` header must never stand in for that address. Its
+        HTTP parser is h11, whatever else is installed: the parser production
+        runs, on every machine.
 
         Args:
             name: What the listener serves.
@@ -265,9 +267,22 @@ class ProxyCore:
         # Step 2: uvicorn on the proxy's loop; signals stay the server's (uvicorn
         # installs no handler off the main thread), and so does logging
         # (_ServerLoggingConfig): a request line through the proxy goes to the
-        # server's own uvicorn.access setup, redaction included, when it has one
+        # server's own uvicorn.access setup, redaction included, when it has one.
+        #
+        # The parser is pinned to h11, the one production runs (R310): the
+        # server's requirements name plain `uvicorn` (ai/web/requirements.txt),
+        # httptools is installed only by the ai test task (from
+        # packages/ai/tests/requirements.txt), and uvicorn's default
+        # http='auto' takes h11 wherever httptools is absent
+        # (uvicorn.protocols.http.auto: ImportError -> H11Protocol). Pinned,
+        # every dev and CI machine parses exactly what production parses,
+        # and a node whose dependencies bring httptools at run time
+        # (uvicorn[standard], via chromadb) cannot change the parser under a
+        # running deployment. h11 also hands the app an absolute target as
+        # sent, where httptools drops its scheme and authority
         config = _ServerLoggingConfig(
             app,
+            http='h11',
             lifespan='off',
             proxy_headers=False,
             server_header=False,
@@ -310,6 +325,11 @@ class ProxyCore:
         """
         Serve plain TCP on the proxy's loop, for what ASGI cannot carry.
 
+        The listener keeps the task serving each accepted connection: closing
+        it stops accepting, then cancels those tasks and waits for their
+        cleanup, so a connection still logging in or relaying is not left
+        pending on a loop that stops.
+
         Args:
             name: What the listener serves.
             handler: Called with each connection's reader and writer.
@@ -322,20 +342,46 @@ class ProxyCore:
         Raises:
             ProxyCoreError: The socket could not be bound.
         """
+        # Step 1: each accepted connection's task, kept while it serves, so
+        # closing the listener can cancel it. A connection whose task first
+        # runs once the close has begun is closed unserved: the close may
+        # already have taken the tasks it cancels, and would miss this one
+        serving: Set[asyncio.Task] = set()
+        closing = False
 
-        # Step 1: the server, started on the proxy's loop (asyncio's default
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            if closing:
+                writer.close()
+                return
+            task = asyncio.current_task()
+            serving.add(task)
+            try:
+                await handler(reader, writer)
+            finally:
+                serving.discard(task)
+
+        # Step 2: the server, started on the proxy's loop (asyncio's default
         # address reuse: on off Windows, off on it, for the reason above)
         async def start() -> asyncio.base_events.Server:
-            return await asyncio.start_server(handler, host, port)
+            return await asyncio.start_server(serve, host, port)
 
         try:
             server = self.call(start(), _THREAD_WAIT)
         except OSError as error:
             raise ProxyCoreError(f'The {name} listener could not bind {host}:{port}: {error}') from None
 
-        # Step 2: recorded with its real port, closed on stop
+        # Step 3: recorded with its real port, closed on stop: no new
+        # connection first, then the open ones cancelled and their cleanup
+        # awaited, since wait_closed waits for every connection to end
         async def close() -> None:
+            nonlocal closing
+            closing = True
             server.close()
+            tasks = list(serving)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.wait(tasks, timeout=_THREAD_WAIT)
             await server.wait_closed()
 
         listener = Listener(name, host, server.sockets[0].getsockname()[1], close)
