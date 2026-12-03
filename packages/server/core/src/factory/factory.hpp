@@ -38,7 +38,7 @@ inline ErrorOr<Ptr<T>> Factory::make(Location location,
         if (!res) return res.ccode();
 
         // Cast it
-        return castMovePtr<T>(_mv(*res));
+        return castMovePtr<T>(std::move(*res));
     } else {
         // Directly instantiate
         return T::__factory(location, 0, {std::forward<Args>(args)...});
@@ -56,7 +56,7 @@ inline ErrorOr<Ptr<T>> Factory::makeFlag(Location location,
         if (!res) return res.ccode();
 
         // Cast it
-        return castMovePtr<T>(_mv(*res));
+        return castMovePtr<T>(std::move(*res));
     } else {
         // Directly instantiate
         return T::__factory(location, requiredFlags,
@@ -71,7 +71,7 @@ inline ErrorOr<Ptr<T>> Factory::find(Location location, uint32_t requiredFlags,
                                      TextView name, Args &&...args) noexcept {
     // Lookup the factory registration
     auto factory = findFactory(T::FactoryType, name);
-    if (!factory) return _mv(factory.ccode());
+    if (!factory) return std::move(factory.ccode());
 
     if (requiredFlags && !(factory->flags & requiredFlags))
         return APERR(Ec::InvalidParam,
@@ -82,9 +82,9 @@ inline ErrorOr<Ptr<T>> Factory::find(Location location, uint32_t requiredFlags,
     auto factoryCallback = reinterpret_cast<Method<T>>(factory->method);
     auto ptr = factoryCallback(
         location, typename T::FactoryArgs{std::forward<Args>(args)...});
-    if (!ptr) return _mv(ptr.ccode());
+    if (!ptr) return std::move(ptr.ccode());
 
-    return castMovePtr<T>(_mv(*ptr));
+    return castMovePtr<T>(std::move(*ptr));
 }
 
 // Object deleter, called when a Ptr destructs with a live held
@@ -117,7 +117,7 @@ inline ErrorOr<Ptr<C>> Factory::objectConstructor(Location location,
     auto res = error::call(_location,
                            [&] { return new T(std::forward<Args>(args)...); });
     if (!res) return res.ccode();
-    return objectWrapper<C>(location, _mv(*res));
+    return objectWrapper<C>(location, std::move(*res));
 }
 
 // Called to report a constructed instance ptr. We are able to track

@@ -337,7 +337,7 @@ inline std::optional<WordVariationList> lookupWordVariations(
     variations.reserve(words.size());
     for (auto &word : words) {
         if (auto wordIds = db.lookupWordIds(word); !wordIds.empty())
-            variations.emplace_back(_mv(wordIds));
+            variations.emplace_back(std::move(wordIds));
         // No variation of the word was found; done
         else
             return std::nullopt;

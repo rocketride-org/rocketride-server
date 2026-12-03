@@ -222,7 +222,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         auto slot = m_global.acquireSlot(key, carried, held ? *held : Text{});
         m_buildingGlobal.store(false);
         if (!slot) return slot.ccode();
-        m_slot = _mv(*slot);
+        m_slot = std::move(*slot);
 
         // Create a new instance
         m_pyInstance = m_pyInstanceClass();
@@ -307,7 +307,7 @@ Error IPythonInstanceBase::endBinding() noexcept {
     const auto python = localfcn()->Error {
         if (!m_pyInstance) return {};
 
-        auto instance = _mv(m_pyInstance);
+        auto instance = std::move(m_pyInstance);
         m_pyInstance = {};
 
         if (m_pyMethods & PythonMethod::EndInstance) {

@@ -859,11 +859,11 @@ Error IServices::declareDefaultUrlMappers() noexcept {
 
             // If this didn't define a toPath, set it
             if (!(*urlMapper)->toPath)
-                (*urlMapper)->toPath = _mv(defaultMapper.toPath);
+                (*urlMapper)->toPath = std::move(defaultMapper.toPath);
 
             // If this didn't define a toUrl, set it
             if (!(*urlMapper)->toUrl)
-                (*urlMapper)->toUrl = _mv(defaultMapper.toUrl);
+                (*urlMapper)->toUrl = std::move(defaultMapper.toUrl);
         } else {
             // We will use the entire set we just built
             url::UrlConfig::registerMapper(defaultMapper);
@@ -1134,7 +1134,7 @@ ErrorOr<json::Value> IServices::expandBranches(ServiceContext &context,
                 listed.push_back(specifier);
 
         if (firstBranch) {
-            hoisted = _mv(listed);
+            hoisted = std::move(listed);
             firstBranch = false;
             continue;
         }
@@ -1146,7 +1146,7 @@ ErrorOr<json::Value> IServices::expandBranches(ServiceContext &context,
                     kept.push_back(candidate);
                     break;
                 }
-        hoisted = _mv(kept);
+        hoisted = std::move(kept);
     }
 
     // Expand each hoisted specifier once, at the parent path and outside
@@ -1199,7 +1199,7 @@ ErrorOr<json::Value> IServices::expandBranches(ServiceContext &context,
                 context.pathPrefix.pop_back();
                 if (!res) return res.ccode();
 
-                child = _mv(*res);
+                child = std::move(*res);
             }
 
             if (auto ccode = requireUniqueName(
@@ -1208,7 +1208,7 @@ ErrorOr<json::Value> IServices::expandBranches(ServiceContext &context,
 
             children.append(child);
         }
-        branch["properties"] = _mv(children);
+        branch["properties"] = std::move(children);
     }
 
     return branches;
@@ -1237,7 +1237,7 @@ ErrorOr<json::Value> IServices::expandChildren(ServiceContext &context,
         context.pathPrefix.pop_back();
         if (!res) return res.ccode();
 
-        property["properties"] = _mv(*res);
+        property["properties"] = std::move(*res);
     }
 
     // An array field - expand its single item specifier. "type": "array"
@@ -1271,7 +1271,7 @@ ErrorOr<json::Value> IServices::expandChildren(ServiceContext &context,
         auto res = expandBranches(context, property["enum"]);
         if (!res) return res.ccode();
 
-        property["enum"] = _mv(*res);
+        property["enum"] = std::move(*res);
     } else if (property.isMember("enum") && property["enum"].isArray()) {
         auto checkPreconfigRef = [&](const json::Value &item) -> Error {
             if (item.isString()) {
@@ -1400,7 +1400,7 @@ Error IServices::applyParam(ServiceContext &context, json::Value &field) {
             for (const auto &option : options)
                 values.append(option.isArray() ? option[0] : option);
         }
-        descriptor["enum"] = _mv(values);
+        descriptor["enum"] = std::move(values);
     }
 
     context.params.append(descriptor);
@@ -1501,7 +1501,7 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
         overrides.removeMember("base");
         base.merge(overrides);
 
-        field = _mv(base);
+        field = std::move(base);
     }
 
     // Default the name from whichever reference we resolved, unless a
@@ -1607,7 +1607,7 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
     context.chain.insert(context.chain.end(), followed.begin(),
                          followed.end());
     ++context.depth;
-    auto expanded = expandChildren(context, _mv(field));
+    auto expanded = expandChildren(context, std::move(field));
     --context.depth;
     context.chain.resize(chained);
 
@@ -1744,7 +1744,7 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
         if (decl.isMember(key) && std::strcmp(key, "properties"))
             type[key] = decl[key];
     if (type.isMember("description")) resolveString(type["description"]);
-    type["properties"] = _mv(*fields);
+    type["properties"] = std::move(*fields);
     return type;
 }
 
@@ -1825,7 +1825,7 @@ Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
             // own form, registered nowhere
             auto resolved = resolveCredentialType(context, name, block);
             if (!resolved) return resolved.ccode();
-            credential = _mv(*resolved);
+            credential = std::move(*resolved);
             if (!credential.isMember("label"))
                 credential["label"] = formLabel(def);
         } else
@@ -1834,19 +1834,19 @@ Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
                          "which no node declares");
 
         if (block.isMember("scopes")) credential["scopes"] = block["scopes"];
-        schema["credentials"] = _mv(credential);
+        schema["credentials"] = std::move(credential);
     }
 
     // Save the schema
-    schema["properties"] = _mv(*expanded);
-    schema["params"] = _mv(context.params);
+    schema["properties"] = std::move(*expanded);
+    schema["params"] = std::move(context.params);
 
     // The capabilities bitmask - the one carrier of the node's
     // capabilities, so the resolved schema is self-contained for the
     // config resolver (config.node.capabilities reads it here)
     schema["capabilities"] = def.capabilities;
 
-    def.serviceSchema = _mv(schema);
+    def.serviceSchema = std::move(schema);
 
     return {};
 }
@@ -2236,7 +2236,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
                      protocol);
 
     // Save the bare logical type (filesys, ms-onedrive, etc)
-    def.logicalType = _mv(parsed[0]);
+    def.logicalType = std::move(parsed[0]);
     LOG(Services, "    Logical type  :", def.logicalType);
 
     // The title defaults to the logical type
@@ -2459,7 +2459,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
     }
 
     // Save our service definition info
-    def.serviceDefinition = _mv(serviceInfo);
+    def.serviceDefinition = std::move(serviceInfo);
 
     // A C++ node is loaded from its library: without one there is nothing
     // to load
@@ -2468,7 +2468,7 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
                      "A cpp node requires a path to its shared library in",
                      definitionPath);
 
-    return std::optional<ServiceDefinition>{_mv(def)};
+    return std::optional<ServiceDefinition>{std::move(def)};
 }
 
 //-------------------------------------------------------------------------
@@ -2643,7 +2643,7 @@ ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
                 found = settled.emplace(name, registered->second).first;
                 firsts[name] = _ts(registered->second.definitionPath);
             } else {
-                settled.emplace(name, CredentialType{_mv(*form), path});
+                settled.emplace(name, CredentialType{std::move(*form), path});
                 firsts[name] = who;
                 continue;
             }
@@ -2701,7 +2701,7 @@ ErrorOr<json::Value> IServices::resolveNodeForm(ServiceDefinition &def,
                 local[field].isObject()) {
                 auto merged = global->second;
                 merged.merge(local[field]);
-                context.privateFields[field] = _mv(merged);
+                context.privateFields[field] = std::move(merged);
             } else
                 context.privateFields[field] = local[field];
         }
@@ -2748,7 +2748,7 @@ Error IServices::settleCredentialTypes(Scan &scan) {
 
         const auto found = settled.find(name);
         if (found == settled.end())
-            settled.emplace(name, CredentialType{_mv(*resolved), def.definitionPath});
+            settled.emplace(name, CredentialType{std::move(*resolved), def.definitionPath});
         else if (const auto difference =
                      formDifference(found->second.schema, *resolved, _ts(found->second.definitionPath),
                                     describeService(def));
@@ -2773,7 +2773,7 @@ Error IServices::settleCredentialTypes(Scan &scan) {
 
     for (auto &[name, type] : settled) {
         LOG(Services, "Credential type", name);
-        m_credentialTypes[name] = _mv(type);
+        m_credentialTypes[name] = std::move(type);
     }
     return {};
 }
@@ -2874,7 +2874,7 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         }
 
         // Parse it the way a custom service is parsed, then keep it
-        auto def = parseDefinition(_mv(*serviceJson), definitionPath);
+        auto def = parseDefinition(std::move(*serviceJson), definitionPath);
         if (!def) return def.ccode();
         if (!*def) continue;
 
@@ -2890,7 +2890,7 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
                          definitionPath,
                          "- one services file defines each node type; remove "
                          "or rename one of them");
-        scan.services[logicalType] = _mv(**def);
+        scan.services[logicalType] = std::move(**def);
     }
 
     return {};
@@ -2940,9 +2940,9 @@ Error IServices::registerScan(Scan &scan, bool keepRegistered) {
 
     if (auto ccode = settleCredentialTypes(scan)) return ccode;
 
-    for (auto &[name, field] : scan.fields) m_fields[name] = _mv(field);
+    for (auto &[name, field] : scan.fields) m_fields[name] = std::move(field);
     for (auto &[logicalType, def] : scan.services) {
-        m_services[logicalType] = _mv(def);
+        m_services[logicalType] = std::move(def);
         if (auto ccode = registerFactories(m_services[logicalType]))
             return ccode;
     }
@@ -3206,7 +3206,7 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             if (services.find(logicalType) != services.end())
                 return APERR(Ec::InvalidParam, "The custom service",
                              logicalType, "is listed twice");
-            services[logicalType] = _mv(**def);
+            services[logicalType] = std::move(**def);
         }
 
         // A type one of them references is declared, and the types they
@@ -3218,7 +3218,7 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
         size_t total = 0;
         auto settled = settleCallTypes(services, &total);
         if (!settled) return settled.ccode();
-        types = _mv(*settled);
+        types = std::move(*settled);
 
         // The same property expansion as the start-up scan, bounded for
         // the whole call as well as per definition; each service's schema
@@ -3233,11 +3233,11 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             ~Overlay() noexcept { t_customTypes = outer; }
         } overlay{&types};
         if (auto ccode = updateDefinitions(services, &total)) return ccode;
-        return _mv(services);
+        return std::move(services);
     });
     if (!resolved) return resolved.ccode();
 
-    return CustomServicesScope{_mv(*resolved), _mv(types)};
+    return CustomServicesScope{std::move(*resolved), std::move(types)};
 }
 
 //-------------------------------------------------------------------------
@@ -3420,11 +3420,11 @@ ErrorOr<json::Value> IServices::getServiceSchemas(
     schemas.clearComments();
 
     json::Value res;
-    res["services"] = _mv(schemas);
+    res["services"] = std::move(schemas);
     res["version"] = VERSION;
 
     // Return the schemas of the services
-    return _mv(res);
+    return res;
 }
 
 //-------------------------------------------------------------------------

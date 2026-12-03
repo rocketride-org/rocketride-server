@@ -1829,10 +1829,10 @@ TEST_CASE("store::controls") {
             rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
         rocketride::Ptr<rocketride::monitor::Monitor> mine(
             capture, [](rocketride::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::rocketride::config::monitor());
-        ::rocketride::config::monitor() = _mv(mine);
+        auto saved = std::move(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = std::move(mine);
         util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = std::move(saved);
                             }};
         auto &lines = capture->lines;
 
@@ -1940,10 +1940,10 @@ TEST_CASE("store::controls") {
             rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
         rocketride::Ptr<rocketride::monitor::Monitor> mine(
             capture, [](rocketride::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::rocketride::config::monitor());
-        ::rocketride::config::monitor() = _mv(mine);
+        auto saved = std::move(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = std::move(mine);
         util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = std::move(saved);
                             }};
 
         setBeginRaise(true);

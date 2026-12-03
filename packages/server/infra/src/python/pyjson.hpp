@@ -271,7 +271,7 @@ public:
                 json::Value jsonArray{json::ValueType::arrayValue};
                 for (const py::handle &item : pyValue.cast<py::list>())
                     jsonArray.append(dictToJson(item));
-                jObj[key] = _mv(jsonArray);
+                jObj[key] = std::move(jsonArray);
 
             } else {
                 throw APERR(Ec::InvalidParam, "Invalid JSON update value");

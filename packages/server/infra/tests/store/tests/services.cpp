@@ -46,7 +46,7 @@ TEST_CASE("store::Services") {
         ASSERT_MSG(true, "getServiceSchemas Failed");
     }
 
-    auto schema{_mv(*_res)};
+    auto schema{std::move(*_res)};
 
     SECTION("version") {
         REQUIRE(schema.isMember("version"));
@@ -2382,8 +2382,8 @@ TEST_CASE("store::Services::custom") {
             json::Value nested = "leaf";
             for (int level = 0; level < levels; level++) {
                 json::Value wrap;
-                wrap["x"] = _mv(nested);
-                nested = _mv(wrap);
+                wrap["x"] = std::move(nested);
+                nested = std::move(wrap);
             }
             return nested;
         };

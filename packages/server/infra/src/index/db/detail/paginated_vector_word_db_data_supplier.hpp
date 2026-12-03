@@ -41,7 +41,7 @@ public:
     PaginatedVectorWordDBDataSupplier(const Pages &pages) : m_pages{pages} {
         calculateInternals();
     };
-    PaginatedVectorWordDBDataSupplier(Pages &&pages) : m_pages{_mv(pages)} {
+    PaginatedVectorWordDBDataSupplier(Pages &&pages) : m_pages{std::move(pages)} {
         calculateInternals();
     };
     PaginatedVectorWordDBDataSupplier(

@@ -29,7 +29,7 @@ class TestInputAdapter {
 public:
     TestInputAdapter(const TestInputAdapter &, file::Path path,
                      size_t size) noexcept
-        : m_path(_mv(path)), m_size(size) {}
+        : m_path(std::move(path)), m_size(size) {}
 
     TestInputAdapter make(std::optional<file::Path> path = {}) const noexcept {
         return {*this, path ? this->path() : _mvOpt(path), size()};

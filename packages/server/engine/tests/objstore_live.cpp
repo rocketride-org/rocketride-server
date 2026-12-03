@@ -122,7 +122,7 @@ Text harnessCertificate() {
     const auto path = harness("RR_LIVE_S3_CA");
     if (path.empty()) return {};
     auto text = file::fetchString(file::Path{path});
-    return text ? _mv(*text) : Text{};
+    return text ? std::move(*text) : Text{};
 }
 
 //-------------------------------------------------------------------------
@@ -408,7 +408,7 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
     // What the node is asked to do each time: read the seeded object, by
     // the path the plain-HTTP cases use. The ANSWER is what differs
     const auto read = [&](json::Value fields) {
-        test::CredentialStandIn served{{{ConnectionType, _mv(fields)}}};
+        test::CredentialStandIn served{{{ConnectionType, std::move(fields)}}};
         auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
         if (source.hasCcode()) return source.ccode();
         auto pipe = (*source)->getPipe();

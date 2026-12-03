@@ -78,7 +78,7 @@ inline ErrorOr<StatInfo> stat(const Path &path, bool full) noexcept {
     // It'll return a platform specific stat info and a name
     auto entry = scanner.next();
     if (!entry) return entry.ccode();
-    auto [name, stat] = _mv(*entry);
+    auto [name, stat] = std::move(*entry);
 
     return _tr<StatInfo>(stat, path);
 }
@@ -128,7 +128,7 @@ inline ErrorOr<typename Api::Type> hash(const file::Path &path,
     if (info) {
         auto _info = stream.stat();
         if (!_info) return _info.ccode();
-        info->get() = _mv(_info);
+        info->get() = std::move(_info);
     }
 
     auto res =
@@ -300,7 +300,7 @@ inline ErrorOr<uint64_t> getDiskClusterSize(const Path &path) noexcept {
     // Cache and return the result
     auto diskClusterSize = static_cast<uint64_t>(sectorsPerCluster * bytesPerSector);
     auto writeLock = cacheLock.writeLock();
-    auto inserted = cachedDiskClusterSizes.emplace(_mv(path), diskClusterSize);
+    auto inserted = cachedDiskClusterSizes.emplace(std::move(path), diskClusterSize);
     return diskClusterSize;
 }
 

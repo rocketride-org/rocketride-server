@@ -32,7 +32,7 @@ TEST_CASE("entry::a field of the wrong type is an error") {
 
     auto withField = [](const char *key, json::Value value) {
         json::Value val(json::objectValue);
-        val[key] = _mv(value);
+        val[key] = std::move(value);
         return val;
     };
 

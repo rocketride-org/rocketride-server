@@ -85,14 +85,14 @@ struct SysInfo {
                 return ccode;
 
             return std::make_pair<Text, plat::DiskUsage>(
-                _mv(path), {diskSize * 1_gb, diskFree * 1_gb, utilization});
+                std::move(path), {diskSize * 1_gb, diskFree * 1_gb, utilization});
         };
 
         for (auto &item : val["disks"]) {
             auto du = diskUsageFromJson(item);
             if (!du) return du.ccode();
 
-            key.diskStats.insert(_mv(*du));
+            key.diskStats.insert(std::move(*du));
         }
 
         auto &paths = val["paths"];
@@ -106,7 +106,7 @@ struct SysInfo {
                 auto du = diskUsageFromJson(path);
                 if (!du) return du.ccode();
 
-                key.systemPathStats.insert(_mv(*du));
+                key.systemPathStats.insert(std::move(*du));
             }
         }
 
@@ -121,7 +121,7 @@ inline ErrorOr<SysInfo> sysInfo() {
     if (!platform)
         return platform.ccode();
     else
-        info.platform = _mv(platform);
+        info.platform = std::move(platform);
 
     if (auto systemDiskUtilization = plat::systemDiskUtilization())
         info.systemDiskUtilization = *systemDiskUtilization;
@@ -142,14 +142,14 @@ inline ErrorOr<SysInfo> sysInfo() {
     if (auto ccode = diskScanner.open()) return ccode;
     while (auto disk = diskScanner.next()) {
         if (auto diskUsage = plat::diskUsage(*disk))
-            info.diskStats.emplace(*disk, _mv(diskUsage));
+            info.diskStats.emplace(*disk, std::move(diskUsage));
     }
 
     // Get the free space on all of our system paths
     TextView sysPaths[] = {"data"_tv, "control"_tv, "cache"_tv, "log"_tv};
     for (auto &item : sysPaths) {
         auto diskInfo = plat::diskUsage(config::paths().lookup(item));
-        if (diskInfo) info.systemPathStats.emplace(item, _mv(diskInfo));
+        if (diskInfo) info.systemPathStats.emplace(item, std::move(diskInfo));
     }
 
     return info;

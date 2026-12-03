@@ -72,9 +72,9 @@ ExecuteStatusRun runStatusTask(Text type) {
     REQUIRE(capture);
     auto *recorder = (*capture).get();
 
-    auto previous = _mv(config::monitor());
-    config::monitor() = castMovePtr<monitor::Monitor>(_mv(*capture));
-    util::Guard monitorScope{[&] { config::monitor() = _mv(previous); }};
+    auto previous = std::move(config::monitor());
+    config::monitor() = castMovePtr<monitor::Monitor>(std::move(*capture));
+    util::Guard monitorScope{[&] { config::monitor() = std::move(previous); }};
 
     json::Value cmd;
     cmd["type"] = type;

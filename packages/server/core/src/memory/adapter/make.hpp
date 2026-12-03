@@ -33,9 +33,9 @@ inline auto makeInput(T &&in, std::optional<file::Path> path = {}) noexcept {
                           T, concepts::DetectConstMakeMethod, T>{})
             return in.make(_mvOpt(path));
         else
-            return makeInput(*in, _mv(path));
+            return makeInput(*in, std::move(path));
     } else
-        return Input<traits::StripT<T>>(std::forward<T>(in), _mv(path));
+        return Input<traits::StripT<T>>(std::forward<T>(in), std::move(path));
 }
 
 template <typename T>
@@ -46,9 +46,9 @@ inline auto makeOutput(T &&out, std::optional<file::Path> path = {}) noexcept {
                                               T>{})
             return out.make(_mvOpt(path));
         else
-            return makeOutput(*out, _mv(path));
+            return makeOutput(*out, std::move(path));
     } else
-        return Output<traits::StripT<T>>{std::forward<T>(out), _mv(path)};
+        return Output<traits::StripT<T>>{std::forward<T>(out), std::move(path)};
 }
 
 }  // namespace rocketride::memory::adapter

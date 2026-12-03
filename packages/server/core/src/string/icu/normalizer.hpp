@@ -55,7 +55,7 @@ public:
             if (U_FAILURE(ec))
                 return APERRL(Icu, Ec::Icu, "Failed to normalize text", text,
                               u_errorName(ec));
-            return _mv(sink.extract());
+            return std::move(sink.extract());
         } else if constexpr (traits::IsSameTypeV<ChrT, Utf16Chr>) {
             auto normalized =
                 m_instance->normalize(_tr<UnicodeString>(text), ec);

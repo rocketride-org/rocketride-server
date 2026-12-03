@@ -185,7 +185,7 @@ public:
     void shape(Shape shape) noexcept { m_shape = shape; }
 
     explicit CredentialStandIn(std::map<std::string, json::Value> served)
-        : m_served(_mv(served)) {
+        : m_served(std::move(served)) {
         rocketride::python::LockPython lock;
         py::object doors = py::module_::import("rocketlib").attr("doors");
         m_doors = doors;
@@ -271,26 +271,26 @@ private:
         switch (m_shape) {
             case Shape::NoFields:
                 // Nothing but the type: the node has no fields to read
-                return py::make_tuple(_mv(body), py::none());
+                return py::make_tuple(std::move(body), py::none());
             case Shape::FieldsNotDict:
                 body["fields"] = py::str("endpoint=https://example.invalid");
-                return py::make_tuple(_mv(body), py::none());
+                return py::make_tuple(std::move(body), py::none());
             case Shape::EmptyFields:
                 body["fields"] = py::dict();
-                return py::make_tuple(_mv(body), py::none());
+                return py::make_tuple(std::move(body), py::none());
             case Shape::WrongTypes: {
                 py::dict wrong;
                 for (const auto &member : found->second.getMemberNames())
                     wrong[py::str(member)] = py::int_(7);
-                body["fields"] = _mv(wrong);
-                return py::make_tuple(_mv(body), py::none());
+                body["fields"] = std::move(wrong);
+                return py::make_tuple(std::move(body), py::none());
             }
             case Shape::Whole:
                 break;
         }
 
         body["fields"] = rocketride::python::pyjson::jsonToDict(found->second);
-        return py::make_tuple(_mv(body), py::none());
+        return py::make_tuple(std::move(body), py::none());
     }
 
     std::map<std::string, json::Value> m_served;

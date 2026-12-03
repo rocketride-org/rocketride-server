@@ -196,7 +196,7 @@ void IFilterInstance::deferEnd(const ServiceInstance &heldInstance,
                                uint64_t heldGeneration,
                                std::shared_ptr<const Text> heldBinding) noexcept {
     std::lock_guard guard(unendedLock);
-    unended.push_back(Unended{heldInstance, heldGeneration, _mv(heldBinding)});
+    unended.push_back(Unended{heldInstance, heldGeneration, std::move(heldBinding)});
 }
 
 bool IFilterInstance::hasUnended() noexcept {

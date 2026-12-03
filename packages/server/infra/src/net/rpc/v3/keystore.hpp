@@ -152,7 +152,7 @@ struct GetAllParam {
             Values values;
             for (Text key : val.getMemberNames()) {
                 Text value = val[key].asString();
-                values[_mv(key)] = _mv(value);
+                values[std::move(key)] = std::move(value);
             }
             repl.values.swap(values);
         }

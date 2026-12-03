@@ -54,9 +54,9 @@ Error IServiceEndpoint::taskWriteWarning(const Entry &entry,
     if (ccode) {
         Text msg = ccode.message();
         msg += _ts(" [", entry.url(), "]");
-        auto wrapped = Error(ccode.code(), ccode.location(), _mv(msg));
+        auto wrapped = Error(ccode.code(), ccode.location(), std::move(msg));
         LOGT(wrapped);
-        if (auto &monitor = config::monitor()) monitor->warning(_mv(wrapped));
+        if (auto &monitor = config::monitor()) monitor->warning(std::move(wrapped));
     }
     return {};
 }

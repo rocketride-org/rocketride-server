@@ -57,7 +57,7 @@ public:
     //-----------------------------------------------------------------
     //	Constructor/destructor
     //-----------------------------------------------------------------
-    App(FactoryArgs args) noexcept : Monitor(_mv(args)) {
+    App(FactoryArgs args) noexcept : Monitor(std::move(args)) {
         log::options().disableAllColors = true;
         log::options().forceDecoration = false;
     }
@@ -79,13 +79,13 @@ public:
     //-----------------------------------------------------------------
     virtual Error warning(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::warning(_mv(mon));
+        Monitor::warning(std::move(mon));
 
         // A stop's cancel stays in the task's result but is not written
         if (isStopCancel(ccode))
-            return _mv(ccode);
+            return std::move(ccode);
 
-        return outputWarningOrError(WarningTag, _mv(ccode));
+        return outputWarningOrError(WarningTag, std::move(ccode));
     }
 
     //-----------------------------------------------------------------
@@ -96,13 +96,13 @@ public:
     //-----------------------------------------------------------------
     virtual Error error(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::error(_mv(mon));
+        Monitor::error(std::move(mon));
 
         // A stop's cancel stays in the task's result but is not written
         if (isStopCancel(ccode))
-            return _mv(ccode);
+            return std::move(ccode);
 
-        return outputWarningOrError(ErrorTag, _mv(ccode));
+        return outputWarningOrError(ErrorTag, std::move(ccode));
     }
 
     //-----------------------------------------------------------------
@@ -113,7 +113,7 @@ public:
     //-----------------------------------------------------------------
     virtual Error exit(Error &&ccode) noexcept override {
         auto mon = ccode;
-        Monitor::exit(_mv(mon));
+        Monitor::exit(std::move(mon));
 
         // The exit has begun, whatever this call goes on to do: a real stderr
         // nobody reads must not hold the teardown. The mark goes
@@ -142,7 +142,7 @@ public:
         // If there is an exist code, output it else output
         // just the exit success
         if (ccode)
-            return outputWarningOrError(ExitTag, _mv(ccode));
+            return outputWarningOrError(ExitTag, std::move(ccode));
         else
             return outputWarningOrError(
                 ExitTag, APERR(TaskEc::COMPLETED, ccode.location()));
@@ -377,7 +377,7 @@ private:
 
         // Output the tag
         outputTag(tag, msg);
-        return _mv(ccode);
+        return ccode;
     }
 
     //-----------------------------------------------------------------

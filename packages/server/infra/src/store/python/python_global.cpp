@@ -259,7 +259,7 @@ IPythonGlobalBase::~IPythonGlobalBase() noexcept {
         s_registryIdle.wait(guard, [this] { return m_sweepHold == 0; });
         s_registry.erase(this);
         if (s_registry.empty()) {
-            retire = _mv(s_sweeper);
+            retire = std::move(s_sweeper);
             s_sweeper.reset();
         }
     }
@@ -716,7 +716,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
             const bool defaultSlot = key.controlId.empty();
             json::Value connConfig;
             if (config)
-                connConfig = _mv(*config);
+                connConfig = std::move(*config);
             else if (defaultSlot || !m_stackIndex)
                 connConfig = pipeType.connConfig;
 
@@ -727,7 +727,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
                               "- no frame of this control has carried one to "
                               "this engine");
             else
-                ccode = buildSlot(*slot, contextControlId, _mv(connConfig),
+                ccode = buildSlot(*slot, contextControlId, std::move(connConfig),
                                   binding);
 
             // A build that failed is not a slot: the next open tries again
@@ -825,7 +825,7 @@ void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
     // Step 2: end it; a failed endGlobal is reported, and the slot goes
     // either way
     if (auto ccode = endSlot(*slot); ccode && ::rocketride::config::monitor())
-        ::rocketride::config::monitor()->error(_mv(ccode));
+        ::rocketride::config::monitor()->error(std::move(ccode));
 
     // Step 3: out of the map only now, with the old global ended; the key
     // is erased only while it still names this slot

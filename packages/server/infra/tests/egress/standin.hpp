@@ -221,7 +221,7 @@ public:
 #endif
 
     /// Listens on a free 127.0.0.1 port and serves on its own threads
-    explicit StandInProxy(Handler handler = {}) : m_handler(_mv(handler)) {
+    explicit StandInProxy(Handler handler = {}) : m_handler(std::move(handler)) {
 #if ROCKETRIDE_PLAT_WIN
         WSADATA data;
         WSAStartup(MAKEWORD(2, 2), &data);
@@ -269,7 +269,7 @@ public:
         std::vector<std::thread> workers;
         {
             std::lock_guard guard{m_lock};
-            workers = _mv(m_workers);
+            workers = std::move(m_workers);
             for (auto client : m_clients) shutdownSocket(client);
         }
         for (auto &worker : workers)
@@ -297,7 +297,7 @@ public:
     /// Answer every request from now on with what this handler returns
     void reply(Handler handler) {
         std::lock_guard guard{m_lock};
-        m_handler = _mv(handler);
+        m_handler = std::move(handler);
     }
 
     /// Every request received so far, in arrival order
@@ -717,7 +717,7 @@ private:
             // destination's
             if (!tunnelled && request.method != "CONNECT")
                 if (auto refused = guardTarget(request))
-                    request.refusal = _mv(*refused);
+                    request.refusal = std::move(*refused);
 
             // Record it, and ask the handler what to answer (outside the
             // lock, so a handler may read requests()); a refused request

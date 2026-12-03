@@ -172,7 +172,7 @@ public:
     //-------------------------------------------------------------
     Url() = default;
     Url(const Url &url) noexcept { copy(url); }
-    Url(Url &&url) noexcept { move(_mv(url)); }
+    Url(Url &&url) noexcept { move(std::move(url)); }
 
     //-------------------------------------------------------------
     // Construct from a text string
@@ -191,11 +191,11 @@ public:
     // Set a url
     //-------------------------------------------------------------
     Url &operator=(const Url &url) noexcept { return copy(url); }
-    Url &operator=(Url &&url) noexcept { return move(_mv(url)); }
+    Url &operator=(Url &&url) noexcept { return move(std::move(url)); }
     Url &operator=(const TextView &url) noexcept { return copy(url); }
     Url &operator=(const char *url) noexcept { return copy(TextView(url)); }
     Url &operator=(const Text &url) noexcept { return copy(url.toView()); }
-    Url &operator=(Text &&url) noexcept { return move(_mv(url)); }
+    Url &operator=(Text &&url) noexcept { return move(std::move(url)); }
 
     //-------------------------------------------------------------
     // Block conversion from raw path to Url
@@ -458,7 +458,7 @@ public:
     static Error __fromJson(Url &url, const json::Value &val) noexcept {
         auto urlStr = _fjc<Text>(val);
         if (!urlStr) return urlStr.ccode();
-        url = Url(_mv(*urlStr));
+        url = Url(std::move(*urlStr));
         return {};
     }
 
@@ -769,12 +769,12 @@ private:
     }
 
     Url &move(Text &&url) noexcept {
-        m_url = _mv(url);
+        m_url = std::move(url);
         return construct();
     }
 
     Url &move(Url &&url) noexcept {
-        if (this != &url) return move(_mv(url.m_url));
+        if (this != &url) return move(std::move(url.m_url));
         return *this;
     }
 
@@ -799,7 +799,7 @@ private:
             // ASSERTD_MSG(!key.contains("."), "Query key contains period",
             // m_url);
             if (key.contains(".")) continue;
-            m_queryParams[_mv(key)] = _mv(unescaped);
+            m_queryParams[std::move(key)] = std::move(unescaped);
         }
     }
 

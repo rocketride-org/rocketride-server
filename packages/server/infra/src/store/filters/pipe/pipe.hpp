@@ -390,9 +390,9 @@ public:
     ///		the child to engine-level work instead of its parent's request
     //-----------------------------------------------------------------
     void adoptCaller(py::object value, CallerKey key, Text binding) {
-        m_caller = _mv(value);
-        m_callerKey = _mv(key);
-        setBinding(_mv(binding));
+        m_caller = std::move(value);
+        m_callerKey = std::move(key);
+        setBinding(std::move(binding));
     }
 
     //-----------------------------------------------------------------
@@ -432,7 +432,7 @@ public:
         std::atomic_store_explicit(
             &m_binding,
             binding.empty() ? std::shared_ptr<const Text>{}
-                            : std::make_shared<const Text>(_mv(binding)),
+                            : std::make_shared<const Text>(std::move(binding)),
             std::memory_order_release);
     }
 
@@ -509,9 +509,9 @@ public:
         }
         if (id && py::isinstance<py::str>(id))
             binding = id.cast<std::string>();
-        m_caller = value.is_none() ? py::object{} : _mv(value);
-        m_callerKey = _mv(captured);
-        setBinding(_mv(binding));
+        m_caller = value.is_none() ? py::object{} : std::move(value);
+        m_callerKey = std::move(captured);
+        setBinding(std::move(binding));
     }
 
     //-----------------------------------------------------------------

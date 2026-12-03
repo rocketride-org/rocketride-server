@@ -32,7 +32,7 @@ Error init() noexcept {
     auto machineSid = getMachineSid();
     if (!machineSid) return machineSid.ccode();
 
-    g_machineSid = _mv(machineSid);
+    g_machineSid = std::move(machineSid);
     return {};
 }
 

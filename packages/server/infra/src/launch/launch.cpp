@@ -425,7 +425,7 @@ Error read() noexcept {
 
         // Step 3: held for the task's load and the data server
         std::lock_guard guard{heldLock()};
-        held() = _mv(parsed);
+        held() = std::move(parsed);
         heldSize() = length;
         merged() = false;
         return {};

@@ -395,7 +395,7 @@ TEST_CASE("store::pipelineStack") {
                 json::Value c(json::objectValue);
                 c["id"] = srcId.c_str();
                 c["provider"] = "rocketride.chat";
-                items.push_back(_mv(c));
+                items.push_back(std::move(c));
             }
             std::string prev = srcId;
             for (int i = 1; i < N; ++i) {
@@ -408,14 +408,14 @@ TEST_CASE("store::pipelineStack") {
                 json::Value edge(json::objectValue);
                 edge["lane"] = "questions";
                 edge["from"] = prev.c_str();
-                inArr.append(_mv(edge));
-                c["input"] = _mv(inArr);
-                items.push_back(_mv(c));
-                prev = _mv(cid);
+                inArr.append(std::move(edge));
+                c["input"] = std::move(inArr);
+                items.push_back(std::move(c));
+                prev = std::move(cid);
             }
             if (shuffled) std::reverse(items.begin(), items.end());
-            for (auto &it : items) comps.append(_mv(it));
-            pipe["components"] = _mv(comps);
+            for (auto &it : items) comps.append(std::move(it));
+            pipe["components"] = std::move(comps);
             return pipe;
         };
 
@@ -453,7 +453,7 @@ TEST_CASE("store::pipelineStack") {
                 json::Value src(json::objectValue);
                 src["id"] = "chat";
                 src["provider"] = "rocketride.chat";
-                items.push_back(_mv(src));
+                items.push_back(std::move(src));
             }
             {
                 json::Value agent(json::objectValue);
@@ -463,9 +463,9 @@ TEST_CASE("store::pipelineStack") {
                 json::Value edge(json::objectValue);
                 edge["lane"] = "questions";
                 edge["from"] = "chat";
-                inArr.append(_mv(edge));
-                agent["input"] = _mv(inArr);
-                items.push_back(_mv(agent));
+                inArr.append(std::move(edge));
+                agent["input"] = std::move(inArr);
+                items.push_back(std::move(agent));
             }
             for (int i = 0; i < K; ++i) {
                 json::Value tool(json::objectValue);
@@ -477,14 +477,14 @@ TEST_CASE("store::pipelineStack") {
                 json::Value edge(json::objectValue);
                 edge["classType"] = (i % 2 == 0) ? "tool" : "llm";
                 edge["from"] = "agent";
-                ctrlArr.append(_mv(edge));
-                tool["control"] = _mv(ctrlArr);
-                items.push_back(_mv(tool));
+                ctrlArr.append(std::move(edge));
+                tool["control"] = std::move(ctrlArr);
+                items.push_back(std::move(tool));
             }
             if (reverseOrder) std::reverse(items.begin(), items.end());
             json::Value comps(json::arrayValue);
-            for (auto &it : items) comps.append(_mv(it));
-            pipe["components"] = _mv(comps);
+            for (auto &it : items) comps.append(std::move(it));
+            pipe["components"] = std::move(comps);
             return pipe;
         };
 

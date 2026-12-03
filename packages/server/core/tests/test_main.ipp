@@ -43,7 +43,7 @@ struct Listener : Catch::EventListenerBase {
 
     void testRunStarting(Catch::TestRunInfo const& info) override {
         auto guard = lock();
-        m_run = _mv((std::string)info.name);
+        m_run = std::move((std::string)info.name);
         updatePrefix();
     }
 

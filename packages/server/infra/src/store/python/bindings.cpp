@@ -1243,7 +1243,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             if (pipe && pipe->traceId != 0) {
                 json::Value envelope(json::objectValue);
                 envelope["traceId"] = static_cast<json::UInt64>(pipe->traceId);
-                envelope["notes"] = _mv(value);
+                envelope["notes"] = std::move(value);
                 MONITOR(other, "USR", envelope.stringify(false));
             } else {
                 MONITOR(other, "USR", value.stringify(false));
@@ -1541,7 +1541,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 py::isinstance<py::str>(arg)
                     ? py::str(arg).attr("encode")("utf-8").cast<std::string>()
                     : std::string(py::str(arg));
-            params.push_back(_mv(s));
+            params.push_back(std::move(s));
             if (!messageStr.empty()) messageStr += ' ';
             appendArg(arg, messageStr);
         }
@@ -1618,7 +1618,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             if (!scope) throw scope.ccode();
 
             auto result =
-                store::pipeline::validatePipelineOrComponent(_mv(root));
+                store::pipeline::validatePipelineOrComponent(std::move(root));
             if (!result) throw result.ccode();
             return pyjson::jsonToDict(*result);
         },
@@ -1693,7 +1693,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     py::class_<Entry>(engLib, "Entry")
         .PYINIT(py::init<>())
         .PYINIT(py::init([](const std::string &url) {
-            return Entry(_mv(Url(static_cast<TextView>(url))));
+            return Entry(std::move(Url(static_cast<TextView>(url))));
         }))
 
         .PYBIND_ENTRY_PROP_READONLY_EX(std::string, fileName, url, hasFileName)
@@ -1776,7 +1776,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                  // Append the next param to error message
                                  Text s = std::string(py::str(args[i]));
                                  if (errmsg) errmsg.append(" ");
-                                 errmsg.append(_mv(s));
+                                 errmsg.append(std::move(s));
                              }
 
                              auto ccode = APERR(code, errmsg);
@@ -2145,7 +2145,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 auto value = obj.getSyncToken(key);
                 if (value.hasCcode()) throw value.ccode();
 
-                return _mv(std::string(*value));
+                return std::string(*value);
             })
 
         .PYBIND_FUNCTION(setToken,
@@ -2292,7 +2292,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                              auto value = keystore->getValue(key);
                              if (value.hasCcode()) throw value.ccode();
 
-                             return _mv(std::string(*value));
+                             return std::string(*value);
                          })
         .PYBIND_FUNCTION(
             getValue,
@@ -2301,7 +2301,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 auto value = keystore->getValue(partition, key);
                 if (value.hasCcode()) throw value.ccode();
 
-                return _mv(std::string(*value));
+                return std::string(*value);
             })
         .PYBIND_FUNCTION(
             setValue,
@@ -2323,7 +2323,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                              auto value = keystore->getSecureValue(key);
                              if (value.hasCcode()) throw value.ccode();
 
-                             return _mv(std::string(*value));
+                             return std::string(*value);
                          })
         .PYBIND_FUNCTION(
             setSecureValue,

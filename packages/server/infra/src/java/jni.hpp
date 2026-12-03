@@ -799,7 +799,7 @@ public:
         }
 
         // and return it
-        return _mv(jArray);
+        return jArray;
     }
 
     //-----------------------------------------------------------------

@@ -247,7 +247,7 @@ TEST_CASE("store::validatePipeline") {
 namespace {
 
 std::vector<Text> reported(json::Value root) {
-    auto result = validatePipelineOrComponent(_mv(root));
+    auto result = validatePipelineOrComponent(std::move(root));
     REQUIRE_NO_ERROR(result);
 
     std::vector<Text> errors;
@@ -269,7 +269,7 @@ json::Value fixture(const char *name, json::Value lanes) {
     def["protocol"] = _ts(name, "://");
     def["path"] = _ts("nodes.", name);
     def["prefix"] = name;
-    def["lanes"] = _mv(lanes);
+    def["lanes"] = std::move(lanes);
     return def;
 }
 
@@ -429,7 +429,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
             INFO(raw);
             auto parsed = json::parseData(TextView{raw});
             REQUIRE_NO_ERROR(parsed);
-            const auto said = reported(_mv(*parsed));
+            const auto said = reported(std::move(*parsed));
             REQUIRE(said.size() == 1);
             REQUIRE(said[0].contains("avoidMocks"));
         }
@@ -445,7 +445,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
             INFO(raw);
             auto parsed = json::parseData(TextView{raw});
             REQUIRE_NO_ERROR(parsed);
-            REQUIRE(reported(_mv(*parsed)).empty());
+            REQUIRE(reported(std::move(*parsed)).empty());
         }
     }
 }

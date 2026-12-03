@@ -294,10 +294,10 @@ TEST_CASE("egress: no log line carries the token") {
             rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
         rocketride::Ptr<rocketride::monitor::Monitor> mine(
             capture, [](rocketride::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::rocketride::config::monitor());
-        ::rocketride::config::monitor() = _mv(mine);
+        auto saved = std::move(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = std::move(mine);
         util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = std::move(saved);
                             }};
 
         auto path = test::testPath() / "egress-component-secret.json";
@@ -344,10 +344,10 @@ TEST_CASE("egress: no log line carries the token") {
             rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
         rocketride::Ptr<rocketride::monitor::Monitor> mine(
             capture, [](rocketride::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::rocketride::config::monitor());
-        ::rocketride::config::monitor() = _mv(mine);
+        auto saved = std::move(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = std::move(mine);
         util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = std::move(saved);
                             }};
 
         const auto folder = test::testPath() / "egress-configure-service";

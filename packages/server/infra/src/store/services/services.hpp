@@ -189,8 +189,8 @@ public:
     class CustomServicesScope {
     public:
         CustomServicesScope(CustomServicesScope &&other) noexcept
-            : m_services(_mv(other.m_services)),
-              m_types(_mv(other.m_types)),
+            : m_services(std::move(other.m_services)),
+              m_types(std::move(other.m_types)),
               m_outer(other.m_outer),
               m_outerTypes(other.m_outerTypes) {
             if (m_outer) {
@@ -214,8 +214,8 @@ public:
 
         CustomServicesScope(ServiceDefinitions services,
                             CredentialTypes types) noexcept
-            : m_services(_mv(services)),
-              m_types(_mv(types)),
+            : m_services(std::move(services)),
+              m_types(std::move(types)),
               m_outer(t_custom),
               m_outerTypes(t_customTypes) {
             t_custom = &m_services;

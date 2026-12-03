@@ -91,7 +91,7 @@ public:
         append(data, len * sizeof(DataT));
     }
 
-    Data(Data &&data, size_t len) noexcept : Parent(_mv(data)) { resize(len); }
+    Data(Data &&data, size_t len) noexcept : Parent(std::move(data)) { resize(len); }
 
     Data &operator=(const DataView<const DataT> &data) noexcept {
         clear();

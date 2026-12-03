@@ -518,7 +518,7 @@ ErrorOr<JNIEnv *> getEnv(bool detachable) noexcept {
 ///		The callback to call
 ///------------------------------------------------------------------------
 void addDeinitCallback(DeinitCallback callback) noexcept {
-    g_deinitCallbacks.emplace_back(_mv(callback));
+    g_deinitCallbacks.emplace_back(std::move(callback));
 }
 
 //---------------------------------------------------------------------
