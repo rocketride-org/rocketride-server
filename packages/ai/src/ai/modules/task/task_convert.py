@@ -836,8 +836,20 @@ class _Component:
             ]
             return None, [], errors
 
-        # Step 4: none listed, so derive them, and say what was derived
+        # Step 4: none listed, so derive them, and say what was derived. More than the field
+        # holds is refused here, naming it, never left for the resolver to fail on (R322)
         derived = sorted({first for _, first in segments})
+        target = _root_array_leaf(self.plan, field_name)
+        most = target.descriptor.get('maxItems') if target is not None else None
+        if isinstance(most, int) and not isinstance(most, bool) and len(derived) > most:
+            return (
+                None,
+                [],
+                [
+                    f'the {source} paths name {len(derived)} {field_name} ({", ".join(derived)}), more than the '
+                    f'{most} {field_name} holds: split the pipe, or name fewer'
+                ],
+            )
         out = copy.deepcopy(dict(config))
         out[field_name] = derived
         named = ', '.join(_named_value(name) for name in derived)
@@ -1144,8 +1156,11 @@ class _Component:
         # scope and the paths the pipe was saved with, never deriving a scope in place of the
         # saved one nor finding no paths where the pipe has some. Other defaults still go.
         # A second, different value landing on one of them is refused (scope_written)
+        # Only names: a field or from that is no string (a list) is a malformed rule, refused as
+        # one when the scope is read, never a TypeError here first (R322)
         rule = self.legacy.get('scopeFromPaths')
-        scope_arrays = {rule.get('field'), rule.get('from')} - {None} if isinstance(rule, dict) else set()
+        named = (rule.get('field'), rule.get('from')) if isinstance(rule, dict) else ()
+        scope_arrays = {name for name in named if isinstance(name, str)}
         scope_written: Dict[str, Any] = {}
 
         # Every selector whose chosen branch is not its default
@@ -1395,9 +1410,17 @@ def convert_pipeline(
         # The config
         legacy = (raw or {}).get('legacy') if isinstance(raw, dict) else None
         config = component.get('config')
-        if not isinstance(legacy, dict) or not isinstance(config, dict) or not config:
+        if not isinstance(legacy, dict) or not isinstance(config, dict):
             continue
         worker = _Component(component_id, provider, schema, legacy)
+        if not config:
+            # Nothing to convert, and no paths to scope; a malformed scope rule (null included)
+            # is still refused, as for any config, since the scope cannot be checked (R322)
+            if 'scopeFromPaths' in legacy and scope_rule_problems(
+                legacy['scopeFromPaths'], worker.plan, worker.dropped
+            ):
+                _note(result.errors, component_id, _MALFORMED_SCOPE_RULE.format(provider=provider))
+            continue
         # A pipe saved against an endpoint the node no longer reaches is refused with the
         # node's own message, before anything is dropped: it never runs somewhere else
         refusal = worker.refusal(config)
@@ -1417,8 +1440,9 @@ def convert_pipeline(
             _settle(result, component, component_id, worker, kept, messages)
             continue
         if not worker.is_old_shape(config):
-            # Current: only a scope read from its paths can change it
-            _settle(result, component, component_id, worker, config, [])
+            # Current: only a scope read from its paths can change it. Its warn notices are
+            # noted as for any other config: legacy.warn reads current and old alike (R322)
+            _settle(result, component, component_id, worker, config, notices)
             continue
         converted = worker.convert(config)
         if worker.errors:
