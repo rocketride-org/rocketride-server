@@ -63,6 +63,7 @@ CONTROL = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
 LABEL = str(Label(CONTROL, 'work'))
 PIPE_LABEL = str(Label(CONTROL, 'deals'))
+RULED_PIPE_LABEL = str(Label(CONTROL, 'dealsruled'))
 BOT_LABEL = str(Label(CONTROL, 'bot'))
 STORE_LABEL = str(Label(CONTROL, 'store'))
 ENGINE_TOKEN = 'engine-token-1'
@@ -100,6 +101,9 @@ TYPES = CredentialTypes(
         # a database login (E6): reached through its protocol's listener, never an HTTP path
         postgres=login('postgres'),
         pipe=kind([{'type': 'query', 'name': 'api_token', 'value': '$apikey'}]),
+        # the same type once it gains a rule (one every request meets): the
+        # control-character check comes with the rules, with no code of its own
+        pipe_ruled=kind([{'type': 'query', 'name': 'api_token', 'value': '$apikey'}], allow=[{'url': '^/echo/'}]),
         # a key that goes in the path, as Telegram takes it
         tele=kind([{'type': 'url', 'value': '/bot$token'}], names=('url', 'token')),
         # a key in two headers and a plain field in the query
@@ -161,6 +165,7 @@ class _Identity:
         accounts = {
             'work': Grant(control, 'work', 'openai', origin, {'apikey': OPENAI_KEY}),
             'deals': Grant(control, 'deals', 'pipe', origin, {'apikey': PIPE_KEY}),
+            'dealsruled': Grant(control, 'dealsruled', 'pipe_ruled', origin, {'apikey': PIPE_KEY}),
             'bot': Grant(control, 'bot', 'tele', origin, {'token': BOT_KEY}),
             'multi': Grant(
                 control, 'multi', 'multi', origin, {'apikey': OPENAI_KEY, 'signing': 'sig-REAL'}, (), {'project': 'p 7'}
@@ -845,6 +850,70 @@ def test_a_request_the_types_rules_refuse_never_reaches_the_upstream(stack, meth
     assert 'secret' not in response.json()['message'] and 'docs' not in response.json()['message']
     assert STORE_KEY not in response.text
     assert stack['state']['hits'] == before
+
+
+@pytest.mark.parametrize('term', ['Acme%09Corp', 'Acme%0ACorp'])
+def test_an_unruled_types_query_holding_a_control_character_goes_on_byte_for_byte(stack, term):
+    # Pipedrive's search tools send the model's term as it is; no rule runs on an
+    # unruled type, so there is nothing a decoded tab or newline could slip past
+    url = f'{stack["proxy"]}/h/pipe/echo/deals/search?term={term}&api_token={PIPE_LABEL}'
+    response = httpx.get(url, headers={'x-rr-engine': ENGINE_TOKEN}, timeout=10)
+    assert response.status_code == 200
+    assert f'term={term}' in response.json()['query'].split('&')
+
+
+@pytest.mark.parametrize(
+    'query', ['term=Acme%0ACorp', 'term=Acme%0D', 'te%0Drm=Acme', 'term=%00', 'te%00rm=x', 'term=%7F']
+)
+def test_the_same_query_is_refused_once_the_type_has_rules_before_any_rule(stack, query):
+    # the order is pinned: the check comes with a type's rules, with no code of its own
+    hooks = {'x-rr-engine': ENGINE_TOKEN}
+    unruled = httpx.get(f'{stack["proxy"]}/h/pipe/echo/s?{query}&api_token={PIPE_LABEL}', headers=hooks, timeout=10)
+    assert unruled.status_code == 200
+    before = stack['state']['hits']
+    ruled = httpx.get(
+        f'{stack["proxy"]}/h/pipe_ruled/echo/s?{query}&api_token={RULED_PIPE_LABEL}', headers=hooks, timeout=10
+    )
+    assert ruled.status_code == 400
+    assert ruled.headers['x-rr-proxy'] == 'refused'
+    assert ruled.json()['error'] == 'bad_query'
+    # the refusal names the type, never the parameter or the key
+    assert ruled.json()['message'] == (
+        'A query parameter holds a control character once decoded: the pipe_ruled credential is not used for it'
+    )
+    assert PIPE_KEY not in ruled.text
+    assert stack['state']['hits'] == before
+    # a clean query on the ruled type goes on
+    clean = httpx.get(
+        f'{stack["proxy"]}/h/pipe_ruled/echo/s?term=Acme&api_token={RULED_PIPE_LABEL}', headers=hooks, timeout=10
+    )
+    assert clean.status_code == 200
+    assert clean.json()['query'].split('&') == ['term=Acme', f'api_token={PIPE_KEY}']
+
+
+@pytest.mark.parametrize('char', ['\n', '\r', '\x00'])
+def test_a_header_value_never_carries_a_line_break_or_nul_to_a_rule(stack, char):
+    # the HTTP parser refuses the request itself: the relay, its rules and the upstream never see it
+    before = stack['state']['hits']
+    reply = _raw_request(stack, '/h/store/echo/collections/docs', label=STORE_LABEL, extra=f'x-note: a{char}b\r\n')
+    assert reply.startswith(b'HTTP/1.1 400')
+    assert b'x-rr-proxy' not in reply.lower()
+    assert stack['state']['hits'] == before
+
+
+@pytest.mark.parametrize('char, hexed', [('\t', '610962'), ('\x7f', '617f62')])
+def test_a_header_value_may_carry_a_tab_or_del_which_every_regex_engine_reads_alike(stack, char, hexed):
+    # RFC 9110 allows a tab inside a field value, and h11 (the parser the proxy
+    # pins) passes DEL too; neither is a line terminator, so a rule's "$" and
+    # "." read each as any other character on RE2 and every std::regex
+    before = stack['state']['hits']
+    reply = _raw_request(stack, '/h/store/echo/collections/docs', label=STORE_LABEL, extra=f'x-note: a{char}b\r\n')
+    if char == '\x7f' and stack['parser'] == 'httptools':
+        # httptools refuses DEL itself
+        assert reply.startswith(b'HTTP/1.1 400') and stack['state']['hits'] == before
+        return
+    assert reply.startswith(b'HTTP/1.1 200')
+    assert f'"x-note":"{hexed}"'.encode() in reply
 
 
 def test_a_raw_dot_segment_is_refused_before_any_rule(stack):

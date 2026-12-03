@@ -167,6 +167,95 @@ def compile_pattern(pattern: str) -> Any:
         raise RuleError(f'not an expression RE2 runs in linear time ({reason})') from None
 
 
+#: The control escapes every std::regex and RE2 read alike in a class, and their code points.
+_CONTROL_ESCAPES = {'n': 0x0A, 'r': 0x0D, 't': 0x09, 'f': 0x0C, 'v': 0x0B}
+
+#: The hex digits of a ``\\x`` escape.
+_HEX_DIGITS = frozenset('0123456789abcdefABCDEF')
+
+
+def _class_member(pattern: str, at: int) -> Tuple[int, Optional[int]]:
+    """
+    Read one member of a character class: an escape or a character.
+
+    It has a value, its code point, when every std::regex and RE2 read it
+    alike: a character, an escaped character that is no letter or digit
+    (``\\]``, ``\\-``, ``\\/``), ``\\x`` and two hex digits, or ``\\n``,
+    ``\\r``, ``\\t``, ``\\f`` or ``\\v``. Any other escape (``\\d``, ``\\b``,
+    ``\\u0041``) has none, and a range it ends is left to the compile. A named
+    element (``[:alpha:]``, ``[.x.]``, ``[=x=]``) is one member with none, so
+    its ``]`` does not end the class and a range beside it is still checked
+    (``[[:alpha:]z-a]``). The same reading as the engine's classMember
+    (services.cpp); a change to one is a change to both.
+
+    Args:
+        pattern: The pattern.
+        at: Where the member starts, inside the class.
+
+    Returns:
+        Where the member ends, and its code point or None.
+    """
+    # A named element is one member with no value: its "]" does not end the class
+    if pattern[at] == '[' and pattern[at + 1 : at + 2] in (':', '.', '='):
+        end = pattern.find(pattern[at + 1] + ']', at + 2)
+        if end != -1:
+            return end + 2, None
+    if pattern[at] != '\\':
+        return at + 1, ord(pattern[at])
+    if at + 1 >= len(pattern):
+        return len(pattern), None
+    escaped = pattern[at + 1]
+    if escaped == 'x':
+        digits = pattern[at + 2 : at + 4]
+        if len(digits) == 2 and all(digit in _HEX_DIGITS for digit in digits):
+            return at + 4, int(digits, 16)
+        return at + 2, None
+    if escaped in _CONTROL_ESCAPES:
+        return at + 2, _CONTROL_ESCAPES[escaped]
+    if escaped.isascii() and (not escaped.isalnum() or escaped == '_'):
+        return at + 2, ord(escaped)
+    return at + 2, None
+
+
+def reversed_range(pattern: str) -> Optional[str]:
+    """
+    Find a character class's range whose start is above its end (``[z-a]``).
+
+    RE2 refuses one, as MSVC's std::regex does, but libc++'s accepts it (it
+    matches nothing), so both parsers refuse it themselves, in the same
+    words, rather than leave the answer to a library. A class ends at its
+    first unescaped ``]``, as the engine reads it, after an optional ``^``.
+    The same check as the engine's reversedRange (services.cpp); a change to
+    one is a change to both.
+
+    Args:
+        pattern: The pattern.
+
+    Returns:
+        The refusal (``"^/c/[z-a]" has a reversed range z-a in a class``), or None.
+    """
+    at = 0
+    while at < len(pattern):
+        if pattern[at] == '\\':
+            at += 2
+            continue
+        at += 1
+        if pattern[at - 1] != '[':
+            continue
+        if at < len(pattern) and pattern[at] == '^':
+            at += 1
+        while at < len(pattern) and pattern[at] != ']':
+            start = at
+            at, low = _class_member(pattern, at)
+            if at + 1 >= len(pattern) or pattern[at] != '-' or pattern[at + 1] == ']':
+                continue
+            at, high = _class_member(pattern, at + 1)
+            if low is not None and high is not None and low > high:
+                return f'"{pattern}" has a reversed range {pattern[start:at]} in a class'
+        at += 1
+    return None
+
+
 def usable_target(target: Any) -> bool:
     """
     Whether a target can stand in ``$scopes``: one non-empty path segment's worth of text.
@@ -420,12 +509,16 @@ def _anchored(pattern: Any, where: str) -> str:
         The expression.
 
     Raises:
-        RuleError: It is not text, does not start with ``^``, or RE2 refuses it.
+        RuleError: It is not text, does not start with ``^``, has a reversed
+            range in a class (:func:`reversed_range`), or RE2 refuses it.
     """
     if not isinstance(pattern, str) or not pattern:
         raise RuleError(f'{where} is a regular expression')
     if not pattern.startswith('^'):
         raise RuleError(f'{where} is anchored: it starts with "^"')
+    refusal = reversed_range(pattern)
+    if refusal:
+        raise RuleError(f'{where} {refusal}')
     try:
         # $scopes checked with one target in its place, as it will be compiled
         compile_pattern(pattern.replace(SCOPES, '(?:x)'))
@@ -525,6 +618,27 @@ def query_pairs(query: str) -> List[Tuple[str, str]]:
         name, _, value = segment.partition('=')
         pairs.append((unquote(name).lower(), unquote(value)))
     return pairs
+
+
+def holds_control(text: str) -> bool:
+    """
+    Whether text holds a control character: U+0000 to U+001F, or U+007F.
+
+    On a type whose rules are enforced, a decoded query parameter holding
+    one is refused before any rule is tried (``http_relay.check_request``);
+    an unruled type's query goes on as sent. A rule's ``$`` and ``.`` read
+    ``\\n`` and ``\\r`` differently on different regex engines, and on RE2
+    ``comp=legalhold%0A`` would slip past a ``^legalhold$`` deny that a
+    server trimming the value would still read as ``legalhold``. An
+    unruled type has no rule to slip past.
+
+    Args:
+        text: A decoded name or value.
+
+    Returns:
+        True when it holds one.
+    """
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
 
 
 def _methods(raw: Any, where: str) -> FrozenSet[str]:

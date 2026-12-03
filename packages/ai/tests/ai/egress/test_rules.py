@@ -37,12 +37,14 @@ from ai.egress.rules import (
     Repeat,
     RuleError,
     RuleSet,
+    compile_pattern,
     parse_body_path,
     parse_body_target,
     parse_body_targets,
     parse_rules,
     path_ambiguity,
     query_pairs,
+    reversed_range,
     scopes_alternation,
     target_refusal,
     usable_target,
@@ -270,6 +272,102 @@ def test_query_names_must_all_match_to_allow_and_one_is_enough_to_deny():
 def test_a_query_condition_that_is_not_well_formed_is_refused(rule, match):
     with pytest.raises(RuleError, match=match):
         parse_rules([rule], 'allow', allow=True)
+
+
+# ==== A reversed range, refused by both parsers =======================================
+
+#: Patterns with a reversed range in a class, and the range as the refusal names it. libc++'s
+#: std::regex accepts each (it matches nothing), so the engine's reversedRange finds them itself
+#: (services.cpp, its test "a reversed range is refused by the engine, not the library"), and this
+#: side refuses the same ones in the same words before RE2 is asked.
+REVERSED_RANGES = [
+    (r'^/c/[z-a]', 'z-a'),
+    (r'^/c/[^z-a]', 'z-a'),
+    (r'^/c/[0-9b-a]', 'b-a'),
+    (r'^/c/[a-z-0z-a]', 'z-a'),
+    (r'^/c/[\x5a-\x41]', r'\x5a-\x41'),
+    (r'^/c/[a-\]]', r'a-\]'),
+    (r'^/c/[\]-\-]', r'\]-\-'),
+    (r'^/c/[\n-\t]', r'\n-\t'),
+    ('^/c/[é-z]', 'é-z'),
+    (r'^/c/[a]/[z-a]', 'z-a'),
+    # A named element's "]" does not end the class
+    (r'^/c/[[:alpha:]z-a]', 'z-a'),
+]
+
+#: Patterns that still load: an escaped "-" is no range, an escaped "]" starts one, "-" first or
+#: last is itself, a "-" after a range is itself, a negated class, an escaped "[" opens no class.
+CLASSES_THAT_LOAD = [
+    r'^/c/[a\-z]',
+    r'^/c/[\]-a]',
+    r'^/c/[\]a]',
+    r'^/c/[-a]',
+    r'^/c/[a-]',
+    r'^/c/[a-z-0]',
+    r'^/c/[^/]+$',
+    r'^/c/[\--/]',
+    r'^/c/[+--]',
+    r'^/c/[\x41-\x5a]',
+    r'^/c/[a-a]',
+    r'^/c/\[z-a\]',
+    r'^/c/[[:alpha:]a-z]',
+    r'^/c/[[:digit:]]',
+]
+
+
+@pytest.mark.parametrize('pattern, span', REVERSED_RANGES)
+def test_a_reversed_range_is_refused_in_the_engines_words_before_re2_is_asked(pattern, span):
+    message = f'"{pattern}" has a reversed range {span} in a class'
+    assert reversed_range(pattern) == message
+    with pytest.raises(RuleError) as refused:
+        parse_rules([{'url': pattern}], 'allow', allow=True)
+    assert str(refused.value) == f"allow rule 1's url {message}"
+
+
+def test_a_reversed_range_is_refused_in_a_header_a_query_parameter_and_query_names():
+    for rule, where in [
+        ({'header': {'x-mode': '^[9-0]'}}, 'deny rule 1\'s header "x-mode" "^[9-0]"'),
+        ({'query': {'comp': '^[9-0]'}}, 'deny rule 1\'s query "comp" "^[9-0]"'),
+        ({'queryNames': '^[9-0]'}, 'deny rule 1\'s queryNames "^[9-0]"'),
+    ]:
+        with pytest.raises(RuleError) as refused:
+            parse_rules([rule], 'deny', allow=False)
+        assert str(refused.value) == f'{where} has a reversed range 9-0 in a class'
+
+
+@pytest.mark.parametrize('pattern', CLASSES_THAT_LOAD)
+def test_a_class_with_no_reversed_range_loads(pattern):
+    assert reversed_range(pattern) is None
+    parse_rules([{'url': pattern}], 'allow', allow=True)
+
+
+def test_a_range_ending_in_a_class_escape_is_left_to_re2_which_refuses_it():
+    # MSVC's and libc++'s std::regex refuse it too: the engine says "is not a regular expression"
+    assert reversed_range(r'^/c/[a-\d]') is None
+    with pytest.raises(RuleError, match='linear time'):
+        parse_rules([{'url': r'^/c/[a-\d]'}], 'allow', allow=True)
+
+
+def test_every_shared_rule_pattern_passes_both_parsers_checks():
+    # the engine's half is its test "every shared type's rules pass the checks"
+    lines = SHARED_TYPES.read_text(encoding='utf-8').splitlines()
+    shared = json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
+    checked = set()
+    for name, schema in shared['credentials'].items():
+        rules = schema.get('allow', []) + schema.get('deny', [])
+        targets = schema.get('bodyTargets', [])
+        for rule in rules + targets:
+            patterns = [rule[key] for key in ('url', 'queryNames') if key in rule]
+            patterns += [pattern for key in ('header', 'query') for pattern in rule.get(key, {}).values()]
+            for pattern in patterns:
+                assert reversed_range(pattern) is None, (name, pattern)
+                compile_pattern(pattern.replace('$scopes', '(?:x)'))
+            checked.add(name)
+        if rules:
+            parse_rules(rules, name, allow=False)
+        if targets:
+            parse_body_targets(targets, name)
+    assert len(checked) >= 14  # the types with rules the file holds today
 
 
 S3 = _shared_rules('s3')

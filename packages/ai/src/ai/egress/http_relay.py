@@ -38,7 +38,9 @@ swapped for the connection's real credential. What it guarantees:
   matched against the raw path the relay forwards and the headers it sends,
   the connection's credential among them (:mod:`ai.egress.rules`),
   ``$scopes`` standing for the node's granted targets; a path a server could
-  read another way is refused before any rule is tried. Where the type says
+  read another way, or a query parameter whose decoded name or value holds a
+  control character (400 ``bad_query``), is refused before any rule is
+  tried. A type with no rules forwards its query as sent. Where the type says
   a request's JSON body names targets (``bodyTargets``), every target it
   names must be one of the grant's (:func:`check_body`).
 - **Nothing is buffered but what must be read.** The request body streams
@@ -91,7 +93,16 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 # client names them without importing this module); this module still offers
 # them under its own name, as its readers import them from here
 from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
-from .rules import PATH_SAFE, BodyShapeError, BodyTarget, RuleError, path_ambiguity, query_pairs, usable_target
+from .rules import (
+    PATH_SAFE,
+    BodyShapeError,
+    BodyTarget,
+    RuleError,
+    holds_control,
+    path_ambiguity,
+    query_pairs,
+    usable_target,
+)
 from .signers import SigningError
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
@@ -445,16 +456,30 @@ def check_request(
             ``queryNames`` judge its parameters (``rules.query_pairs``).
 
     Raises:
-        Refused: 403 ``request_not_allowed`` for an ambiguous path, or one the
-            rules refuse. The message names the type, never the path, a
-            target or a header's value.
+        Refused: 400 ``bad_query`` for a query parameter whose decoded name
+            or value holds a control character, on a type whose rules are
+            enforced (an unruled type's query goes on as sent); 403 ``request_not_allowed``
+            for an ambiguous path, or one the rules refuse. The message names
+            the type, never the path, a target, a parameter or a header's value.
     """
-    # Step 1: a type with no rule and no scopes lets every request through
+    # Step 1: a type with no rule and no scopes lets every request through,
+    # its query as sent: no rule runs, so nothing can be slipped past
     rules = ctype.rules
     if not rules.enforced:
         return
 
-    # Step 2: a path a server could read as something no rule saw
+    # Step 2: the query decoded once, as every rule reads it; a control
+    # character in a name or a value is refused before any rule is tried, so
+    # no rule's "$" or "." ever meets a "\n" or a "\r" (rules.holds_control)
+    pairs = query_pairs(query)
+    if any(holds_control(name) or holds_control(value) for name, value in pairs):
+        raise Refused(
+            400,
+            'bad_query',
+            f'A query parameter holds a control character once decoded: the {ctype.name} credential is not used for it',
+        )
+
+    # Step 3: a path a server could read as something no rule saw
     reason = path_ambiguity(path)
     if reason is not None:
         raise Refused(
@@ -463,9 +488,9 @@ def check_request(
             f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
         )
 
-    # Step 3: deny wins; an allow list must match; scopes with no allow list allow nothing
+    # Step 4: deny wins; an allow list must match; scopes with no allow list allow nothing
     try:
-        permitted = rules.matcher(targets).permits(method, path, header_values, query_pairs(query))
+        permitted = rules.matcher(targets).permits(method, path, header_values, pairs)
     except RuleError:
         permitted = False
     if not permitted:
