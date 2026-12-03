@@ -131,7 +131,10 @@ class IInstance(IInstanceBase):
             raise ValueError('chat_id is required — pass the value returned by a prior generate_ui call')
 
         # The chat id is one path segment: a slash, a query or a dot segment in
-        # it cannot reach another endpoint
+        # it cannot reach another endpoint. quote() leaves "." and ".." as they
+        # are, and httpx would resolve them out of /chats/, so they are refused
+        if chat_id in ('.', '..'):
+            raise ValueError('chat_id is not a chat id — pass the value returned by a prior generate_ui call')
         path = f'{V0_CHATS_PATH}/{quote(chat_id, safe="")}/messages'
         body = self._call_v0(path, prompt)
         shaped = _shape_chat(body)

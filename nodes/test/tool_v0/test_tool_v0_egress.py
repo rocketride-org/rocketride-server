@@ -203,6 +203,19 @@ def test_a_refinement_goes_to_its_chats_messages_with_the_id_as_one_segment(node
     assert request['body'] == {'message': 'make it blue'}
 
 
+@pytest.mark.parametrize('chat_id', ['.', '..', ' .. '])
+def test_a_dot_segment_chat_id_is_refused_and_nothing_is_sent(node, monkeypatch, chat_id):
+    # quote() keeps "." and "..", and httpx would resolve /chats/../messages to /messages
+    with StandInProxy(_CHAT) as proxy:
+        iglobal = _iglobal(node, monkeypatch, egress_credential(proxy.url(_BASE)))
+        iglobal.beginGlobal()
+        with pytest.raises(ValueError, match='chat_id is not a chat id'):
+            _instance(node, iglobal.client).refine_ui({'prompt': 'make it blue', 'chat_id': chat_id})
+        iglobal.endGlobal()
+
+    assert proxy.requests == []
+
+
 # =============================================================================
 # Retries, timeouts and failures
 # =============================================================================
