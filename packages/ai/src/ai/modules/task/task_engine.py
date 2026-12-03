@@ -290,6 +290,10 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # Operator opt-in that makes task processes hide their /proc entries
         # (ai.proc_privacy); non-secret, and tasks must see it to act on it
         'RR_PROC_PRIVATE',
+        # A developer's opt-out that keeps a Linux engine dumpable (R348): the
+        # task's own engine reads it at native start, and ignores it when the
+        # task runs --hosted
+        'RR_DUMPABLE',
         # The test-mock module directory (test servers only): node.py puts it
         # first on sys.path; a pipeline's avoidMocks removes it below
         'RR_MOCK',

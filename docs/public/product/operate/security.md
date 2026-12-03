@@ -47,7 +47,7 @@ inherit the engine's full environment, only an allowlist:
   `ROCKETRIDE_` is the pipelines' and the clients' namespace; the engine's own
   settings are `RR_` names, which a task does not get unless listed below.
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
-  `RR_OAUTH_BROKER_URL`, `RR_PROC_PRIVATE`, `RR_MOCK` (test servers only),
+  `RR_OAUTH_BROKER_URL`, `RR_PROC_PRIVATE`, `RR_DUMPABLE`, `RR_MOCK` (test servers only),
   `MEDIA_TOOLKIT_FFMPEG`, `AWS_*`, and the API-key fallbacks individual node
   pages document (such as `OPENAI_API_KEY`). The object store and its secret,
   the engine's address, its API key and the fetch-URL signing key stay in the
@@ -68,6 +68,7 @@ to start.
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the three `ROCKETRIDE_DB_` variables the engine removes (listed above) and the names below; use a bare `*` only on a single-user install. |
 | `RR_PROC_PRIVATE`   | `1` makes the engine and each task restrict their sensitive `/proc/<pid>` entries (environment, memory, open files) to root. Linux only. Hosted engines turn this on automatically.                                                                                                              |
+| `RR_DUMPABLE`       | Linux only. The engine and each task clear their dumpable flag as they start, so the kernel writes no core dump of their memory (also through a piped `core_pattern`), their sensitive `/proc/<pid>` entries are root-only, and a same-user debugger cannot attach. `1` keeps the flag, for development; hosted engines ignore it, and `RR_PROC_PRIVATE=1` overrides it. |
 
 Five of the engine's own settings never reach a task, whatever
 `RR_SUBPROCESS_ENV` names, a prefix such as `RR_*` and a bare `*` included:
@@ -76,7 +77,7 @@ Five of the engine's own settings never reach a task, whatever
 The broker's retired `ROCKETRIDE_DB_BROKER_URL` and
 `ROCKETRIDE_DB_BROKER_TOKEN` spellings never reach a task either.
 
-Set both in the engine's own environment or its `.env` file. Pipelines cannot
+Set them in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.
 
 Limits of `RR_PROC_PRIVATE`:

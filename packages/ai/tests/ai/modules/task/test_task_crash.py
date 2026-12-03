@@ -139,14 +139,23 @@ async def _until_running(client, token):
         await asyncio.sleep(0.5)
 
 
+class _Lines(list):
+    """The run's console lines; ``times`` holds when each arrived (time.monotonic())."""
+
+    def __init__(self):
+        super().__init__()
+        self.times = []
+
+
 async def _run(server, text: Optional[str], restart: bool = False):
     """Send the text to the crash node (none: stop the running task); return the final status and the console lines."""
-    lines = []
+    lines = _Lines()
     statuses = []
 
     async def on_event(message):
         if message.get('event') == 'output':
             lines.append(message.get('body', {}).get('output', ''))
+            lines.times.append(time.monotonic())
         elif message.get('event') == 'apaevt_status_update':
             statuses.append(message.get('body') or {})
 
@@ -225,8 +234,17 @@ def _dump_lines(lines):
             ['Application received system signal: SIGABRT: Abnormal termination triggered by abort call (22)'],
             ['Application received system signal: SIGABRT: Abnormal termination (6)', 'SIGABRT (code 6)'],
         ),
+        # R348: an engine holding 1.5 GiB still reports its crash line. A core dump of it (a dumpable
+        # engine, a piped core_pattern) held the process for seconds after the line, past the bound the
+        # server gives a process from its exit line to its exit, so the server reported SIGABRT instead
+        pytest.param(
+            'segv-1536m',
+            [],
+            ['Application received system signal: SIGSEGV: Invalid access to storage (11)'],
+            marks=pytest.mark.skipif(not sys.platform.startswith('linux'), reason='core dumps are Linux'),
+        ),
     ],
-    ids=['segv', 'abort'],
+    ids=['segv', 'abort', 'segv-1536m'],
 )
 async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, windows, elsewhere):
     token, status, lines = await _run(server, text)
@@ -237,6 +255,11 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
 
         expected = windows if os.name == 'nt' else elsewhere
         assert _crash_lines(lines) in [[f'Unexpected termination: {e}'] for e in expected], lines
+        if text == 'segv-1536m':
+            # The crash's text reaches the caller, then its exit, without a dump holding the process between
+            started = next(t for line, t in zip(lines, lines.times) if 'Application received system signal' in line)
+            ended = next(t for line, t in zip(lines, lines.times) if line.startswith('Unexpected termination: '))
+            assert ended - started < 2.0, f'the exit came {ended - started:.2f} s after the crash text'
         if server['dumps']:
             assert len(dumps) == 1
             assert _dump_lines(lines) == [f'Crash dump: {dumps[0].name}'], lines

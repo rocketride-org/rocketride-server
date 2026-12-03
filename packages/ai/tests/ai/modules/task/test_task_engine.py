@@ -1474,6 +1474,7 @@ def test_filter_subprocess_env_is_an_allowlist():
             'RR_SIGNING_KEY': 'sign',
             'RR_OAUTH_BROKER_URL': 'https://broker.example',
             'RR_PROC_PRIVATE': '1',
+            'RR_DUMPABLE': '1',
             'AWS_ROLE_ARN': 'arn:aws:iam::1:role/engine',
             'MEDIA_TOOLKIT_FFMPEG': '/opt/ffmpeg',
             'NOTION_API_KEY': 'notion',
@@ -1498,6 +1499,7 @@ def test_filter_subprocess_env_is_an_allowlist():
         'ROCKETRIDE_OPENAI_KEY': 'sk-pipe',
         'RR_OAUTH_BROKER_URL': 'https://broker.example',
         'RR_PROC_PRIVATE': '1',  # tasks must see the opt-in to act on it
+        'RR_DUMPABLE': '1',  # and a task's engine the developer's opt-out (R348)
         'AWS_ROLE_ARN': 'arn:aws:iam::1:role/engine',
         'MEDIA_TOOLKIT_FFMPEG': '/opt/ffmpeg',
         'NOTION_API_KEY': 'notion',
