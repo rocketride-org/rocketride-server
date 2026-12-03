@@ -462,6 +462,7 @@ class KeyringAdmin(Protocol):
         origin: str = '',
         fields: Optional[Mapping[str, Any]] = None,
         scopes: Iterable[str] = (),
+        created_by: Optional[str] = None,
     ) -> CreatedRow:
         """
         Add a row, active, with its secret sealed.
@@ -482,6 +483,9 @@ class KeyringAdmin(Protocol):
                 a type's origin field instead.
             fields: Its non-secret fields.
             scopes: The scopes it holds.
+            created_by: The user adding it, for a store that records who
+                added a row (the SaaS keyring does; the file keyring keeps
+                no creator), or None when no person is known.
 
         Returns:
             The new row (its ``id`` at least).

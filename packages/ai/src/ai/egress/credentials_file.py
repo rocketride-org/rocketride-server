@@ -1531,6 +1531,7 @@ class FileKeyringBackend:
         origin: str = '',
         fields: Optional[Mapping[str, Any]] = None,
         scopes: Iterable[str] = (),
+        created_by: Optional[str] = None,
     ) -> StoredAccount:
         """
         Add an account, active, with its secret sealed.
@@ -1551,6 +1552,8 @@ class FileKeyringBackend:
             origin: The destination the secret may be sent to.
             fields: Non-secret settings (host, port, region, ...).
             scopes: The scopes the credential holds.
+            created_by: The user adding it: taken as the protocol has it, not
+                kept, since the file's accounts record no creator.
 
         Returns:
             The account, without its secret.

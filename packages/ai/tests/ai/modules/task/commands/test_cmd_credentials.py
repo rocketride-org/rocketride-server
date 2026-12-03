@@ -308,7 +308,9 @@ class _AdminKeyring(_Keyring):
             raise KeyError(row_id)
         return self.secrets.get(row_id) or json.dumps({'apikey': APIKEY})
 
-    def create(self, org_id, scope_kind, scope_id, provider, name, secret, origin='', fields=None, scopes=()):
+    def create(
+        self, org_id, scope_kind, scope_id, provider, name, secret, origin='', fields=None, scopes=(), created_by=None
+    ):
         row_id = f'new-{len(self.created) + 1}'
         self.secrets[row_id] = secret
         self.created.append(
@@ -322,6 +324,7 @@ class _AdminKeyring(_Keyring):
                 'origin': origin,
                 'fields': dict(fields or {}),
                 'scopes': tuple(scopes),
+                'created_by': created_by,
             }
         )
         self.rows[row_id] = _Row(
@@ -1104,6 +1107,8 @@ async def test_create_seals_the_secret_fields_as_one_json_object_apart_from_the_
         '',
         (),
     )
+    # Who added it reaches the store, which records it where it can (R126)
+    assert created['created_by'] == USER
     assert body == {
         'id': 'new-1',
         'scope': 'user',

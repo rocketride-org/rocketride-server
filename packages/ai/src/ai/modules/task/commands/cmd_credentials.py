@@ -1626,6 +1626,8 @@ class CredentialsCommands(DAPConn):
                 secret=sealed,
                 fields=fields,
                 scopes=tuple(scopes or ()),
+                # Who added it, for a store that records it (R126)
+                created_by=caller.user_id or None,
             )
         except ValueError as error:
             # A name the store refuses or another connection has, among others
