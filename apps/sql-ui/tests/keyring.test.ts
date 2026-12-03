@@ -893,6 +893,23 @@ describe('a retired record and connection pair', () => {
 		assert.equal((forgets[1]![1] as Validated).pipeline.project_id, 'sqlconn-c21-conn-k3');
 	});
 
+	it('keeps the choice of a pair a later change brought back before the first write landed (A -> B -> A)', async () => {
+		const conn: DirectConnection = { id: 'c24', name: 'Back', mode: 'direct', provider: 'db_mysql', config: {}, connectionId: 'conn-k7' };
+		const { client, forgets } = fakeStoreClient([conn]);
+		await loadSavedConnections(client);
+
+		// Moved to k8 and back to k7 within one write's latency (R351): the
+		// first write retired k7, which is the record's pair again by the time
+		// it lands; only k8, retired by the second, is forgotten
+		const away = upsertSavedConnection({ ...conn, connectionId: 'conn-k8' });
+		const back = upsertSavedConnection(conn);
+		await Promise.all([away, back]);
+		await settle();
+		assert.deepEqual(forgets.map(([name]) => name), ['choose', 'validate']);
+		assert.equal((forgets[0]![1] as { agentKey: string }).agentKey, 'dev:sqlconn-c24-conn-k8');
+		assert.equal((forgets[1]![1] as Validated).pipeline.project_id, 'sqlconn-c24-conn-k8');
+	});
+
 	it('forgets nothing when the write retiring it failed, and survives a keyring that refuses', async () => {
 		const held: DirectConnection = { id: 'c22', name: 'Held', mode: 'direct', provider: 'db_mysql', config: {}, connectionId: 'conn-k4' };
 		const other: DirectConnection = { id: 'c23', name: 'Other', mode: 'direct', provider: 'db_mysql', config: {}, connectionId: 'conn-k6' };
