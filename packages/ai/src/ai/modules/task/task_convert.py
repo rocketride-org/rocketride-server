@@ -348,6 +348,12 @@ def _get_path(tree: Mapping[str, Any], path: str) -> Any:
 #: ``.`` or ``..``.
 _NOT_A_NAME = re.compile(r'[*?\[:]|\$\{|^\s|\s$|^\.\.?$')
 
+#: What a component gives when its node's ``legacy.scopeFromPaths`` rule is malformed.
+_MALFORMED_SCOPE_RULE = (
+    'the legacy.scopeFromPaths rule of {provider} is malformed, so the scope of its paths cannot be checked: '
+    'the node must be fixed before this pipe converts'
+)
+
 #: What a scope field set to something other than names gives instead of a list.
 _UNCHECKABLE_SCOPE = (
     '{field} is set to a value that is not a list of names (a ${{...}} placeholder or another value that '
@@ -482,10 +488,11 @@ def scope_rule_problems(rule: Any, plan: _Plan) -> List[str]:
     A well-formed rule has exactly ``field``, ``from`` and a ``message`` naming
     ``{value}``, and its ``field`` and ``from`` each name a different array
     the schema stores at the root (not inside a group, not inside a branch).
-    The converter skips a rule with any problem, as it skips a malformed
-    refuse or warn rule, and never writes through it; CI runs this same
-    check over every shipped services file, so a shipped one never fails
-    open (test_task_convert's ``_refuse_rule_problems``).
+    The converter refuses a component whose node's rule has any problem
+    (the scope cannot be checked, so it fails closed) and never writes
+    through it; CI runs this same check over every shipped services file
+    (test_task_convert's ``_refuse_rule_problems``), so a shipped node never
+    carries one.
 
     Args:
         rule: The rule as the services file holds it.
@@ -705,7 +712,11 @@ class _Component:
         No paths, nothing derived.
 
         A rule that is malformed against the node's schema
-        (:func:`scope_rule_problems`) is skipped and never written through.
+        (:func:`scope_rule_problems`) means the scope cannot be checked, so
+        the component is refused with a fixed message naming the node (fail
+        closed), paths or none; it is never written through. CI checks the
+        shipped rules, but a node the node store serves is not in the
+        repository. Unlike a malformed refuse or warn rule, which is skipped.
 
         Args:
             config: The component's config as it will be written.
@@ -714,11 +725,12 @@ class _Component:
             ``(the config with the field filled, or None when nothing changed;
             the warnings; the errors)``. With errors the config is None.
         """
-        # A malformed rule is skipped, as a refuse or warn rule is, and CI checks the shipped
-        # ones against their schemas; field and from are then arrays stored at the root
         rule = self.legacy.get('scopeFromPaths')
-        if rule is None or scope_rule_problems(rule, self.plan):
+        if rule is None:
             return None, [], []
+        if scope_rule_problems(rule, self.plan):
+            return None, [], [_MALFORMED_SCOPE_RULE.format(provider=self.provider)]
+        # Well formed: field and from are arrays the schema stores at the root
         field_name, source, message = rule['field'], rule['from'], rule['message']
 
         # Step 1: the first segment of every path, a path string or {path}

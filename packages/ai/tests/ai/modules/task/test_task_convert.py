@@ -1057,9 +1057,13 @@ def _dotted_key_problems(where: str, legacy: dict, service: dict, schema_of) -> 
     read as it reads a plain dropped key (``_Component._is_dropped`` over
     ``_without_dropped``'s two levels): the root block named bare
     (``parameters``), or the key inside it named bare or qualified by the block
-    (``url``, ``parameters.url``). The old editor's implicit ``parameters``
-    stub does not count: a rule's path is dropped explicitly or not at all.
-    Anything else is a typo, and the rule would never fire.
+    (``url``, ``parameters.url``). That inner route takes exactly two segments
+    and a block that is real (a group of the schema, a legacy profile or a
+    selector's branch): ``url`` dropped on its own would otherwise pass a
+    misspelt ``parametrs.url``, a block nobody writes, whose rule never fires.
+    The old editor's implicit ``parameters`` stub does not count: a rule's
+    path is dropped explicitly or not at all. Anything else is a typo, and
+    the rule would never fire.
 
     Args:
         where: The file, as the problems name it.
@@ -1085,10 +1089,13 @@ def _dotted_key_problems(where: str, legacy: dict, service: dict, schema_of) -> 
     plan = worker.plan
     paths = {leaf.path for leaf in plan.root_leaves.values()} | {selector.path for selector in plan.selectors}
     paths |= {leaf.path for s in plan.selectors for leaves in s.branches.values() for leaf in leaves.values()}
+    blocks = plan.groups | set(worker.profiles) | {branch for s in plan.selectors for branch in s.branches}
     problems = []
     for at, key in dotted:
         parts = key.split('.')
-        if key in paths or worker._is_dropped(parts[0], None) or worker._is_dropped(parts[1], parts[0]):
+        if key in paths or worker._is_dropped(parts[0], None):
+            continue
+        if len(parts) == 2 and parts[0] in blocks and worker._is_dropped(parts[1], parts[0]):
             continue
         problems.append(f'{where} {at}: dotted key {key!r} is neither a schema path nor dropped by legacy.dropped')
     return problems
@@ -1248,9 +1255,17 @@ def test_the_well_formed_check_reads_scope_rules_and_dotted_keys_against_the_sch
         {
             'protocol': 'store_bad://',
             'legacy': {
-                'dropped': ['accountKey'],
-                'refuse': [{'key': 'parametrs.url', 'in': ['x'], 'message': 'M'}],
-                'warn': [{'key': 'parameters.region', 'message': 'used {value}'}],
+                'dropped': ['accountKey', 'serverbase'],
+                'refuse': [
+                    {'key': 'parametrs.url', 'in': ['x'], 'message': 'M'},
+                    # serverbase is dropped on its own, but parametrs is no block: nobody writes it
+                    {'key': 'parametrs.serverbase', 'in': ['x'], 'message': 'M'},
+                ],
+                'warn': [
+                    {'key': 'parameters.region', 'message': 'used {value}'},
+                    # The inner route is one level deep, as _without_dropped reads it
+                    {'key': 'parameters.serverbase.deep', 'message': 'used {value}'},
+                ],
                 'scopeFromPaths': {'field': 'account', 'from': 'includes', 'message': 'no value', 'extra': 1},
             },
         },
@@ -1271,7 +1286,9 @@ def test_the_well_formed_check_reads_scope_rules_and_dotted_keys_against_the_sch
             'protocol': 'store_good://',
             'legacy': {
                 'dropped': ['accountKey', 'region', 'gone', 'old.url'],
-                # A schema path; a key dropped by its short name, or qualified by its block; a block dropped whole
+                'profiles': {'old': {}},
+                # A schema path; a key of a real block (a group, a profile) dropped by its short name or
+                # qualified by its block; a block dropped whole
                 'refuse': [{'key': 'parameters.account', 'in': ['x'], 'message': 'M'}],
                 'warn': [
                     {'key': 'parameters.region', 'message': 'used {value}'},
@@ -1291,7 +1308,9 @@ def test_the_well_formed_check_reads_scope_rules_and_dotted_keys_against_the_sch
         "store_bad/services.json legacy.scopeFromPaths: field 'account' is no array the schema stores at the root",
         "store_bad/services.json legacy.scopeFromPaths: from 'includes' is no array the schema stores at the root",
         "store_bad/services.json legacy.refuse[0]: dotted key 'parametrs.url' is neither a schema path",
+        "store_bad/services.json legacy.refuse[1]: dotted key 'parametrs.serverbase' is neither a schema path",
         "store_bad/services.json legacy.warn[0]: dotted key 'parameters.region' is neither a schema path",
+        "store_bad/services.json legacy.warn[1]: dotted key 'parameters.serverbase.deep' is neither a schema path",
         "store_same/services.json legacy.scopeFromPaths: field 'label' is no array the schema stores at the root",
         'store_same/services.json legacy.scopeFromPaths: field and from name the same array',
         'store_unknown/services.json: no schema for None to check legacy.scopeFromPaths against',
@@ -1490,23 +1509,33 @@ def test_a_named_segment_never_carries_what_could_be_a_secret():
     assert not any('secret' in m['message'] for m in [*result.errors, *result.warnings])
 
 
-def test_a_malformed_scope_rule_is_skipped():
-    config = {'include': ['alpha/x']}
-    for rule in (
-        7,
-        ['containers'],
-        {'field': 'containers', 'from': 'include'},
-        {'field': 'containers', 'from': 'include', 'message': 'names nothing'},
-        {'field': 'nope', 'from': 'include', 'message': DERIVED},
-        {'field': 'containers', 'from': '', 'message': DERIVED},
-    ):
-        result, kept = _store(config, scopeFromPaths=rule)
-        assert not result.errors and not result.touched and kept == config, rule
+#: What a component of a node whose scope rule is malformed is refused with.
+MALFORMED_SCOPE = (
+    'the legacy.scopeFromPaths rule of store is malformed, so the scope of its paths cannot be checked: '
+    'the node must be fixed before this pipe converts'
+)
 
 
-def test_a_scope_rule_that_names_no_root_array_is_skipped_and_never_writes():
+def test_a_malformed_scope_rule_refuses_the_component():
+    # A malformed rule means the scope cannot be checked (a node the node store serves is no
+    # file CI reads): the component is refused and left as saved, paths or none (fail closed)
+    for config in ({'include': ['alpha/x']}, {'include': []}, {'parameters': {'account': 'a'}}):
+        for rule in (
+            7,
+            ['containers'],
+            {'field': 'containers', 'from': 'include'},
+            {'field': 'containers', 'from': 'include', 'message': 'names nothing'},
+            {'field': 'nope', 'from': 'include', 'message': DERIVED},
+            {'field': 'containers', 'from': '', 'message': DERIVED},
+        ):
+            result, kept = _store(config, scopeFromPaths=rule)
+            assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE], (config, rule)
+            assert not result.touched and kept == config, (config, rule)
+
+
+def test_a_scope_rule_that_names_no_root_array_refuses_and_never_writes():
     # Read against the schema: a field or a from that is a group member, no array, unknown,
-    # the same array twice, or a rule with an unknown member never acts (CI fails a shipped one)
+    # the same array twice, or a rule with an unknown member never acts; the component is refused
     config = {'parameters': {'account': 'acct'}, 'label': 'l', 'include': ['alpha/x']}
     for rule in (
         {'field': 'account', 'from': 'include', 'message': DERIVED},
@@ -1517,11 +1546,16 @@ def test_a_scope_rule_that_names_no_root_array_is_skipped_and_never_writes():
         {'field': 'containers', 'from': 'include', 'message': DERIVED, 'fields': 'containers'},
     ):
         result, kept = _store(config, scopeFromPaths=rule)
-        assert not result.errors and not result.touched and kept == config, rule
+        assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE], rule
+        assert not result.touched and kept == config, rule
     # A from the schema does not declare is never read, even where the stored config holds it
     unknown = {'include': ['alpha/x'], 'paths': ['beta/y']}
     result, kept = _store(unknown, scopeFromPaths={'field': 'containers', 'from': 'paths', 'message': DERIVED})
-    assert not result.errors and not result.touched and kept == unknown
+    assert [e['message'] for e in result.errors] == [MALFORMED_SCOPE]
+    assert not result.touched and kept == unknown
+    # A node without the rule is never refused for it
+    result, kept = _store(config, scopeFromPaths=None)
+    assert not result.errors and 'containers' not in kept
     # The well-formed rule derives
     result, kept = _store(config)
     assert not result.errors and kept['containers'] == ['alpha']
