@@ -383,11 +383,17 @@ class GoogleServiceAccount(CachedTokenFlow):
             if kept is not None:
                 self._keys.move_to_end(name)
                 return kept
+            forgets = self._forgets
         try:
             key = _load_signing_key(private_key)
         except ValueError:
             return None
         with self._keys_lock:
+            # A row forgotten while the key loaded may be the one it is for:
+            # this mint signs with it, nothing keeps it (forget_row counts
+            # before it drops, so a forget after this check drops it here)
+            if self._forgets != forgets:
+                return key
             self._keys[name] = key
             while len(self._keys) > _LOADED_KEYS:
                 self._keys.popitem(last=False)

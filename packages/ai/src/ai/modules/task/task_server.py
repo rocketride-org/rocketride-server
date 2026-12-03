@@ -3989,7 +3989,8 @@ class TaskServer(DAPBase):
         try:
             service.forget_row(row_id)
         except Exception as e:
-            warning(f'The egress proxy did not forget keyring row {row_id}: {e!r}')
+            # its type only: a cache change's error text could quote what the row held
+            warning(f'The egress proxy did not forget keyring row {row_id}: {type(e).__name__}')
 
     def _note_launch_owner(self, control: TaskControl, conn: Any) -> None:
         """Record that ``conn`` launched ``control`` (auto-terminated when it disconnects)."""

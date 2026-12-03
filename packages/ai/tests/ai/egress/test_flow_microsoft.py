@@ -391,6 +391,54 @@ async def test_forgetting_a_row_drops_a_refusal_kept_under_it_so_the_next_reques
     assert len(endpoint.requests) == 2
 
 
+async def test_a_mint_under_way_when_its_row_is_forgotten_serves_its_request_and_keeps_nothing(flow, endpoint):
+    # the independent review of R312: a token minted for the row's old secret
+    # must not stay in memory past the forget that was meant to drop it
+    started, release = asyncio.Event(), asyncio.Event()
+    real = flow._mint
+
+    async def slow(*args):
+        started.set()
+        await release.wait()
+        return await real(*args)
+
+    flow._mint = slow
+    asked = asyncio.ensure_future(flow.fields(rowed('A'), endpoint.client))
+    await started.wait()
+    flow.forget_row('A')
+    release.set()
+    assert await asked == {'accessToken': endpoint.token(1)}
+    assert len(flow._tokens) == 0
+
+    # the row's next request mints anew
+    flow._mint = real
+    assert await flow.fields(rowed('A'), endpoint.client) == {'accessToken': endpoint.token(2)}
+
+
+async def test_a_refusal_answered_across_its_rows_forget_is_not_kept(flow, endpoint):
+    # the row was changed while its mint was refused: the next request asks again
+    started, release = asyncio.Event(), asyncio.Event()
+    real = flow._mint
+    endpoint.answers = [answer(401, {'error': 'invalid_client'})]
+
+    async def slow(*args):
+        started.set()
+        await release.wait()
+        return await real(*args)
+
+    flow._mint = slow
+    asked = asyncio.ensure_future(flow.fields(rowed('A'), endpoint.client))
+    await started.wait()
+    flow.forget_row('A')
+    release.set()
+    with pytest.raises(FlowError):
+        await asked
+
+    flow._mint = real
+    assert await flow.fields(rowed('A'), endpoint.client) == {'accessToken': endpoint.token(1)}
+    assert len(endpoint.requests) == 2
+
+
 async def test_a_grant_from_no_row_is_filed_under_none(flow, endpoint):
     await flow.fields(grant(), endpoint.client)
     assert flow._rows == {}

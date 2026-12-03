@@ -339,6 +339,31 @@ def test_forgetting_a_row_drops_its_token_refusal_and_loaded_key_and_another_row
     assert len(endpoint.forms) == 2
 
 
+def test_a_key_loaded_while_its_row_is_forgotten_signs_its_mint_and_is_not_kept(monkeypatch):
+    # the independent review of R312: the row is forgotten while its key file
+    # is parsed on a worker thread; that mint signs with it, nothing keeps it
+    from ai.egress.flows import google as module
+
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    original = module._load_signing_key
+
+    def forgotten_meanwhile(text):
+        key = original(text)
+        flow.forget_row('A')
+        return key
+
+    monkeypatch.setattr(module, '_load_signing_key', forgotten_meanwhile)
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await flow.fields(replace(grant(), row_id='A'), client)
+
+    assert asyncio.run(ask()) == {'accessToken': f'{MINTED}1'}
+    assert len(flow._keys) == 0
+    assert len(flow._tokens) == 0
+
+
 def test_forgetting_a_row_drops_a_refusal_of_its_key_so_the_next_request_asks_at_once():
     clock, endpoint = Clock(), Endpoint()
     flow = _flow(clock)

@@ -321,10 +321,12 @@ def test_forgetting_a_keyring_row_reaches_the_proxy_and_a_failure_is_logged_nami
     monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
 
     def failing(row_id):
-        raise TimeoutError('the proxy loop is busy')
+        raise TimeoutError('the proxy loop is busy: sk-SECRET-in-text')  # gitleaks:allow (a fixture)
 
     _server(SimpleNamespace(forget_row=failing)).egress_forget_row('row-2')
-    assert len(said) == 1 and 'row-2' in said[0]
+    # its type alone: an error's text could quote what the row held
+    assert len(said) == 1 and 'row-2' in said[0] and 'TimeoutError' in said[0]
+    assert 'sk-SECRET' not in said[0] and 'busy' not in said[0]
 
 
 # ---------------------------------------------------------------------------

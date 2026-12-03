@@ -685,6 +685,48 @@ def test_forgetting_a_row_waits_for_the_proxys_loop_and_its_change_still_runs_wh
         service.stop()
 
 
+def test_a_row_forget_waiting_on_a_busy_proxy_does_not_hold_up_a_control_forget(monkeypatch):
+    # the independent review of R312: forget_row waits on the proxy's loop
+    # from a worker thread; a forget_control (queued from the server's loop,
+    # R98 item 30) must still return at once, not wait behind it on a lock
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    release = threading.Event()
+    try:
+        monkeypatch.setattr(service_module, '_CALL_WAIT', 5.0)
+        service._core.call_soon(release.wait, 10)
+        waiting = threading.Thread(target=service.forget_row, args=('row-A',), daemon=True)
+        waiting.start()
+        time.sleep(0.3)  # the row's forget is waiting on the loop by now
+
+        started = time.monotonic()
+        service.forget_control(CONTROL_ID)
+        assert time.monotonic() - started < 1.0
+        release.set()
+        waiting.join(10)
+        assert not waiting.is_alive()
+    finally:
+        release.set()
+        service.stop()
+
+
+def test_a_row_forget_step_that_fails_leaves_the_others_to_run_and_is_raised_after():
+    # one flow failing never leaves the row's sessions or streams relaying
+    class Failing:
+        def forget_row(self, row_id):
+            raise RuntimeError('a flow failed')
+
+    types = [SimpleNamespace(name='gcs', token_flow=Failing()), SimpleNamespace(name='graph', token_flow=_Flow())]
+    service = EgressService(holds=lambda engine, control: False, types=types, workers=1)
+    closed, cut = [], []
+    service._lane = SimpleNamespace(close_row=closed.append)
+    service._grpc = SimpleNamespace(close_row=cut.append)
+    with pytest.raises(RuntimeError):
+        service.forget_row('row-A')
+    assert types[1].token_flow.forgotten == ['row-A']
+    assert (closed, cut) == (['row-A'], ['row-A'])
+
+
 def test_a_revocation_whose_caller_times_out_still_cuts_the_sessions_when_the_loop_runs_it(monkeypatch):
     # The proxy's loop is busy past the caller's wait: the call times out, but
     # the work it queued drops the cache AND cuts the session when it runs
