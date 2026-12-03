@@ -173,8 +173,9 @@ test('a created connection keeps its secrets apart, with only their paths and a 
 test('a create is refused as the server refuses it: one secret field, only declared fields, every required one', async () => {
 	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
 	const create = (fields: Record<string, unknown>, secretFields: Record<string, string>, type = 'qdrant') => api.createConnection({ type, level: { kind: 'user' }, name: 'vectors', fields, secretFields });
-	// One secret field of non-empty text: none, an empty one and two are refused
-	await assert.rejects(create(QDRANT_FIELDS, {}), /secretFields is an object of the credential's secret fields, each non-empty text/);
+	// At most one secret field of non-empty text: an empty one and two are refused, and none is refused
+	// only for a type that requires its key
+	await assert.rejects(create(QDRANT_FIELDS, {}), /A qdrant connection needs apikey in secretFields/);
 	await assert.rejects(create(QDRANT_FIELDS, { apikey: '' }), /each non-empty text/);
 	await assert.rejects(create({ host: 'h' }, { password: 'pw-1111', token: 'tk-2222' }, 'postgres'), /secretFields has one field/);
 	// A field is secret or not, never both
@@ -190,6 +191,25 @@ test('a create is refused as the server refuses it: one secret field, only decla
 	assert.equal((await api.listConnections()).some((connection) => connection.name === 'vectors'), false);
 	// Well formed, it is added
 	assert.equal((await create(QDRANT_FIELDS, QDRANT_KEY)).name, 'vectors');
+});
+
+test('a connection of a type whose secret is optional may hold none, as the server keeps {}', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	// Created with no secret field: kept with none, and no hint
+	const keyless = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'local-db', fields: { host: 'localhost' }, secretFields: {} });
+	assert.deepEqual(keyless.secretsSet, []);
+	assert.equal(keyless.secretHint, undefined);
+	assert.deepEqual(api.secretsOf(keyless.id), {});
+	// Given one, then cleared with {}: the secret and its hint go
+	await api.updateConnection(keyless.id, { secretFields: { password: 'pw-12345678' } });
+	assert.deepEqual(api.secretsOf(keyless.id), { password: 'pw-12345678' });
+	const cleared = await api.updateConnection(keyless.id, { secretFields: {} });
+	assert.deepEqual(cleared.secretsSet, []);
+	assert.equal(cleared.secretHint, undefined);
+	assert.deepEqual(api.secretsOf(keyless.id), {});
+	// A type that requires its key refuses {} on an update too, keeping the key it holds
+	await assert.rejects(api.updateConnection('c3', { secretFields: {} }), /A qdrant connection needs apikey in secretFields/);
+	assert.deepEqual(api.secretsOf('c3'), { apikey: 'prod-key-7c2e' });
 });
 
 test('a sign-in’s grant is a secret field, as the form sends it', async () => {

@@ -158,12 +158,13 @@ def stack():
             return EngineRef('e1')
 
         async def grant(self, engine, label, provider):
-            if label.control not in state['granted'] or label.account not in ('work', 'elsewhere'):
+            if label.control not in state['granted'] or label.account not in ('work', 'elsewhere', 'keyless'):
                 raise IdentityError(403, 'not_granted', 'no')
-            # 'elsewhere' is an account that names its own origin; every grant
-            # holds the target docs, which the scoped gateway's deny rule names
+            # 'elsewhere' is an account that names its own origin, 'keyless' one
+            # that holds no secret (a local server's); every grant holds the
+            # target docs, which the scoped gateway's deny rule names
             where = 'https://elsewhere.example' if label.account == 'elsewhere' else origin
-            secrets = {'apikey': APIKEY, 'token': BOT_TOKEN}
+            secrets = {} if label.account == 'keyless' else {'apikey': APIKEY, 'token': BOT_TOKEN}
             return Grant(label.control_id, label.account, provider, where, secrets, targets=('docs',))
 
     def frame(*ops):
@@ -183,6 +184,11 @@ def stack():
         # the key in a query slot, and the same type whose rules refuse that very slot
         query_key=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}]),
         query_key_denied=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}], deny=[{'queryNames': '^key$'}]),
+        # a key that may be left out: of the bearer header, and of a query slot (a keyless local server)
+        optional_header=kind(
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey', 'optional': True}]
+        ),
+        optional_query=kind([{'type': 'query', 'name': 'key', 'value': '$apikey', 'optional': True}]),
         # rules on a query value holding a space, which the connect URL writes %20 as the rules read it
         query_space_allowed=bearer(allow=[{'url': '^/', 'query': {'q': '^two words$'}}]),
         query_space_denied=bearer(deny=[{'query': {'q': '^two words$'}}]),
@@ -605,3 +611,50 @@ def test_a_query_value_with_a_space_is_judged_and_sent_in_one_spelling(stack):
     reached = list(stack['state']['reached'])
     assert _raw_handshake(stack['proxy'], '/ws/query_space_denied/v1/realtime?q=two%20words') == 403
     assert stack['state']['reached'] == reached
+
+
+# ==== An optional placement: a keyless connection =========================================
+
+KEYLESS = str(Label(HEX, 'keyless'))
+
+
+def test_a_keyless_connection_drops_the_engines_own_header_and_writes_none(stack):
+    # The node's SDK sends a stand-in key: dropped from the handshake as the slot's, and nothing written in its place
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/optional_header/v1/realtime?model=local',
+            client,
+            headers={**_hooks(label=KEYLESS), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+    assert 'authorization' not in seen['headers']
+    assert 'placeholder' not in json.dumps(seen)
+    assert seen['query'] == 'model=local'
+
+
+def test_a_keyless_connection_drops_the_engines_own_query_slot_and_writes_none(stack):
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/optional_query/v1/realtime?key=placeholder&model=local',
+            client,
+            headers=_hooks(label=KEYLESS),
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['query'] == 'model=local'
+    assert 'placeholder' not in json.dumps(seen)
+
+
+def test_an_optional_placement_with_a_key_writes_it_into_the_handshake(stack):
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/optional_header/v1/realtime',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            header = json.loads(ws.receive_text())
+        with connect_ws(
+            f'{stack["proxy"]}/ws/optional_query/v1/realtime?key=placeholder&model=local', client, headers=_hooks()
+        ) as ws:
+            query = json.loads(ws.receive_text())
+    assert header['headers']['authorization'] == f'Bearer {APIKEY}'
+    assert query['query'] == f'model=local&key={APIKEY}'

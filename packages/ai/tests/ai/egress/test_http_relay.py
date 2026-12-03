@@ -130,6 +130,10 @@ TYPES = CredentialTypes(
         # rules on the Host the upstream is sent: the stand-in's own, and one it never is
         hosted=bearer(allow=[{'url': '^/echo/', 'header': {'host': '^127\\.0\\.0\\.1:[0-9]+$'}}]),
         elsewhere=bearer(allow=[{'url': '^/echo/', 'header': {'host': '^api\\.example$'}}]),
+        # The real OpenAI-compatible type, as the engine hands it over: its key optional (a keyless local server)
+        openai_compatible=fixture_schemas()['openai_compatible'],
+        # a key that may be left out of the query
+        optq=kind([{'type': 'query', 'name': 'key', 'value': '$apikey', 'optional': True}]),
     ),
     refused={'s3': 'Credential type s3 needs the aws-sigv4 signer, which the proxy does not have yet'},
 )
@@ -173,6 +177,11 @@ class _Identity:
             'gz': Grant(control, 'gz', 'openai', origin, {'apikey': GZIP_KEY}),
             'hosted': Grant(control, 'hosted', 'hosted', origin, {'apikey': OPENAI_KEY}),
             'elsewhere': Grant(control, 'elsewhere', 'elsewhere', origin, {'apikey': OPENAI_KEY}),
+            # a local server's connection with no key, and one with a key
+            'keyless': Grant(control, 'keyless', 'openai_compatible', origin, {}, (), {'url': origin}),
+            'keyed': Grant(control, 'keyed', 'openai_compatible', origin, {'apikey': OPENAI_KEY}, (), {'url': origin}),
+            'optqless': Grant(control, 'optqless', 'optq', origin, {}),
+            'optqkey': Grant(control, 'optqkey', 'optq', origin, {'apikey': PIPE_KEY}),
         }
         if label.account not in accounts:
             raise IdentityError(403, 'unknown_account', 'No such account')
@@ -500,6 +509,67 @@ def test_a_header_value_outside_tab_and_printable_ascii_is_refused(value):
     with pytest.raises(http_relay.Refused) as refused:
         http_relay.render_auth(TYPES.get('openai'), grant)
     assert refused.value.code == 'unsupported_credential' and value not in str(refused.value)
+
+
+# ==== An optional placement: a keyless connection =========================================
+
+KEYLESS_LABEL = str(Label(CONTROL, 'keyless'))
+KEYED_LABEL = str(Label(CONTROL, 'keyed'))
+
+
+def test_a_keyless_connection_reaches_the_upstream_with_no_authorization_header(stack):
+    seen = httpx.get(
+        f'{stack["proxy"]}/h/openai_compatible/echo/v1/models', headers=_hooks(label=KEYLESS_LABEL), timeout=10
+    ).json()
+    assert 'authorization' not in seen['headers']
+    assert seen['raw_path'] == '/echo/v1/models'
+    for gone in ('x-rr-credential', 'x-rr-engine'):
+        assert gone not in seen['headers']
+
+
+def test_a_keyless_connection_sends_no_authorization_even_when_the_node_sends_its_own(stack):
+    # The node's SDK insists on a key and sends a stand-in: the relay drops it as a credential-shaped
+    # header, and the optional placement writes nothing in its place, so the upstream sees neither
+    headers = {**_hooks(label=KEYLESS_LABEL), 'Authorization': 'Bearer placeholder'}
+    seen = httpx.get(f'{stack["proxy"]}/h/openai_compatible/echo/v1/models', headers=headers, timeout=10).json()
+    assert 'authorization' not in seen['headers']
+    assert 'placeholder' not in json.dumps(seen)
+
+
+def test_a_keyless_connection_carries_no_label_upstream_from_a_client_with_no_hook(stack):
+    # A client with no hook puts the label where the key goes: read there, and never sent on
+    headers = {'authorization': f'Bearer {KEYLESS_LABEL}', 'x-rr-engine': ENGINE_TOKEN}
+    seen = httpx.get(f'{stack["proxy"]}/h/openai_compatible/echo/v1/models', headers=headers, timeout=10).json()
+    assert 'authorization' not in seen['headers']
+    assert KEYLESS_LABEL not in json.dumps(seen)
+
+
+def test_a_connection_with_a_key_sends_it_as_a_bearer_token(stack):
+    for sent in (_hooks(label=KEYED_LABEL), {**_hooks(label=KEYED_LABEL), 'authorization': 'Bearer placeholder'}):
+        seen = httpx.get(f'{stack["proxy"]}/h/openai_compatible/echo/v1/models', headers=sent, timeout=10).json()
+        assert seen['headers']['authorization'] == f'Bearer {OPENAI_KEY}'
+
+
+def test_an_optional_query_placement_left_out_drops_the_nodes_own_value_in_its_slot(stack):
+    label = str(Label(CONTROL, 'optqless'))
+    seen = httpx.get(f'{stack["proxy"]}/h/optq/echo/x?key={label}&q=1', headers=_hooks(label=label), timeout=10).json()
+    assert parse_qs(seen['query']) == {'q': ['1']}
+
+    # With a key, it goes in the slot
+    label = str(Label(CONTROL, 'optqkey'))
+    seen = httpx.get(f'{stack["proxy"]}/h/optq/echo/x?key={label}&q=1', headers=_hooks(label=label), timeout=10).json()
+    assert parse_qs(seen['query']) == {'q': ['1'], 'key': [PIPE_KEY]}
+
+
+@pytest.mark.parametrize('secrets, fields', [({}, {}), ({'apikey': ''}, {}), ({}, {'apikey': ''})])
+def test_an_optional_placement_whose_field_is_missing_or_empty_renders_nothing(secrets, fields):
+    grant = Grant(CONTROL, 'keyless', 'openai_compatible', 'http://127.0.0.1:11434', secrets, (), fields)
+    assert http_relay.render_auth(TYPES.get('openai_compatible'), grant) == http_relay.Rendered()
+
+    # One that is not optional is still refused for the field it lacks
+    with pytest.raises(http_relay.Refused) as refused:
+        http_relay.render_auth(TYPES.get('openai'), Grant(CONTROL, 'work', 'openai', 'https://api.example', {}))
+    assert refused.value.code == 'credential_incomplete'
 
 
 def test_a_header_value_of_tab_and_printable_ascii_is_carried():

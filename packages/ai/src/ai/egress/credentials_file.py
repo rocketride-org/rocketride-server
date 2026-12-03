@@ -554,8 +554,9 @@ def _check_secret(value: Any) -> str:
         CredentialsInvalid: It is not text, is empty or is too long, cannot be
             written as UTF-8, is not one JSON object whose members are
             non-empty text UTF-8 can carry once decoded
-            (:func:`~ai.egress.keyring.secret_fields`), or has more than one
-            member. The message says which, never what the value was.
+            (:func:`~ai.egress.keyring.secret_fields`; ``{}``, a keyless
+            connection's, is one), or has more than one member. The
+            message says which, never what the value was.
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')

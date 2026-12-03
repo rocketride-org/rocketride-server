@@ -572,6 +572,11 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
     """
     The type's header, query and url placements, with the connection's fields written in.
 
+    An optional placement (``"optional": true``) naming a field the
+    connection leaves out or empty is left out whole: a keyless connection
+    sends no ``Authorization`` at all, never a bare ``Bearer``. The engine's
+    own header in that slot is dropped all the same (:func:`_upstream_headers`).
+
     Args:
         ctype: The credential type.
         grant: The connection's fields, secret and plain.
@@ -581,8 +586,9 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
 
     Raises:
         Refused: 403 ``credential_incomplete`` for a field the connection
-            does not hold (named, never a value), 403
-            ``unsupported_credential`` for a value no header can carry.
+            does not hold that a placement other than an optional one
+            names (named, never a value), 403 ``unsupported_credential``
+            for a value no header can carry.
     """
     headers: List[Tuple[str, str]] = []
     query: List[Tuple[str, str]] = []
@@ -590,6 +596,8 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
     signed: List[Tuple[str, str]] = []
     try:
         for placement in ctype.auth:
+            if placement.left_out(grant.value):
+                continue
             if placement.kind == 'sign' and placement.signer is not None:
                 # What the signer signs with: every value it needs, and each
                 # one it may take that the connection holds
@@ -757,11 +765,12 @@ def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered)
     # is rebuilt from the decoded path, so a %3F in the path would move into
     # its query. A type with no query placement leaves it exactly as it came
     query = (request.scope.get('query_string') or b'').decode('latin-1')
-    if not rendered.query:
+    slots = {p.name for p in ctype.placements('query')}
+    if not slots:
         return query
 
-    # Step 2: a query placement replaces whatever the engine put in its slot
-    slots = {p.name for p in ctype.placements('query')}
+    # Step 2: a query placement replaces whatever the engine put in its slot;
+    # an optional one left out (render_auth) drops it all the same
     pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in slots]
     pairs.extend(rendered.query)
     return urlencode(pairs)

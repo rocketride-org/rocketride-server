@@ -57,9 +57,10 @@ says what to do, for the caller of the connection:
     level needs the right to set it, and takes only its own connections;
   - ``allow`` ``{credentialId, scopes}``: add scopes or targets (a
     collection) to a connection the caller may change;
-  - ``create`` ``{type, scope, teamId?, name, fields?, secretFields}``: add
+  - ``create`` ``{type, scope, teamId?, name, fields?, secretFields?}``: add
     a connection at the caller's own level, a team's they administer or the
-    workspace's; its secret fields are sealed together as one JSON object;
+    workspace's; its secret fields are sealed together as one JSON object
+    (``{}`` for none, where its type requires none);
   - ``test`` ``{credentialId}``: run a connection's test, answering
     ``available: False`` while its type has none;
   - ``list`` ``{type?, scope?, status?}``: every connection the caller can
@@ -505,6 +506,9 @@ def _timestamp(value: Any) -> Optional[str]:
 def _sealed_secret(value: Any) -> str:
     """
     A credential's secret fields as the one form every keyring keeps them in: one JSON object's text.
+
+    ``{}`` seals ``{}``: a connection holding no secret, which its type
+    allows only when it requires none (:func:`_check_declared`).
 
     Args:
         value: The request's ``secretFields``: each secret field's name to its value.
@@ -1413,8 +1417,10 @@ class CredentialsCommands(DAPConn):
                 scopes, ``scopes`` among them is what the connection
                 allows); ``secretFields`` (the secret fields by path, every
                 required one included, each non-empty text, sealed together
-                as one JSON object; one field for now, the one key the proxy
-                places).
+                as one JSON object; one field at most for now, the one key
+                the proxy places; omitted or ``{}`` seals ``{}``, which only
+                a type requiring no secret field takes: a keyless local
+                server's).
 
         Returns:
             The new connection's summary: ``{id, scope, scopeId, scopeName,
@@ -1445,7 +1451,12 @@ class CredentialsCommands(DAPConn):
             team_id = _team_id(args['teamId'])
         name = _name(args.get('name'))
         fields = _fields(args.get('fields') or {})
+        # A connection with no secret sends none or {}: either seals {}. Made
+        # {} here, before the checks, so a type that requires a secret field
+        # still refuses it as missing (_check_declared reads no secret as "not given")
         secrets = args.get('secretFields')
+        if secrets is None:
+            secrets = {}
         sealed = _sealed_secret(secrets)
 
         # Step 2: a field is secret or not, never both; each is one the type
@@ -1558,8 +1569,10 @@ class CredentialsCommands(DAPConn):
                 ``scopes`` among them replaces what the connection allows,
                 and without it that is kept); ``secretFields`` (new secret
                 fields by path, sealed as ``create`` seals them, replacing
-                the old, every required one included); ``status``
-                (``active`` or ``disabled``). What is not given is kept.
+                the old, every required one included: ``{}`` clears a key
+                its type does not require, and is refused for one it does;
+                omitted keeps the secret); ``status`` (``active`` or
+                ``disabled``). What is not given is kept.
 
         Returns:
             The credential as it is now, as ``list`` shows it.

@@ -481,12 +481,18 @@ static bool hasPythonSpace(const std::string &text) noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		Reads one "auth" entry: where the proxy puts the credential.
-///			{"type": "header", "name": <header>, "value": <template>}
-///			{"type": "query", "name": <parameter>, "value": <template>}
+///			{"type": "header", "name": <header>, "value": <template>,
+///			 "optional": <bool>}
+///			{"type": "query", "name": <parameter>, "value": <template>,
+///			 "optional": <bool>}
 ///			{"type": "url", "value": <template>}
 ///			{"type": "frame", "pointer": <JSON pointer>, "value": <template>,
 ///			 "when": {<JSON pointer>: [<values>]}}
 ///			{"type": "sign", "sign": <signer>, "values": {<name>: <template>}}
+///		"optional" (a header or a query parameter only) leaves the whole
+///		placement out when a field it reads is missing or empty; which
+///		fields it may read is checked once they are expanded
+///		(checkOptionalPlacements)
 ///	@param[in] entry
 ///		The entry
 ///	@param[out] refs
@@ -500,7 +506,7 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
     // The members each placement takes
     std::vector<std::string> members;
     if (type == "header" || type == "query")
-        members = {"type", "name", "value"};
+        members = {"type", "name", "value", "optional"};
     else if (type == "url")
         members = {"type", "value"};
     else if (type == "frame")
@@ -514,6 +520,10 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
         if (std::find(members.begin(), members.end(), member) == members.end())
             return _ts("of type ", type, " has the unknown member \"", member,
                        "\"");
+
+    // Whether it is left out when a field it reads is missing or empty
+    if (entry.isMember("optional") && !entry["optional"].isBool())
+        return "has an \"optional\" that is not true or false";
 
     // A header's or a query parameter's name; never a header the proxy
     // writes itself
@@ -986,6 +996,58 @@ static void collectFieldNames(const json::Value &properties,
 
 //-------------------------------------------------------------------------
 /// @details
+///		The short names of a credential type's expanded fields it requires
+///		("required": true), found where collectFieldNames finds its fields
+//-------------------------------------------------------------------------
+static void collectRequiredNames(const json::Value &properties,
+                                 std::vector<Text> &names) noexcept {
+    for (const auto &property : properties) {
+        if (property.isMember("path") && property["required"].isBool() &&
+            property["required"].asBool())
+            names.push_back(property.lookup<Text>("name"));
+        if (property.isMember("properties") && property["properties"].isArray())
+            collectRequiredNames(property["properties"], names);
+        if (property.isMember("enum") && property["enum"].isObject())
+            for (const auto &branch : property["enum"].getMemberNames()) {
+                const auto &fields = property["enum"][branch]["properties"];
+                if (fields.isArray()) collectRequiredNames(fields, names);
+            }
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		An optional placement ("optional": true) is left out whole when a
+///		field it reads is missing or empty, so it reads no field the type
+///		requires. Optional is said outright, never inferred from
+///		"required", so no type takes keyless requests by an omission. The
+///		same rule as the proxy's (credential_types.py, _placement)
+///	@param[in] decl
+///		The type as authored, its auth entries already read by checkAuth
+///	@param[in] fields
+///		Its expanded fields
+//-------------------------------------------------------------------------
+static Text checkOptionalPlacements(const json::Value &decl,
+                                    const json::Value &fields) {
+    std::vector<Text> required;
+    collectRequiredNames(fields, required);
+    for (const auto &entry : decl["auth"]) {
+        if (!entry["optional"].isBool() || !entry["optional"].asBool())
+            continue;
+        std::vector<Text> reads;
+        (void)checkTemplate(entry["value"], reads);
+        for (const auto &ref : reads)
+            if (std::find(required.begin(), required.end(), ref) !=
+                required.end())
+                return _ts("has an optional auth entry that reads $", ref,
+                           ", a field the type requires - an optional "
+                           "placement reads only fields it does not");
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a node's "credentials" block: one object naming its "type".
 ///		With none of a type's members it references a shared type and may
 ///		add only the node's "scopes"; with any it declares a type of its
@@ -1221,8 +1283,10 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			node never chooses it. A type with a frame has a fixed one.
 //		"auth" (required):
 //			Where the credential goes, one or more of
-//				{"type": "header", "name": <header>, "value": <template>}
-//				{"type": "query", "name": <parameter>, "value": <template>}
+//				{"type": "header", "name": <header>, "value": <template>,
+//				 "optional": <bool>}
+//				{"type": "query", "name": <parameter>, "value": <template>,
+//				 "optional": <bool>}
 //				{"type": "url", "value": <template>}
 //				{"type": "frame", "pointer": <JSON pointer>,
 //				 "value": <template>, "when": {<JSON pointer>: [values]}}
@@ -1234,7 +1298,10 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			itself (ProxyHeaders); a url value is a path prefix starting
 //			with "/" and holding no "?" or "#" ("/bot$token"), at most one
 //			per type; a type with a frame takes its credential in frames
-//			and nowhere else.
+//			and nowhere else. A header or query placement that says
+//			"optional": true is left out whole when a field it reads is
+//			missing or empty (a keyless local server's connection); it
+//			reads only fields the type does not require.
 //		"allow", "deny" (optional):
 //			[{"url": <path regex>, "method": <METHOD> | [...],
 //			  "header": {<name>: <regex>}}], each rule naming at least one.
@@ -2229,6 +2296,10 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     for (const auto &ref : refs)
         if (std::find(names.begin(), names.end(), ref) == names.end())
             return refuse(_ts("reads $", ref, ", which is none of its fields"));
+
+    // An optional placement reads none the type requires
+    if (auto wrong = checkOptionalPlacements(decl, *fields))
+        return refuse(wrong);
 
     // A rule's "$scopes", and a body target, need the connection's scopes
     // where the egress proxy reads them (credential_types.py): a field of

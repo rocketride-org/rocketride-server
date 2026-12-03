@@ -52,7 +52,10 @@ A resolved type holds, as the engine hands it over:
   ``when``: a WebSocket frame, Discord's IDENTIFY) and ``sign`` (``sign``, a
   named signer, and ``values``). A value such as ``"Bearer $apikey"`` names a
   connection's field by its short name after each ``$``, secret or not;
-  there is no escape.
+  there is no escape. A ``header`` or ``query`` placement may say
+  ``"optional": true``: when a field it names is missing or empty, the whole
+  placement is left out (a keyless local server's), never written half. It
+  may name only fields the type does not require.
 - ``allow`` and ``deny``: rules over the requests the proxy sends on
   (:mod:`ai.egress.rules`).
 - ``bodyTargets``: for a type with scopes, the requests whose JSON body names
@@ -71,7 +74,7 @@ import re
 import threading
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from .rules import SCOPES, BodyTarget, RuleError, RuleSet, parse_body_targets, parse_rules
@@ -108,8 +111,8 @@ SCHEMA_KEYS = frozenset(
 
 #: The keys each kind of placement holds.
 PLACEMENT_KEYS: Mapping[str, FrozenSet[str]] = {
-    'header': frozenset({'type', 'name', 'value'}),
-    'query': frozenset({'type', 'name', 'value'}),
+    'header': frozenset({'type', 'name', 'value', 'optional'}),
+    'query': frozenset({'type', 'name', 'value', 'optional'}),
     'url': frozenset({'type', 'value'}),
     'frame': frozenset({'type', 'pointer', 'when', 'value'}),
     'sign': frozenset({'type', 'sign', 'values'}),
@@ -279,6 +282,9 @@ class Placement:
         signer: For ``sign``, the signer (:mod:`ai.egress.signers`).
         values: For ``sign``, what it signs with: pairs of the signer's value
             name and its template over the connection's fields.
+        optional: For ``header`` and ``query``, whether the placement is
+            left out whole when a field its value names is missing or
+            empty (:meth:`left_out`), rather than refused.
     """
 
     kind: str
@@ -288,6 +294,22 @@ class Placement:
     when: Tuple[Tuple[str, Tuple[Any, ...]], ...] = ()
     signer: Optional[Signer] = None
     values: Tuple[Tuple[str, Template], ...] = ()
+    optional: bool = False
+
+    def left_out(self, value_of: Callable[[str], Optional[str]]) -> bool:
+        """
+        Whether an optional placement is left out for a connection: a field its value names is missing or empty.
+
+        Args:
+            value_of: A field's value by short name, or None when the connection has none.
+
+        Returns:
+            True for an optional placement naming a field the connection
+            holds no text in, so nothing of it is written (never a bare
+            ``Bearer``); False for every other, which is written, or refused
+            for a missing field.
+        """
+        return self.optional and self.value is not None and not all(value_of(name) for name in self.value.names)
 
     def split_path(self, path: str) -> Optional[Tuple[str, str]]:
         """
@@ -488,12 +510,19 @@ def _text(schema: Mapping[str, Any], key: str, where: str) -> str:
     return value
 
 
-def _field_names(properties: Any, names: List[str], where: str) -> None:
+def _field_names(properties: Any, names: List[str], where: str, required: Optional[Set[str]] = None) -> None:
     """
     Collect the short names of a type's expanded fields that hold a value, as the engine does.
 
     Every field with a ``path``, inside groups and selector branches; an
     array's item is not one (the array is the value).
+
+    Args:
+        properties: The expanded fields of one level.
+        names: Where each field's short name is added.
+        where: What a refusal names.
+        required: Where the short name of each field the type requires
+            (``required: true``) is added as well; None collects none.
 
     Raises:
         CredentialTypeError: A field that is not an object, or names nothing.
@@ -505,26 +534,30 @@ def _field_names(properties: Any, names: List[str], where: str) -> None:
             if not isinstance(prop.get('name'), str) or not prop['name']:
                 raise CredentialTypeError(f'{where}: a field has a path and no name')
             names.append(prop['name'])
+            if required is not None and prop.get('required') is True:
+                required.add(prop['name'])
         if isinstance(prop.get('properties'), list):
-            _field_names(prop['properties'], names, where)
+            _field_names(prop['properties'], names, where, required)
         branches = prop.get('enum')
         if isinstance(branches, Mapping):
             for branch in branches.values():
                 if isinstance(branch, Mapping) and isinstance(branch.get('properties'), list):
-                    _field_names(branch['properties'], names, where)
+                    _field_names(branch['properties'], names, where, required)
 
 
-def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool]:
+def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool, FrozenSet[str]]:
     """
-    A type's fields, expanded by the engine: their short names, and whether one is the type's scopes.
+    A type's fields, expanded by the engine: their short names, whether one is the type's scopes, and those it requires.
 
     Args:
         raw: ``properties`` as the engine hands it over: a list of expanded fields.
         where: What a refusal names.
 
     Returns:
-        ``(short names, scoped)``: scoped when a top-level field's path is
-        ``scopes`` (``<type>.scopes``, what a connection allows).
+        ``(short names, scoped, required)``: scoped when a top-level field's
+        path is ``scopes`` (``<type>.scopes``, what a connection allows);
+        required, the short names of the fields marked ``required: true``,
+        which no optional placement may name.
 
     Raises:
         CredentialTypeError: Not a non-empty list of field objects.
@@ -532,9 +565,10 @@ def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool]:
     if not isinstance(raw, list) or not raw:
         raise CredentialTypeError(f"{where}: properties lists the connection's fields")
     names: List[str] = []
-    _field_names(raw, names, where)
+    required: Set[str] = set()
+    _field_names(raw, names, where, required)
     scoped = any(isinstance(prop, Mapping) and prop.get('path') == 'scopes' for prop in raw)
-    return tuple(names), scoped
+    return tuple(names), scoped, frozenset(required)
 
 
 def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[str], what: str) -> str:
@@ -578,7 +612,7 @@ def _when(raw: Any, where: str) -> Tuple[Tuple[str, Tuple[Any, ...]], ...]:
     return tuple(pairs)
 
 
-def _placement(raw: Any, where: str, fields: Tuple[str, ...]) -> Placement:
+def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSet[str] = frozenset()) -> Placement:
     """
     Read one ``auth`` entry.
 
@@ -586,9 +620,17 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...]) -> Placement:
         raw: The entry.
         where: What a refusal names.
         fields: The type's fields' short names: the only names a value may read.
+        required: The short names of the fields the type requires: none of
+            them may be read by an optional placement.
+
+    Returns:
+        The placement.
 
     Raises:
-        CredentialTypeError: An entry the proxy cannot apply.
+        CredentialTypeError: An entry the proxy cannot apply: ``optional``
+            on a placement that is not a ``header`` or ``query``, not true
+            or false, or on one that reads a field the type requires, among
+            the rest.
     """
     # Step 1: an object of a known kind, holding only that kind's keys; the
     # kind is text before the lookup, which a list would make raise TypeError
@@ -634,6 +676,17 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...]) -> Placement:
     if unknown:
         raise CredentialTypeError(f"{where}'s value reads {', '.join(unknown)}, which is no field of the type")
     if kind in ('header', 'query'):
+        # Optional: left out whole when a field it reads is missing or empty,
+        # so it reads none the type requires. Said outright, never inferred
+        # from "required", so no type takes keyless requests by an omission
+        optional = raw.get('optional', False)
+        if not isinstance(optional, bool):
+            raise CredentialTypeError(f"{where}'s optional is true or false")
+        demanded = sorted(set(value.names) & required) if optional else []
+        if demanded:
+            raise CredentialTypeError(
+                f'{where} is optional, but its value reads {", ".join(demanded)}, which the type requires'
+            )
         name = raw.get('name')
         if not isinstance(name, str) or not name:
             raise CredentialTypeError(f'{where} names its {kind}')
@@ -645,7 +698,7 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...]) -> Placement:
             if name.lower() in _RESERVED_HEADERS:
                 raise CredentialTypeError(f'{where} names {name!r}, a header the proxy writes itself')
             name = name.lower()
-        return Placement(kind, value, name=name)
+        return Placement(kind, value, name=name, optional=optional)
     if kind == 'url':
         if not value.text.startswith('/') or any(c in value.text for c in '?#'):
             raise CredentialTypeError(f'{where}\'s value is a path prefix starting with "/", such as "/bot$token"')
@@ -686,14 +739,14 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         raise CredentialTypeError(f'{where} names itself {schema.get("type")!r}')
 
     # Step 2: its fields; one at "scopes" makes it a type with scopes
-    fields, scoped = _fields(schema.get('properties'), where)
+    fields, scoped, required = _fields(schema.get('properties'), where)
 
-    # Step 3: where its credential goes
+    # Step 3: where its credential goes; an optional placement reads no field it requires
     auth = schema.get('auth')
     if not isinstance(auth, list) or not auth:
         raise CredentialTypeError(f'{where}: auth lists where the credential goes')
     placements = tuple(
-        _placement(entry, f'{where}: auth entry {index + 1}', fields) for index, entry in enumerate(auth)
+        _placement(entry, f'{where}: auth entry {index + 1}', fields, required) for index, entry in enumerate(auth)
     )
     frames = [p for p in placements if p.kind == 'frame']
     if frames and len(frames) != len(placements):

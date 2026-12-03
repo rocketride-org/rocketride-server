@@ -164,14 +164,16 @@ function scopesField(fields: Record<string, unknown>): string[] | undefined {
 /**
  * What is wrong with the secret fields a create or update sends, by the
  * server's rule (`_sealed_secret`): an object of non-empty text, and one
- * field only, the one key the proxy places.
+ * field at most, the one key the proxy places. `{}` is well formed: a
+ * connection holding no secret, which only a type requiring none takes
+ * (`declaredProblem` refuses it for a type that requires its key).
  *
  * @param secrets - The secret fields sent.
  * @returns The refusal, or null when they are well formed.
  */
 function secretsProblem(secrets: Record<string, unknown>): string | null {
 	const values = Object.values(secrets);
-	if (values.length === 0 || !values.every((value) => typeof value === 'string' && value.length > 0)) return "secretFields is an object of the credential's secret fields, each non-empty text";
+	if (!values.every((value) => typeof value === 'string' && value.length > 0)) return "secretFields is an object of the credential's secret fields, each non-empty text";
 	if (values.length > 1) return 'secretFields has one field: multi-field secrets are not supported by the proxy yet';
 	return null;
 }
@@ -347,7 +349,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 
 		async createConnection(input: ICreateConnectionInput) {
 			// Step 1: the arguments, as the server checks them before anything else: a name the keyring
-			// accepts, one secret field of non-empty text, no field both secret and not, and only the
+			// accepts, at most one secret field of non-empty text, no field both secret and not, and only the
 			// fields the type declares, every required one there
 			const problem = credentialNameProblem(input.name);
 			if (problem) throw new Error(`The connection name ${problem}`);
@@ -401,8 +403,10 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			if (changes.secretFields !== undefined) {
 				row.secrets = { ...changes.secretFields };
 				row.connection.secretsSet = Object.keys(row.secrets);
+				// A key cleared ({}, where the type requires none) leaves no hint of the one it held
 				const hint = hintOf(row.secrets);
 				if (hint !== undefined) row.connection.secretHint = hint;
+				else if (row.connection.secretsSet.length === 0) delete row.connection.secretHint;
 			}
 			return view(row);
 		},

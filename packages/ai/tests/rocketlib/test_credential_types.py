@@ -145,6 +145,17 @@ def test_a_type_comes_back_resolved():
     assert (openai['clientBase'], openai['usage'], openai['includeUsage']) == ('/v1', 'openai', True)
     (apikey,) = openai['properties']
     assert (apikey['name'], apikey['path'], apikey['type'], apikey['secret']) == ('apikey', 'apikey', 'string', True)
+    assert apikey['required'] is True
+
+    # An OpenAI-compatible server may take no key: its own apikey, not required, in a placement left out without one
+    compatible = types['openai_compatible']
+    assert compatible['auth'] == [
+        {'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey', 'optional': True}
+    ]
+    url, key = compatible['properties']
+    assert (url['path'], url['required']) == ('url', True)
+    assert (key['name'], key['path'], key['secret'], key['title']) == ('apikey', 'apikey', True, 'API key')
+    assert 'required' not in key
 
     qdrant = types['qdrant']
     assert qdrant['origin'] == '$url'
@@ -173,6 +184,19 @@ def test_a_type_a_custom_service_declares_is_seen_by_its_call_only():
     assert [field['path'] for field in seen['types_own']['properties']] == ['url', 'apikey']
     assert 'openai' in seen
     assert 'types_own' not in _types()
+
+
+def test_an_optional_placement_reading_a_required_field_is_refused_by_the_engine():
+    declared = _declared('types_optional', 'types_optional')
+    declared['propertyDefinitions']['types_optional.apikey']['required'] = True
+    declared['credentials']['auth'][0]['optional'] = True
+    with pytest.raises(Exception, match='reads \\$apikey, a field the type requires'):
+        getCredentialTypes([declared])
+
+    # Not required, it loads
+    loose = _declared('types_loose', 'types_loose')
+    loose['credentials']['auth'][0]['optional'] = True
+    assert _types([loose])['types_loose']['auth'][0]['optional'] is True
 
 
 def test_a_custom_service_that_redeclares_a_shared_type_is_refused():

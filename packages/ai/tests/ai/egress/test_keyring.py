@@ -459,6 +459,16 @@ async def test_a_credential_with_several_secret_fields_holds_them_all(backend):
     assert grant.secrets == {'apikey': SECRET, 'signing': 'sig-REAL'}
 
 
+async def test_a_connection_holding_no_secret_is_granted_with_none(backend):
+    # A keyless connection's row: placed or refused per placement at the request (http_relay.render_auth)
+    backend.secrets['row-1'] = '{}'
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
+
+    grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
+
+    assert grant is not None and dict(grant.secrets) == {}
+
+
 async def test_a_keyring_that_fails_is_a_503_that_never_quotes_it(caplog):
     set_keyring_backend(_Backend(_row(), fail=True))
     store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
@@ -479,14 +489,12 @@ async def test_a_keyring_that_fails_is_a_503_that_never_quotes_it(caplog):
     'sealed, error',
     [
         (SECRET, 'not stored as the proxy reads it'),
-        (json.dumps({}), 'not stored as the proxy reads it'),
         (json.dumps([SECRET]), 'not stored as the proxy reads it'),
         (json.dumps({'apikey': {'nested': SECRET}}), 'not stored as the proxy reads it'),
         ('{"apikey": "' + SECRET + '\\ud800"}', 'not stored as the proxy reads it'),  # gitleaks:allow (a fixture)
     ],
     ids=[
         'not JSON',
-        'no member',
         'not an object',
         'a member that is not text',
         'a member no request can carry',
@@ -518,6 +526,13 @@ def test_the_sealed_form_is_one_json_object_of_non_empty_text():
     assert secret_fields(json.dumps({'serviceKey': key_file})) == {'serviceKey': key_file}
 
 
+def test_no_member_is_the_sealed_form_of_a_connection_holding_no_secret():
+    # A keyless local server's connection: whether its type may go without a key is the type's, checked at save
+    assert secret_fields('{}') == {}
+    assert secret_fields(json.dumps({})) == {}
+    assert secret_fields(' { } ') == {}
+
+
 @pytest.mark.parametrize(
     'sealed',
     [
@@ -525,7 +540,8 @@ def test_the_sealed_form_is_one_json_object_of_non_empty_text():
         '12345',
         json.dumps(SECRET),
         json.dumps([SECRET]),
-        json.dumps({}),
+        json.dumps([]),
+        '',
         json.dumps({'apikey': ''}),
         json.dumps({'': SECRET}),
         json.dumps({'apikey': 12345}),
@@ -542,7 +558,8 @@ def test_the_sealed_form_is_one_json_object_of_non_empty_text():
         'a bare key that parses as a number',
         'a JSON string',
         'a JSON array',
-        'no member',
+        'an empty JSON array',
+        'no text',
         'an empty member',
         'an unnamed member',
         'a member that is a number',
