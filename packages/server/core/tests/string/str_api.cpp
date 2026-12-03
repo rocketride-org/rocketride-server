@@ -276,7 +276,7 @@ TEST_CASE("string::api") {
     }
 
     SECTION("Character type tests") {
-        for (char ch = 0; ch < MaxValue<char>; ++ch) {
+        for (char ch = 0; ch < std::numeric_limits<char>::max(); ++ch) {
             REQUIRE(string::isAscii(ch) == isascii(ch));
             REQUIRE(string::isSpace(ch) == static_cast<bool>(std::isspace(ch)));
             REQUIRE(string::isNumeric(ch, false) ==

@@ -151,7 +151,7 @@ inline Ptr<T> Factory::objectWrapper(Location location, F *instance) noexcept {
     // Now poly cast to the resulting type, this does a static cast on release
     // builds, and a dynamic cast in debug builds, it will assert if the cast
     // is invalid on debug essentially
-    return Ptr<T>{_polyCast<T *>(instance), &Factory::objectDeleter};
+    return Ptr<T>{boost::polymorphic_downcast<T *>(instance), &Factory::objectDeleter};
 }
 
 }  // namespace rocketride

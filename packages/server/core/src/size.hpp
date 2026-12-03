@@ -221,7 +221,7 @@ public:
         else if (opts.logging())
             buff << toString(true);
         else {
-            if (m_byteValue == MaxValue<ValueType>)
+            if (m_byteValue == std::numeric_limits<ValueType>::max())
                 buff << "{max}";
             else
                 buff << toString();
@@ -235,7 +235,7 @@ public:
         // Copy the numeric portion up to the first non numeric/punctutation
         auto value = buf.toString();
         if (value.equals("{max}", false)) {
-            result = MaxValue<ValueType>;
+            result = std::numeric_limits<ValueType>::max();
             return {};
         }
 
@@ -308,10 +308,10 @@ template <>
 class numeric_limits<::rocketride::Size> {
 public:
     static constexpr ::rocketride::Size min() noexcept {
-        return {::rocketride::MinValue<::rocketride::Size::ValueType>};
+        return {std::numeric_limits<::rocketride::Size::ValueType>::lowest()};
     }
     static constexpr ::rocketride::Size max() noexcept {
-        return {::rocketride::MaxValue<::rocketride::Size::ValueType>};
+        return {std::numeric_limits<::rocketride::Size::ValueType>::max()};
     }
 };
 }  // namespace std

@@ -160,7 +160,7 @@ public:
     Error flush(bool block = true, bool complete = true) noexcept {
         auto guard = lock();
 
-        if (m_writerCurrent) writerPush(_mvOpt(m_writerCurrent), true);
+        if (m_writerCurrent) writerPush(*std::exchange(m_writerCurrent, std::nullopt), true);
 
         if (!block) return {};
 
@@ -192,7 +192,7 @@ public:
 
     ErrorOr<Buffer> readerPop() noexcept {
         auto guard = lock();
-        if (m_readerCurrent) return _mvOpt(m_readerCurrent);
+        if (m_readerCurrent) return *std::exchange(m_readerCurrent, std::nullopt);
         return m_used.pop();
     }
 
@@ -228,7 +228,7 @@ public:
         auto guard = lock();
 
         // If there's a partial one ready grab that
-        if (m_writerCurrent) return _mvOpt(m_writerCurrent);
+        if (m_writerCurrent) return *std::exchange(m_writerCurrent, std::nullopt);
 
         // No partial fetch from free queue
         return m_free.pop();

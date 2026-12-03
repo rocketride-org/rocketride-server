@@ -98,7 +98,7 @@ ErrorOr<PathMap> VssClient::list() const noexcept {
     // Enumerate all shadow copies and store VSS volume names we
     // are interested in
     VSS_OBJECT_PROP prop;
-    _forever() {
+    while (true) {
         // Get the next element
         ULONG ulFetched;
         if (auto hr = enumSnapshots->Next(1, &prop, &ulFetched); FAILED(hr))
@@ -174,7 +174,7 @@ Error VssClient::destroy(const SnapMap &snaps) noexcept {
         // Enumerate all shadow copies. Delete each one
         VSS_OBJECT_PROP prop;
         VSS_SNAPSHOT_PROP &Snap = prop.Obj.Snap;
-        _forever() {
+        while (true) {
             // Get the next element
             ULONG ulFetched;
             hr = enumSnapshots->Next(1, &prop, &ulFetched);

@@ -221,7 +221,7 @@ public:
     ///		Will write nulls until offset is at this alignment
     //-----------------------------------------------------------------
     void writeAlign(Size alignment = plat::pageSize()) noexcept(false) {
-        auto offsetTo = alignUp(offset(), alignment);
+        auto offsetTo = memory::alignUp(offset(), alignment);
         Buffer pad(offsetTo - offset());
         write(pad);
     }

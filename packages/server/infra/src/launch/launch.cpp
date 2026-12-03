@@ -173,7 +173,7 @@ ErrorOr<size_t> readSome(char *into, size_t room,
     const DWORD type = ::GetFileType(in);
     DWORD want = static_cast<DWORD>(std::min<size_t>(room, MAXDWORD));
 
-    _forever() {
+    while (true) {
         const auto left = msLeft(deadline);
         if (!left) return TimedOut;
 
@@ -228,7 +228,7 @@ Error checkSource() noexcept {
 ///		and the run is refused when it finds one
 //-------------------------------------------------------------------------
 Error refuseTrailing() noexcept {
-    _forever() {
+    while (true) {
         pollfd ready{STDIN_FILENO, POLLIN, 0};
         const int polled = ::poll(&ready, 1, 0);
         if (polled < 0) {
@@ -273,7 +273,7 @@ Error refuseTrailing() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<size_t> readSome(char *into, size_t room,
                          Clock::time_point deadline) noexcept {
-    _forever() {
+    while (true) {
         const auto left = msLeft(deadline);
         if (!left) return TimedOut;
 
@@ -358,7 +358,7 @@ Error read() noexcept {
         size_t used = 0;
         size_t length = 0;
         bool found = false;
-        _forever() {
+        while (true) {
             const auto room = std::min(ChunkBytes, buffer.bytes.size() - used);
             auto got = readSome(text + used, room, deadline);
             if (!got) return got.ccode();

@@ -68,7 +68,7 @@ public:
     // given to us at scan time
     Error read(StrType &name) noexcept {
         if (m_firstVol) {
-            name = &_mvOpt(m_firstVol).front();
+            name = &(*std::exchange(m_firstVol, std::nullopt)).front();
             return {};
         }
 

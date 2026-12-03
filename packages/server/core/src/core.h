@@ -108,7 +108,9 @@ using Size_t = size_t;
 #include "headers.h"
 
 #include "memory/pmr.hpp"
-#include "global.h"
+#include "util/macros.h"
+#include "util/flat.hpp"
+#include "memory/align.hpp"
 #include "factory/types.h"
 #include "traits.hpp"
 #include "string/macros.h"
@@ -128,7 +130,6 @@ using Size_t = size_t;
 #include "log/macros.h"
 #include "async/types.h"
 #include "async/work/types.h"
-#include "util/macros.h"
 #include "string/no_case.hpp"
 #include "string/case.hpp"
 #include "memory/forwards.h"
