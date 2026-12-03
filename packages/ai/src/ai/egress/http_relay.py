@@ -85,18 +85,19 @@ from .credential_types import CredentialType, CredentialTypes, FieldMissing
 from .destination import DestinationRefused, Resolver, is_private, resolve_destination
 from .flows import FlowError
 from .identity import Grant, Identity, IdentityError
-from .label import LabelError, parse_label
+
+# CREDENTIAL_HEADER and ENGINE_HEADER live beside the label (so the engine's
+# client names them without importing this module); this module still offers
+# them under its own name, as its readers import them from here
+from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
 from .rules import PATH_SAFE, BodyShapeError, BodyTarget, RuleError, path_ambiguity, query_pairs, usable_target
 from .signers import SigningError
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
 _log = logging.getLogger(__name__)
 
-#: The header the base classes' hooks carry the label in.
-CREDENTIAL_HEADER = 'x-rr-credential'
-
-#: The header the base classes' hooks carry the engine's per-launch token in.
-ENGINE_HEADER = 'x-rr-engine'
+#: The port a URL with none uses, by scheme: a redirect to ``https://h:443`` is on ``https://h``.
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 #: Hop-by-hop headers (RFC 9110 §7.6.1), never relayed in either direction.
 HOP_BY_HOP = frozenset(
@@ -841,8 +842,15 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
     """
     Point a redirect on the connection's own origin back through the proxy.
 
-    A redirect to any other origin is left as it is: the engine follows it
-    through open egress, without a key.
+    A redirect to any other origin is left as it is, and no key goes with it:
+    the engine's client follows it directly (its clients are built with
+    ``trust_env=False``, so not through the CONNECT listener), and the client
+    hooks strip both egress headers off any origin but the proxy's. Under the
+    lockdown (E8) that direct hop fails; routing it through CONNECT is E8's.
+
+    One origin is one scheme, host (in any case) and port, a port left out
+    being its scheme's default: ``https://api.example:443/x`` is on
+    ``https://api.example``.
 
     Args:
         value: The upstream's ``Location``.
@@ -877,11 +885,19 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
     try:
         parts = urlsplit(value)
         own = urlsplit(origin)
+        if parts.netloc:
+            scheme = (parts.scheme or own.scheme).lower()
+            # A port that does not parse raises here, and the value is relayed as it came
+            same = (scheme, parts.hostname or '', parts.port or _DEFAULT_PORTS.get(scheme)) == (
+                own.scheme.lower(),
+                own.hostname or '',
+                own.port or _DEFAULT_PORTS.get(own.scheme.lower()),
+            )
     except ValueError:
         return value
     if parts.netloc:
-        scheme = parts.scheme or own.scheme
-        if (scheme.lower(), parts.netloc.lower()) != (own.scheme.lower(), own.netloc.lower()):
+        # Userinfo is never part of the origin: a Location carrying it is another origin
+        if not same or '@' in parts.netloc:
             return value
         lead = f'{parts.scheme}:' if parts.scheme else ''
         rest = keyless('/' + value[len(f'{lead}//{parts.netloc}') :].lstrip('/'))

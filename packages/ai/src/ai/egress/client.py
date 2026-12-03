@@ -64,8 +64,7 @@ from urllib.parse import quote, urljoin
 
 import httpx
 
-from .http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
-from .label import Label, LabelError, parse_label
+from .label import CREDENTIAL_HEADER, ENGINE_HEADER, Label, LabelError, parse_label
 
 #: The engine runtimes (plan §1.5); the token is the password only under spawn.
 RUNTIMES = ('spawn', 'docker', 'k8s')
