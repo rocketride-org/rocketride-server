@@ -1348,12 +1348,17 @@ class TaskMetrics:
         child: the per-trace figures come from inside the engine process,
         where node code runs and can post any figure, on its own trace or on
         another caller's, so a per-trace child figure moves no charge in
-        either direction. The total charged per window is unchanged (busy
-        plus children); only who pays the children's part changed. The engine
-        block and the weights are in-process figures too; the server's own
-        measurement (R190 v3) closes that. A control with no request in the
-        window has no weight and is charged nothing; CPU with nobody to split
-        it is charged to nobody. CPU from before the pipeline came up (its
+        either direction. A window with any split weight charges its whole
+        busy plus children CPU, as before; only who pays the children's part
+        changed. A window with no split weight (no request's thread CPU or
+        hold advanced in it) charges all of it to nobody, its children's CPU
+        included: a request whose only work in the window was a child process
+        used to be charged its own reported child figure, and is no longer,
+        an undercount until the server's own held-binding time (R190 v3) can
+        name the payer. It is never carried to a later window's callers. The
+        engine block and the weights are in-process figures too; the server's
+        own measurement (R190 v3) closes that. A control with no request in
+        the window has no weight and is charged nothing. CPU from before the pipeline came up (its
         starting point, ``set_service_up``) is charged to nobody either. Usage
         added with ``add_control_usage`` is posted here too, and the health
         lines (plan 4.4, and the busy window of R106) are noted for the report
@@ -1444,8 +1449,9 @@ class TaskMetrics:
         # request that ran the child: the per-trace child figure is reported
         # from inside the engine process, where node code can forge it (on its
         # own trace or another caller's), so it moves no charge either way.
-        # The window's total is the same busy plus children; only who pays
-        # the children's part changed. The engine block and the weights are
+        # A window with any weight charges its whole busy plus children; one
+        # with none charges it to nobody (an undercount until R190 v3 names a
+        # payer from held-binding time). The engine block and the weights are
         # in-process figures too, closed by the server's own measurement
         # (R190 v3)
         trees = self._unclaimed_trees()

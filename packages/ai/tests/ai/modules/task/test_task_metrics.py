@@ -1286,6 +1286,26 @@ def test_cpu_in_a_window_no_request_ran_in_is_charged_to_nobody(fake_psutil, no_
     debit.assert_not_awaited()
 
 
+def test_child_cpu_in_a_window_with_no_split_weight_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+    """A's tree reports 0.5 s of child CPU and no thread CPU or hold: the window has no weight, nobody pays.
+
+    The per-trace child figure comes from inside the engine process, so it
+    names no payer; until the server's own held-binding time (R190 v3) can,
+    a window with no split weight is an undercount, and a later window's
+    callers never pay it.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(0.0, 500.0, t1=(0.0, 500.0, 0.0, False)))
+    debit = _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == {}
+    debit.assert_not_awaited()
+
+    # The next window's caller pays its own window only
+    tm.merge_subprocess_metrics(_snapshot(300.0, 500.0, t1=(0.0, 500.0, 0.0, False), t2=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'b': 0.3})
+
+
 def test_a_private_engines_cpu_is_its_owners_and_memory_is_not_charged(fake_psutil, no_gpu, monkeypatch):
     """Busy 2 s + children 0.5 s on a private engine: 2.5 tokens on the owner's line; no memory line."""
     tm, status, posts = _engine_metrics(fake_psutil, {}, shared=False)
