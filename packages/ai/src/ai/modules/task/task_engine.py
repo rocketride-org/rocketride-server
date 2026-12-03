@@ -1273,6 +1273,12 @@ class TaskEngine(DAPBase):
         # ends it
         self._holds: Dict[str, bool] = {}
 
+        # Refused output lines, per kind (_refuse_frame): when the last report
+        # went out, how many were refused since, the last one's description,
+        # and the task due to report them when the window ends. The teardown
+        # cancels those tasks, so a run that ended reports nothing more
+        self._refusal_reports: Dict[str, Dict[str, Any]] = {}
+
         # Bindings: the server-minted correlationId of every binding EaaS has
         # sent this engine and not yet ended, with its control's key and the
         # account of the request that opened it (its caller). It is recorded
@@ -2597,6 +2603,10 @@ class TaskEngine(DAPBase):
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
 
+        # Refused output lines still waiting for their window's summary: a run
+        # that ended reports nothing more, and leaves no task behind
+        await self._cancel_refusal_reports()
+
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
         # failure (plan 7.2)
@@ -3498,9 +3508,7 @@ class TaskEngine(DAPBase):
         """
         # Step 1: this kind's reporting state on this engine
         now = time.monotonic()
-        reports = getattr(self, '_refusal_reports', None)
-        if reports is None:
-            reports = self._refusal_reports = {}
+        reports = self._refusal_reports
         state = reports.get(frame)
 
         # Step 2: the first refusal of a quiet window is reported at once
@@ -3525,12 +3533,28 @@ class TaskEngine(DAPBase):
             delay: Seconds until the window ends.
         """
         await asyncio.sleep(delay)
-        state = getattr(self, '_refusal_reports', {}).get(frame)
+        state = self._refusal_reports.get(frame)
         if not state or not state['pending']:
             return
         count, detail = state['pending'], state['last']
         state.update(pending=0, at=time.monotonic(), timer=None)
         await self._report_refusals(frame, detail, count)
+
+    async def _cancel_refusal_reports(self) -> None:
+        """Cancel every summary still due for refused output lines, and wait for each task to end."""
+        timers = [state['timer'] for state in self._refusal_reports.values() if state.get('timer') is not None]
+        self._refusal_reports.clear()
+        for timer in timers:
+            timer.cancel()
+        for timer in timers:
+            # A summary that already failed (its ops write raising) is logged and let go:
+            # the teardown it runs in always completes
+            try:
+                await timer
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                self.debug_message(f'A refused-line summary failed before the teardown: {e}')
 
     async def _report_refusals(self, frame: str, detail: str, count: int) -> None:
         """
@@ -3822,6 +3846,16 @@ class TaskEngine(DAPBase):
             self._on_channel_signal(body.get('state'), body.get('id'))
             return
 
+        # An exit line the process outlived (TransportStdio._exit_frame): a
+        # node printed it. Nothing ends and the holders hear nothing; the
+        # platform does. Refused before the activity below, so forged lines
+        # never keep a dev run from expiring
+        if event_type == 'apaevt_exit_ignored':
+            await self._refuse_frame(
+                'exit', f'an exit line on {body.get("channel")}: the process was still running after it'
+            )
+            return
+
         # Pipeline events count as activity of a dev run's controls (read by
         # TaskControl.idle_seconds); deploy uses ttl as a run window.
         if self._run_kind == 'dev' and event_type.startswith('apaevt_'):
@@ -3879,14 +3913,6 @@ class TaskEngine(DAPBase):
 
             # Send out a status update when needed
             self._status_updated = True
-
-        # An exit line the process outlived (TransportStdio._exit_frame): a
-        # node printed it. Nothing ends and the holders hear nothing; the
-        # platform does
-        elif event_type == 'apaevt_exit_ignored':
-            await self._refuse_frame(
-                'exit', f'an exit line on {body.get("channel")}: the process was still running after it'
-            )
 
         # Handle pipeline trace events to build summary and flow events
         elif event_type == 'apaevt_trace':

@@ -383,8 +383,9 @@ class _ReportingEngine:
     _report_refusals = TaskEngine._report_refusals
 
     def __init__(self):
-        """No reports yet."""
+        """No reports yet: the state TaskEngine.__init__ gives the reporting."""
         self.ops = []
+        self._refusal_reports = {}
 
     async def _emit_ops(self, kind, body):
         """Record an ops line."""
@@ -416,3 +417,75 @@ async def test_a_flood_of_refused_lines_gives_a_bounded_number_of_reports_whose_
     await asyncio.sleep(0.25)
     await engine._refuse_frame('traceId', 'a later forged line')
     assert [(b['frame'], b['count']) for _, b in engine.ops[2:]] == [('exit', 1), ('traceId', 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_teardown_inside_the_window_reports_nothing_more_and_leaves_no_task(catalog, engines, tmp_path):
+    """Two forged lines, then a genuine exit within the window: the summary never goes out, and no task is left."""
+    ts, a, b, engine, _teardowns = await _shared_engine()
+    forged = {'pipeId': 1, 'traceId': engine.trace_ref(B_TRACE), 'type': 'answer', 'data': 'FORGED'}
+    body = _print('>SSE*' + json.dumps(forged)) * 2 + 'time.sleep(1)\n' + _print('>EXIT*0*')
+
+    proc, _launch, _stdio, _data_client = await _engine_runs(engine, tmp_path, body)
+    await asyncio.wait_for(engine._teardown_done.wait(), 30)
+    await asyncio.wait_for(proc.wait(), 30)
+
+    # The first refusal was reported at once; the second waited for the window (60 s), which the teardown ended
+    assert [r['count'] for r in _refused(ts)] == [1]
+    assert engine._refusal_reports == {}
+    pending = [t for t in asyncio.all_tasks() if '_report_pending_refusals' in repr(t.get_coro())]
+    assert pending == []
+    # Nothing more arrives after the teardown
+    await asyncio.sleep(0.3)
+    assert [r['count'] for r in _refused(ts)] == [1]
+
+
+class _DevEngine(_ReportingEngine):
+    """A dev engine's event dispatch: on_event and the activity it reads and writes."""
+
+    on_event = TaskEngine.on_event
+    _cancel_refusal_reports = TaskEngine._cancel_refusal_reports
+
+    def __init__(self):
+        """A dev run, with no pipeline activity yet."""
+        super().__init__()
+        self.id = 'dev-engine'
+        self._run_kind = 'dev'
+        self._last_pipeline_event = 0.0
+        self._last_event_time = 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_refused_line_is_never_pipeline_activity_so_it_never_postpones_a_dev_runs_expiry():
+    """Forged exit lines and string trace ids are refused before the activity mark, which they never move."""
+    engine = _DevEngine()
+    for _ in range(3):
+        await engine.on_event({'event': 'apaevt_exit_ignored', 'body': {'channel': 'stdout'}})
+        await engine.on_event({'event': 'apaevt_sse', 'body': {'traceId': 'n.e.8', 'type': 'answer'}})
+    assert engine._last_pipeline_event == 0.0
+    assert [b['frame'] for _, b in engine.ops] == ['exit', 'traceId']
+    await engine._cancel_refusal_reports()
+
+
+@pytest.mark.asyncio
+async def test_a_summary_that_already_failed_never_stops_the_teardown_cancelling_the_rest():
+    """A due summary whose ops write raised: cancelling the reports logs it and goes on, so a teardown completes."""
+    engine = _DevEngine()
+    engine.logged = []
+    engine.debug_message = engine.logged.append
+
+    async def failing():
+        raise RuntimeError('the ops stream is down')
+
+    failed = asyncio.create_task(failing())
+    await asyncio.sleep(0)
+    pending = asyncio.create_task(asyncio.sleep(60))
+    engine._refusal_reports = {
+        'exit': {'at': 0.0, 'pending': 1, 'last': 'x', 'timer': failed},
+        'traceId': {'at': 0.0, 'pending': 1, 'last': 'y', 'timer': pending},
+    }
+
+    await engine._cancel_refusal_reports()
+
+    assert engine._refusal_reports == {} and pending.cancelled()
+    assert any('the ops stream is down' in line for line in engine.logged)
