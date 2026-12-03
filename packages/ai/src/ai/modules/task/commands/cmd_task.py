@@ -63,6 +63,7 @@ from ..address import in_endpoint_scope, validate_app_id
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
 from ..task_control import RESOLVE_ATTACH
+from ..types import require_session
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -157,8 +158,10 @@ class TaskCommands(DAPConn):
             TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an
                 ``appId`` that is not an app's registry name, and for the
                 by-reference refusals ``resolve_app_pipe`` names
-            PermissionError: ``app`` names a version the caller is not served,
-                or the session was replaced while the app's pipe was loaded
+            PermissionError: ``app`` names a version the caller is not served;
+                ``SessionChanged`` when the session was replaced before the
+                run started (while the org was resolved or the app's pipe
+                loaded)
             Exception: If task creation or execution startup fails
         """
         try:
@@ -168,8 +171,8 @@ class TaskCommands(DAPConn):
             # before it: a second `auth` on this connection replaces
             # _account_info and bumps _session_epoch (TaskConn._end_session),
             # so every identity below (team, org, user, owner) is this one
-            # session's, and a by-reference run refuses below if the session
-            # was replaced while its pipe was loaded
+            # session's, and a run refuses before it starts if the session
+            # was replaced while it was prepared (R314)
             info = self._account_info
             epoch = getattr(self, '_session_epoch', 0)
 
@@ -257,8 +260,7 @@ class TaskCommands(DAPConn):
                 # replaced meanwhile would start the run with this session's
                 # team and org beside the next one's credential, and the
                 # pipe was entitled to this one. Refused, nothing started
-                if getattr(self, '_session_epoch', 0) != epoch:
-                    raise PermissionError("The session changed while the app's pipe was loaded: run it again")
+                require_session(self, epoch, "The session changed while the app's pipe was loaded: run it again")
                 request = with_loaded_pipeline(request, pipeline)
                 args = request['arguments']
                 self.verify_plans(info, pipeline)
@@ -287,6 +289,13 @@ class TaskCommands(DAPConn):
             if by_reference is not None:
                 app_id = by_reference.app_id
                 developer_id = namespace_of(app_id)
+
+            # The org lookup (a team outside the session's own list awaits the
+            # account backend) and an app pipe's load are behind: a session
+            # replaced meanwhile would start a run with this session's team,
+            # org and owner on a connection, and beside a credential, that are
+            # the next one's (R314). Refused, nothing started
+            require_session(self, epoch, 'The session changed while the run was prepared: run it again')
 
             # Start the task without debugger attachment. The address namespace
             # is the session org's developer id, or the app's for a run
@@ -348,7 +357,16 @@ class TaskCommands(DAPConn):
             # silently ignored so the caller is never surprised by which team
             # the run was billed/authorized under.
             args = request.get('arguments') or {}
-            team_id = self._account_info.devTeam
+
+            # ONE snapshot of the session, with no await before it (R314):
+            # every identity below (team, org, user, owner, developer id) is
+            # this one session's, and the run refuses before it starts if a
+            # second `auth` replaced the session while the org was resolved
+            info = self._account_info
+            epoch = getattr(self, '_session_epoch', 0)
+            developer_id = _developer_id_of(self) or ''
+
+            team_id = info.devTeam
             # Billing must never guess: no dev team = no dev run.
             if not team_id:
                 raise PermissionError(_NO_DEV_TEAM_MESSAGE)
@@ -366,18 +384,22 @@ class TaskCommands(DAPConn):
             # identity (rejected if the team's org cannot be determined).
             org_id = await self.resolve_org_for_team(team_id)
 
+            # The org lookup may have awaited the account backend: a session
+            # replaced meanwhile is refused here, nothing started
+            require_session(self, epoch, 'The session changed while the run was prepared: launch it again')
+
             # Create and start the new task; the session org's developer id is
             # the address namespace (start_task refuses a run without one)
             response = await self._server.start_task(
                 request,
                 self,
-                client_id=self._account_info.userId,
-                user_id=self._account_info.userId,
+                client_id=info.userId,
+                user_id=info.userId,
                 team_id=team_id,
                 org_id=org_id,
-                developer_id=_developer_id_of(self) or '',
-                env_team=home_team(self._account_info) or team_id,
-                owner_account=self._account_info,
+                developer_id=developer_id,
+                env_team=home_team(info) or team_id,
+                owner_account=info,
             )
 
             # Send successful launch response with the run's address
@@ -691,11 +713,18 @@ class TaskCommands(DAPConn):
             if not project_id or not source:
                 raise ValueError('projectId and source are required')
 
+            # ONE snapshot of the session, with no await before it (R314): the
+            # scope, the address and the resolution are this session's, and
+            # the token goes back only if the session is still it once the
+            # resolver's awaits are behind
+            info = self._account_info
+            epoch = getattr(self, '_session_epoch', 0)
+
             # A deployment row's audience passed back unchanged (plan 2.5): a
             # team's run, or the caller's own personal one (the @me rung)
             root = ''
             if team_id.startswith(('@', '=')):
-                team_id, _kind = deploy_scope_of(team_id, str(self._account_info.userId or ''))
+                team_id, _kind = deploy_scope_of(team_id, str(info.userId or ''))
                 root = '' if team_id else '@me'
 
             # Verify permission against the requested scope: the named team
@@ -720,10 +749,12 @@ class TaskCommands(DAPConn):
                 target = format_root(KIND_ME, rest=address)
             else:
                 target = address
-            resolution = await self._server.resolve_target(
-                self._account_info, target, 'task.monitor', mode=RESOLVE_ATTACH
-            )
+            resolution = await self._server.resolve_target(info, target, 'task.monitor', mode=RESOLVE_ATTACH)
             control = resolution.control
+
+            # The control was resolved for the session above: one replaced
+            # while the resolver awaited never receives its token
+            require_session(self, epoch, 'The session changed while the run was looked up: ask for its token again')
 
             # Return the control id in the token slot, the address beside it
             return self.build_response(

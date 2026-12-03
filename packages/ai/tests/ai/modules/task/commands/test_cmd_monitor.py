@@ -591,6 +591,72 @@ async def test_set_monitor_cross_tenant_token_raises():
     assert conn._monitors == {}
 
 
+def _replaced_while_resolving(conn, asked):
+    """A resolver that answers for the session it was asked for while a second auth replaces the connection's."""
+
+    async def resolve_target(account_info, target, perm, mode=None):
+        asked.append(account_info)
+        # What TaskConn._end_session and on_auth do to the connection
+        conn._session_epoch += 1
+        conn._monitors.clear()
+        conn._account_info = _account_info(user_id='user-2', team_id='team-9')
+        return SimpleNamespace(control=_control())
+
+    return resolve_target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'scope',
+    [{'token': ADDRESS}, {'project_id': 'proj-1', 'source': 'src-1'}],
+    ids=['by token', 'by project and source'],
+)
+async def test_set_monitor_registers_nothing_when_the_session_is_replaced_while_it_resolves(scope):
+    """R314: the key and the control are the asking session's; a second auth during the resolver's await
+    leaves no subscription (its events) on the next session's connection, and sends it nothing.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.broadcast_server_event = AsyncMock()
+    conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server)
+    conn._session_epoch = 0
+    info, asked = conn._account_info, []
+    server.resolve_target = _replaced_while_resolving(conn, asked)
+
+    with pytest.raises(SessionChanged, match='session changed.*set it again'):
+        await MonitorCommands.set_monitor(conn, type=EVENT_TYPE.SUMMARY, **scope)
+    assert asked == [info]
+    assert conn._monitors == {}
+    conn.send_event.assert_not_called()
+    server.broadcast_server_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_monitor_sends_no_catch_up_when_the_session_is_replaced_after_it_registered():
+    """A second auth during the dashboard broadcast clears the subscription; the catch-up of the previous
+    session's run is not sent to the next one.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
+    conn = _make_conn(account_info=_account_info(user_id='user-1'), server=server)
+    conn._session_epoch = 0
+    conn._send_updates = AsyncMock()
+
+    async def broadcast_then_replaced(*args, **kwargs):
+        conn._session_epoch += 1
+        conn._monitors.clear()
+        conn._account_info = _account_info(user_id='user-2', team_id='team-9')
+
+    server.broadcast_server_event = broadcast_then_replaced
+    with pytest.raises(SessionChanged, match='session changed'):
+        await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.SUMMARY)
+    assert conn._monitors == {}
+    conn._send_updates.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # on_rrext_monitor — argument parsing
 # ---------------------------------------------------------------------------

@@ -43,7 +43,11 @@ from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
+from ..types import require_session
 from .engine_access import engine_for, wait_running
+
+#: The refusal of a frame whose session was replaced before it went out (R314).
+_SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -191,7 +195,9 @@ class DataCommands(DAPConn):
                 raise PermissionError(f'The {subcommand!r} data subcommand is sent by the server only')
 
             # Step 1: the caller's control for the address; its attribution pays
-            # for every binding opened through it (plan 8.3)
+            # for every binding opened through it (plan 8.3). The session epoch
+            # is read first, before any await (R314)
+            epoch = getattr(self, '_session_epoch', 0)
             control = await self._control_for(request, subcommand, pipe_id)
 
             # Step 2: the binding this frame belongs to: a new one, or the one
@@ -201,10 +207,17 @@ class DataCommands(DAPConn):
             # is admitted with no await after the last of its own, so a
             # restart that moved the control meanwhile refuses it instead of
             # racing the drain of the engine it resolved
+            # The control, the store gate and the credit were resolved for the
+            # session this frame arrived under: a second `auth` that replaced
+            # it meanwhile is refused here, with no await before the binding
+            # is admitted and the frame's _caller is minted (R314), so the
+            # binding, the stamp and the control are one session's
             if pipe_id is None:
                 frame = await self._new_binding(control, arguments)
+                require_session(self, epoch, _SESSION_CHANGED)
                 self._server.admit_binding(control, frame.engine, frame.correlation_id, self._account_info)
             else:
+                require_session(self, epoch, _SESSION_CHANGED)
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'))
 
             # Step 3: forward with the caller stamped, as activity of this

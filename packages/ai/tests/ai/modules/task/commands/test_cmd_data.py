@@ -828,3 +828,60 @@ async def test_a_cancel_attaches_to_the_open_pipe_and_leaves_its_record_in_place
     assert slot in control.open_pipes
     await _frame(conn, subcommand='close', pipeId=slot)
     assert slot not in control.open_pipes
+
+
+# =============================================================================
+# R314: A SESSION REPLACED WHILE A FRAME AWAITS
+# =============================================================================
+
+
+def _replace_session(conn) -> None:
+    """What a second `auth` on the connection does: TaskConn._end_session bumps the epoch, on_auth installs the next identity."""
+    conn._session_epoch += 1
+    conn._account_info = _caller('user-b', dev_team='team-9', teams=('team-9',), org='org-2', developer_id='other')
+
+
+@pytest.mark.asyncio
+async def test_an_open_whose_session_is_replaced_while_it_resolves_admits_and_sends_nothing(
+    catalog, engines, engine_log
+):
+    """The control was resolved for the first session: no binding is admitted and no frame minted for the next one."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    conn._session_epoch = 0
+    answered = ts.resolve_target.return_value
+
+    async def resolved_then_replaced(*args, **kwargs):
+        _replace_session(conn)
+        return answered
+
+    ts.resolve_target = AsyncMock(side_effect=resolved_then_replaced)
+    with pytest.raises(SessionChanged, match='session changed.*send it again'):
+        await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain', token=control.address)
+    assert engine_log == []
+    assert not control.open_pipes
+
+
+@pytest.mark.asyncio
+async def test_a_frame_on_an_open_pipe_is_refused_once_the_session_was_replaced(catalog, engines, engine_log):
+    """A write on a pipe the first session opened is not stamped with the next session's caller: refused unsent."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    conn._session_epoch = 0
+    slot = await _opened(ts, conn)
+    sent = len(engine_log)
+
+    def control_then_replaced(*args, **kwargs):
+        _replace_session(conn)
+        return control
+
+    conn.get_control = MagicMock(side_effect=control_then_replaced)
+    with pytest.raises(SessionChanged, match='session changed'):
+        await _frame(conn, subcommand='write', pipeId=slot, data=b'x')
+    assert len(engine_log) == sent

@@ -2291,6 +2291,70 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_never_answers_a_session_rep
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_keeps_the_session_refusal_when_the_apps_pipe_resolved_a_placeholder(monkeypatch):
+    """A resolved ${ROCKETRIDE_*} makes failures redacted; the session-change refusal stays as it is, its instruction kept (R314)."""
+    from ai.account import account
+    from ai.modules.task.task_control import AppPipeRef
+    from ai.modules.task.types import SessionChanged
+
+    recorded = []
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {'apikey': '${ROCKETRIDE_QDRANT_KEY}'}}
+    loaded = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+    conn = _validate_conn(monkeypatch, env={})
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, user_id))
+
+    async def check(components, **kwargs):
+        return task_credentials.CredentialCheck()
+
+    async def resolve(c, args):
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain')
+
+    async def merged_then_replaced(user_id, org_id, team_id):
+        # The placeholder resolves from the first session's secrets, and a
+        # second auth on the same connection lands while they are read
+        conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-9', organization={'id': 'org-2'})
+        return {'ROCKETRIDE_QDRANT_KEY': 'resolved-secret-value'}
+
+    def validated(payload, custom):
+        # The engine echoes the pipeline it validated (the echo pass reads it)
+        return {'pipeline': copy.deepcopy(payload['pipeline']), 'errors': [], 'warnings': []}
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', validated)
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(account, 'get_merged_env', merged_then_replaced)
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    with pytest.raises(SessionChanged) as err:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+    # The refusal, with what to do, never the template failure; no value in it
+    assert str(err.value) == "The session changed while the app's pipe was validated: validate it again"
+    assert 'resolved-secret-value' not in str(err.value)
+    assert recorded == []
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_still_redacts_other_failures_of_a_pipe_with_a_resolved_placeholder(monkeypatch):
+    """Keeping the session refusal as it is changes nothing else: any other failure is still the redacted template one."""
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {'apikey': '${ROCKETRIDE_QDRANT_KEY}'}}
+    pipeline = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_QDRANT_KEY': 'resolved-secret-value'})
+
+    def fails(payload, custom):
+        raise ValueError('bad apikey resolved-secret-value')
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', fails)
+    with pytest.raises(RuntimeError) as err:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+    assert 'resolved-secret-value' not in str(err.value)
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_the_apps_key(monkeypatch):
     """validate({app}) loads the pipe as a by-reference run does (R252) and keeps its requirements under app:<appId>/<project_id>."""
     from ai.modules.task import app_pipe

@@ -284,27 +284,34 @@ class DeployPipeCommands(_DeployBase):
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
 
+        # The billing decision happens HERE, at pointer time (absolute):
+        # team audiences bill themselves; @me stamps the publisher's dev
+        # team or refuses; @org and @public bill no team. Runs read the stamp
+        # and never resolve. Read with the org and the actor, one session's,
+        # before the first await (R314): the store gate below awaits, and the
+        # pointer must never carry this session's org beside the next
+        # session's dev team or actor
+        billing_team = self._billing_team_of(team_id)
+        epoch, actor = self._session_snapshot()
+
         # The store takes the app door's gate (plan 10.1): only an approved
         # version where the server reviews; where it has no reviewer (OSS)
         # any version that did not fail. The internal rungs keep their rule.
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
 
-        # The billing decision happens HERE, at pointer time (absolute):
-        # team audiences bill themselves; @me stamps the publisher's dev
-        # team or refuses; @org and @public bill no team. Runs read the stamp
-        # and never resolve.
-        billing_team = self._billing_team_of(team_id)
-        dep = await account.deployments_deploy(org_id, team_id, project_id, version, self._actor(), billing_team)
+        self._require_same_session(epoch)
+        dep = await account.deployments_deploy(org_id, team_id, project_id, version, actor, billing_team)
         self._scheduler.sync(org_id, dep)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_deploy',
             request_data={'projectId': project_id, 'teamId': team_id, 'version': version},
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
+        self._require_same_session(epoch)
         return self.build_response(request, body=self._describe(dep))
 
     # =========================================================================
@@ -321,24 +328,33 @@ class DeployPipeCommands(_DeployBase):
         a member of.
         """
         org_id = self._org_id()
+        # The org and the visible slice are one session's, read before the
+        # first await, and the rows go back only to that session (R314): a
+        # second `auth` during the query never filters this org's rows by the
+        # next session's teams, nor receives them
+        epoch = getattr(self, '_session_epoch', 0)
         if args.get('teamId'):
             team_id = self._visible_team_ref(args)
             deployments = await account.deployments_list(org_id, team_id)
         else:
             # ONE org-wide query, then the caller's visible slice — admins
             # keep every row; users keep member teams + their own space.
-            deployments = await account.deployments_list(org_id, None)
+            visible = None
             if not self._is_org_admin():
                 visible = {team_audience(team_id) for team_id in self._member_team_ids()}
-                if self._account_info.userId:
-                    visible.add(user_audience(self._account_info.userId))
+                user_id = getattr(self._account_info, 'userId', '')
+                if user_id:
+                    visible.add(user_audience(user_id))
                 # The store rows are the organization's own publications:
                 # public by definition, so every member sees them
                 visible.add(PUBLIC_AUDIENCE)
                 # The org rung is every member's (plan 3.2), as a list scoped
                 # to '@org' already shows them
                 visible.add(org_audience(org_id))
+            deployments = await account.deployments_list(org_id, None)
+            if visible is not None:
                 deployments = [d for d in deployments if d.get('teamId') in visible]
+        self._require_same_session(epoch)
         deployments = [self._describe(d) for d in deployments]
         # Standard list-API envelope ({rows,total,page,pageSize}): rows are
         # already materialized (bounded per-org), so the shared in-Python
@@ -374,17 +390,20 @@ class DeployPipeCommands(_DeployBase):
         project_id = self._registry_id(args.get('projectId'))
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
+        # One session's org and actor (R314): the audit row names who flipped it
+        epoch, actor = self._session_snapshot()
 
-        dep = await account.deployments_set_state(org_id, team_id, project_id, state, self._actor())
+        dep = await account.deployments_set_state(org_id, team_id, project_id, state, actor)
         self._scheduler.sync(org_id, dep)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             reason,
             request_data={'projectId': project_id, 'teamId': team_id},
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, state)
+        self._require_same_session(epoch)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_disable(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -424,6 +443,8 @@ class DeployPipeCommands(_DeployBase):
 
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
+        # One session's org and actor, before the artifact check awaits (R314)
+        epoch, actor = self._session_snapshot()
 
         # The source must exist in the deployed artifact — a schedule for a
         # phantom source would fail on every tick.
@@ -443,16 +464,18 @@ class DeployPipeCommands(_DeployBase):
 
         # The paused flag is NOT part of this call: editing cron/ttl keeps
         # it, and schedule_pause/schedule_resume own flipping it.
-        dep = await account.deployments_schedule_set(org_id, team_id, project_id, source_id, cron, self._actor(), ttl)
+        self._require_same_session(epoch)
+        dep = await account.deployments_schedule_set(org_id, team_id, project_id, source_id, cron, actor, ttl)
         self._scheduler.sync(org_id, dep)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_schedule_set',
             request_data={'projectId': project_id, 'teamId': team_id, 'sourceId': source_id, 'schedule': cron},
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'schedule')
+        self._require_same_session(epoch)
         return self.build_response(request, body=self._describe(dep))
 
     async def _set_schedule_paused(
@@ -469,17 +492,18 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError('sourceId is required')
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
+        # One session's org and actor, before the resumable check awaits (R314)
+        epoch, actor = self._session_snapshot()
 
         # A schedule its source no longer takes stays paused
         if not paused:
             await self._require_resumable(org_id, team_id, project_id, source_id)
 
-        dep = await account.deployments_schedule_set_paused(
-            org_id, team_id, project_id, source_id, paused, self._actor()
-        )
+        self._require_same_session(epoch)
+        dep = await account.deployments_schedule_set_paused(org_id, team_id, project_id, source_id, paused, actor)
         self._scheduler.sync(org_id, dep)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             reason,
             request_data={'projectId': project_id, 'teamId': team_id, 'sourceId': source_id},
@@ -488,6 +512,7 @@ class DeployPipeCommands(_DeployBase):
         await self._notify_deploy_changed(
             org_id, team_id, project_id, 'schedule_pause' if paused else 'schedule_resume'
         )
+        self._require_same_session(epoch)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_source_config(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -508,14 +533,18 @@ class DeployPipeCommands(_DeployBase):
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
 
+        # One session's org and actor, before the artifact check awaits (R314)
+        epoch, actor = self._session_snapshot()
+
         # Same artifact-membership guard as schedule_set (shared argument).
         await self._require_source_in_artifact(org_id, team_id, project_id, source_id)
 
+        self._require_same_session(epoch)
         dep = await account.deployments_source_config_set(
-            org_id, team_id, project_id, source_id, trace_level, debug_out, self._actor()
+            org_id, team_id, project_id, source_id, trace_level, debug_out, actor
         )
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_source_config',
             request_data={
@@ -528,6 +557,7 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'source_config')
+        self._require_same_session(epoch)
         return self.build_response(request, body=self._describe(dep))
 
     async def _deploy_schedule_pause(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -560,6 +590,10 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError('sourceId is required')
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
+        # One session's org and actor, before the first await (R314): the run
+        # starts only while that session is the connection's, and its audit
+        # row names who fired it
+        epoch, actor = self._session_snapshot()
 
         # The deployment must exist and be runnable — a disabled or errored
         # deployment must not run "just this once" through the back door.
@@ -610,6 +644,10 @@ class DeployPipeCommands(_DeployBase):
             sched = (dep.get('schedules') or {}).get(source_id) or {}
             # The store listing of the version this run starts (plan 8.4)
             listing = await listing_of(account, org_id, project_id, dep['version'])
+            # The artifact, the listing and the source check awaited: a
+            # session replaced meanwhile is refused here, nothing started and
+            # the reservation released below
+            self._require_same_session(epoch)
             key = await start_server_task_as_team(
                 self._server,
                 pipeline,
@@ -634,13 +672,14 @@ class DeployPipeCommands(_DeployBase):
         self._scheduler.register_manual_run(team_id, project_id, source_id, key)
         await account.deployments_mark_run(org_id, team_id, project_id, source_id)
         await account.audit(
-            self._account_info.userId,
+            actor['userId'],
             'deploy',
             'deploy_run',
             request_data={'projectId': project_id, 'teamId': team_id, 'sourceId': source_id, 'version': dep['version']},
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'run')
+        self._require_same_session(epoch)
         # The client gets the CONTROL ID in the token slot, the address beside
         # it, like every other starter (plan section 1): terminate, status and
         # the data verbs name the run by that id
@@ -737,6 +776,9 @@ class DeployPipeCommands(_DeployBase):
         account_info = self._account_info
         if account_info is None:
             raise PermissionError('Not authenticated')
+        # The resolution is for this session: one replaced while it awaits
+        # (a second `auth`) gets no permission check and no map (R314)
+        epoch = getattr(self, '_session_epoch', 0)
         refuse_team_option(args)
 
         # Step 2: THE decision every name call makes (TaskServer.resolve_target
@@ -749,8 +791,11 @@ class DeployPipeCommands(_DeployBase):
         # Nothing has to be running on any rung; no rung answering is
         # TASK_NOT_REGISTERED.
         resolution = await self._server.resolve_target(account_info, address, 'task.data', mode=RESOLVE_READ)
+        self._require_same_session(epoch)
         if resolution.pin is None:
-            return self.build_response(request, body=await self._interfaces_of_control(resolution.control))
+            body = await self._interfaces_of_control(resolution.control)
+            self._require_same_session(epoch)
+            return self.build_response(request, body=body)
         parsed = resolution.target.address
         pipe_address = build_address(parsed.developer_id, parsed.pipe_id)
         pin = resolution.pin
@@ -777,6 +822,7 @@ class DeployPipeCommands(_DeployBase):
         }
         if pin.rung == 'team':
             body['teamId'] = deployment.team
+        self._require_same_session(epoch)
         return self.build_response(request, body=body)
 
     async def _interfaces_of_control(self, control: Any) -> Dict[str, Any]:

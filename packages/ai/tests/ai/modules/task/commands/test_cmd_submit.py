@@ -610,3 +610,69 @@ async def test_a_cleanup_close_the_wait_gave_up_on_keeps_its_binding_until_it_fi
     assert seen['during'] is not None
     assert seen['caller'] is conn._account_info
     assert seen['engine'].binding_control(seen['cid']) is None
+
+
+# =============================================================================
+# R314: A SESSION REPLACED WHILE THE SUBMIT AWAITS
+# =============================================================================
+
+
+def _replace_session(conn) -> None:
+    """What a second `auth` on the connection does: TaskConn._end_session bumps the epoch, on_auth installs the next identity."""
+    conn._session_epoch += 1
+    conn._account_info = _caller('user-b', dev_team='team-9', teams=('team-9',), org='org-2', developer_id='other')
+
+
+@pytest.mark.asyncio
+async def test_a_session_replaced_while_the_engine_starts_delivers_nothing(
+    catalog, engines, deployments, data_path, monkeypatch
+):
+    """The control was resolved for the first session: a second auth before the binding is admitted sends no frame."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    real_engine_for = cmd_submit.engine_for
+
+    async def engine_for(c, control, perm):
+        engine = await real_engine_for(c, control, perm)
+        _replace_session(c)
+        return engine
+
+    monkeypatch.setattr(cmd_submit, 'engine_for', engine_for)
+    with pytest.raises(SessionChanged, match='session changed.*submit it again'):
+        await _submit(conn, name=ADDRESS, data=b'hello')
+    assert data_path == []
+
+
+@pytest.mark.asyncio
+async def test_a_session_replaced_between_frames_keeps_one_caller_and_gets_no_answer(
+    catalog, engines, deployments, monkeypatch
+):
+    """Every frame of the round trip carries the snapshot's caller; the answer is not returned to the next session."""
+    from ai.modules.task.types import SessionChanged
+
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    first = _caller()
+    conn = _conn(ts, first)
+    callers: List[tuple] = []
+
+    async def send(self, request):
+        arguments = request['arguments']
+        sub = arguments['subcommand']
+        callers.append(
+            (sub, arguments['_caller']['userId'], self.binding_caller(arguments['_caller']['correlationId']))
+        )
+        if sub == 'open':
+            return {'body': {'pipeId': 1, 'traceId': 99}}
+        if sub == 'write':
+            _replace_session(conn)
+        return {'body': {'objects': 1}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    with pytest.raises(SessionChanged, match='session changed'):
+        await _submit(conn, name=ADDRESS, data=b'hello')
+    assert [(sub, user) for sub, user, _ in callers] == [('open', 'user-a'), ('write', 'user-a'), ('close', 'user-a')]
+    assert all(binding is first for _, _, binding in callers)
