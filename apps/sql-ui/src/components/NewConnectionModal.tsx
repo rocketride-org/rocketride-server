@@ -54,7 +54,7 @@ import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {
 	DATABASE_CLASS_TYPE,
-	allowsWrite, choiceAfterListing, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
+	allowsWrite, choiceAfterListing, commitThenFinish, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
 	newConnectionId, readConfigField, upsertSavedConnection, withoutLogin,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
@@ -295,10 +295,13 @@ export interface NewConnectionModalProps {
 	onSaved?: (saved: SavedSqlConnection) => void;
 	/**
 	 * Commits the record to the saved-connection list. Defaults to the local
-	 * store (owner realms); isolated editor documents pass a peer post so the
-	 * commit executes in the OWNER realm (see savedConnections.ts ownership).
+	 * store (owner realms), whose promise settles with the write: the editor
+	 * reports a save and closes only once it is through. Isolated editor
+	 * documents pass a peer post so the commit executes in the OWNER realm
+	 * (see savedConnections.ts ownership); that hand-off returns nothing to
+	 * wait on, so there the editor closes once the save is handed over.
 	 */
-	commit?: (conn: SavedSqlConnection) => void;
+	commit?: (conn: SavedSqlConnection) => void | Promise<void>;
 	/** Render as a full document page (ContentHeader + body) instead of a
 	 *  modal — the top-level-tab flow. */
 	page?: boolean;
@@ -435,15 +438,13 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	// ── Save paths ───────────────────────────────────────────────────────────
 
 	/** Persists the pipeline-bound record from the chosen node. */
-	const savePipeline = useCallback(() => {
+	const savePipeline = useCallback(async () => {
 		if (!chosen) {
 			// Nothing new chosen: an edited connection keeps its binding and
 			// takes the new name.
 			if (editing?.mode === 'pipeline') {
 				const kept: SavedSqlConnection = { ...editing, name: name.trim() || editing.name };
-				commit(kept);
-				onSaved?.(kept);
-				onClose();
+				await commitThenFinish(commit, kept, { onSaved, onClose, onError: setError });
 				return;
 			}
 			setError('Choose a database node.');
@@ -457,9 +458,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 			pipelineName: chosen.pipelineName,
 			nodeId: chosen.nodeId,
 		};
-		commit(record);
-		onSaved?.(record);
-		onClose();
+		await commitThenFinish(commit, record, { onSaved, onClose, onError: setError });
 	}, [chosen, name, editing, commit, onClose, onSaved]);
 
 	/**
@@ -526,9 +525,9 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 				config: withoutLogin(formData),
 				connectionId,
 			};
-			commit(record);
-			onSaved?.(record);
-			onClose();
+			// Reported saved, and closed, only once the write is through; a
+			// rejected write keeps the editor open and the connection in place
+			await commitThenFinish(commit, record, { onSaved, onClose, onError: setError }, login.password || undefined);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -539,7 +538,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	/** Footer Save — routes to the active path. */
 	const handleSave = useCallback(() => {
 		setError('');
-		if (path === 'pipeline') savePipeline();
+		if (path === 'pipeline') void savePipeline();
 		// Direct: drive the form submit; saveDirect runs on validation pass.
 		else formRef.current?.submit();
 	}, [path, savePipeline]);

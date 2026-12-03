@@ -642,6 +642,36 @@ export function discardedMoveMessage(name: string, leftover?: string): string {
 }
 
 /**
+ * Writes a record the editor saved, and only once the write is through
+ * reports it saved and closes the editor. A rejected write keeps the editor
+ * open with the error (the password masked), and leaves any connection the
+ * save made in place: the write's outcome can be uncertain, and that
+ * connection may then hold the login's only copy.
+ *
+ * @param commit - Writes the record: the owner realm's store write, whose promise settles with the write.
+ * @param record - The record saved.
+ * @param done - What happens next: the saved and close callbacks, and where an error is shown.
+ * @param secret - A password the error must never carry, if the save had one.
+ * @returns True when the record was written and the editor closed.
+ */
+export async function commitThenFinish(
+	commit: (conn: SavedSqlConnection) => void | Promise<void>,
+	record: SavedSqlConnection,
+	done: { onSaved?: (saved: SavedSqlConnection) => void; onClose: () => void; onError: (message: string) => void },
+	secret?: string,
+): Promise<boolean> {
+	try {
+		await commit(record);
+	} catch (err) {
+		done.onError(masked(`The connection could not be saved to your workspace settings: ${messageOf(err)}`, secret));
+		return false;
+	}
+	done.onSaved?.(record);
+	done.onClose();
+	return true;
+}
+
+/**
  * What the editor's connection choice becomes once the person's connections
  * are listed: a named connection still listed and allowing write stays; one
  * gone or read-only falls back to a new connection, saying which. A listing

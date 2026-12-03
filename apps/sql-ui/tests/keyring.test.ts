@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, choiceAfterListing, claimMoves, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, choiceAfterListing, claimMoves, commitThenFinish, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -457,6 +457,25 @@ describe('moving saved passwords into connections', () => {
 		assert.equal(allowsWrite({ scopes: ['write', 'shop'] }), true);
 		assert.equal(allowsWrite({ scopes: ['read', 'shop'] }), false);
 		assert.equal(allowsWrite({ scopes: [] }), false);
+	});
+
+	it('reports an editor save and closes only once its write is through; a rejected write keeps the editor open', async () => {
+		// A rejected write: no onSaved, no close, the error shown with the password masked, nothing deleted
+		const calls: string[] = [];
+		const errors: string[] = [];
+		const done = { onSaved: () => calls.push('saved'), onClose: () => calls.push('closed'), onError: (m: string) => errors.push(m) };
+		const rejecting = async (): Promise<void> => { throw new Error(`the store is unavailable (${PASSWORD_A})`); };
+		assert.equal(await commitThenFinish(rejecting, RECORD_A, done, PASSWORD_A), false);
+		assert.deepEqual(calls, []);
+		assert.equal(errors.length, 1);
+		assert.match(errors[0]!, /could not be saved to your workspace settings: the store is unavailable/);
+		assert.ok(!errors[0]!.includes(PASSWORD_A));
+
+		// A write that lands: saved, then closed, once each
+		const written: SavedSqlConnection[] = [];
+		assert.equal(await commitThenFinish(async (conn) => { written.push(conn); }, NAMED, done), true);
+		assert.deepEqual(calls, ['saved', 'closed']);
+		assert.deepEqual(written, [NAMED]);
 	});
 
 	it('keeps the named connection when the listing fails, so a save never makes a duplicate in its place', () => {
