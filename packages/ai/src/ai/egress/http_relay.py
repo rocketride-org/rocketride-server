@@ -509,6 +509,7 @@ def check_request(
     # rule reads too: its unreserved escapes decoded (R337), and on an object
     # path the most lenient reading of all
     readings = [normalized_path(path)]
+    structure: Tuple[str, ...] = ()
     verdict = object_path_verdict(path, ctype.object_paths) if ctype.object_paths else None
     if verdict is not None and verdict.fits:
         if verdict.refusal is not None:
@@ -516,6 +517,7 @@ def check_request(
                 403, 'object_name_refused', f'{verdict.refusal}: the {ctype.name} credential is not used for it'
             )
         readings.extend(verdict.readings)
+        structure = verdict.structure
     else:
         reason = path_ambiguity(path)
         if reason is not None:
@@ -527,7 +529,7 @@ def check_request(
 
     # Step 4: deny wins; an allow list must match; scopes with no allow list allow nothing
     try:
-        permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings)
+        permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings, structure)
     except RuleError:
         permitted = False
     # On an object path, a bucket the grant does not hold is named, so a tool's

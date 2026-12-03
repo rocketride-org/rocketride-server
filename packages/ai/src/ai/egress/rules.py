@@ -793,6 +793,31 @@ def worst_reading(path: str, merged: bool = False) -> str:
     return _resolved(_SLASHES.sub('/', text) if merged else text)
 
 
+def structural_readings(path: str) -> Tuple[str, ...]:
+    """
+    A raw path as a router reads its structure, its escapes left as they are: dots resolved, slashes kept and merged.
+
+    An allow rule must hold on each of these as well as on the raw path: an
+    object-level allow (``^/($scopes)/.``) reading ``/photos/a/..`` raw would
+    let through what a router reads as ``/photos/``, the bucket itself. Escapes
+    stay escaped here, so a name's ``%2F`` is still one segment
+    (Cloud Storage's ``^.../o/[^/]+$``); the escaped spellings are judged by
+    :func:`object_path_verdict` on :func:`worst_reading`.
+
+    Args:
+        path: The raw path, from its first ``/``, without the query.
+
+    Returns:
+        The readings, each once, the path itself left out.
+    """
+    text = path.replace('\\', '/')
+    found = []
+    for reading in (_resolved(text), _resolved(_SLASHES.sub('/', text))):
+        if reading != path and reading not in found:
+            found.append(reading)
+    return tuple(found)
+
+
 def _climbs(name: str) -> bool:
     """
     Whether an object's name, read as the most lenient router reads it, steps above its own root with ``..``.
@@ -904,12 +929,14 @@ class ObjectVerdict:
         readings: Its :func:`worst_reading` with slashes kept and merged,
             which a deny rule reads as well.
         scope: Its scope segment decoded once (the bucket a refusal names); ``''`` when it does not fit.
+        structure: Its :func:`structural_readings`, on which an allow rule must hold as well.
     """
 
     fits: bool
     refusal: Optional[str] = None
     readings: Tuple[str, ...] = ()
     scope: str = ''
+    structure: Tuple[str, ...] = ()
 
 
 def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict:
@@ -927,7 +954,10 @@ def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict
     still start with the same literal segments and scope, and no ``..`` in
     the name may step above the name's own root (:func:`_climbs`: ``../x``,
     ``a/../../x``, ``../b/x``, ``a//../../x`` and their escaped spellings
-    climb; ``a/../b`` and ``a%2F..%2Fb`` do not).
+    climb; ``a/../b`` and ``a%2F..%2Fb`` do not); and the name must still name
+    an object on both readings (``a/..``, ``./``, ``//``, ``a//..`` read back
+    to the bucket itself, whose own requests an object-level allow must never
+    reach).
 
     Args:
         path: The raw path, from its first ``/``, without the query.
@@ -978,7 +1008,16 @@ def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict
             return ObjectVerdict(
                 True, "The object name climbs above its bucket with '..'; such a name cannot be sent safely", readings
             )
-        return ObjectVerdict(True, None, readings, once)
+        # A name that reads back to the bucket itself (a/.., ./, //, a//.., %2E%2E): on either reading it names
+        # no object, and a request on it is the bucket's own (delete it, set its policy or ACL)
+        if any(not reading[len(fixed) :].strip('/') for reading in readings):
+            return ObjectVerdict(
+                True,
+                "The object name reads back to its bucket: once '.', '..' and '//' are read it names no object; "
+                'such a name cannot be sent safely',
+                readings,
+            )
+        return ObjectVerdict(True, None, readings, once, structural_readings(path))
     return ObjectVerdict(False)
 
 
@@ -1360,6 +1399,7 @@ class Matcher:
         header_values: Callable[[str], Sequence[str]],
         query: Sequence[Tuple[str, str]] = (),
         readings: Sequence[str] = (),
+        structure: Sequence[str] = (),
     ) -> bool:
         """
         Whether a request may go on.
@@ -1373,6 +1413,9 @@ class Matcher:
             readings: Other ways a server may read the path
                 (:func:`normalized_path`, :func:`worst_reading`), which a deny
                 rule reads as well.
+            structure: The path's structural readings
+                (:func:`structural_readings`), on each of which an allow rule
+                must hold as well as on the raw path.
 
         Returns:
             False when a deny rule matches; else, with an allow list, whether
@@ -1397,7 +1440,11 @@ class Matcher:
         ):
             return False
         if self.allow is not None:
-            return any(rule.matches(method, path, header_values, every=True, query=query) for rule in self.allow)
+            # On the raw path and on each structural reading: a router that resolves the dots reads the latter
+            return all(
+                any(rule.matches(method, form, header_values, every=True, query=query) for rule in self.allow)
+                for form in (path, *structure)
+            )
         return not self.scoped
 
 
