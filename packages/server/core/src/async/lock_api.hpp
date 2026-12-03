@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // A lock is a thing that has lock/unlock apis, with the guarantee
 // that a lock is exclusive guard against with atomic aquisition semantics.
@@ -68,4 +68,4 @@ protected:
     Opt<Tid> m_ownerId;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

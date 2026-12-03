@@ -23,4 +23,4 @@
 
 #include <core.h>
 
-namespace ap::util {}  // namespace ap::util
+namespace rocketride::util {}  // namespace rocketride::util

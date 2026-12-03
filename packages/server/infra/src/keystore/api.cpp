@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 /**
  * @brief Opens corresponding key store depending on the protocol.
@@ -38,11 +38,11 @@ namespace engine::keystore {
  * @return Pointer to the opened key store, or error
  */
 ErrorOr<KeyStorePtr> open(const Url &url) noexcept {
-    if (url.protocol() == engine::stream::keystorenet::Type) {
+    if (url.protocol() == stream::keystorenet::Type) {
         auto keystore = makeShared<KeyStoreNet>();
         if (auto ccode = keystore->open(url)) return ccode;
         return _cast<KeyStorePtr>(keystore);
-    } else if (url.protocol() == engine::stream::keystorefile::Type) {
+    } else if (url.protocol() == stream::keystorefile::Type) {
         auto keystore = makeShared<KeyStoreFile>();
         if (auto ccode = keystore->open(url)) return ccode;
         return _cast<KeyStorePtr>(keystore);
@@ -87,4 +87,4 @@ ErrorOr<KeyStorePtr> open(const Url &url, TextView serviceKey) noexcept {
     return serviceKeyStore;
 }
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

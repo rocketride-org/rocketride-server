@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::test {
+namespace rocketride::test {
 ROCKETRIDE_CORE_API void init() noexcept;
 ROCKETRIDE_CORE_API void deinit() noexcept;
-}  // namespace engine::test
+}  // namespace rocketride::test

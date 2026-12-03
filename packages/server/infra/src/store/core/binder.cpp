@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 
 /**
  * @brief Returns true if we are running a pipeline task
@@ -374,7 +374,7 @@ static pybind11::bytes buildBeginPayload(IServiceFilterInstance *pInstance,
                                          const char *streamType, Text &mimeType,
                                          uint32_t &streamIndexCounter,
                                          const pybind11::bytes &streamData) {
-    engine::python::LockPython lock;
+    python::LockPython lock;
     try {
         if (!pInstance || !pInstance->currentEntry) return streamData;
 
@@ -410,7 +410,7 @@ static pybind11::bytes buildBeginPayload(IServiceFilterInstance *pInstance,
 static void freeBeginPayload(std::optional<pybind11::bytes> &descriptor) noexcept {
     if (!descriptor)
         return;
-    engine::python::LockPython lock;
+    python::LockPython lock;
     descriptor.reset();
 }
 
@@ -449,7 +449,7 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType,
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
 
-            engine::python::LockPython lock;
+            python::LockPython lock;
             out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
         }
     };
@@ -494,7 +494,7 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType,
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
 
-            engine::python::LockPython lock;
+            python::LockPython lock;
             out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
         }
     };
@@ -539,7 +539,7 @@ Error Binder::writeImage(const AVI_ACTION action, Text &mimeType,
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
 
-            engine::python::LockPython lock;
+            python::LockPython lock;
             out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
         }
     };
@@ -562,8 +562,8 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            engine::python::LockPython lock;
-            out["questions"] = engine::python::pyjson::dictToJson(
+            python::LockPython lock;
+            out["questions"] = python::pyjson::dictToJson(
                 question.attr("model_dump")());
         }
     };
@@ -584,8 +584,8 @@ Error Binder::writeAnswers(const pybind11::object &answers) noexcept {
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            engine::python::LockPython lock;
-            out["answers"] = engine::python::pyjson::dictToJson(
+            python::LockPython lock;
+            out["answers"] = python::pyjson::dictToJson(
                 answers.attr("model_dump")());
         }
     };
@@ -649,14 +649,14 @@ Error Binder::writeDocuments(const pybind11::object &documents) noexcept {
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
             try {
-                engine::python::LockPython lock;
+                python::LockPython lock;
                 out["count"] = (int)py::len(documents);
                 if (level >= PIPELINE_TRACE_LEVEL::FULL) {
                     py::list docDicts;
                     for (auto doc : documents)
                         docDicts.append(doc.attr("toDict")());
                     out["documents"] =
-                        engine::python::pyjson::dictToJson(docDicts);
+                        python::pyjson::dictToJson(docDicts);
                 }
             } catch (...) {
             }
@@ -696,4 +696,4 @@ Error Binder::close() noexcept {
     return callMethods(this, "close", call, serializeTrace);
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

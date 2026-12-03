@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::error {
+namespace rocketride::error {
 template <typename Code, typename Prefix, typename... Msg>
 Error makeErrorPrefix(Code&& code, Location location, const Prefix& prefix,
                       Msg&&... msg) noexcept;
@@ -35,4 +35,4 @@ Error makeErrorLevel(Code&& code, Location location, Level level,
 template <typename Code, typename... Msg>
 Error makeError(Code&& code, Location location, Msg&&... msg) noexcept;
 
-}  // namespace ap::error
+}  // namespace rocketride::error

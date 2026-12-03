@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::pipeline {
+namespace rocketride::task::pipeline {
 
 //-----------------------------------------------------------------
 //      A pipeline task is a special kind of task which can operate in multiple
@@ -329,4 +329,4 @@ Error Task::endTask() noexcept {
 //-----------------------------------------------------------------
 Error Task::exec() noexcept { return Parent::exec(); }
 
-}  // namespace engine::task::pipeline
+}  // namespace rocketride::task::pipeline

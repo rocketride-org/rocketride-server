@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 ErrorOr<KeyStorePtr> open(const Url &url) noexcept;
 ErrorOr<KeyStorePtr> open(const Url &url, TextView serviceKey) noexcept;
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

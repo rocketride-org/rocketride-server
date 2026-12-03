@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::factory {
+
 static uint32_t MyDerived2Closed = false, MyDerived1Closed = false;
 
 struct MyInterface {
@@ -126,3 +128,5 @@ TEST_CASE("Factory with an interface derived from the factory root") {
         REQUIRE((*derived)->intermediateType() == 33);
     }
 }
+
+}  // namespace rocketride::factory

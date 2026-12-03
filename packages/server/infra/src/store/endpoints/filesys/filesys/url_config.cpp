@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-namespace engine::store::filter::filesys::filesys {
+namespace rocketride::store::filter::filesys::filesys {
 //-----------------------------------------------------------------
 // Register the filesys protocol config with the Url system. This
 // allows call Url::toPath(...), Url::toUrl(...), etc. Note that
@@ -79,4 +79,4 @@ static url::UrlConfig urlConfig{
          return {};
      }}};
 
-}  // namespace engine::store::filter::filesys::filesys
+}  // namespace rocketride::store::filter::filesys::filesys

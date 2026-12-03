@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 void init() noexcept {
     // Init com
@@ -66,4 +66,4 @@ void deinit() noexcept {
     ::WSACleanup();
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

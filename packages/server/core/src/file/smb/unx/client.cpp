@@ -25,12 +25,12 @@
 
 namespace {
 auto &mountedShares() noexcept {
-    static std::vector<file::smb::Share> shares;
+    static std::vector<rocketride::file::smb::Share> shares;
     return shares;
 }
 }  // namespace
 
-namespace ap::file::smb {
+namespace rocketride::file::smb {
 
 Error Client::init(const Text &username, const Text &password) noexcept {
     auto lock = m_lock.lock();
@@ -150,12 +150,12 @@ ErrorOr<std::vector<Text>> Client::enumShares(
 
     std::vector<Text> shares;
     // Create a glob matcher
-    globber::Glob matcher;
-    if (auto ccode = globber::createPathMatcher(originalShareName, 0, matcher,
+    glob::Glob matcher;
+    if (auto ccode = glob::createPathMatcher(originalShareName, 0, matcher,
                                                 plat::PathCaseMode))
         return ccode;
 
-    globber::Globs includes;
+    glob::Globs includes;
     includes.add(_mv(matcher));
 
     const auto url = renderSmbUrl(share.server, "");
@@ -181,4 +181,4 @@ ErrorOr<std::vector<Text>> Client::enumShares(
 
     return shares;
 }
-}  // namespace ap::file::smb
+}  // namespace rocketride::file::smb

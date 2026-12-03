@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include <infra.h>
 
-namespace engine::store::filter::zip {
+namespace rocketride::store::filter::zip {
 //-------------------------------------------------------------------------
 /// @details
 ///		Begins operations on this filter
@@ -76,4 +76,4 @@ Error IFilterGlobal::endFilterGlobal() noexcept {
     // Call our parent
     return Parent::endFilterGlobal();
 }
-}  // namespace engine::store::filter::zip
+}  // namespace rocketride::store::filter::zip

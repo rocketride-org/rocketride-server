@@ -26,7 +26,7 @@
 namespace std {
 
 template <typename DataType>
-struct iterator_traits<::ap::memory::DataView<DataType>> {
+struct iterator_traits<::rocketride::memory::DataView<DataType>> {
     typedef ptrdiff_t difference_type;
     typedef DataType value_type;
     typedef DataType &reference;
@@ -35,7 +35,7 @@ struct iterator_traits<::ap::memory::DataView<DataType>> {
 };
 
 template <typename DataType, typename AllocatorType>
-struct iterator_traits<::ap::memory::Data<DataType, AllocatorType>> {
+struct iterator_traits<::rocketride::memory::Data<DataType, AllocatorType>> {
     typedef ptrdiff_t difference_type;
     typedef DataType value_type;
     typedef DataType &reference;

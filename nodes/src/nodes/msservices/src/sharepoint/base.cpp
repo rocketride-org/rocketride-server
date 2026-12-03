@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #include "msservices.hpp"
 
-namespace engine::store::filter::sharepoint {
+namespace rocketride::store::filter::sharepoint {
 using namespace utility;
 
 //-------------------------------------------------------------------------
@@ -70,7 +70,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     if (deleted) return {};
 
     // Do not call beginEndpoint/endEndpoint for commitScan
-    if (config.jobConfig["type"].asString() != task::commitScan::Task::Type) {
+    if (config.jobConfig["type"].asString() != task::commit_scan::Task::Type) {
         auto ccode = createClient();
         if (ccode.hasCcode()) return ccode.ccode();
 
@@ -432,4 +432,4 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     return !(0 == Utf8icmp(object.path(), actualPath));
 }
 
-}  // namespace engine::store::filter::sharepoint
+}  // namespace rocketride::store::filter::sharepoint

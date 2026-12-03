@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pipeline {
+namespace rocketride::store::pipeline {
 
 ErrorOr<json::Value> validatePipeline(json::Value root) noexcept;
 ErrorOr<json::Value> validateComponent(json::Value root) noexcept;
@@ -415,4 +415,4 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     return root;
 }
 
-}  // namespace engine::store::pipeline
+}  // namespace rocketride::store::pipeline

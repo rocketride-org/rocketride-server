@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::python {
+namespace rocketride::store::filter::python {
 namespace py = pybind11;
 using namespace pybind11::literals;
 
@@ -51,9 +51,9 @@ _const auto Level = Lvl::DebugOut;
 /// @details
 ///		Define the endpoint
 //-------------------------------------------------------------------------
-class IFilterEndpoint : public engine::store::pythonBase::IPythonEndpointBase {
+class IFilterEndpoint : public store::python_base::IPythonEndpointBase {
 public:
-    using Parent = engine::store::pythonBase::IPythonEndpointBase;
+    using Parent = store::python_base::IPythonEndpointBase;
     using Config = IServiceConfig;
     using Parent::Parent;
 
@@ -65,7 +65,7 @@ public:
     //-----------------------------------------------------------------
     ~IFilterEndpoint() {
         _block() {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
 
             m_pyModule = {};
             m_pyEndpoint = {};
@@ -102,9 +102,9 @@ private:
 /// @details
 ///		Define the common class for this filter
 //-------------------------------------------------------------------------
-class IFilterGlobal : public engine::store::pythonBase::IPythonGlobalBase {
+class IFilterGlobal : public store::python_base::IPythonGlobalBase {
 public:
-    using Parent = engine::store::pythonBase::IPythonGlobalBase;
+    using Parent = store::python_base::IPythonGlobalBase;
     using Config = IServiceConfig;
     using Parent::Parent;
 
@@ -132,9 +132,9 @@ public:
 /// @details
 ///		Define the instance class for this filter
 //-------------------------------------------------------------------------
-class IFilterInstance : public engine::store::pythonBase::IPythonInstanceBase {
+class IFilterInstance : public store::python_base::IPythonInstanceBase {
 public:
-    using Parent = engine::store::pythonBase::IPythonInstanceBase;
+    using Parent = store::python_base::IPythonInstanceBase;
     using Config = IServiceConfig;
     using Parent::Parent;
 
@@ -155,4 +155,4 @@ public:
     //-----------------------------------------------------------------
     IFilterInstance(const FactoryArgs &args) noexcept : Parent(args) {}
 };
-}  // namespace engine::store::filter::python
+}  // namespace rocketride::store::filter::python

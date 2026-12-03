@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream::keystorefile {
+namespace rocketride::stream::keystorefile {
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this component
@@ -49,4 +49,4 @@ static genericfile::GenericFileUrlConfig urlConfig{Type, Level};
 ///		Define the actual stream interface for the keystorefile:// endpoint.
 //-------------------------------------------------------------------------
 using KeyStoreFile = genericfile::GenericFileStream<Type, Level>;
-}  // namespace engine::stream::keystorefile
+}  // namespace rocketride::stream::keystorefile

@@ -31,7 +31,7 @@
 // The azure SDK, which used to come in through the infra PCH
 #include <azure/storage/blobs.hpp>
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare our factory info
@@ -100,7 +100,7 @@ struct BlobConfig {
                     // A wildcard container segment has no concrete container to
                     // validate; Selections::resolve() strips it and
                     // scanObjects() scans all containers for the account.
-                    if (ap::globber::containsWildcard(firstSegment)) {
+                    if (glob::containsWildcard(firstSegment)) {
                         blobConfig.hasWildcardContainer = true;
                         continue;
                     }
@@ -331,9 +331,9 @@ public:
                permission.find('l') != string::npos;    // list
     }
 
-    ErrorOr<engine::perms::Rights> getRights(
+    ErrorOr<perms::Rights> getRights(
         const std::string &permission) noexcept {
-        using namespace engine::perms;
+        using namespace rocketride::perms;
         if (permission.empty())
             return APERR(Ec::NoPermissions, "Permissions are not set");
 
@@ -449,4 +449,4 @@ private:
 
 // helper function
 time_t convertFromAzureDateTime(const Azure::DateTime &dt) noexcept;
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

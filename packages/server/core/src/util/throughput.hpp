@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 // A rolling window averaging rate calculator capable of calculating throughout
 class Throughput {
@@ -403,4 +403,4 @@ protected:
     uint32_t m_maxBuckets = 0;
 };
 
-}  // namespace ap::util
+}  // namespace rocketride::util

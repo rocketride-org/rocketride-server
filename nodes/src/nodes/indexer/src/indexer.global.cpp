@@ -25,7 +25,7 @@
 
 #include "indexer.hpp"
 
-namespace engine::store::filter::indexer {
+namespace rocketride::store::filter::indexer {
 //-------------------------------------------------------------------------
 /// @details
 ///		Gain a shared lock on the db
@@ -142,4 +142,4 @@ Error IFilterGlobal::endFilterGlobal() noexcept {
     // And done
     return {};
 }
-}  // namespace engine::store::filter::indexer
+}  // namespace rocketride::store::filter::indexer

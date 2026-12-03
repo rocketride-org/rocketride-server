@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 ///	@details
 ///		Defines the generic structure we use to keep the service
@@ -32,7 +32,7 @@ namespace engine::store {
 /// 	of the endpoint creation
 //-------------------------------------------------------------------------
 struct IServiceConfig {
-    using Path = ap::file::Path;
+    using Path = file::Path;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -179,4 +179,4 @@ struct IServiceConfig {
     //-----------------------------------------------------------------
     PIPELINE_TRACE_LEVEL pipelineTraceLevel = PIPELINE_TRACE_LEVEL::NONE;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

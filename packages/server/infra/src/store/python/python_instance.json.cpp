@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Notify the filter of incoming JSON data
@@ -51,4 +51,4 @@ Error IPythonInstanceBase::writeJson(const json::Value &jsonData) noexcept {
 
     return ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

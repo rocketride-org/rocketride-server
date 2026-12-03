@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine {
+namespace rocketride {
 // Define the rocketride error category, representing rocketride
 // error codes
 struct TaskErrorCategory : std::error_category {
@@ -45,4 +45,4 @@ ErrorCode make_error_code(TaskEc code) noexcept {
     return std::error_code{_cast<int>(code), g_task};
 }
 
-}  // namespace engine
+}  // namespace rocketride

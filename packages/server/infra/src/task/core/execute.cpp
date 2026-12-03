@@ -23,17 +23,17 @@
 
 #include <infra.h>
 
-namespace engine::task {
+namespace rocketride::task {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define the command line options
 //-------------------------------------------------------------------------
-static application::Opt PathsBase{"--paths.base"};
-static application::Opt PathsData{"--paths.data"};
-static application::Opt PathsControl{"--paths.control"};
-static application::Opt PathsCache{"--paths.cache"};
-static application::Opt PathsLog{"--paths.log"};
-static application::Opt OutputArgs{"--args"};
+static app::Opt PathsBase{"--paths.base"};
+static app::Opt PathsData{"--paths.data"};
+static app::Opt PathsControl{"--paths.control"};
+static app::Opt PathsCache{"--paths.cache"};
+static app::Opt PathsLog{"--paths.log"};
+static app::Opt OutputArgs{"--args"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -63,7 +63,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
         config::vars().add("PathControl", config::paths().control.gen());
         config::vars().add("PathCache", config::paths().cache.gen());
         config::vars().add("PathLog", config::paths().log.gen());
-        ap::dev::crashDumpLocation(config::paths().log.gen());
+        dev::crashDumpLocation(config::paths().log.gen());
     }
 
     // Make sure the paths exist
@@ -92,7 +92,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // Exeute it
     auto executeJob = [&](const auto &jobObj) -> Error {
         // Construct the job
-        auto job = Factory::make<engine::task::ITask>(_location, path, jobObj);
+        auto job = Factory::make<task::ITask>(_location, path, jobObj);
 
         // If we couldn't monitor the error and return it
         if (!job) {
@@ -244,7 +244,7 @@ Error executeArgument(file::Path &path) noexcept {
         localfcn(file::Path & parentPath, Text wildcard)->Error {
         // Get the search mask
         Path scanPath = parentPath / wildcard;
-        using namespace ap::file;
+        using namespace rocketride::file;
         // Get the scanner
         FileScanner scanner(scanPath);
 
@@ -284,7 +284,7 @@ Error executeArgument(file::Path &path) noexcept {
         if (plat::IsWindows) {
             // Get the users profile directory - where the vscode extensions
             // live
-            auto profile = ap::plat::env("USERPROFILE");
+            auto profile = plat::env("USERPROFILE");
 
             // Set it
             file::Path dir = profile;
@@ -423,7 +423,7 @@ Error Main() noexcept {
     Error ccode;
 
     // Get the command line
-    auto &cmds = application::cmdline();
+    auto &cmds = app::cmdline();
 
     // If we need to output the arguments
     if (OutputArgs) {
@@ -447,9 +447,9 @@ Error Main() noexcept {
 #endif
 
     // If this is a python command line
-    if (engine::python::isPython()) {
+    if (python::isPython()) {
         // Execute the python script
-        ccode = engine::python::execPython();
+        ccode = python::execPython();
 
         // If we got an error
         if (ccode) LOG(Python, "Python process failed", ccode);
@@ -457,9 +457,9 @@ Error Main() noexcept {
     }
 
     // If this is a java command line
-    if (engine::java::isJava()) {
+    if (java::isJava()) {
         // Execute the python script
-        ccode = engine::java::execJava();
+        ccode = java::execJava();
 
         // If we got an error
         if (ccode) LOG(Java, "Java process failed", ccode);
@@ -469,4 +469,4 @@ Error Main() noexcept {
     // Process all task type arguments
     return executeArguments(cmds.args());
 }
-}  // namespace engine::task
+}  // namespace rocketride::task

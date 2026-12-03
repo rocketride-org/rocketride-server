@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace engine::rpc {
+namespace rocketride::rpc {
 
 // @@TODO
 
-}  // namespace engine::rpc
+}  // namespace rocketride::rpc

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net {
+namespace rocketride::net {
 
 inline int lastSocketError() noexcept {
 #if ROCKETRIDE_PLAT_WIN
@@ -33,4 +33,4 @@ inline int lastSocketError() noexcept {
 #endif
 }
 
-}  // namespace engine::net
+}  // namespace rocketride::net

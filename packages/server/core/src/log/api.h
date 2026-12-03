@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // Define the level state structure, it holds two booleans
 // the enabled bit, and the sticky bit. If sticky is true
@@ -80,4 +80,4 @@ void deinit() noexcept;
 
 ROCKETRIDE_CORE_API Atomic<bool>& initialized() noexcept;
 
-}  // namespace ap::log
+}  // namespace rocketride::log

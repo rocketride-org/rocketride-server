@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace engine::test {
+namespace rocketride::test {
 
 extern std::array<TextView, 5442> WordList;
 
-}  // namespace engine::test
+}  // namespace rocketride::test

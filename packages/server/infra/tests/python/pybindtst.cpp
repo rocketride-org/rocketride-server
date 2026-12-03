@@ -29,6 +29,8 @@
 
 #include "test.h"
 
+namespace rocketride::python {
+
 // Now gvFunc is a Python module which can be imported via
 // pybind11::module_::import("gvFunc") also gvFunc module has function
 // get_value(x)
@@ -53,7 +55,6 @@ TEST_CASE("python::pybind") {
         // use Python API to print something and check the version
         py::print("                    Hello World from Python!");
         py::print("                    My version is", sys.attr("version"));
-
 
         // These are automatically built in modules
         REQUIRE_NOTHROW(py::module_::import("errno"));
@@ -98,3 +99,5 @@ TEST_CASE("python::pybind") {
 
     if (auto ccode = callPython(python)) throw ccode;
 }
+
+}  // namespace rocketride::python

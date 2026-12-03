@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::util {
+
 TEST_CASE("util::Throughput") {
-    util::Throughput rate1, rate2;
+    Throughput rate1, rate2;
 
     REQUIRE(rate2.currentCount() == 0);
 
@@ -38,3 +40,5 @@ TEST_CASE("util::Throughput") {
     REQUIRE(rate2.currentCount() == 20);
     REQUIRE(rate2.currentSize() == 10_mb);
 }
+
+}  // namespace rocketride::util

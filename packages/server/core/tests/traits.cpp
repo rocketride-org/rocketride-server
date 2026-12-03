@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride {
+
 TEST_CASE("traits") {
     using namespace traits;
 
@@ -78,3 +80,5 @@ TEST_CASE("traits") {
         //	static_assert(IsOutputIteratorV<std::back_insert_iterator<std::vector<char>>>);
     }
 }
+
+}  // namespace rocketride

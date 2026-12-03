@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::internal {
+namespace rocketride::string::detail {
 
 template <typename T, typename B>
 inline Error unpackFloat(T &arg, const FormatOptions &opts,
@@ -204,4 +204,4 @@ inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
         return unpackIntegral(arg, opts, buff);
 }
 
-}  // namespace ap::string::internal
+}  // namespace rocketride::string::detail

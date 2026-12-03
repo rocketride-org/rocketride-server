@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::json {
+
 TEST_CASE("json::parse") {
     SECTION("Vars") {
         auto testStr = R"({
@@ -92,7 +94,7 @@ TEST_CASE("json::parse") {
     }
 
     SECTION("Writers") {
-        json::Value doc;
+        Value doc;
 
         JSONCPP_STRING sourceStr = R"({
 			"arrMultiLine": [
@@ -139,7 +141,7 @@ TEST_CASE("json::parse") {
 
         // Test FastWriter
         {
-            json::FastWriter fastWriter;
+            FastWriter fastWriter;
             auto fastStr = fastWriter.write(doc);
 
             // Create src copy and remove comment
@@ -181,7 +183,7 @@ TEST_CASE("json::parse") {
         // Test StyledStreamWriter
         {
             JSONCPP_OSTRINGSTREAM os;
-            json::StyledStreamWriter styledStreamWriter;
+            StyledStreamWriter styledStreamWriter;
             styledStreamWriter.write(os, doc);
             auto styledStreamStr = JSONCPP_STRING(os.str());
             REQUIRE_FALSE(styledStreamStr == sourceStr);
@@ -204,7 +206,7 @@ TEST_CASE("json::parse") {
 				"empty": null
 			})"};
 
-        json::Value doc;
+        Value doc;
 
         readCallback(doc, input);
 
@@ -220,7 +222,7 @@ TEST_CASE("json::parse") {
 
         REQUIRE(doc.lookup<Size>("size") == 1_mb);
 
-        auto emptyItem = doc.get("empty", json::Value(777));
+        auto emptyItem = doc.get("empty", Value(777));
 
         REQUIRE(emptyItem.isNull());
     };
@@ -228,11 +230,11 @@ TEST_CASE("json::parse") {
     SECTION("JSONCPP_ISTRINGSTREAM Read") {
         // Test >> operator to parse document from stringstream
 
-        testSimpleInput([](json::Value &doc, JSONCPP_ISTRINGSTREAM &in) {
+        testSimpleInput([](Value &doc, JSONCPP_ISTRINGSTREAM &in) {
             REQUIRE_NOTHROW(in >> doc);
         });
 
-        json::Value doc;
+        Value doc;
 
         JSONCPP_ISTRINGSTREAM invalidInput{
             R"({
@@ -243,17 +245,17 @@ TEST_CASE("json::parse") {
     }
 
     SECTION("json::Reader") {
-        json::Reader regularReader;
+        Reader regularReader;
         testSimpleInput(
-            [&regularReader](json::Value &doc, JSONCPP_ISTRINGSTREAM &in) {
+            [&regularReader](Value &doc, JSONCPP_ISTRINGSTREAM &in) {
                 REQUIRE(regularReader.parse(in, doc));
                 REQUIRE(regularReader.getFormattedErrorMessages().empty());
             });
 
-        json::Reader strictReader(json::Features::strictMode());
+        Reader strictReader(Features::strictMode());
         // Check data is read correctly in strict mode
         testSimpleInput(
-            [&strictReader](json::Value &doc, JSONCPP_ISTRINGSTREAM &in) {
+            [&strictReader](Value &doc, JSONCPP_ISTRINGSTREAM &in) {
                 REQUIRE(strictReader.parse(in, doc));
                 REQUIRE(strictReader.getFormattedErrorMessages().empty());
             });
@@ -269,7 +271,7 @@ TEST_CASE("json::parse") {
         auto withRoot =
             JSONCPP_STRING("{" + withoutRoot + "}\n//Complete object");
 
-        json::Value doc;
+        Value doc;
 
         REQUIRE(regularReader.parse(withoutRoot, doc));
         REQUIRE_FALSE(strictReader.parse(withoutRoot, doc));
@@ -288,14 +290,14 @@ TEST_CASE("json::parse") {
         // Check comments are collected in regular mode
         REQUIRE(regularReader.parse(withRoot, doc));
 
-        auto textItem = doc.get("textItem", json::Value{});
+        auto textItem = doc.get("textItem", Value{});
 
         REQUIRE(textItem.hasComment(json::commentBefore));
         REQUIRE(
             textItem.getComment(json::commentBefore).remove("\n", "\r", "\n") ==
             "//This is a simple comment");
 
-        auto numberItem = doc.get("numberItem", json::Value{});
+        auto numberItem = doc.get("numberItem", Value{});
 
         REQUIRE(numberItem.hasComment(json::commentAfterOnSameLine));
         REQUIRE(numberItem.getComment(json::commentAfterOnSameLine)
@@ -308,11 +310,11 @@ TEST_CASE("json::parse") {
         // Check dropped null placeholders error
         withRoot.remove("null");
 
-        auto features = json::Features::all();
+        auto features = Features::all();
         // Enable dropping null placeholders so we can do stuff like { "abc": }
         // instead of { "abc": null }
         features.allowDroppedNullPlaceholders_ = true;
-        regularReader = json::Reader(features);
+        regularReader = Reader(features);
 
         REQUIRE(regularReader.parse(withRoot, doc));
         REQUIRE_FALSE(strictReader.parse(withRoot, doc));
@@ -328,19 +330,19 @@ TEST_CASE("json::parse") {
 
     SECTION("json::CharReaderBuilder") {
         // Test validate works for both default and strict modes
-        json::CharReaderBuilder builder;
-        json::Value inv;
+        CharReaderBuilder builder;
+        Value inv;
 
         REQUIRE(builder.validate(&inv));
         REQUIRE(inv.isNull());
 
-        json::CharReaderBuilder::strictMode(&builder.settings_);
+        CharReaderBuilder::strictMode(&builder.settings_);
 
         REQUIRE(builder.validate(&inv));
         REQUIRE(inv.isNull());
 
         // Reset settings and add random settings, validate should return false
-        builder.settings_ = json::Value{};
+        builder.settings_ = Value{};
         builder.settings_["notASetting"] = 99;
         builder.settings_["notASettingNeither"] = "Hello";
         builder.settings_["defNotASetting"] = true;
@@ -349,3 +351,5 @@ TEST_CASE("json::parse") {
         REQUIRE(inv.size() == 3);
     }
 }
+
+}  // namespace rocketride::json

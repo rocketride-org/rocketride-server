@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::scan::console {
+namespace rocketride::task::scan::console {
 //-------------------------------------------------------------------------
 /// @details
 ///     This function is called when an endpoint scanner has found an
@@ -71,4 +71,4 @@ Error Task::exec() noexcept {
 
     return m_scanner.scan(*m_sourceEndpoint);
 }
-}  // namespace engine::task::scan::console
+}  // namespace rocketride::task::scan::console

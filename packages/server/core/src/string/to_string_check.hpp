@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Direct conversion to Text apis (the check version has to be included later
 // due to ErrorOr result)
@@ -35,6 +35,6 @@ inline ErrorOr<Text> toStringCheck(Args &&...args) noexcept {
     return result;
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string
 
-#define _tsc ::ap::string::toStringCheck
+#define _tsc ::rocketride::string::toStringCheck

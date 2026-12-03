@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // The callback class wraps a callable with one or more arguments and
 // defers the execution of the callback until the invoke api is called.
@@ -363,4 +363,4 @@ struct Callback::Invoker_CopiedArgs<
 // Note there is no definition for a return type of ErrorOr, as it is not
 // allowed
 
-}  // namespace ap
+}  // namespace rocketride

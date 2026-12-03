@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Deduce a char * => std::string_view
 PackAdapter(const char *) -> PackAdapter<std::basic_string_view<char>>;
@@ -98,4 +98,4 @@ template <typename DataT, typename AllocT>
 Str(memory::Data<DataT, AllocT>)
     -> Str<std::decay_t<DataT>, Case<std::decay_t<DataT>>, AllocT>;
 
-}  // namespace ap::string
+}  // namespace rocketride::string

@@ -30,7 +30,7 @@
 
 #include "indexer.hpp"
 
-namespace engine::store::filter::indexer {
+namespace rocketride::store::filter::indexer {
 //-----------------------------------------------------------------
 ///	@details
 ///		Get the capacity of our buffer
@@ -168,7 +168,7 @@ Error IFilterInstance::Tokenize::processText(
             m_highSurrogate = 0;
 
             // If the current one is not a low surrogate, skip bot
-            if (!ap::string::unicode::utf16::isLowSurrogate(chr)) continue;
+            if (!string::unicode::utf16::isLowSurrogate(chr)) continue;
 
             // Update the number of characters we received
             m_charsExtracted++;
@@ -182,13 +182,13 @@ Error IFilterInstance::Tokenize::processText(
         }
 
         // If this is a high surrogate, save it
-        if (ap::string::unicode::utf16::isHighSurrogate(chr)) {
+        if (string::unicode::utf16::isHighSurrogate(chr)) {
             m_highSurrogate = chr;
             continue;
         }
 
         // If this is a low surrogate, we didn't get the high, so skip it
-        if (ap::string::unicode::utf16::isLowSurrogate(chr)) {
+        if (string::unicode::utf16::isLowSurrogate(chr)) {
             continue;
         }
 
@@ -239,4 +239,4 @@ Error IFilterInstance::Tokenize::closing() noexcept {
     // Flush any remaining
     return flush();
 }
-}  // namespace engine::store::filter::indexer
+}  // namespace rocketride::store::filter::indexer

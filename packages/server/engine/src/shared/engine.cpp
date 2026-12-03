@@ -16,24 +16,24 @@ using ArgChr = char;
 namespace {
 
 // The engine itself, called by bootstrap with exceptions translated to errors
-ap::ErrorCode engineMain() noexcept {
-    using namespace ap;
+rocketride::ErrorCode engineMain() noexcept {
+    using namespace rocketride;
     Error ccode;
 
     // NOTE: Temporary handle --verify option to workaround CI/CD failure (see OPS-6087)
     // TODO: Remove this once OPS-6087 is fixed.
-    if (application::cmdline().argc() == 2 && application::cmdline().argv()[1] == "--verify"_tv)
-        return engine::TaskEc::COMPLETED;
+    if (app::cmdline().argc() == 2 && app::cmdline().argv()[1] == "--verify"_tv)
+        return rocketride::TaskEc::COMPLETED;
 
     // Init the engine
-    ccode = engine::init();
+    ccode = rocketride::infra::init();
 
     // Run it if we inited it
     if (!ccode)
-        ccode = engine::task::Main();
+        ccode = rocketride::task::Main();
 
     // Output the exit code
-    if (engine::config::monitor()) {
+    if (rocketride::config::monitor()) {
         MONCCODE(exit, ccode);
     } else {
         std::string message = _ts(ccode);
@@ -41,16 +41,16 @@ ap::ErrorCode engineMain() noexcept {
     }
 
     // Deinit the engine
-    engine::deinit();
+    rocketride::infra::deinit();
 
     // Get the exit status
     if (ccode)
-        return engine::TaskEc::END_CODE_ERROR;
-    return engine::TaskEc::COMPLETED;
+        return rocketride::TaskEc::END_CODE_ERROR;
+    return rocketride::TaskEc::COMPLETED;
 }
 
 }  // namespace
 
 extern "C" ENGINE_API int engine_run(int argc, const ArgChr** argv) noexcept {
-    return ::ap::application::bootstrap(argc, argv, &engineMain);
+    return ::rocketride::app::bootstrap(argc, argv, &engineMain);
 }

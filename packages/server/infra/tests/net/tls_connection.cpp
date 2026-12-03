@@ -23,15 +23,17 @@
 
 #include "test.h"
 
+namespace rocketride::net {
+
 #define HOST_NAME "www.google.com"
 #define HOST_RESOURCE "/"
 #define HOST_PORT_SECURE 443
 #define HOST_PORT_INSECURE 80
 
 TEST_CASE("net::Tls") {
-    using namespace engine::net;
+    using namespace rocketride::net;
 
-    auto logScope = enableTestLogging(Lvl::JobSearchBatch, Lvl::Tls);
+    auto logScope = test::enableTestLogging(Lvl::JobSearchBatch, Lvl::Tls);
 
     _const InternetConnection::Type types[2] = {
         InternetConnection::Type::Insecure,
@@ -66,3 +68,5 @@ TEST_CASE("net::Tls") {
         REQUIRE(success);
     }
 }
+
+}  // namespace rocketride::net

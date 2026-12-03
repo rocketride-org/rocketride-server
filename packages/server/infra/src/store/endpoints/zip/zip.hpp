@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::zip {
+namespace rocketride::store::filter::zip {
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare our factory info
@@ -211,4 +211,4 @@ private:
     Url m_targetObjectUrl;
 };
 
-}  // namespace engine::store::filter::zip
+}  // namespace rocketride::store::filter::zip

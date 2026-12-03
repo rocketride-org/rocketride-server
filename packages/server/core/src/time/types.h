@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::time {
+namespace rocketride::time {
 
 // Map clocks to a virtual namespace of allowed types
 struct Clock {
@@ -58,4 +58,4 @@ _const auto ISO_8601_DATE_FMT = "%FT";
 // Alias the std::tm structure, breaks out the date time into fields
 typedef struct std::tm TmInfo;
 
-}  // namespace ap::time
+}  // namespace rocketride::time

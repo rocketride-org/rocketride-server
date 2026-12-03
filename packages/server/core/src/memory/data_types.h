@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Common input/output view type, formalize these as our standard input and
 // output types for data i/o
 using OutputData = memory::DataView<uint8_t>;
 using InputData = memory::DataView<const uint8_t>;
 
-}  // namespace ap
+}  // namespace rocketride

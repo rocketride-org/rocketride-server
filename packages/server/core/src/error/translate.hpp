@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::error {
+namespace rocketride::error {
 // Translates an exception into a re-thrown Error exception
 template <typename Call, typename... Args>
 inline typename std::invoke_result_t<Call, Args...> translate(
@@ -43,6 +43,6 @@ inline typename std::invoke_result_t<Call, Args...> translate(
     }
 }
 
-#define _translate(...) ::ap::error::translate(_location, __VA_ARGS__)
+#define _translate(...) ::rocketride::error::translate(_location, __VA_ARGS__)
 
-}  // namespace ap::error
+}  // namespace rocketride::error

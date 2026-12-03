@@ -25,7 +25,7 @@
 
 #include "indexer.hpp"
 
-namespace engine::store::filter::indexer {
+namespace rocketride::store::filter::indexer {
 //-------------------------------------------------------------------------
 /// @details
 ///		Begin the instance
@@ -228,7 +228,7 @@ Error IFilterInstance::renderObject(ServicePipe &target,
         // Start walking the document list
         for (auto wordId : db.lookupDocWordIdList(docId)) {
             // If thread or process was cancelled let's finish immediately
-            if (auto ccode = ap::async::cancelled(_location)) {
+            if (auto ccode = async::cancelled(_location)) {
                 return ccode;
             }
 
@@ -276,7 +276,7 @@ Error IFilterInstance::renderObject(ServicePipe &target,
 
         // We rendered it
         return {};
-    }  // namespace engine::store::filter::indexer
+    }  // namespace rocketride::store::filter::indexer
     else {
         // Push it down the stack, we haven't got it or we
         // are being force to go to the source
@@ -299,4 +299,4 @@ Error IFilterInstance::endFilterInstance() noexcept {
     if (auto ccode = Parent::endFilterInstance()) return ccode;
     return {};
 }
-}  // namespace engine::store::filter::indexer
+}  // namespace rocketride::store::filter::indexer

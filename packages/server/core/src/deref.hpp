@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Simple accessors to dereference Opt<Ref<T>>
 template <typename T>
@@ -49,4 +49,4 @@ inline auto &deref(const ErrorOr<Ref<T>> &refOr) noexcept(false) {
     return refOr->get();
 }
 
-}  // namespace ap
+}  // namespace rocketride

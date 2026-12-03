@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Forward-declare key class
 class Key;
@@ -81,4 +81,4 @@ inline ErrorOr<Buffer> engineEncrypt(InputData plaintext) noexcept {
     return embedAndEncrypt(plaintext, engineKey(), engineKeyId());
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

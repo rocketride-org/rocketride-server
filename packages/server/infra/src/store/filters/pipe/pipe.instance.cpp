@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::pipe {
+namespace rocketride::store::filter::pipe {
 IFilterInstance::IFilterInstance(const FactoryArgs &args) noexcept
     : Parent(args),
       global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
@@ -47,7 +47,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
                      pipeId);
 
     // Update our monitor
-    if (::engine::config::monitor()->isAppMonitor()) {
+    if (config::monitor()->isAppMonitor()) {
         auto traceLevel = this->endpoint->config.pipelineTraceLevel;
         if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
             // Get the name of the entry
@@ -58,7 +58,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
             _tsbo(msg, {Format::HEX, {}, '*'}, "BEGIN", this->pipeId,
                   this->endpoint->getPipeCount(), name, "{}");
 
-            ::engine::config::monitor()->other("DBG", msg);
+            config::monitor()->other("DBG", msg);
         }
     }
 
@@ -106,7 +106,7 @@ Error IFilterInstance::close() noexcept {
     }
 
     // Update our monitor
-    if (::engine::config::monitor()->isAppMonitor()) {
+    if (config::monitor()->isAppMonitor()) {
         auto traceLevel = this->endpoint->config.pipelineTraceLevel;
         if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
             // Serialize response at SUMMARY level, fall back to empty object
@@ -119,10 +119,10 @@ Error IFilterInstance::close() noexcept {
             _tsbo(msg, {Format::HEX, {}, '*'}, "END", this->pipeId,
                   this->endpoint->getPipeCount(), name, responseStr.c_str());
 
-            ::engine::config::monitor()->other("DBG", msg);
+            config::monitor()->other("DBG", msg);
         }
     }
 
     return ccode;
 }
-}  // namespace engine::store::filter::pipe
+}  // namespace rocketride::store::filter::pipe

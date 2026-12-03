@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 template <typename T>
 Ptr<T> nullPtr() noexcept;
@@ -47,4 +47,4 @@ CastTo *castPtr(Ptr<CastFrom> &ptr) noexcept;
 template <typename CastTo, typename CastFrom>
 const CastTo *castPtr(const Ptr<CastFrom> &ptr) noexcept;
 
-}  // namespace ap
+}  // namespace rocketride

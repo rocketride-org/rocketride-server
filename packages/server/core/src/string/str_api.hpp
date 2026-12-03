@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // The immutable string api, this api exists a we want to re-use these
 // algorithms in both our Str and StrView classes, across all specializations.
@@ -508,4 +508,4 @@ struct StrApi {
     }
 };
 
-}  // namespace ap::string
+}  // namespace rocketride::string

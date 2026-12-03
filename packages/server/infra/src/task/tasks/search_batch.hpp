@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::searchBatch {
+namespace rocketride::task::search_batch {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the tokenize task which takes a series of words or
@@ -57,7 +57,7 @@ private:
     //-----------------------------------------------------------------
     // Private API
     //-----------------------------------------------------------------
-    Error search(const engine::index::search::CompiledOps &ops) noexcept;
+    Error search(const index::search::CompiledOps &ops) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -70,13 +70,13 @@ private:
     ///	@details
     ///		Docs selected by the op code tokens
     //-----------------------------------------------------------------
-    engine::index::DocIdSet m_docs;
+    index::DocIdSet m_docs;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		The word db we are using
     //-----------------------------------------------------------------
-    engine::index::WordDbRead m_wordDb;
+    index::WordDbRead m_wordDb;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -94,13 +94,13 @@ private:
     ///	@details
     ///		The engine opcodes expressing the search
     //-----------------------------------------------------------------
-    engine::index::search::Ops m_opCodes;
+    index::search::Ops m_opCodes;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Options for the search
     //-----------------------------------------------------------------
-    engine::index::search::Options m_searchOpts;
+    index::search::Options m_searchOpts;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -109,4 +109,4 @@ private:
     uint32_t m_threadCount = 5;
 };
 
-}  // namespace engine::task::searchBatch
+}  // namespace rocketride::task::search_batch

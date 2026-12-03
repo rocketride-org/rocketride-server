@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 ROCKETRIDE_CORE_API Executor &globalExecutor() noexcept;
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

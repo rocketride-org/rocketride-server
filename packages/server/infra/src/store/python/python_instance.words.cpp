@@ -23,8 +23,8 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
-using engine::python::IJson;
+namespace rocketride::store::python_base {
+using rocketride::python::IJson;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -55,4 +55,4 @@ Error IPythonInstanceBase::writeWords(const WordVector &textWords) noexcept {
     return ccode;
 }
 
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

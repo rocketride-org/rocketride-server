@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::search {
+namespace rocketride::index::search {
 
 enum class OpCode : uint32_t {
     Invalid,
@@ -166,4 +166,4 @@ public:
 // Alias a collection of ops
 using Ops = std::vector<Op>;
 
-}  // namespace engine::index::search
+}  // namespace rocketride::index::search

@@ -23,10 +23,10 @@
 
 #include <core.h>
 
-namespace ap::plat::mac {
+namespace rocketride::plat::mac {
 
 void init() noexcept { minidumpRegister(); }
 
 void deinit() noexcept { minidumpDeregister(); }
 
-}  // namespace ap::plat::mac
+}  // namespace rocketride::plat::mac

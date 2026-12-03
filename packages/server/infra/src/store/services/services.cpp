@@ -23,13 +23,13 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Option to force into python mode
 //-------------------------------------------------------------------------
-static application::Opt ServiceName{"--serviceName"};
-static application::Opt ServiceCat{"--serviceCategory"};
+static app::Opt ServiceName{"--serviceName"};
+static app::Opt ServiceCat{"--serviceCategory"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -306,7 +306,7 @@ Error IServices::declareDefaultUrlMappers() noexcept {
             .protocol = def.logicalType,
             .toUrl = [](const iTextView fromProtocol,
                         const file::Path &fromPath, Url &toUrl) -> Error {
-                using namespace ap::url;
+                using namespace rocketride::url;
 
                 // Get our service definition based on the protocol (logical
                 // type)
@@ -1706,7 +1706,7 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
     // definitions come from nodes/src/nodes while the libraries are built
     // into dist/server/nodes - the two halves of a node do not share a
     // directory, which is why this is not relative to definitionPath.
-    const auto libPath = application::execDir() / "nodes" / nodeDir / libName;
+    const auto libPath = app::execDir() / "nodes" / nodeDir / libName;
 
     LOG(Services, "    Node library  :", libPath);
 
@@ -2128,27 +2128,27 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
     if (registerType == "filter") {
         LOG(Services, "    Register      : Filter");
         auto factoryGlobal = Factory::makeFactory<
-            engine::store::filter::python::IFilterGlobal,
-            engine::store::pythonBase::IPythonGlobalBase>(def.logicalType);
+            store::filter::python::IFilterGlobal,
+            store::python_base::IPythonGlobalBase>(def.logicalType);
         Factory::registerFactory(factoryGlobal);
         auto factoryInstance = Factory::makeFactory<
-            engine::store::filter::python::IFilterInstance,
-            engine::store::pythonBase::IPythonInstanceBase>(def.logicalType);
+            store::filter::python::IFilterInstance,
+            store::python_base::IPythonInstanceBase>(def.logicalType);
         Factory::registerFactory(factoryInstance);
     }
     if (registerType == "endpoint") {
         LOG(Services, "    Register      : Endpoint");
         auto factoryEndpoint = Factory::makeFactory<
-            engine::store::filter::python::IFilterEndpoint,
-            engine::store::pythonBase::IPythonEndpointBase>(def.logicalType);
+            store::filter::python::IFilterEndpoint,
+            store::python_base::IPythonEndpointBase>(def.logicalType);
         Factory::registerFactory(factoryEndpoint);
         auto factoryGlobal = Factory::makeFactory<
-            engine::store::filter::python::IFilterGlobal,
-            engine::store::pythonBase::IPythonGlobalBase>(def.logicalType);
+            store::filter::python::IFilterGlobal,
+            store::python_base::IPythonGlobalBase>(def.logicalType);
         Factory::registerFactory(factoryGlobal);
         auto factoryInstance = Factory::makeFactory<
-            engine::store::filter::python::IFilterInstance,
-            engine::store::pythonBase::IPythonInstanceBase>(def.logicalType);
+            store::filter::python::IFilterInstance,
+            store::python_base::IPythonInstanceBase>(def.logicalType);
         Factory::registerFactory(factoryInstance);
     }
     return {};
@@ -2225,10 +2225,10 @@ Error IServices::init() noexcept {
     };
 
     // The sources path if the engine/infra_tests is running in the dev mode
-    auto rootPath = application::projectDir() ? application::projectDir() / "nodes/src/nodes" : "";
+    auto rootPath = app::projectDir() ? app::projectDir() / "nodes/src/nodes" : "";
     if (!rootPath || !file::exists(rootPath) || !file::isDir(rootPath))
         // The exec path if the engine is running in the prod mode
-        rootPath = application::execDir() / "nodes";
+        rootPath = app::execDir() / "nodes";
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
         LOG(Services, "Loading skipped: the nodes directory not found");
         return {};
@@ -2481,4 +2481,4 @@ ErrorOr<json::Value> IServices::getServiceSchemas() noexcept {
     return _mv(res);
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

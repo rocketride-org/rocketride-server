@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::configureService {
+namespace rocketride::task::configure_service {
 //-------------------------------------------------------------------------
 // Use the standard file path
 //-------------------------------------------------------------------------
@@ -58,4 +58,4 @@ protected:
 protected:
     Error exec() noexcept override;
 };
-}  // namespace engine::task::configureService
+}  // namespace rocketride::task::configure_service

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 inline Error createMinidump(::PEXCEPTION_POINTERS pExceptionInfo,
                             const file::Path &path) noexcept {
@@ -89,4 +89,4 @@ inline Error createMinidump(int signal = SIGABRT) noexcept {
     return error;
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

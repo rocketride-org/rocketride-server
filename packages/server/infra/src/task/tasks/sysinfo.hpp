@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::sysinfo {
+namespace rocketride::task::sysinfo {
 //-------------------------------------------------------------------------
 /// @details
 ///		Defines the sysinfo task. This is a standalone task that is used
@@ -62,4 +62,4 @@ protected:
     }
 };
 
-}  // namespace engine::task::sysinfo
+}  // namespace rocketride::task::sysinfo

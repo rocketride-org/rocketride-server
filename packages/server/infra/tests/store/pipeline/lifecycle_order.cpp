@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::store {
+
 //-----------------------------------------------------------------------------
-// Unit tests for engine::store::computeLifecycleOrder.
+// Unit tests for rocketride::store::computeLifecycleOrder.
 //
 // The function takes a pipeline's data connections and returns the order in
 // which the source-reachable components should receive their lifecycle
@@ -58,7 +60,7 @@ TEST_CASE("store::lifecycleOrder") {
     //                               3 depends on 2 depends on 1)
     SECTION("chain in reverse declaration order") {
         Conn conns = {{2, 3, "text"}, {1, 2, "text"}, {SRC, 1, "tags"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 2, 3});
     }
@@ -69,7 +71,7 @@ TEST_CASE("store::lifecycleOrder") {
     SECTION("diamond join after both parents") {
         Conn conns = {
             {SRC, 1, "tags"}, {1, 3, "text"}, {SRC, 2, "tags"}, {2, 3, "text"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 2, 3});
     }
@@ -81,7 +83,7 @@ TEST_CASE("store::lifecycleOrder") {
     SECTION("join with late-declared parent edge") {
         Conn conns = {{SRC, 1, "tags"}, {SRC, 2, "tags"}, {2, 3, "text"},
                       {1, 3, "text"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 2, 3});
     }
@@ -91,7 +93,7 @@ TEST_CASE("store::lifecycleOrder") {
     // Order:  1, 2, 3               (both children after their parent 1)
     SECTION("fan-out from interior node") {
         Conn conns = {{SRC, 1, "tags"}, {1, 2, "text"}, {1, 3, "text"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 2, 3});
     }
@@ -103,7 +105,7 @@ TEST_CASE("store::lifecycleOrder") {
     // Order:  1, 2                 (both first-tier nodes, in first-seen order)
     SECTION("source fan-out") {
         Conn conns = {{SRC, 1, "tags"}, {SRC, 2, "tags"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 2});
     }
@@ -117,7 +119,7 @@ TEST_CASE("store::lifecycleOrder") {
     //                               cycle is reported for the 5->4 edge)
     SECTION("control sub-pipeline node excluded") {
         Conn conns = {{SRC, 1, "tags"}, {5, 4, "text"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1});
     }
@@ -129,7 +131,7 @@ TEST_CASE("store::lifecycleOrder") {
     //                               is placed after its reachable parent 1)
     SECTION("mixed reachability node included after reachable parent") {
         Conn conns = {{SRC, 1, "tags"}, {1, 4, "text"}, {5, 4, "text"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 4});
     }
@@ -140,7 +142,7 @@ TEST_CASE("store::lifecycleOrder") {
     //                               appears exactly once)
     SECTION("multi-lane same-pair dedup") {
         Conn conns = {{SRC, 1, "tags"}, {1, 2, "text"}, {1, 2, "json"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 2});
     }
@@ -156,15 +158,15 @@ TEST_CASE("store::lifecycleOrder") {
         Conn orderY = {
             {SRC, 2, "tags"}, {SRC, 1, "tags"}, {2, 3, "text"}, {1, 3, "text"}};
 
-        auto rx = engine::store::computeLifecycleOrder(orderX);
-        auto ry = engine::store::computeLifecycleOrder(orderY);
+        auto rx = store::computeLifecycleOrder(orderX);
+        auto ry = store::computeLifecycleOrder(orderY);
         REQUIRE_NO_ERROR(rx);
         REQUIRE_NO_ERROR(ry);
         REQUIRE(*rx == std::vector<int>{1, 2, 3});
         REQUIRE(*ry == std::vector<int>{2, 1, 3});
 
         // Same input twice -> identical output (no hash-order nondeterminism)
-        auto rx2 = engine::store::computeLifecycleOrder(orderX);
+        auto rx2 = store::computeLifecycleOrder(orderX);
         REQUIRE_NO_ERROR(rx2);
         REQUIRE(*rx2 == *rx);
     }
@@ -173,7 +175,7 @@ TEST_CASE("store::lifecycleOrder") {
     // Result: error                (a real cycle in the live pipeline)
     SECTION("cycle in reachable region errors") {
         Conn conns = {{SRC, 1, "tags"}, {1, 2, "text"}, {2, 1, "text"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_ERROR(order, Ec::InvalidParam, "Cycle detected");
     }
 
@@ -184,7 +186,7 @@ TEST_CASE("store::lifecycleOrder") {
     //                               it is neither ordered nor rejected)
     SECTION("cycle in unreachable region ignored") {
         Conn conns = {{SRC, 1, "tags"}, {2, 3, "text"}, {3, 2, "text"}};
-        auto order = engine::store::computeLifecycleOrder(conns);
+        auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1});
     }
@@ -206,11 +208,11 @@ TEST_CASE("store::lifecycleOrder") {
     SECTION("control-root diamond ordered as its own region") {
         Conn conns = {{7, 1, "text"}, {7, 2, "text"}, {1, 3, "text"},
                       {2, 3, "text"}};
-        auto region = engine::store::computeLifecycleOrder(conns, 7);
+        auto region = store::computeLifecycleOrder(conns, 7);
         REQUIRE_NO_ERROR(region);
         REQUIRE(*region == std::vector<int>{1, 2, 3});
 
-        auto head = engine::store::computeLifecycleOrder(conns, SRC, {7});
+        auto head = store::computeLifecycleOrder(conns, SRC, {7});
         REQUIRE_NO_ERROR(head);
         REQUIRE(head->empty());
     }
@@ -222,11 +224,11 @@ TEST_CASE("store::lifecycleOrder") {
     SECTION("source and control regions partition") {
         Conn conns = {{SRC, 1, "tags"}, {1, 2, "text"}, {7, 3, "text"},
                       {3, 4, "text"}};
-        auto head = engine::store::computeLifecycleOrder(conns, SRC, {7});
+        auto head = store::computeLifecycleOrder(conns, SRC, {7});
         REQUIRE_NO_ERROR(head);
         REQUIRE(*head == std::vector<int>{1, 2});
 
-        auto region = engine::store::computeLifecycleOrder(conns, 7, {7}, {1, 2});
+        auto region = store::computeLifecycleOrder(conns, 7, {7}, {1, 2});
         REQUIRE_NO_ERROR(region);
         REQUIRE(*region == std::vector<int>{3, 4});
     }
@@ -241,11 +243,11 @@ TEST_CASE("store::lifecycleOrder") {
     // per-region math only.
     SECTION("mixed boundary node is head-owned and excluded from control region") {
         Conn conns = {{SRC, 1, "tags"}, {7, 1, "text"}, {7, 2, "text"}};
-        auto head = engine::store::computeLifecycleOrder(conns, SRC, {7});
+        auto head = store::computeLifecycleOrder(conns, SRC, {7});
         REQUIRE_NO_ERROR(head);
         REQUIRE(*head == std::vector<int>{1});
 
-        auto region = engine::store::computeLifecycleOrder(conns, 7, {7}, {1});
+        auto region = store::computeLifecycleOrder(conns, 7, {7}, {1});
         REQUIRE_NO_ERROR(region);
         REQUIRE(*region == std::vector<int>{2});
     }
@@ -260,11 +262,11 @@ TEST_CASE("store::lifecycleOrder") {
     // This section only pins the primitive's per-region math.
     SECTION("data-fed control root joins its owner region as a boundary") {
         Conn conns = {{SRC, 1, "tags"}, {1, 7, "text"}, {7, 2, "text"}};
-        auto head = engine::store::computeLifecycleOrder(conns, SRC, {7});
+        auto head = store::computeLifecycleOrder(conns, SRC, {7});
         REQUIRE_NO_ERROR(head);
         REQUIRE(*head == std::vector<int>{1, 7});
 
-        auto region = engine::store::computeLifecycleOrder(conns, 7, {7}, {1, 7});
+        auto region = store::computeLifecycleOrder(conns, 7, {7}, {1, 7});
         REQUIRE_NO_ERROR(region);
         REQUIRE(*region == std::vector<int>{2});
     }
@@ -278,11 +280,11 @@ TEST_CASE("store::lifecycleOrder") {
     // data edge between the roots) is allowed; this pins the primitive's math.
     SECTION("nested control roots: outer region stops at the inner root") {
         Conn conns = {{7, 1, "text"}, {1, 8, "text"}, {8, 2, "text"}};
-        auto outer = engine::store::computeLifecycleOrder(conns, 7, {7, 8});
+        auto outer = store::computeLifecycleOrder(conns, 7, {7, 8});
         REQUIRE_NO_ERROR(outer);
         REQUIRE(*outer == std::vector<int>{1, 8});
 
-        auto inner = engine::store::computeLifecycleOrder(conns, 8, {7, 8});
+        auto inner = store::computeLifecycleOrder(conns, 8, {7, 8});
         REQUIRE_NO_ERROR(inner);
         REQUIRE(*inner == std::vector<int>{2});
     }
@@ -293,11 +295,11 @@ TEST_CASE("store::lifecycleOrder") {
     // Region 8:  2
     SECTION("detached inner root keeps its own region") {
         Conn conns = {{7, 1, "text"}, {8, 2, "text"}};
-        auto r7 = engine::store::computeLifecycleOrder(conns, 7, {7, 8});
+        auto r7 = store::computeLifecycleOrder(conns, 7, {7, 8});
         REQUIRE_NO_ERROR(r7);
         REQUIRE(*r7 == std::vector<int>{1});
 
-        auto r8 = engine::store::computeLifecycleOrder(conns, 8, {7, 8});
+        auto r8 = store::computeLifecycleOrder(conns, 8, {7, 8});
         REQUIRE_NO_ERROR(r8);
         REQUIRE(*r8 == std::vector<int>{2});
     }
@@ -306,7 +308,7 @@ TEST_CASE("store::lifecycleOrder") {
     // Region 7:  {}               (empty - the engine drives nothing for it)
     SECTION("root with no data children yields an empty region") {
         Conn conns = {{SRC, 1, "tags"}};
-        auto region = engine::store::computeLifecycleOrder(conns, 7, {7});
+        auto region = store::computeLifecycleOrder(conns, 7, {7});
         REQUIRE_NO_ERROR(region);
         REQUIRE(region->empty());
     }
@@ -315,7 +317,7 @@ TEST_CASE("store::lifecycleOrder") {
     // Result: error                (a real cycle in a live sub-pipeline)
     SECTION("cycle inside a control region errors") {
         Conn conns = {{7, 1, "text"}, {1, 2, "text"}, {2, 1, "text"}};
-        auto region = engine::store::computeLifecycleOrder(conns, 7);
+        auto region = store::computeLifecycleOrder(conns, 7);
         REQUIRE_ERROR(region, Ec::InvalidParam, "Cycle detected");
     }
 
@@ -324,7 +326,7 @@ TEST_CASE("store::lifecycleOrder") {
     // Region 7:  1, no error      (the cycle is outside the region, so ignored)
     SECTION("cycle outside the requested region ignored") {
         Conn conns = {{7, 1, "text"}, {2, 3, "text"}, {3, 2, "text"}};
-        auto region = engine::store::computeLifecycleOrder(conns, 7);
+        auto region = store::computeLifecycleOrder(conns, 7);
         REQUIRE_NO_ERROR(region);
         REQUIRE(*region == std::vector<int>{1});
     }
@@ -336,11 +338,11 @@ TEST_CASE("store::lifecycleOrder") {
     // node 1). This section pins the overlap the driver's rejection keys off.
     SECTION("overlapping control regions are both computed") {
         Conn conns = {{7, 1, "text"}, {8, 1, "text"}, {1, 2, "text"}};
-        auto r7 = engine::store::computeLifecycleOrder(conns, 7, {7, 8});
+        auto r7 = store::computeLifecycleOrder(conns, 7, {7, 8});
         REQUIRE_NO_ERROR(r7);
         REQUIRE(*r7 == std::vector<int>{1, 2});
 
-        auto r8 = engine::store::computeLifecycleOrder(conns, 8, {7, 8});
+        auto r8 = store::computeLifecycleOrder(conns, 8, {7, 8});
         REQUIRE_NO_ERROR(r8);
         REQUIRE(*r8 == std::vector<int>{1, 2});
     }
@@ -354,21 +356,21 @@ TEST_CASE("store::lifecycleOrder") {
         Conn orderY = {{7, 2, "text"}, {7, 1, "text"}, {2, 3, "text"},
                        {1, 3, "text"}};
 
-        auto rx = engine::store::computeLifecycleOrder(orderX, 7);
-        auto ry = engine::store::computeLifecycleOrder(orderY, 7);
+        auto rx = store::computeLifecycleOrder(orderX, 7);
+        auto ry = store::computeLifecycleOrder(orderY, 7);
         REQUIRE_NO_ERROR(rx);
         REQUIRE_NO_ERROR(ry);
         REQUIRE(*rx == std::vector<int>{1, 2, 3});
         REQUIRE(*ry == std::vector<int>{2, 1, 3});
 
-        auto rx2 = engine::store::computeLifecycleOrder(orderX, 7);
+        auto rx2 = store::computeLifecycleOrder(orderX, 7);
         REQUIRE_NO_ERROR(rx2);
         REQUIRE(*rx2 == *rx);
     }
 }
 
 //-----------------------------------------------------------------------------
-// Unit tests for engine::store::computeLifecycleRegions - the full partition
+// Unit tests for rocketride::store::computeLifecycleRegions - the full partition
 // (head region + one region per invoked node) and its ownership rules. Same
 // Conn/SRC conventions as above; `invoked` is the list of controls-table
 // targets (the invoked node indices).
@@ -382,7 +384,7 @@ TEST_CASE("store::lifecycleRegions") {
     SECTION("source and control regions partition") {
         Conn conns = {{SRC, 1, "tags"}, {7, 2, "text"}, {2, 3, "text"}};
         std::vector<int> invoked = {7};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_NO_ERROR(regions);
         REQUIRE(regions->head == std::vector<int>{1});
         REQUIRE(regions->control.size() == 1);
@@ -394,7 +396,7 @@ TEST_CASE("store::lifecycleRegions") {
     SECTION("reject node reachable from two control roots") {
         Conn conns = {{7, 1, "text"}, {8, 1, "text"}, {1, 2, "text"}};
         std::vector<int> invoked = {7, 8};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam, "reachable from two control roots");
     }
 
@@ -404,7 +406,7 @@ TEST_CASE("store::lifecycleRegions") {
     SECTION("reject data-fed control root that owns a sub-pipeline") {
         Conn conns = {{SRC, 1, "tags"}, {1, 7, "text"}, {7, 2, "text"}};
         std::vector<int> invoked = {7};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam,
                       "drives a sub-pipeline and is also data-fed");
     }
@@ -414,7 +416,7 @@ TEST_CASE("store::lifecycleRegions") {
     SECTION("allow data-fed invoked node with no sub-pipeline") {
         Conn conns = {{SRC, 1, "tags"}, {1, 7, "text"}};
         std::vector<int> invoked = {7};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_NO_ERROR(regions);
         REQUIRE(regions->head == std::vector<int>{1, 7});
         REQUIRE(regions->control.empty());
@@ -425,7 +427,7 @@ TEST_CASE("store::lifecycleRegions") {
     SECTION("reject nested control root data-fed by another") {
         Conn conns = {{7, 1, "text"}, {1, 8, "text"}, {8, 2, "text"}};
         std::vector<int> invoked = {7, 8};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam,
                       "drives a sub-pipeline and is also data-fed");
     }
@@ -435,7 +437,7 @@ TEST_CASE("store::lifecycleRegions") {
     SECTION("allow independent control roots (no data edge between them)") {
         Conn conns = {{7, 1, "text"}, {8, 2, "text"}};
         std::vector<int> invoked = {7, 8};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_NO_ERROR(regions);
         REQUIRE(regions->head.empty());
         REQUIRE(regions->control.size() == 2);
@@ -448,7 +450,7 @@ TEST_CASE("store::lifecycleRegions") {
     SECTION("duplicate invoked node collapses to one root") {
         Conn conns = {{7, 1, "text"}, {1, 2, "text"}};
         std::vector<int> invoked = {7, 7};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_NO_ERROR(regions);
         REQUIRE(regions->control.size() == 1);
         REQUIRE(regions->control[0].second == std::vector<int>{1, 2});
@@ -468,7 +470,7 @@ TEST_CASE("store::lifecycleRegions") {
         Conn conns = {{SRC, 1, "questions"}, {7, 2, "questions"},
                       {8, 3, "questions"}, {9, 4, "questions"}};
         std::vector<int> invoked = {7, 8, 9};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_NO_ERROR(regions);
         REQUIRE(regions->head == std::vector<int>{1});
         REQUIRE(regions->control.size() == 3);
@@ -492,7 +494,7 @@ TEST_CASE("store::lifecycleRegions") {
                       {4, 5, "t"},    {9, 6, "t"},    {6, 7, "t"},  {7, 8, "t"},
                       {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}, {13, 6, "t"}};
         std::vector<int> invoked = {9};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam, "must not be shared with the main");
     }
 
@@ -503,7 +505,7 @@ TEST_CASE("store::lifecycleRegions") {
                       {4, 5, "t"},    {9, 6, "t"},    {6, 7, "t"},  {7, 8, "t"},
                       {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}, {13, 7, "t"}};
         std::vector<int> invoked = {9};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam, "must not be shared with the main");
     }
 
@@ -514,7 +516,7 @@ TEST_CASE("store::lifecycleRegions") {
         Conn conns = {{SRC, 1, "t"}, {1, 2, "t"}, {2, 3, "t"}, {3, 4, "t"},
                       {4, 5, "t"},   {9, 6, "t"}, {6, 4, "t"}};
         std::vector<int> invoked = {9};
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam, "must not be shared with the main");
     }
 
@@ -528,10 +530,12 @@ TEST_CASE("store::lifecycleRegions") {
                       {4, 5, "t"},    {9, 6, "t"},    {6, 7, "t"}, {7, 8, "t"},
                       {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}};
         std::vector<int> invoked = {9, 9};  // invoked by C (3) and L (12)
-        auto regions = engine::store::computeLifecycleRegions(conns, invoked);
+        auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_NO_ERROR(regions);
         REQUIRE(regions->head.size() == 8);
         REQUIRE(regions->control.size() == 1);
         REQUIRE(regions->control[0] == std::pair<int, std::vector<int>>{9, {6, 7, 8}});
     }
 }
+
+}  // namespace rocketride::store

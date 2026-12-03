@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index {
+namespace rocketride::index {
 ErrorOr<std::vector<Text>> tokenize(TextView text) noexcept;
 
 bool searchWords(search::QueryCtx& ctx,
@@ -35,4 +35,4 @@ DocIdSet selectDocs(const WordDbRead& db,
 constexpr bool doesOpEvaluationRequireDocWords(
     const search::CompiledOp& op) noexcept;
 
-}  // namespace engine::index
+}  // namespace rocketride::index

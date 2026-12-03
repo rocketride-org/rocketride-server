@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace engine::net::rpc {
+namespace rocketride::net::rpc {
 
 // Types of rpcs, just two, request, reply
 APUTIL_DEFINE_ENUM(Type, 0, 3, NONE = 0, RQU, RPL);
 
 using ConnectionPtr = SharedPtr<class Connection>;
 
-}  // namespace engine::net::rpc
+}  // namespace rocketride::net::rpc

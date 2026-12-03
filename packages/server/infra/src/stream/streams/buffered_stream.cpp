@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::stream {
+namespace rocketride::stream {
 
 BufferedStream::BufferedStream(StreamPtr io, Options opts) noexcept(false)
     : Parent(_mv(io)), m_ioThread(_location, _tsd<' '>("I/O", mode(), path())) {
@@ -138,4 +138,4 @@ void BufferedStream::ioWriter() noexcept {
     }
 }
 
-}  // namespace engine::stream
+}  // namespace rocketride::stream

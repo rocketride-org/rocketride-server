@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::smb {
+namespace rocketride::file::smb {
 
 // Represents an SMB share
 struct Share {
@@ -80,4 +80,4 @@ struct Share {
     }
 };
 
-}  // namespace ap::file::smb
+}  // namespace rocketride::file::smb

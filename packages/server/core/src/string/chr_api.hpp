@@ -26,7 +26,7 @@
 // and bounds checking with templated character type handling
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Determine the length of a string view
 template <typename ChrT, typename TraitT>
@@ -105,66 +105,66 @@ inline auto Strcpy(DestChrT *dest, size_t len,
                         std::min(source.size() + 1, len));
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string
 
-namespace ap {
+namespace rocketride {
 
 #define Utf8len \
-    ::ap::string::Strlen<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Strlen<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 #define Utf8cmp \
-    ::ap::string::Strcmp<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Strcmp<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 #define Utf8icmp \
-    ::ap::string::Stricmp<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Stricmp<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 #define Utf8ncmp \
-    ::ap::string::Strncmp<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Strncmp<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 #define Utf8cpy \
-    ::ap::string::Strcpy<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Strcpy<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 #define Utf8chr \
-    ::ap::string::Strchr<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Strchr<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 #define Utf8cat \
-    ::ap::string::Strcat<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Strcat<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 #define Utf8eql \
-    ::ap::string::Streql<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Streql<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 #define Utf8ieql \
-    ::ap::string::Strieql<::ap::Utf8Chr, std::char_traits<::ap::Utf8Chr>>
+    ::rocketride::string::Strieql<::rocketride::Utf8Chr, std::char_traits<::rocketride::Utf8Chr>>
 
 #define Utf16len \
-    ::ap::string::Strlen<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Strlen<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 #define Utf16cmp \
-    ::ap::string::Strcmp<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Strcmp<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 #define Utf16icmp \
-    ::ap::string::Stricmp<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Stricmp<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 #define Utf16ncmp \
-    ::ap::string::Strncmp<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Strncmp<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 #define Utf16cpy \
-    ::ap::string::Strcpy<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Strcpy<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 #define Utf16chr \
-    ::ap::string::Strchr<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Strchr<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 #define Utf16cat \
-    ::ap::string::Strcat<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Strcat<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 #define Utf16eql \
-    ::ap::string::Streql<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Streql<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 #define Utf16ieql \
-    ::ap::string::Strieql<::ap::Utf16Chr, std::char_traits<::ap::Utf16Chr>>
+    ::rocketride::string::Strieql<::rocketride::Utf16Chr, std::char_traits<::rocketride::Utf16Chr>>
 
 #define Utf32len \
-    ::ap::string::Strlen<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Strlen<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 #define Utf32cmp \
-    ::ap::string::Strcmp<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Strcmp<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 #define Utf32icmp \
-    ::ap::string::Stricmp<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Stricmp<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 #define Utf32ncmp \
-    ::ap::string::Strncmp<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Strncmp<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 #define Utf32cpy \
-    ::ap::string::Strcpy<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Strcpy<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 #define Utf32chr \
-    ::ap::string::Strchr<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Strchr<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 #define Utf32cat \
-    ::ap::string::Strcat<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Strcat<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 #define Utf32eql \
-    ::ap::string::Streql<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Streql<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 #define Utf32ieql \
-    ::ap::string::Strieql<::ap::Utf32Chr, std::char_traits<::ap::Utf32Chr>>
+    ::rocketride::string::Strieql<::rocketride::Utf32Chr, std::char_traits<::rocketride::Utf32Chr>>
 
 #define Txtlen Utf8len
 #define Txtcmp Utf8cmp
@@ -176,4 +176,4 @@ namespace ap {
 #define Txteql Utf8eql
 #define Txtieql Utf8ieql
 
-}  // namespace ap
+}  // namespace rocketride

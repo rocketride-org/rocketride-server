@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace ap::time;
+namespace rocketride::time {
 
 TEST_CASE("time::zone") {
     auto utc = time::nowSystem();
@@ -39,3 +39,5 @@ TEST_CASE("time::zone") {
         utcSec - localSec);
     REQUIRE(offset == utcSec - localSec);
 }
+
+}  // namespace rocketride::time

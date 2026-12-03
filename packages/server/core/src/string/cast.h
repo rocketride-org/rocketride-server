@@ -23,10 +23,10 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 template <typename Character, typename Traits>
 std::ostream &operator<<(std::ostream &out,
                          const StrView<Character, Traits> &str) noexcept;
 
-}  // namespace ap::string
+}  // namespace rocketride::string

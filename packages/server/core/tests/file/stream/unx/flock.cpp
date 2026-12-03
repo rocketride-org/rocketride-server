@@ -23,35 +23,39 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::lock") {
     // Initialize a test file
-    auto path = testPath() / "file.txt";
+    auto path = test::testPath() / "file.txt";
     *file::put(path, "xyz"_tv);
 
     // When opened in read mode, all attempts to open in write or update modes
     // should fail
-    _using(file::FileStream readLocked(path, file::Mode::READ)) {
-        REQUIRE_NOTHROW(file::FileStream(path, file::Mode::STAT));
-        REQUIRE_NOTHROW(file::FileStream(path, file::Mode::READ));
-        REQUIRE_THROWS(file::FileStream(path, file::Mode::WRITE));
-        REQUIRE_THROWS(file::FileStream(path, file::Mode::UPDATE));
+    _using(FileStream readLocked(path, Mode::READ)) {
+        REQUIRE_NOTHROW(FileStream(path, Mode::STAT));
+        REQUIRE_NOTHROW(FileStream(path, Mode::READ));
+        REQUIRE_THROWS(FileStream(path, Mode::WRITE));
+        REQUIRE_THROWS(FileStream(path, Mode::UPDATE));
     }
 
     // When opened in write mode, the file is exclusively locked, and all other
     // attempts to open it should fail Opening in STAT mode should ignore locks,
     // though
-    _using(file::FileStream writeLocked(path, file::Mode::WRITE)) {
-        REQUIRE_NOTHROW(file::FileStream(path, file::Mode::STAT));
-        REQUIRE_THROWS(file::FileStream(path, file::Mode::READ));
-        REQUIRE_THROWS(file::FileStream(path, file::Mode::WRITE));
-        REQUIRE_THROWS(file::FileStream(path, file::Mode::UPDATE));
+    _using(FileStream writeLocked(path, Mode::WRITE)) {
+        REQUIRE_NOTHROW(FileStream(path, Mode::STAT));
+        REQUIRE_THROWS(FileStream(path, Mode::READ));
+        REQUIRE_THROWS(FileStream(path, Mode::WRITE));
+        REQUIRE_THROWS(FileStream(path, Mode::UPDATE));
     }
 
     // Same for update mode
-    _using(file::FileStream updateLocked(path, file::Mode::UPDATE)) {
-        REQUIRE_NOTHROW(file::FileStream(path, file::Mode::STAT));
-        REQUIRE_THROWS(file::FileStream(path, file::Mode::READ));
-        REQUIRE_THROWS(file::FileStream(path, file::Mode::WRITE));
-        REQUIRE_THROWS(file::FileStream(path, file::Mode::UPDATE));
+    _using(FileStream updateLocked(path, Mode::UPDATE)) {
+        REQUIRE_NOTHROW(FileStream(path, Mode::STAT));
+        REQUIRE_THROWS(FileStream(path, Mode::READ));
+        REQUIRE_THROWS(FileStream(path, Mode::WRITE));
+        REQUIRE_THROWS(FileStream(path, Mode::UPDATE));
     }
 }
+
+}  // namespace rocketride::file

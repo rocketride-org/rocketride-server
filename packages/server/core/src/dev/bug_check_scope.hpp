@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 inline auto bugCheckScope(bool check) noexcept {
     auto preCheck = dev::bugCheck();
@@ -31,4 +31,4 @@ inline auto bugCheckScope(bool check) noexcept {
                        [preCheck] { dev::bugCheck() = preCheck; }};
 }
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev

@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 // Global work executor accessor
 Executor &globalExecutor() noexcept {
@@ -31,4 +31,4 @@ Executor &globalExecutor() noexcept {
     return executor;
 }
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::db {
+namespace rocketride::index::db {
 
 //---------------------------------------------------------------------
 /// @details
@@ -32,12 +32,12 @@ namespace engine::index::db {
 ///     stores DocIds associated with given WordId. Consider it as
 ///     flat replacement for map.
 //---------------------------------------------------------------------
-class WordDocBucketArray : public ap::memory::BucketArrayBase<WordId, DocId> {
+class WordDocBucketArray : public memory::BucketArrayBase<WordId, DocId> {
 public:
     //---------------------------------------------------------
     // Constructor
     //---------------------------------------------------------
-    WordDocBucketArray(ap::memory::memory_resource *allocator) noexcept
+    WordDocBucketArray(memory::memory_resource *allocator) noexcept
         : BucketArrayBase(allocator) {}
 
     //---------------------------------------------------------
@@ -104,4 +104,4 @@ private:
     const uint16_t nodeAlignment =
         1;  // singly-linked list nodes alignment inside slabs
 };
-}  // namespace engine::index::db
+}  // namespace rocketride::index::db

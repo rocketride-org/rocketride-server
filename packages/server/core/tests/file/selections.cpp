@@ -23,10 +23,12 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::Selections") {
 #if ROCKETRIDE_PLAT_WIN
     SECTION("?") {
-        file::Selections matcher;
+        Selections matcher;
         matcher.addInclude("C:/Users?", 0);
         REQUIRE(!matcher.isIncluded("C:/Users"));
 
@@ -38,7 +40,7 @@ TEST_CASE("file::Selections") {
     }
 
     SECTION("/*") {
-        file::Selections matcher;
+        Selections matcher;
         matcher.addInclude("C:/Users/*", 0);
 
         REQUIRE(!matcher.isIncluded("C:/User"));
@@ -49,7 +51,7 @@ TEST_CASE("file::Selections") {
     }
 
     SECTION("*") {
-        file::Selections matcher;
+        Selections matcher;
         matcher.addInclude("C:/Users*", 0);
 
         REQUIRE(!matcher.isIncluded("C:/User"));
@@ -62,7 +64,7 @@ TEST_CASE("file::Selections") {
     }
 
     SECTION("[abc]") {
-        file::Selections matcher;
+        Selections matcher;
         matcher.addInclude("C:/Users[abc]", 0);
 
         REQUIRE(!matcher.isIncluded("C:/Usersd"));
@@ -77,7 +79,7 @@ TEST_CASE("file::Selections") {
     }
 
     SECTION("[a-c]") {
-        file::Selections matcher;
+        Selections matcher;
         matcher.addInclude("C:/Users[a-c]", 0);
 
         REQUIRE(!matcher.isIncluded("C:/Userd"));
@@ -92,7 +94,7 @@ TEST_CASE("file::Selections") {
     }
 
     SECTION("[^a-c]") {
-        file::Selections matcher;
+        Selections matcher;
         matcher.addInclude("C:/Users[^a-c]", 0);
 
         REQUIRE(matcher.isIncluded("C:/Usersd"));
@@ -109,14 +111,14 @@ TEST_CASE("file::Selections") {
     }
 
     SECTION("Search by file name") {
-        file::Selections matcher;
+        Selections matcher;
         matcher.addInclude("*file1.txt", 0);
         REQUIRE(matcher.isIncluded("C:/file1.txt"));
     }
 
     SECTION("Scan path detection") {
         SECTION("Two selections trailing glob") {
-            file::Selections matcher;
+            Selections matcher;
             matcher.addInclude("C:/Users[^a-c]", 0);
             auto scanList = matcher.resolve(false);
             LOG(Test, "Result", scanList);
@@ -124,7 +126,7 @@ TEST_CASE("file::Selections") {
         }
 
         SECTION("Redundant children") {
-            file::Selections matcher;
+            Selections matcher;
             matcher.addInclude("C:/Users/*", 0);
             matcher.addInclude("C:/Users/Downloads", 0);
             auto paths = *matcher.resolve(false);
@@ -134,11 +136,11 @@ TEST_CASE("file::Selections") {
         }
 
         SECTION("Case normalization") {
-            auto path1 = testPath();
+            auto path1 = test::testPath();
             REQUIRE(!file::mkdir(path1 / "A DIR"));
-            auto path2 = testPath();
+            auto path2 = test::testPath();
             REQUIRE(!file::mkdir(path2 / "Another DIR"));
-            file::Selections matcher;
+            Selections matcher;
             matcher.addInclude((TextView)(path1 / "a dir/*"), 0);
             matcher.addInclude((TextView)(path2 / "another dir/*"), 0);
             auto scanPaths = matcher.resolve(true);
@@ -150,7 +152,7 @@ TEST_CASE("file::Selections") {
         }
 
         SECTION("No failure on root") {
-            file::Selections matcher;
+            Selections matcher;
             matcher.addInclude("c:/windows/*", 0);
             auto scanPaths = matcher.resolve();
             REQUIRE(scanPaths);
@@ -160,7 +162,7 @@ TEST_CASE("file::Selections") {
     }
 #else
     SECTION("Trailing * should add base parent") {
-        file::Selections matcher;
+        Selections matcher;
         matcher.addInclude("/tmp/any*", 0);
         auto scanPaths = matcher.resolve();
         REQUIRE(scanPaths);
@@ -170,7 +172,7 @@ TEST_CASE("file::Selections") {
 #endif
 
     SECTION("Selection errors") {
-        file::Selections matcher;
+        Selections matcher;
 
         // If no selections, we used to error out here, but, for different types
         // of source endpoints, they may not actually have the concept of
@@ -190,7 +192,7 @@ TEST_CASE("file::Selections") {
         // REQUIRE(matcher.resolve().ccode() == APERR(Ec::InvalidSelection));
 
         // This directory will be a child of the application directory
-        // missingPath = application::execDir() / "shamalamadingdong";
+        // missingPath = app::execDir() / "shamalamadingdong";
         // REQUIRE_FALSE(file::exists(missingPath));
         // matcher.addInclude(missingPath, 0);
         // // The matcher will now include two selections-- one missing (from
@@ -203,7 +205,7 @@ TEST_CASE("file::Selections") {
         // selected-in-lieu parent REQUIRE(problems.size() == 2);
     }
     SECTION("Parent and Child with *") {
-        file::Selections matcher;
+        Selections matcher;
         json::Value includePaths;
         includePaths["include"][0]["path"] = "C:\\Parent\\Child\\*";
         includePaths["include"][1]["path"] = "C:\\Parent\\Child\\Child2\\*";
@@ -212,13 +214,13 @@ TEST_CASE("file::Selections") {
         includePaths["include"][3]["path"] = "C:\\Parent\\*";
         includePaths["include"][4]["path"] = "D:\\Parent\\*";
         matcher.addIncludes(includePaths);
-        std::vector<file::Path> paths = matcher.resolve();
+        std::vector<Path> paths = matcher.resolve();
         REQUIRE(paths.size() == 2);
         REQUIRE(paths[0] == "C:\\Parent");
         REQUIRE(paths[1] == "D:\\Parent");
     }
     SECTION("Parent and Child") {
-        file::Selections matcher;
+        Selections matcher;
         json::Value includePaths;
         includePaths["include"][0]["path"] = "C:\\Parent\\Child\\";
         includePaths["include"][1]["path"] = "C:\\Parent\\Child\\Child2\\";
@@ -227,9 +229,11 @@ TEST_CASE("file::Selections") {
         includePaths["include"][3]["path"] = "C:\\Parent\\";
         includePaths["include"][4]["path"] = "D:\\Parent\\";
         matcher.addIncludes(includePaths);
-        std::vector<file::Path> paths = matcher.resolve();
+        std::vector<Path> paths = matcher.resolve();
         REQUIRE(paths.size() == 2);
         REQUIRE(paths[0] == "C:");
         REQUIRE(paths[1] == "D:");
     }
 }
+
+}  // namespace rocketride::file

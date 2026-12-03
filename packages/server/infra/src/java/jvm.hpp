@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::java {
+namespace rocketride::java {
 // Forward declaration of utility functions
 Text renderJniError(jint error) noexcept;
 void onJvmCrash(TextView reason) noexcept;
@@ -428,4 +428,4 @@ inline void onJvmCrash(TextView reason) noexcept {
         LOG(Always, "Current JVM heap usage: {,s}",
             log::options().additionalMemoryUsed);
 }
-}  // namespace engine::java
+}  // namespace rocketride::java

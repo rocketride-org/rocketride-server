@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 #if ROCKETRIDE_PLAT_WIN
 using Client = class VssClient;
@@ -47,4 +47,4 @@ using MountMap = std::map<Path, Path::StrType>;
 
 using PathMap = std::map<Path, Path>;
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

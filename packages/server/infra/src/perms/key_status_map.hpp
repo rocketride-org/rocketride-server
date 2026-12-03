@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 template <typename MapT>
 class KeyStatusMap {
 public:
@@ -75,4 +75,4 @@ private:
     mutable async::SharedLock m_lock;
 };
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

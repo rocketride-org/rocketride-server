@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 namespace {
 
@@ -216,4 +216,4 @@ inline Error fromJsonAssign(const Value &j, T &result,
     return {};
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json

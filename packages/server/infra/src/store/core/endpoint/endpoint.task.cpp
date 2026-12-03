@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Writes a text string to the task output if it has been allowed
@@ -66,4 +66,4 @@ Error IServiceEndpoint::bindTask(task::IPipeTaskBase *pTask) noexcept {
     m_task = pTask;
     return {};
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

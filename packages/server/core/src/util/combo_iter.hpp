@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 // Combo iter is a class that walks two containers, and optionally
 // provides results to the ones that are not completed
@@ -80,4 +80,4 @@ private:
     typename ContainerT::iterator m_li, m_ri;
 };
 
-}  // namespace ap::util
+}  // namespace rocketride::util

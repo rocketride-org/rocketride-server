@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::async::work {
+namespace rocketride::async::work {
 
 void init() noexcept {
     ASSERTD_MSG(!globalExecutor().init(),
@@ -32,4 +32,4 @@ void init() noexcept {
 
 void deinit() noexcept { globalExecutor().deinit(); }
 
-}  // namespace ap::async::work
+}  // namespace rocketride::async::work

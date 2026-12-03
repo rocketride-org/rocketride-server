@@ -50,6 +50,8 @@
 
 #include "test.h"
 
+namespace rocketride::python {
+
 namespace py = pybind11;
 
 namespace {
@@ -106,16 +108,13 @@ void definePythonHelpers() {
 import sys as _rr_sys
 import threading as _rr_threading
 
-
 def rr_profiler_marker():
     return 1
-
 
 def rr_profiler_marker_calls(profiler):
     """Marker calls the last completed session captured."""
     return sum(e['ncall'] for e in (profiler._last_stats_data or [])
                if e['key'][2] == 'rr_profiler_marker')
-
 
 def rr_profiler_other_threads():
     """Thread ids other than the caller currently executing Python.
@@ -227,7 +226,7 @@ TEST_CASE("python::profiler::control") {
         threads.emplace_back([&] {
             for (int c = 0; c < kCallsPerThread; ++c) {
                 // Straight to LockPython: no __callPython, so no seam
-                engine::python::LockPython lock;
+                python::LockPython lock;
                 callMarker();
             }
             completion.signal();
@@ -380,3 +379,5 @@ TEST_CASE("python::profiler::pinned_across_sessions") {
                                    << "expected " << kCallsPerThread);
     REQUIRE(captured == kCallsPerThread);
 }
+
+}  // namespace rocketride::python

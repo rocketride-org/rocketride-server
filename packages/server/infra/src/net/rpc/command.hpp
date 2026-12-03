@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net::rpc {
+namespace rocketride::net::rpc {
 
 // A command extends a packet and adds some logical fields on top
 // of the inner custom type
@@ -99,4 +99,4 @@ public:
     using Reply = CommandReply<T>;
 };
 
-}  // namespace engine::net::rpc
+}  // namespace rocketride::net::rpc

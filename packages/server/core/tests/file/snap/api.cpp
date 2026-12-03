@@ -23,17 +23,19 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::snap") {
 #if 0
 	SECTION("create") {
 		for (auto persist : {true, false}) {
 			// Make a file to snapshot
-			auto test = testPath() / "test_file.txt";
+			auto test = test::testPath() / "test_file.txt";
 			REQUIRE(!file::put(test, "Hi there!"_tv));
 
 			// Snapshot just the volume we're running on
-			auto logScope = enableTestLogging(Lvl::Snap);
-			auto ctx = file::snap::create({ test }, persist);
+			auto logScope = test::enableTestLogging(Lvl::Snap);
+			auto ctx = snap::create({ test }, persist);
 			if (!ctx && ctx.ccode() == Ec::NotSupported) {
 				REQUIRE(!plat::IsWindows);
 				LOG(Test, "Skipping test, snapshots not supported on target platform");
@@ -47,8 +49,8 @@ TEST_CASE("file::snap") {
 			REQUIRE(ctx->snaps.size() == 1);
 
 			// Now map our path and try to read the file
-			auto mapped = file::snap::map(*ctx, test);
-			auto test2 = file::snap::map(*ctx, mapped);
+			auto mapped = snap::map(*ctx, test);
+			auto test2 = snap::map(*ctx, mapped);
 			REQUIRE(mapped != test2);
 			REQUIRE(mapped != test);
 			REQUIRE(*file::fetch<TextChr>(mapped) == "Hi there!"_tv);
@@ -60,14 +62,14 @@ TEST_CASE("file::snap") {
 	}
 
 	SECTION("list") {
-		auto ctx = file::snap::create({testPath()}, false);
+		auto ctx = snap::create({test::testPath()}, false);
 		if (!ctx && ctx.ccode() == Ec::NotSupported) {
 			REQUIRE(!plat::IsWindows);
 			LOG(Test, "Skipping test, snapshots not supported on target platform");
 			return;
 		}
 
-		auto listed = file::snap::list(false);
+		auto listed = snap::list(false);
 
 		LOG(Test, "Listed:", listed);
 		LOG(Test, "Checking for:", *ctx->snaps.begin());
@@ -79,7 +81,7 @@ TEST_CASE("file::snap") {
 		auto missingSnap = *ctx->snaps.begin();
 		ctx.reset();
 
-		listed = file::snap::list(false);
+		listed = snap::list(false);
 
 		LOG(Test, "Listed:", listed);
 		LOG(Test, "Checking for:", missingSnap);
@@ -88,12 +90,12 @@ TEST_CASE("file::snap") {
 
 	SECTION("json/detach/destroy") {
 		// Make a file to snapshot
-		auto test = testPath() / "test_file.txt";
+		auto test = test::testPath() / "test_file.txt";
 		REQUIRE(!file::put(test, "Hi there!"_tv));
 
 		// Snapshot just the volume we're running on
-		auto logScope = enableTestLogging(Lvl::Snap);
-		auto ctx = file::snap::create({ test }, true);
+		auto logScope = test::enableTestLogging(Lvl::Snap);
+		auto ctx = snap::create({ test }, true);
 		if (!ctx && ctx.ccode() == Ec::NotImplemented) {
 			REQUIRE(!plat::IsWindows);
 			LOG(Test, "Skipping test, snapshots not supported on target platform");
@@ -101,8 +103,8 @@ TEST_CASE("file::snap") {
 		}
 
 		// Now map our path and try to read the file
-		auto mapped = file::snap::map(*ctx, test);
-		auto test2 = file::snap::map(*ctx, mapped);
+		auto mapped = snap::map(*ctx, test);
+		auto test2 = snap::map(*ctx, mapped);
 		REQUIRE(mapped != test);
 		REQUIRE(test2 != mapped);
 		REQUIRE(*file::fetch<TextChr>(mapped) == "Hi there!"_tv);
@@ -112,7 +114,7 @@ TEST_CASE("file::snap") {
 		LOG(Test, "Json context", val);
 
 		// Detach the persistent snapshot, it will remain
-		file::snap::detach(*ctx);
+		snap::detach(*ctx);
 		REQUIRE(*file::fetch<TextChr>(mapped) == "Hi there!"_tv);
 
 		// Now resetting the context will not delete the snapshots
@@ -122,15 +124,15 @@ TEST_CASE("file::snap") {
 
 		for (auto destroy : {false, true}) {
 			// Marshal from json and re-test the map
-			ctx = _fj<file::snap::Context>(val);
-			auto mapped3 = file::snap::map(*ctx, test);
+			ctx = _fj<snap::Context>(val);
+			auto mapped3 = snap::map(*ctx, test);
 			REQUIRE(mapped3 != test);
-			auto res = file::snap::map(*ctx, mapped3);
+			auto res = snap::map(*ctx, mapped3);
 			REQUIRE(res == test);
 
 			// If we are to destroy it and verify its gone
 			if (destroy) {
-				REQUIRE(!file::snap::destroy(*ctx));
+				REQUIRE(!snap::destroy(*ctx));
 				REQUIRE(!file::fetch<TextChr>(mapped));
 			}
 			else {
@@ -143,3 +145,5 @@ TEST_CASE("file::snap") {
 	}
 #endif
 }
+
+}  // namespace rocketride::file

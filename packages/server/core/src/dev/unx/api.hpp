@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 inline Error dumpProcess() noexcept { return APERR(Ec::NotSupported); }
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev
