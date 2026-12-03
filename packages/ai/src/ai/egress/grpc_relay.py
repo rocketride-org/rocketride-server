@@ -1201,11 +1201,15 @@ class _Stream:
                     return
             elif kind == 'data':
                 data, size, ended = rest
-                if data:
-                    await self.down.send_data(self.stream_id, data)
-                    if self.traffic is not None:
-                        self.traffic.bytes_in += len(data)
-                self.up.ack(self.up_id, size)
+                try:
+                    if data:
+                        await self.down.send_data(self.stream_id, data)
+                        if self.traffic is not None:
+                            self.traffic.bytes_in += len(data)
+                finally:
+                    # sent or not (a cancel while the engine's window is shut),
+                    # the item taken from the queue gives the provider its window back
+                    self.up.ack(self.up_id, size)
                 if ended:
                     self.down.end_stream(self.stream_id)
                     return

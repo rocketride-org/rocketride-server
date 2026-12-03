@@ -48,6 +48,7 @@ import h2.config
 import h2.connection
 import h2.events
 import h2.exceptions
+import h2.settings
 import httpx
 import pytest
 from cryptography import x509
@@ -814,3 +815,98 @@ def test_a_cancelled_rpc_leaves_a_shared_connect_to_the_rpc_still_waiting(core, 
         release.set()
         response, _ = second.result(timeout=20)
     assert response == b'echo:two'
+
+
+class _HoldingProvider:
+    """A raw h2 server: it answers each call with its headers and one DATA frame of ``size`` bytes, then holds the stream open."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.listener = socket.socket()
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen(8)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def stop(self) -> None:
+        """Stop accepting."""
+        self.listener.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                sock, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
+
+    def _serve(self, sock: socket.socket) -> None:
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False, header_encoding=None))
+        conn.initiate_connection()
+        try:
+            sock.sendall(conn.data_to_send())
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                try:
+                    events = conn.receive_data(data)
+                except h2.exceptions.ProtocolError:
+                    break
+                for event in events:
+                    if isinstance(event, h2.events.DataReceived):
+                        conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                    elif isinstance(event, h2.events.StreamEnded):
+                        conn.send_headers(
+                            event.stream_id, [(b':status', b'200'), (b'content-type', b'application/grpc')]
+                        )
+                        conn.send_data(event.stream_id, b'x' * self.size)
+                sock.sendall(conn.data_to_send())
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+
+def test_data_the_engine_resets_while_its_window_is_shut_gives_the_provider_its_window_back(core, monkeypatch):
+    # CodeRabbit on #3674 (T8, T13): the reverse pump has taken the provider's
+    # DATA from the queue and waits for the engine's window when the engine
+    # resets the stream; the provider's window for that DATA still goes back,
+    # else each such reset shrinks the provider connection's window for good
+    size = 1000
+    upstream = _HoldingProvider(size)
+    acked = []
+    blocked = threading.Event()
+    real_ack = grpc_relay._Upstream.ack
+    real_send = grpc_relay._Downstream.send_data
+
+    def ack(self, stream_id, count):
+        acked.append(count)
+        real_ack(self, stream_id, count)
+
+    async def send_data(self, stream_id, data):
+        blocked.set()
+        await real_send(self, stream_id, data)
+
+    monkeypatch.setattr(grpc_relay._Upstream, 'ack', ack)
+    monkeypatch.setattr(grpc_relay._Downstream, 'send_data', send_data)
+    try:
+        relay = GrpcRelay(identity=_Identity(f'http://127.0.0.1:{upstream.port}'), types=_types(), allow_private=True)
+        sock, conn = _raw(_listen(core, relay))
+        with sock:
+            # the engine's streams open with no window: the relay can send it no DATA
+            conn.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 0})
+            conn.send_headers(1, _request_headers())
+            conn.send_data(1, _message(b'hi'), end_stream=True)
+            sock.sendall(conn.data_to_send())
+            seen = _events_until(
+                sock, conn, lambda events: any(isinstance(e, h2.events.ResponseReceived) for e in events)
+            )
+            assert any(isinstance(e, h2.events.ResponseReceived) for e in seen)
+            assert blocked.wait(10)
+
+            conn.reset_stream(1)
+            sock.sendall(conn.data_to_send())
+            assert _wait(lambda: sum(acked) == size), f'the provider got back {sum(acked)} of {size} bytes of window'
+    finally:
+        upstream.stop()
