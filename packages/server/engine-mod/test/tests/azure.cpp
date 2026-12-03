@@ -276,7 +276,8 @@ void requireEgress(const std::vector<test::StandInRequest> &requests) {
 /// An entry for a blob path under the account label
 Entry blobEntry(TextView path) {
     Url url;
-    if (auto ccode = Url::toUrl("azure", Path{_ts(Account, "/", path)}, url))
+    if (auto ccode = Url::toUrl(
+            "azure"_itv, engine::store::Path{_ts(Account, "/", path)}, url))
         throw ccode;
     Entry entry(url);
     entry.objectId("obj1");
@@ -295,7 +296,7 @@ TEST_CASE("azure: a scan lists a listed container's blobs through the proxy") {
     // What the scan reports of each entry: its name, whether a container,
     // its size
     std::vector<std::tuple<Text, bool, uint64_t>> found;
-    Path path{_ts(Account, "/alpha/docs")};
+    engine::store::Path path{_ts(Account, "/alpha/docs")};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
         found.emplace_back(entry.name(), entry.isContainer(),
                            entry.isContainer() ? 0 : entry.size());
@@ -329,7 +330,7 @@ TEST_CASE(
     REQUIRE_NO_ERROR(endpoint);
 
     std::vector<Text> containers;
-    Path path{Account};
+    engine::store::Path path{Account};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
         REQUIRE(entry.isContainer());
         containers.push_back(entry.name());
@@ -347,7 +348,7 @@ TEST_CASE("azure: a container the node does not list never leaves") {
     SECTION("a scan of another container") {
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
-        Path path{_ts(Account, "/gamma/docs")};
+        engine::store::Path path{_ts(Account, "/gamma/docs")};
         REQUIRE((*endpoint)->scanObjects(path,
                                          [](Entry &) -> Error { return {}; }));
     }
@@ -355,7 +356,7 @@ TEST_CASE("azure: a container the node does not list never leaves") {
     SECTION("a path under another account label") {
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
-        Path path{"other/alpha/docs"};
+        engine::store::Path path{"other/alpha/docs"};
         REQUIRE((*endpoint)->scanObjects(path,
                                          [](Entry &) -> Error { return {}; }));
     }
@@ -409,7 +410,7 @@ TEST_CASE(
     SECTION("stat") {
         auto missing = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(missing);
-        REQUIRE(!*missing);
+        REQUIRE(!missing.value());
 
         auto requests = rig.proxy.requests();
         REQUIRE(requests.size() == 1);
@@ -531,7 +532,7 @@ TEST_CASE("azure: a proxy refusal fails at once, never retried") {
         // stat reads a failed HEAD as a blob gone
         auto missing = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(missing);
-        REQUIRE(*missing);
+        REQUIRE(missing.value());
 
         // A delete the proxy refuses is the object's error, not a crash
         REQUIRE((*pipe)->removeObject(entry));
@@ -567,7 +568,7 @@ TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
     auto entry = blobEntry("alpha/docs/a.txt");
     auto missing = (*pipe)->stat(entry);
     REQUIRE_NO_ERROR(missing);
-    REQUIRE(!*missing);
+    REQUIRE(!missing.value());
 
     REQUIRE(rig.proxy.requests().size() == 1);
     REQUIRE(rig.trap.requests().empty());
