@@ -90,7 +90,7 @@ public:
         std::atomic<bool> loaded{false};
     };
 
-    Remote() noexcept(false) : m_mutex{makeShared<async::MutexLock>()} {}
+    Remote() noexcept(false) : m_mutex{std::make_shared<async::MutexLock>()} {}
 
     Remote(StreamPtr stream) noexcept(false) : Remote() { *open(_mv(stream)); }
 
@@ -624,7 +624,7 @@ private:
 
         return PaginatedVector<Type>(
             pageSize,
-            makeShared<DataSupplier, Pages>(_mv(pages), m_stream, m_mutex));
+            std::make_shared<DataSupplier, Pages>(_mv(pages), m_stream, m_mutex));
     }
 
     void load() noexcept(false) {

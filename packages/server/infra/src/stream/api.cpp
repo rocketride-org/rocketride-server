@@ -89,7 +89,7 @@ ErrorOr<StreamPtr> openBufferedStream(const Url &url,
     if (auto ccode = rawStreamPtr->open(url, mode)) return ccode;
 
     // Wrap the stream in a buffered stream
-    auto stream = makeShared<stream::BufferedStream>(
+    auto stream = std::make_shared<stream::BufferedStream>(
         rawStreamPtr,
         BufferedStream::Options{.bufferSize = 10_mb, .maxIoSize = 5_mb});
 

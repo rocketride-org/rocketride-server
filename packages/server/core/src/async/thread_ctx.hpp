@@ -75,7 +75,7 @@ public:
 
         // We use a shared ptr just so this constructs, this gets around
         // the requirement that any type must be copyable in the any var
-        auto data = makeShared<T>(std::forward<Args>(args)...);
+        auto data = std::make_shared<T>(std::forward<Args>(args)...);
         slot.data = data;
         slot.location = location;
         return *data;

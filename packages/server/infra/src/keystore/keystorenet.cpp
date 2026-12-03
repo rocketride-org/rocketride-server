@@ -51,7 +51,7 @@ Error KeyStoreNet::open(const Url &url) noexcept {
     }
 
     // Allocate the connection
-    m_cxn = makeUnique<net::rpc::Connection>();
+    m_cxn = std::make_unique<net::rpc::Connection>();
     if (!m_cxn) return APERR(Ec::InvalidRpc, "Unable to create a connection");
 
     // Now, connect it

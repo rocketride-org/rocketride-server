@@ -2879,7 +2879,7 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         if (!*def) continue;
 
         // One file per node type: a second file naming a type the walk
-        // already holds (in any letter case) stops the start, naming both,
+        // already std::holds_alternative (in any letter case) stops the start, naming both,
         // rather than standing in for the first by walk order and taking its
         // name, its form and its code
         const auto logicalType = (*def)->logicalType;

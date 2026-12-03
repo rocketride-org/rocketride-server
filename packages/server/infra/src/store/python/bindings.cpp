@@ -1094,7 +1094,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //-------------------------------------------------------------
     /// @details
     ///		Sends the engine's metrics snapshot now. The engine
-    ///		builds it through the entry point it holds (ai.web.metrics'
+    ///		builds it through the entry point it std::holds_alternative (ai.web.metrics'
     ///		_build_snapshot, bound once by _bindMetrics), writes the
     ///		>MET line, and only then marks it written (_snapshot_written),
     ///		which delivers its closed request trees: a snapshot that
