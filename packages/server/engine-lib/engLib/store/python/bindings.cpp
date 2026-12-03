@@ -292,46 +292,36 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 ///		it in flight and waits for it before the pipe can serve another
 ///		binding, so a call another thread started during this binding never
 ///		lands in the next. Every field read here is atomic: the check runs
-///		on whatever thread the node calls from
+///		on whatever thread the node calls from.
+///
+///		The filter instance is held weakly (R351): a handle kept past the
+///		endpoint's teardown finds it gone and is refused, where a raw
+///		pointer read freed memory. A call holds it strongly while it runs
+///		(BoundCall), so it is never freed under the call
 ///----------------------------------------------------------------------------
 struct BoundState {
-    IServiceFilterInstance *instance = nullptr;
+    ServiceInstanceWeak instance;
     uint64_t generation = 0;
+    std::string node;
     mutable std::atomic<bool> warned{false};
 
-    /// Whether the pipe still holds this binding
-    bool live() const noexcept {
-        if (!instance) return false;
-        const auto &pipe = instance->pipe;
+    /// Whether the pipe still holds this binding, for the instance a call
+    /// holds (none: the instance is gone)
+    bool live(const IServiceFilterInstance *held) const noexcept {
+        if (!held) return false;
+        const auto &pipe = held->pipe;
         return pipe && pipe->busy.load() && !pipe->closing.load() &&
                pipe->generation.load() == generation;
     }
 
-    /// Count a call in on the pipe and check the binding; refused, it is
-    /// counted out again. Returns the pipe to count the call out of
-    IServiceFilterInstancePipe *enter() const {
-        auto *pipe =
-            instance && instance->pipe ? instance->pipe.get() : nullptr;
-        if (pipe) pipe->inflight.fetch_add(1);
-        if (!live()) {
-            if (pipe) pipe->inflight.fetch_sub(1);
-            fail();
-        }
-        return pipe;
-    }
-
-    /// Refuse a use once the binding has ended (see fail)
-    void require() const {
-        if (!live()) fail();
-    }
+    /// Whether the binding still holds, looked at from outside a call
+    bool live() const noexcept { return live(instance.lock().get()); }
 
     /// The refusal: loud, naming the node, and logged once per instance (a
     /// worker retrying in a loop logs no more)
     [[noreturn]] void fail() const {
-        const std::string node =
-            instance ? std::string(instance->pipeType.id) : std::string("?");
         const std::string message =
-            node +
+            (node.empty() ? std::string("?") : node) +
             ": this instance belongs to a call that has finished (its pipe "
             "was put back); it acts for no caller any more. Work that "
             "outlives the call takes self.logger() inside it, and a sub-pipe "
@@ -339,6 +329,34 @@ struct BoundState {
         if (!warned.exchange(true)) LOG(Always, message);
         throw std::runtime_error(message);
     }
+};
+
+/// One call through a handle: holds the filter instance and its pipe for
+/// the call, counted in on the pipe and checked when it begins (refused,
+/// and counted out again, if the instance is gone or the binding ended),
+/// counted out when it ends, however it ends
+class BoundCall {
+public:
+    explicit BoundCall(const BoundState &state)
+        : m_instance(state.instance.lock()),
+          m_pipe(m_instance ? m_instance->pipe : ServicePipe{}) {
+        if (m_pipe) m_pipe->inflight.fetch_add(1);
+        if (!state.live(m_instance.get())) {
+            if (m_pipe) m_pipe->inflight.fetch_sub(1);
+            state.fail();
+        }
+    }
+    ~BoundCall() {
+        if (m_pipe) m_pipe->inflight.fetch_sub(1);
+    }
+    BoundCall(const BoundCall &) = delete;
+    BoundCall &operator=(const BoundCall &) = delete;
+
+    IServiceFilterInstance &instance() const noexcept { return *m_instance; }
+
+private:
+    ServiceInstance m_instance;
+    ServicePipe m_pipe;
 };
 
 /// A node's `instance`: the binding it was built for. Its class carries the
@@ -361,8 +379,9 @@ struct BoundInstance {
 py::object makeBoundInstance(IServiceFilterInstance *instance,
                              uint64_t generation) {
     auto state = std::make_shared<BoundState>();
-    state->instance = instance;
+    state->instance = instance->instance;
     state->generation = generation;
+    state->node = std::string(instance->pipeType.id);
     return py::cast(BoundInstance{state});
 }
 
@@ -378,10 +397,8 @@ static uint64_t parentTree(const py::object &parent) {
     if (parent.is_none()) return 0;
     if (py::isinstance<BoundInstance>(parent)) {
         const auto &bound = parent.cast<const BoundInstance &>();
-        auto *pipe = bound.state->enter();
-        const uint64_t traceId = uint64_t(bound.state->instance->pipe->traceId);
-        if (pipe) pipe->inflight.fetch_sub(1);
-        return traceId;
+        BoundCall call(*bound.state);
+        return uint64_t(call.instance().pipe->traceId);
     }
     if (py::isinstance<IServiceFilterInstance>(parent))
         return uint64_t(parent.cast<IServiceFilterInstance *>()->pipe->traceId);
@@ -416,25 +433,16 @@ struct RawAccess {
 
 /// A handle acts on its slot's filter instance while its binding lasts
 struct BoundAccess {
-    /// One call on the slot's filter instance: counted in on the pipe and
-    /// checked when it begins (refused if the binding ended), counted out
-    /// when it ends, however it ends
+    /// One call on the slot's filter instance (BoundCall)
     class Scope {
     public:
-        explicit Scope(BoundInstance &self)
-            : m_state(*self.state), m_pipe(m_state.enter()) {}
-        ~Scope() {
-            if (m_pipe) m_pipe->inflight.fetch_sub(1);
-        }
-        Scope(const Scope &) = delete;
-        Scope &operator=(const Scope &) = delete;
+        explicit Scope(BoundInstance &self) : m_call(*self.state) {}
         IServiceFilterInstance &instance() const noexcept {
-            return *m_state.instance;
+            return m_call.instance();
         }
 
     private:
-        const BoundState &m_state;
-        IServiceFilterInstancePipe *m_pipe;
+        BoundCall m_call;
     };
 };
 
@@ -1692,10 +1700,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             "targetObjectPath",
             through<BoundAccess, BoundInstance>(&targetObjectPath))
         .def("__repr__", [](const BoundInstance &self) -> std::string {
-            const auto *instance = self.state->instance;
-            return "<IBoundInstance " +
-                   (instance ? std::string(instance->pipeType.id)
-                             : std::string("?")) +
+            return "<IBoundInstance " + self.state->node +
                    (self.state->live() ? "" : " (its call has finished)") + ">";
         });
 

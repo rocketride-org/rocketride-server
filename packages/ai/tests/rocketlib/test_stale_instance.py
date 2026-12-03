@@ -139,6 +139,39 @@ loader.endLoad()
     assert len(logged) == 1 and 'response_1' in logged[0]
 
 
+def test_an_instance_kept_past_the_endpoints_teardown_is_refused_never_read(tmp_path):
+    """
+    A handle used after endLoad finds its filter instance gone and is refused (R351, item 1).
+
+    The handle held a raw pointer to the slot's filter instance, freed with
+    the endpoint: a use after endLoad read freed memory (CodeRabbit on #3703).
+    It holds the instance's weak pointer now, so the use is refused like any
+    other after the call, and its repr reads the name it kept.
+    """
+    lines = _server_lines(
+        tmp_path,
+        KEEP
+        + """
+loader.endLoad()
+del loader, target
+import gc
+gc.collect()
+case('after-teardown-sse', lambda: stale.sendSSE('thinking', note='stale'))
+case('after-teardown-read', lambda: stale.pipeId)
+case('after-teardown-method', lambda: write('stale'))
+print(f'REPR {stale!r}', flush=True)
+""",
+        check=True,
+    )
+    for name in ('after-teardown-sse', 'after-teardown-read', 'after-teardown-method'):
+        assert _case(lines, name) == 'refused RuntimeError', name
+    assert (
+        next(line for line in lines if line.startswith('REPR '))
+        == 'REPR <IBoundInstance response_1 (its call has finished)>'
+    )
+    assert not [f for f in _frames(lines, 'SSE*') if 'stale' in f]
+
+
 CHAIN = {
     'pipeline': {
         'source': 'prompt_1',
