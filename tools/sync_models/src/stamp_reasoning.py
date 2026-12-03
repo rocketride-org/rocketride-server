@@ -6,7 +6,9 @@ heuristic used by the merger to keep them in sync: a branch of the node's
 ``model`` selector whose model reasons gets ``{"name": "reasoning", "type":
 "constant", "default": true}``, which the chat path reads as the call's
 reasoning flag. It writes through ``patcher.patch`` like every other write,
-so nothing outside the selector changes and no branch loses a mark.
+so nothing outside the selector changes and no branch loses a mark. Like the
+sync, it adds no constant kind a node carries nowhere: a node none of whose
+branches pins ``reasoning`` (llm_ollama today) is left as it is.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ def main() -> int:
     for path in _PATHS:
         selector = read_selector(path)
         if 'reasoning' not in selector.constants:
-            print(f'  {path}: the node does not read a reasoning constant; skipped')
+            print(f'  {path}: no branch pins a reasoning constant; skipped')
             continue
         profiles = selector.profiles()
         changed = False

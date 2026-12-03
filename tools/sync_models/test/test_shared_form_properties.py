@@ -3,7 +3,8 @@ Pins how the patcher builds the branch of a newly added model.
 
 A new model's branch is wired like its siblings: it pins the token limits the
 node's model branches pin (a vision node's branches carry only the context
-window), and reasoning only on a node that reads it. Everything else the
+window), and reasoning only on a node some branch of which pins it already: a
+sync never adds a constant kind the node carries nowhere. Everything else the
 node's form shows (a vision node's prompts, the API key) is a property at the
 selector's level, shared by every branch, so a new branch needs nothing of it.
 
@@ -45,12 +46,14 @@ class TestSiblingShape:
     @pytest.mark.parametrize(
         'node, constants',
         [
-            # An LLM node pins both limits; its chat path reads reasoning
+            # Both limits, and reasoning, which some of its branches pin
             ('llm_openai', ('modelTotalTokens', 'modelOutputTokens', 'reasoning')),
-            # A vision node pins the context window only, and reads no reasoning
+            # An LLM node none of whose branches pins reasoning gets none
+            ('llm_gemini', ('modelTotalTokens', 'modelOutputTokens')),
+            # A vision node pins the context window only
             ('llm_vision_mistral', ('modelTotalTokens',)),
-            # A host pins the context window only, and is an LLM node
-            ('llm_gmi_cloud', ('modelTotalTokens', 'reasoning')),
+            # A host pins the context window only, and no reasoning although it is an LLM node
+            ('llm_gmi_cloud', ('modelTotalTokens',)),
             # An embedding node's branches pin nothing
             ('embedding_openai', ()),
             # The selector in propertyDefinitions, title-only branches

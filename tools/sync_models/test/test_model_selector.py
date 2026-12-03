@@ -135,7 +135,8 @@ _TWO_BRANCHES = """{
 \t\t\t\t\t"title": "M B",
 \t\t\t\t\t"properties": [
 \t\t\t\t\t\t{ "name": "modelTotalTokens", "type": "constant", "default": 1000 }, // checked by hand
-\t\t\t\t\t\t{ "name": "modelOutputTokens", "type": "constant", "default": 100 }
+\t\t\t\t\t\t{ "name": "modelOutputTokens", "type": "constant", "default": 100 },
+\t\t\t\t\t\t{ "name": "reasoning", "type": "constant", "default": true }
 \t\t\t\t\t]
 \t\t\t\t},
 \t\t\t\t"custom": { "title": "Custom model", "properties": ["x.customModel"] },
@@ -436,21 +437,38 @@ class TestRoundTrip:
 
 
 class TestStampReasoning:
-    def test_reasoning_models_of_a_local_node_are_stamped_once(self, tmp_path, monkeypatch):
+    def test_a_node_none_of_whose_branches_pins_reasoning_is_left_alone(self, tmp_path, monkeypatch):
         import stamp_reasoning
 
         path = _copy(tmp_path, 'llm_ollama')
-        original = path.read_text(encoding='utf-8')
+        before = path.read_bytes()
+        assert 'reasoning' not in read_selector(str(path)).constants
+        monkeypatch.chdir(tmp_path)
+
+        stamp_reasoning.main()
+
+        assert path.read_bytes() == before
+
+    def test_reasoning_models_are_stamped_once_where_a_branch_pins_it(self, tmp_path, monkeypatch):
+        import stamp_reasoning
+
+        # The real llm_ollama with one branch pinning reasoning, as a hand edit would
+        path = _copy(tmp_path, 'llm_ollama')
+        text = path.read_text(encoding='utf-8')
+        last = read_selector(str(path)).branches['qwen3:latest'].get('properties').items[-1]
+        pinned = ',\n\t\t\t\t\t\t{ "name": "reasoning", "type": "constant", "default": true }'
+        seeded = text[: last.end] + pinned + text[last.end :]
+        path.write_text(seeded, encoding='utf-8')
         monkeypatch.chdir(tmp_path)
 
         stamp_reasoning.main()
 
         stamped = {key for key, p in get_profiles(str(path)).items() if (p.get('capabilities') or {}).get('reasoning')}
         # The family fallback (OpenRouter is empty here): deepseek-r1 and qwen3 reason, llama does not
-        assert stamped and all(key.startswith(('deepseek-r1', 'qwen3')) for key in stamped)
+        assert all(key.startswith(('deepseek-r1', 'qwen3')) for key in stamped)
         assert 'deepseek-r1:7b' in stamped and 'llama3.3:latest' not in stamped
         text = path.read_text(encoding='utf-8')
-        assert _outside(text) == _outside(original)
+        assert _outside(text) == _outside(seeded)
         stamp_reasoning.main()
         assert path.read_text(encoding='utf-8') == text
 

@@ -10,7 +10,11 @@ shares; the node applies it only when the call's model reasons, which is the
 branch's ``reasoning`` constant. So the toggle stays right across model syncs
 exactly when the sync stamps ``reasoning`` right: on a new reasoning model, never
 on a non-reasoning one, never removed from a branch, and never written on a
-node that does not read it.
+node none of whose branches pins it.
+
+A sync never adds a constant kind that none of a node's branches carries
+already: Gemini's branches pin no ``reasoning``, so OpenRouter calling a Gemini
+model reasoning stamps nothing there, on an existing branch or a new one.
 """
 
 from __future__ import annotations
@@ -103,3 +107,35 @@ def test_a_node_that_reads_no_reasoning_never_gets_it(tmp_path):
     patch(str(target), profiles)
     assert _reasoning(target, 'gpt-9-vision') is None
     assert _reasoning(target, 'gpt-4.1') is None
+
+
+def _copy(tmp_path, node):
+    """A copy of a real node's services file."""
+    target = tmp_path / 'services.json'
+    shutil.copyfile(_NODES / node / 'services.json', target)
+    return target
+
+
+def test_an_llm_node_whose_branches_pin_no_reasoning_never_gets_it(tmp_path):
+    # Gemini is an llm node, but no branch of it pins reasoning: a sync adds no new constant kind
+    target = _copy(tmp_path, 'llm_gemini')
+    profiles = get_profiles(str(target))
+    assert not any('capabilities' in profile for profile in profiles.values())
+    profiles['models/gemini-3.1-pro-preview']['capabilities'] = {'reasoning': True}  # as OpenRouter says
+    profiles['models/gemini-test-9'] = _new('models/gemini-test-9', reasoning=True)
+    patch(str(target), profiles)
+    assert _reasoning(target, 'models/gemini-3.1-pro-preview') is None
+    assert _reasoning(target, 'models/gemini-test-9') is None
+    assert '"reasoning"' not in target.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('node', ['llm_openai', 'llm_anthropic', 'llm_mistral'])
+def test_a_node_whose_branches_pin_reasoning_still_gets_it(tmp_path, node):
+    target = _copy(tmp_path, node)
+    profiles = get_profiles(str(target))
+    key = next(k for k, p in profiles.items() if not (p.get('capabilities') or {}).get('reasoning'))
+    profiles[key]['capabilities'] = {'reasoning': True}
+    profiles['test-model-9'] = _new('test-model-9', reasoning=True)
+    patch(str(target), profiles)
+    assert _reasoning(target, key) is True
+    assert _reasoning(target, 'test-model-9') is True

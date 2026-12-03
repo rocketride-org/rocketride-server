@@ -37,9 +37,10 @@ constant, an inserted branch. Every other byte (comments, formatting,
 ``legacy.profiles``) is left as it was, and the result is checked to differ
 from the original only inside the selector. A write never deletes a branch
 and never touches ``custom``. A branch is written from the selector's
-constants only (``modelTotalTokens``, ``modelOutputTokens``, and ``reasoning``
-on a node that uses it), so no other profile field (``apikey``, ``base_url``,
-``serverbase``) can reach a branch.
+constants only (``modelTotalTokens``, ``modelOutputTokens``, ``reasoning``),
+and only of a kind some model branch of the node pins already, so no other
+profile field (``apikey``, ``base_url``, ``serverbase``) can reach a branch
+and no constant kind is introduced on a node that carries none of it.
 
 Formats refused
 ---------------
@@ -190,10 +191,10 @@ class ModelSelector:
     Attributes:
         path: The services file
         text: Its text as read
-        constants: The model constants the node's branches carry, in ``MODEL_CONSTANTS``
-            order: the token limits its model branches pin, and ``reasoning`` on a node
-            that reads it (an ``llm`` node, whose chat path reads the branch's
-            ``reasoning`` constant) or that pins it already
+        constants: The model constants the sync may write, in ``MODEL_CONSTANTS`` order:
+            only the kinds at least one of the node's model branches pins already. A
+            sync never adds a constant kind the node carries nowhere (``reasoning`` on
+            Gemini, whose branches pin none), on an existing branch or a new one
         held_leaves: Leaves every model branch supplies besides the model constants
             (``serverbase`` on a node whose driver needs a per-model endpoint). The sync
             writes none of them, so it adds no model to such a node: a branch without
@@ -240,13 +241,10 @@ class ModelSelector:
                 raise FormatError(f'sync_models cannot read {path}: branch {key!r} of "model" is not an object')
             self.branches[key] = value
 
+        # A sync never adds a constant kind none of the node's model branches carries
         models = [node for key, node in self.branches.items() if key != CUSTOM_BRANCH]
         pinned = {name for node in models for name in _constant_entries(node)}
-        class_type = data.get('classType') or []
-        reads_reasoning = 'llm' in class_type or 'reasoning' in pinned
-        self.constants: Tuple[str, ...] = tuple(
-            name for name in MODEL_CONSTANTS if (name == 'reasoning' and reads_reasoning) or name in pinned
-        )
+        self.constants: Tuple[str, ...] = tuple(name for name in MODEL_CONSTANTS if name in pinned)
         leaves = [self._leaves(node) for node in models]
         self.held_leaves: Tuple[str, ...] = tuple(sorted(set.intersection(*leaves))) if leaves else ()
 
