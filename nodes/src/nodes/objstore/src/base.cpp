@@ -345,6 +345,7 @@ S3Request IBaseEndpoint::makeRequest(const Url &url) noexcept {
         return {};
     }
     return makeRequest<S3Request>(path.toView());
+}
 
 //-----------------------------------------------------------------
 /// @details
