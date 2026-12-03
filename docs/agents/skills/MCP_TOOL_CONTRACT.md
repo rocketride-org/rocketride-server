@@ -88,7 +88,7 @@ chapters/console but **empty traces**.
 
 | Tool | Purpose |
 |---|---|
-| `list_integrations` | Bare: per-integration readiness rows. With `{name}`: field detail + `setup` instructions to relay to the user. Secret **values never transit MCP** — there is no `set_env`; credentials are configured out-of-band (env/account), and pipelines still reference `${ROCKETRIDE_*}`. |
+| `list_integrations` | Bare: per-integration readiness rows. With `{name}`: field detail + `setup` instructions to relay to the user. Secret **values never transit MCP** — there is no `set_env`; credentials are configured out-of-band (env/account), and pipelines still reference `${ROCKETRIDE_*}`. A row with `connection` runs on an Agent Connections connection of that type (status `connected`/`available`/`unconfirmed`/`unavailable here`, never `configured`, no wiring): relay its `setup` (add one in Settings > Agent Connections, choose it for the node). |
 
 ## Gaps the skills must compensate for (server-verified, current)
 

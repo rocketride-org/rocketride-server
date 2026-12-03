@@ -88,10 +88,31 @@ plain setting (see
 `credentials.catalog_from_definitions` walks each definition — including enum
 branches, groups and array items — and collects every `env`-carrying property.
 A node with no such property is not an integration and is never listed as
-needing setup.
+needing setup, unless it has a `credentials` block.
 
-Variable *names* are all the catalog and the tools ever handle — values never
-transit MCP.
+A node converted to Agent Connections has no `env` property: its definition
+carries a `credentials` block naming its credential type, and its key lives
+in a keyring connection that the person, a team or the workspace chooses for
+the node per pipeline. The catalog lists such a node too, with `connection`
+(the type) and `scopes` (as the block declares them). Its readiness comes from
+`client.credentials.list(type)`:
+
+| Status | When |
+|---|---|
+| `connected` | the caller sees at least one usable (active, servable) connection of the type: own, team or org |
+| `available` | they see none |
+| `unconfirmed` | a read failed; a failure is never read as none |
+| `unavailable here` | `credentials.types()` does not serve the type |
+
+It is never `configured`, since which connection a node runs on is chosen per
+pipeline, and it never has a `wiring`. Its `setup` says to add a connection of
+the type in Settings > Agent Connections and choose it for the node, and lists
+the caller's usable connections by `id`, `name` and `level` only. Both surfaces
+apply it: `list_integrations`, and `list_components` / `describe_component`
+(`list_components` lists such a node only when it is `connected`).
+
+Variable *names*, and connection ids, names and levels, are all the catalog and
+the tools ever handle: no value and no secret transits MCP.
 
 ## The widget workspace
 

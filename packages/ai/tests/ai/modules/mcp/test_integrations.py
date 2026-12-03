@@ -3,6 +3,8 @@
 `list_integrations`.
 """
 
+import json
+
 import pytest
 
 from ai.modules.mcp import credentials as credentials_mod
@@ -361,3 +363,139 @@ def test_shipped_tool_github_still_asks_for_a_token_without_env():
 
     assert result['status'] != 'configured'
     assert result['missing'] == ['ROCKETRIDE_GITHUB_TOKEN']
+
+
+# --- nodes that run on a keyring connection (R276) ----------------------------
+
+
+def _services_with_connection_nodes():
+    """An env node beside three converted nodes: no `env` property, a `credentials` block each."""
+    services = _services_with_catalog_nodes()
+    services['services'].update(
+        {
+            'llm_openai': {
+                'title': 'OpenAI',
+                'protocol': 'llm_openai',
+                'classType': ['llm'],
+                'properties': [{'name': 'model', 'type': 'string'}],
+                'credentials': {'type': 'openai', 'label': 'OpenAI'},
+            },
+            'llm_anthropic': {
+                'title': 'Anthropic',
+                'protocol': 'llm_anthropic',
+                'classType': ['llm'],
+                'credentials': {'type': 'anthropic', 'label': 'Anthropic'},
+            },
+            'llm_xai': {
+                'title': 'xAI',
+                'protocol': 'llm_xai',
+                'classType': ['llm'],
+                'credentials': {'type': 'xai', 'label': 'xAI'},
+            },
+        }
+    )
+    return services
+
+
+def _openai_record(**extra):
+    """A credentials.list record whose non-secret fields carry values no reply may repeat."""
+    return {
+        'id': 'conn-1',
+        'name': 'Team OpenAI',
+        'scope': 'team',
+        'scopeId': 'team-secret-id',
+        'scopeName': 'Research',
+        'type': 'openai',
+        'origin': 'https://private.example',
+        'status': 'active',
+        'fields': {'url': 'https://private.example'},
+        'scopes': [],
+        'canEdit': False,
+        **extra,
+    }
+
+
+def _connection_engine(**overrides):
+    kwargs = {
+        'services': _services_with_connection_nodes(),
+        'env_keys': [],
+        # xai is not served here; anthropic is served but nobody has one
+        'credential_types': [{'type': 'openai', 'label': 'OpenAI'}, {'type': 'anthropic', 'label': 'Anthropic'}],
+        'credential_records': {'openai': [_openai_record()], 'anthropic': []},
+    }
+    kwargs.update(overrides)
+    return FakeEngineClient(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_lists_connection_nodes_with_their_readiness():
+    engine = _connection_engine()
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {})
+
+    by_name = {row['name']: row for row in result['integrations']}
+    assert by_name['llm_openai'] == {
+        'name': 'llm_openai',
+        'title': 'OpenAI',
+        'status': 'connected',
+        'missing_count': 0,
+        'connection': 'openai',
+    }
+    assert by_name['llm_anthropic']['status'] == 'available'
+    assert by_name['llm_xai']['status'] == 'unavailable here'
+    # The env nodes keep their own readiness and carry no connection
+    assert by_name['store_pinecone']['status'] == 'available'
+    assert 'connection' not in by_name['store_pinecone']
+    # One types read, one list per served type, never one for xai
+    assert engine.credential_types_calls == 1
+    assert sorted(engine.credential_list_calls) == ['anthropic', 'openai']
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_a_failed_keyring_read_is_unconfirmed():
+    engine = _connection_engine(credential_types=RuntimeError('no keyring'))
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {})
+
+    by_name = {row['name']: row for row in result['integrations']}
+    assert {by_name[n]['status'] for n in ('llm_openai', 'llm_anthropic', 'llm_xai')} == {'unconfirmed'}
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_detail_of_a_connection_node_names_connections_only():
+    engine = _connection_engine()
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {'name': 'llm_openai'})
+
+    assert result['ok'] is True
+    assert result['status'] == 'connected'
+    assert result['connection'] == 'openai'
+    assert result['scopes'] == []
+    assert result['fields'] == []
+    assert 'wiring' not in result
+    assert result['setup']['connections'] == [{'id': 'conn-1', 'name': 'Team OpenAI', 'level': 'team'}]
+    assert 'Settings > Agent Connections' in result['setup']['how']
+    # No value of the connection reaches the model: not its fields, origin or owner
+    reply = json.dumps(result)
+    for leaked in ('https://private.example', 'team-secret-id', 'Research'):
+        assert leaked not in reply, leaked
+    # A connection node needs no variable read
+    assert engine.get_environment_keys_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_only_connection_nodes_skip_the_variable_read():
+    services = {'services': {k: v for k, v in _services_with_connection_nodes()['services'].items() if 'llm' in k}}
+    engine = _connection_engine(services=services)
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    await registry.handler('list_integrations')(engine, None, {})
+
+    assert engine.get_environment_keys_calls == 0

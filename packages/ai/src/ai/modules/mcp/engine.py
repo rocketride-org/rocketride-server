@@ -103,6 +103,8 @@ class EngineClient(Protocol):
         self, project_id: str, source: str, team_id: str = '', *, begin_seq: int = 0
     ) -> Dict[str, Any]: ...
     async def get_environment_keys(self) -> List[str]: ...
+    async def credential_types(self) -> List[Dict[str, Any]]: ...
+    async def credential_list(self, credential_type: str) -> List[Dict[str, Any]]: ...
     async def close(self) -> None: ...
 
 
@@ -433,6 +435,16 @@ class WsEngineClient:
 
     async def get_environment_keys(self) -> List[str]:
         return await self._guarded(lambda: self._client.account.get_environment_keys())
+
+    async def credential_types(self) -> List[Dict[str, Any]]:
+        # The credential types this server serves (rrext_credentials types);
+        # a node whose type is not among them cannot run here
+        return await self._guarded(lambda: self._client.credentials.types())
+
+    async def credential_list(self, credential_type: str) -> List[Dict[str, Any]]:
+        # The caller's connections of one type: their own, their teams' and
+        # the org's, whatever the status; a record never carries a secret
+        return await self._guarded(lambda: self._client.credentials.list(type=credential_type))
 
 
 def make_engine_client(config: Dict[str, Any]) -> EngineClient:

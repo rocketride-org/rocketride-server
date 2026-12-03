@@ -1,4 +1,6 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
+import json
+
 import pytest
 
 from ai.modules.mcp import credentials as creds
@@ -337,3 +339,250 @@ def test_array_row_credential_is_described_but_never_required_or_wired(required_
     assert state['status'] == 'configured'
     assert state['missing'] == []
     assert state['wiring'] == {'token': '${ROCKETRIDE_X_TOKEN}'}
+
+
+# --- nodes that run on a keyring connection (Agent Connections) -------------
+
+# Definitions as the engine resolves them: the `credentials` block is the type
+# it names (label, fields, auth templates) with the node's scopes as authored.
+# Neither node declares an `env` property: before R276 both dropped out.
+CONNECTION_DEFINITIONS = {
+    'llm_openai': {
+        'title': 'OpenAI',
+        'documentation': 'https://platform.openai.com/docs',
+        'properties': [{'name': 'model', 'type': 'string'}],
+        'credentials': {
+            'type': 'openai',
+            'label': 'OpenAI',
+            'description': 'The OpenAI API, with an API key.',
+            'properties': [{'name': 'apikey', 'path': 'apikey', 'secret': True}],
+            'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+        },
+    },
+    'store_qdrant': {
+        'title': 'Qdrant',
+        'credentials': {'type': 'qdrant', 'label': 'Qdrant', 'scopes': [{'field': 'collection'}]},
+    },
+}
+
+#: Values that must never reach a reply: a connection record's own fields.
+SECRET_SENTINELS = ('sk-never-sent', 'https://private.example', 'internal-collection', 'org-owner-id')
+
+
+def _record(id_, name, scope, status='active', **extra):
+    """A credentials.list record, its non-secret fields carrying values a reply must not repeat."""
+    return {
+        'id': id_,
+        'name': name,
+        'scope': scope,
+        'scopeId': 'org-owner-id',
+        'scopeName': 'Acme',
+        'type': 'openai',
+        'origin': 'https://private.example',
+        'status': status,
+        'fields': {'url': 'https://private.example', 'apikey': 'sk-never-sent'},
+        'scopes': ['internal-collection'],
+        'canEdit': True,
+        **extra,
+    }
+
+
+class _Keyring:
+    """A seam client answering credential_types / credential_list from fixed data."""
+
+    def __init__(self, types=('openai', 'qdrant'), records=None):
+        self.types = types
+        self.records = records or {}
+        self.list_calls = []
+
+    async def credential_types(self):
+        if isinstance(self.types, Exception):
+            raise self.types
+        return [{'type': kind, 'label': kind.title()} for kind in self.types]
+
+    async def credential_list(self, credential_type):
+        self.list_calls.append(credential_type)
+        answer = self.records.get(credential_type, [])
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _connection_spec(name='llm_openai'):
+    return creds.catalog_from_definitions(CONNECTION_DEFINITIONS)[name]
+
+
+def test_a_credentials_block_makes_an_integration_with_its_type_and_scopes():
+    catalog = creds.catalog_from_definitions(CONNECTION_DEFINITIONS)
+
+    assert sorted(catalog) == ['llm_openai', 'store_qdrant']
+    assert catalog['llm_openai'].connection == 'openai'
+    assert catalog['llm_openai'].connection_label == 'OpenAI'
+    assert catalog['llm_openai'].scopes == ()
+    assert catalog['llm_openai'].fields == ()
+    assert catalog['store_qdrant'].connection == 'qdrant'
+    assert catalog['store_qdrant'].scopes == ({'field': 'collection'},)
+
+
+def test_an_authored_block_without_a_label_falls_back_to_the_type():
+    catalog = creds.catalog_from_definitions({'llm_x': {'title': 'X', 'credentials': {'type': 'xai'}}})
+
+    assert catalog['llm_x'].connection_label == 'xai'
+
+
+@pytest.mark.parametrize('block', [None, 'openai', {}, {'type': ''}, {'type': 7}])
+def test_a_block_naming_no_type_is_not_a_connection(block):
+    catalog = creds.catalog_from_definitions({'llm_x': {'title': 'X', 'credentials': block}})
+
+    assert catalog == {}
+
+
+async def test_one_own_team_or_org_connection_is_connected():
+    for scope in ('user', 'team', 'org'):
+        keyring = _Keyring(records={'openai': [_record('c1', 'Shared key', scope)]})
+        connections = await creds.fetch_connections(keyring, ['openai'])
+
+        state = creds.evaluate(_connection_spec(), None, connections)
+
+        assert state['status'] == creds.CONNECTED, scope
+        assert state['connections'] == [{'id': 'c1', 'name': 'Shared key', 'level': scope}]
+
+
+async def test_no_usable_connection_is_available():
+    # A disabled connection and one the proxy will not serve cannot run the node
+    records = [_record('c1', 'Off', 'user', status='disabled'), _record('c2', 'Broken', 'org', problem='bad origin')]
+    keyring = _Keyring(records={'openai': records})
+    connections = await creds.fetch_connections(keyring, ['openai'])
+
+    state = creds.evaluate(_connection_spec(), None, connections)
+
+    assert state['status'] == creds.AVAILABLE
+    assert state['connections'] == []
+
+
+async def test_a_failed_list_is_unconfirmed_never_available():
+    keyring = _Keyring(records={'openai': RuntimeError('keyring down')})
+    connections = await creds.fetch_connections(keyring, ['openai'])
+
+    state = creds.evaluate(_connection_spec(), None, connections)
+
+    assert state['status'] == creds.UNCONFIRMED
+
+
+async def test_a_list_answer_that_is_not_a_list_is_unconfirmed():
+    keyring = _Keyring(records={'openai': {'credentials': []}})
+    connections = await creds.fetch_connections(keyring, ['openai'])
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+
+
+@pytest.mark.parametrize('failure', [RuntimeError('no rrext_credentials'), None])
+async def test_a_failed_types_read_is_unconfirmed_and_lists_nothing(failure):
+    # None stands for an answer that is not a list: it says nothing about
+    # what is served, so it must not make every type unavailable here
+    keyring = _Keyring(types=failure, records={'openai': [_record('c1', 'Mine', 'user')]})
+    connections = await creds.fetch_connections(keyring, ['openai'])
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert keyring.list_calls == []
+
+
+async def test_a_type_the_server_does_not_serve_is_unavailable_here_and_never_read():
+    keyring = _Keyring(types=('qdrant',), records={'openai': [_record('c1', 'Mine', 'user')]})
+    connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNAVAILABLE_HERE
+    assert keyring.list_calls == ['qdrant']
+
+
+def test_connections_never_read_are_unconfirmed():
+    assert creds.evaluate(_connection_spec(), ['ROCKETRIDE_OPENAI_KEY'])['status'] == creds.UNCONFIRMED
+
+
+async def test_each_type_is_read_once():
+    keyring = _Keyring()
+
+    await creds.fetch_connections(keyring, ['openai', 'qdrant', 'openai'])
+
+    assert sorted(keyring.list_calls) == ['openai', 'qdrant']
+
+
+async def test_a_connection_node_is_never_configured_and_never_has_a_wiring():
+    keyring = _Keyring(records={'openai': [_record('c1', 'Mine', 'user')]})
+    connections = await creds.fetch_connections(keyring, ['openai'])
+    spec = _connection_spec()
+
+    described = creds.describe_state(spec, creds.evaluate(spec, None, connections))
+
+    assert described['status'] == creds.CONNECTED
+    assert 'wiring' not in described
+    assert described['connection'] == 'openai'
+    assert described['scopes'] == []
+    # Even connected, the connection still has to be chosen for the node
+    assert 'choose it for this node' in described['setup']['how']
+
+
+async def test_the_setup_block_lists_connections_by_id_name_and_level_only():
+    # The reply goes to a third-party model: no field value, origin, owner or
+    # allowed scope of a connection may ride in it, and no secret ever
+    records = [_record('c1', 'Mine', 'user'), _record('c2', 'Team key', 'team'), _record('c3', 'Org key', 'org')]
+    keyring = _Keyring(records={'openai': records})
+    connections = await creds.fetch_connections(keyring, ['openai'])
+    spec = _connection_spec()
+
+    described = creds.describe_state(spec, creds.evaluate(spec, None, connections))
+
+    setup = described['setup']
+    assert setup['connections'] == [
+        {'id': 'c1', 'name': 'Mine', 'level': 'user'},
+        {'id': 'c2', 'name': 'Team key', 'level': 'team'},
+        {'id': 'c3', 'name': 'Org key', 'level': 'org'},
+    ]
+    assert 'Add a new OpenAI connection in RocketRide: Settings > Agent Connections' in setup['how']
+    assert setup['label'] == 'OpenAI'
+    reply = json.dumps(described)
+    for sentinel in SECRET_SENTINELS:
+        assert sentinel not in reply, sentinel
+    assert 'value' not in setup
+    assert all(set(row) == set(creds.CONNECTION_ROW_KEYS) for row in setup['connections'])
+
+
+async def test_the_setup_block_of_a_scoped_node_says_what_the_connection_must_allow():
+    keyring = _Keyring()
+    connections = await creds.fetch_connections(keyring, ['qdrant'])
+    spec = _connection_spec('store_qdrant')
+
+    described = creds.describe_state(spec, creds.evaluate(spec, None, connections))
+
+    assert described['status'] == creds.AVAILABLE
+    assert described['scopes'] == [{'field': 'collection'}]
+    assert 'must allow' in described['setup']['how']
+
+
+async def test_an_unavailable_type_says_this_server_cannot_run_the_node():
+    keyring = _Keyring(types=())
+    connections = await creds.fetch_connections(keyring, ['openai'])
+    spec = _connection_spec()
+
+    setup = creds.describe_state(spec, creds.evaluate(spec, None, connections))['setup']
+
+    assert 'does not serve OpenAI connections' in setup['how']
+    assert setup['connections'] == []
+
+
+async def test_an_unconfirmed_setup_block_says_the_read_failed():
+    keyring = _Keyring(types=RuntimeError('down'))
+    connections = await creds.fetch_connections(keyring, ['openai'])
+    spec = _connection_spec()
+
+    setup = creds.describe_state(spec, creds.evaluate(spec, None, connections))['setup']
+
+    assert 'could not be read' in setup['note']
+
+
+def test_needs_env_keys_and_connection_kinds_split_the_catalog():
+    catalog = creds.catalog_from_definitions({**DEFINITIONS, 'llm_openai': CONNECTION_DEFINITIONS['llm_openai']})
+
+    assert creds.needs_env_keys(catalog.values()) is True
+    assert creds.needs_env_keys([catalog['llm_openai']]) is False
+    assert creds.connection_kinds(catalog.values()) == ['openai']

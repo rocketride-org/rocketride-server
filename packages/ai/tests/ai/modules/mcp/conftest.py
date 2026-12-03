@@ -89,6 +89,8 @@ class FakeEngineClient:
         fs_get_url_result='https://signed.example/f?sig=abc',
         env_keys=None,
         auth=None,
+        credential_types=None,
+        credential_records=None,
     ):
         self._tasks = (
             tasks
@@ -184,6 +186,14 @@ class FakeEngineClient:
         self.auth = auth
         self._env_keys = env_keys if env_keys is not None else []
         self.get_environment_keys_calls = 0
+        # -- Agent Connections (credentials.types / credentials.list) --
+        # credential_types: the types the server serves ([{type, label, ...}])
+        # or an exception to raise; credential_records: type -> the records
+        # credentials.list answers for it, or an exception to raise.
+        self._credential_types = credential_types if credential_types is not None else []
+        self._credential_records = credential_records if credential_records is not None else {}
+        self.credential_types_calls = 0
+        self.credential_list_calls = []
         self.closed = False
         self.close_calls = 0
 
@@ -381,6 +391,19 @@ class FakeEngineClient:
         if isinstance(self._env_keys, Exception):
             raise self._env_keys
         return list(self._env_keys)
+
+    async def credential_types(self):
+        self.credential_types_calls += 1
+        if isinstance(self._credential_types, Exception):
+            raise self._credential_types
+        return [dict(entry) for entry in self._credential_types]
+
+    async def credential_list(self, credential_type):
+        self.credential_list_calls.append(credential_type)
+        answer = self._credential_records.get(credential_type, [])
+        if isinstance(answer, Exception):
+            raise answer
+        return [dict(record) for record in answer]
 
     async def close(self):
         self.close_calls += 1
