@@ -1458,6 +1458,32 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
                     "deny": [{ "url": "^/pkg\\.Service/Drop$", "queryNames": "^a$" }] })js"_json,
              "whose rules judge no query"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "unprefixed": true })js"_json,
+             "has the transport grpc, which is not served \"unprefixed\""},
+            // "grpcMetadata": the engine metadata a gRPC type lets through beyond gRPC's own
+            {R"js({ "grpcMetadata": ["x-custom"] })js"_json,
+             "has \"grpcMetadata\", which only a type whose transport is grpc has"},
+            {R"js({ "transport": "http", "grpcMetadata": [] })js"_json,
+             "has \"grpcMetadata\", which only a type whose transport is grpc has"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": "x-custom" })js"_json,
+             "has a \"grpcMetadata\" that is not a list of header names"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x custom"] })js"_json,
+             "has a \"grpcMetadata\" entry that is not a header name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": [1] })js"_json,
+             "has a \"grpcMetadata\" entry that is not a header name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["X-Custom"] })js"_json,
+             "has a \"grpcMetadata\" entry that is not lower case"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["authorization"] })js"_json,
+             "has \"grpcMetadata\" naming \"authorization\", a credential"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["cookie"] })js"_json,
+             "naming \"cookie\", a credential"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-rr-engine"] })js"_json,
+             "naming \"x-rr-engine\", a credential, one of its slots or a header the proxy writes"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-key"],
+                    "auth": [{ "type": "header", "name": "X-Key", "value": "$apikey" }] })js"_json,
+             "naming \"x-key\", a credential, one of its slots"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-a", "x-a"] })js"_json,
+             "names a header twice in \"grpcMetadata\""},
             // "unprefixed": a flag, on a type whose credential goes in headers only
             {R"js({ "unprefixed": "yes" })js"_json,
              "has an \"unprefixed\" that is not true or false"},
@@ -1540,10 +1566,10 @@ TEST_CASE("store::Services::credentialTypes") {
         auto grpcDef = resolveDefinition(credentialNode(grpcType));
         REQUIRE_NO_ERROR(grpcDef);
 
-        // ... served unprefixed on the HTTP listener as well (weaviate-client's REST half)
-        auto bothLanes = grpcType;
-        bothLanes["unprefixed"] = true;
-        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(bothLanes)));
+        // ... letting engine metadata of its own through (none by default)
+        auto withMetadata = grpcType;
+        withMetadata["grpcMetadata"] = R"js(["x-custom", "x-request-id"])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(withMetadata)));
 
         // An HTTP type may say so, and may base64 a header too (Basic auth)
         auto httpType = ownType();
@@ -1616,6 +1642,18 @@ TEST_CASE("store::Services::credentialTypes") {
              "has \"token\", which a login type"},
             {R"js({ "refresh": "google" })js"_json,
              "has \"refresh\", which a login type"},
+            // ... nor any that picks the relay serving a type (E4): the login
+            // lane serves it whatever they say, so they are refused, not ignored
+            {R"js({ "transport": "grpc" })js"_json,
+             "has \"transport\", which a login type"},
+            {R"js({ "transport": "http" })js"_json,
+             "has \"transport\", which a login type"},
+            {R"js({ "grpcServices": ["pkg.Service"] })js"_json,
+             "has \"grpcServices\", which a login type"},
+            {R"js({ "unprefixed": true })js"_json,
+             "has \"unprefixed\", which a login type"},
+            {R"js({ "grpcMetadata": ["x-custom"] })js"_json,
+             "has \"grpcMetadata\", which a login type"},
             // Its origin: a host and a port, each a field or a literal
             {R"js({ "origin": null })js"_json, "has no \"origin\""},
             {R"js({ "origin": "$host" })js"_json,

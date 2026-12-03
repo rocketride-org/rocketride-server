@@ -110,12 +110,12 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 21> TypeKeys{
+static constexpr std::array<const char *, 22> TypeKeys{
     "label",      "description",  "properties",   "origin",     "auth",
     "allow",      "deny",         "bodyTargets",  "usage",      "includeUsage",
     "clientBase", "authorize",    "token",        "refresh",    "protocol",
     "tiers",      "regions",      "hostLabels",   "transport",  "grpcServices",
-    "unprefixed"};
+    "unprefixed", "grpcMetadata"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1084,10 +1084,10 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 12> HttpOnlyKeys{
-    "allow",        "deny",      "bodyTargets", "clientBase", "usage",
-    "includeUsage", "authorize", "token",       "refresh",    "transport",
-    "grpcServices", "unprefixed"};
+static constexpr std::array<const char *, 13> HttpOnlyKeys{
+    "allow",        "deny",       "bodyTargets", "clientBase", "usage",
+    "includeUsage", "authorize",  "token",       "refresh",    "transport",
+    "grpcServices", "unprefixed", "grpcMetadata"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1473,11 +1473,18 @@ static Text checkTransport(const json::Value &decl) {
          (decl["transport"].asString() != "http" && !grpc)))
         return "has a \"transport\" that is not \"http\" or \"grpc\"";
     if (!grpc) {
-        if (decl.isMember("grpcServices"))
-            return "has \"grpcServices\", which only a type whose transport is "
-                   "grpc has";
+        for (const auto *key : {"grpcServices", "grpcMetadata"})
+            if (decl.isMember(key))
+                return _ts("has \"", key,
+                           "\", which only a type whose transport is grpc has");
         return {};
     }
+
+    // Never served unprefixed too: that route is HTTP's, and would carry a
+    // query a gRPC type's rules never judge
+    if (decl.isMember("unprefixed") && decl["unprefixed"].isBool() &&
+        decl["unprefixed"].asBool())
+        return "has the transport grpc, which is not served \"unprefixed\"";
 
     // What a gRPC stream can carry: metadata, and nothing of HTTP's
     for (const auto &entry : decl["auth"])
@@ -1510,6 +1517,44 @@ static Text checkTransport(const json::Value &decl) {
         if (std::find(seen.begin(), seen.end(), service.asString()) != seen.end())
             return "names a service twice in \"grpcServices\"";
         seen.push_back(service.asString());
+    }
+
+    // The engine metadata it lets through beyond gRPC's own: lower-case
+    // header names, none a credential, one of its slots or one the proxy writes
+    if (decl.isMember("grpcMetadata")) {
+        const auto &metadata = decl["grpcMetadata"];
+        if (!metadata.isArray())
+            return "has a \"grpcMetadata\" that is not a list of header names";
+        std::vector<std::string> named;
+        for (const auto &entry : metadata) {
+            if (!entry.isString() || !isWord(entry.asString(), "-_.", 128))
+                return "has a \"grpcMetadata\" entry that is not a header name";
+            const std::string name = entry.asString();
+            for (const char c : name)
+                if (c >= 'A' && c <= 'Z')
+                    return "has a \"grpcMetadata\" entry that is not lower case";
+            bool forbidden = false;
+            for (const auto *reserved : ProxyHeaders)
+                if (name == reserved) forbidden = true;
+            for (const auto *credential :
+                 {"authorization", "x-api-key", "api-key", "proxy-authorization", "cookie"})
+                if (name == credential) forbidden = true;
+            // a slot's name in any case (the proxy reads header names lower-cased)
+            for (const auto &slot : decl["auth"]) {
+                if (!slot["name"].isString()) continue;
+                std::string lowered = slot["name"].asString();
+                for (auto &c : lowered)
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                if (lowered == name) forbidden = true;
+            }
+            if (forbidden)
+                return _ts("has \"grpcMetadata\" naming \"", name,
+                           "\", a credential, one of its slots or a header the "
+                           "proxy writes");
+            if (std::find(named.begin(), named.end(), name) != named.end())
+                return "names a header twice in \"grpcMetadata\"";
+            named.push_back(name);
+        }
     }
     return {};
 }

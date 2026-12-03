@@ -923,6 +923,13 @@ def test_what_every_type_shares_holds_for_a_login_type_too():
         ('authorize', 'google'),
         ('token', 'google'),
         ('refresh', 'google'),
+        # nor any member that picks the relay serving a type (E4): the login
+        # lane serves it whatever they say, so they are refused, not ignored
+        ('transport', 'grpc'),
+        ('transport', 'http'),
+        ('grpcServices', ['pkg.Service']),
+        ('unprefixed', True),
+        ('grpcMetadata', ['x-custom']),
     ],
 )
 def test_a_login_type_takes_none_of_the_http_lanes_members(key, value):
@@ -1883,6 +1890,20 @@ def test_a_plain_slot_is_read_as_before():
         ({'usage': 'openai'}, 'has no usage parser'),
         ({'deny': [{'url': r'^/pkg\.S/Drop$', 'query': {'a': '^b$'}}]}, 'judge no query'),
         ({'deny': [{'url': r'^/pkg\.S/Drop$', 'queryNames': '^a$'}]}, 'judge no query'),
+        # never served unprefixed too: that route is HTTP's
+        ({'unprefixed': True}, 'not served unprefixed'),
+        # an empty bodyTargets list too (the list check meets it first): a gRPC type has none at all
+        ({'bodyTargets': []}, 'bodyTargets'),
+        ({'grpcServices': ['a' * 257]}, 'not a gRPC service name'),
+        # the engine metadata it lets through: lower-case header names, never a credential or slot
+        ({'grpcMetadata': 'dbname'}, 'grpcMetadata lists the metadata names'),
+        ({'grpcMetadata': ['DbName']}, 'not a lower-case header name'),
+        ({'grpcMetadata': ['bad name']}, 'not a lower-case header name'),
+        ({'grpcMetadata': [1]}, 'not a lower-case header name'),
+        ({'grpcMetadata': ['authorization']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['x-rr-engine']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['cookie']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['x-a', 'x-a']}, 'names a header twice'),
     ],
 )
 def test_a_grpc_type_the_relay_cannot_serve_is_refused(change, match):
@@ -1893,6 +1914,26 @@ def test_a_grpc_type_the_relay_cannot_serve_is_refused(change, match):
         else:
             schema[key] = value
     _refused(schema, match=match)
+
+
+def test_a_grpc_type_lists_the_engine_metadata_it_lets_through_and_an_http_type_none():
+    ctype = parse_type('milvusish', _grpc(grpcMetadata=['dbname', 'x-trace']))
+    assert ctype.grpc_metadata == ('dbname', 'x-trace')
+    assert parse_type('milvusish', _grpc()).grpc_metadata == ()
+    _refused(bearer(grpcMetadata=['x-trace']), match='grpcMetadata is for a type whose transport is grpc')
+    # a gRPC type's own slot is never let through as the engine sent it
+    # ... in whatever case the slot is written (the engine compares the same way)
+    for written in ('x-key', 'X-Key'):
+        slot = kind([{'type': 'header', 'name': written, 'value': '$apikey'}])
+        slot.update({'transport': 'grpc', 'grpcServices': ['pkg.S'], 'grpcMetadata': ['x-key']})
+        _refused(slot, match='one of its slots')
+
+
+def test_an_encoding_given_empty_is_refused_as_the_engine_refuses_it():
+    _refused(
+        kind([{'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': ''}], 'https://gw.example', ('apikey',)),
+        match="encoding '', not base64",
+    )
 
 
 def test_a_grpc_type_with_body_targets_is_refused():

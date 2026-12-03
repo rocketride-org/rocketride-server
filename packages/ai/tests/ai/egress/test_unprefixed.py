@@ -206,11 +206,42 @@ def test_unprefixed_is_a_flag_on_a_type_whose_key_goes_in_headers_only():
         parse_type('w', kind([{'type': 'query', 'name': 'k', 'value': '$apikey'}], unprefixed=True))
     with pytest.raises(CredentialTypeError, match='headers only, not url'):
         parse_type('w', kind([{'type': 'url', 'value': '/k$apikey'}], unprefixed=True))
+    # a gRPC type is never served unprefixed: that route is HTTP's, and would
+    # carry a query its rules never judge (Weaviate's two lanes come with its own design)
     grpc = kind(
         [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
         transport='grpc',
         grpcServices=['weaviate.v1.Weaviate'],
         unprefixed=True,
     )
-    ctype = parse_type('weaviate', grpc)
-    assert (ctype.transport, ctype.unprefixed) == ('grpc', True)
+    with pytest.raises(CredentialTypeError, match='not served unprefixed'):
+        parse_type('weaviate', grpc)
+
+
+def test_the_unprefixed_route_never_serves_a_grpc_type_even_from_a_table_built_another_way():
+    # the parser refuses the combination; the route checks the transport as well
+    import dataclasses
+
+    from ai.egress.credential_types import CredentialTypes
+
+    grpc = parse_type(
+        'g',
+        kind(
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+            transport='grpc',
+            grpcServices=['pkg.Svc'],
+        ),
+    )
+    table = CredentialTypes([dataclasses.replace(grpc, unprefixed=True)])
+    app = create_http_app(identity=None, types=table, client=None)
+
+    async def call():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://relay') as engine:
+            return await engine.post(
+                '/pkg.Svc/Read', headers={'x-rr-credential': _label('weave'), 'x-rr-engine': TOKEN}
+            )
+
+    import asyncio
+
+    response = asyncio.run(call())
+    assert response.status_code == 404 and response.json()['error'] == 'unknown_provider'

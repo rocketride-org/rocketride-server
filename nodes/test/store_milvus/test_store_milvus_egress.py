@@ -327,8 +327,12 @@ def test_the_store_reaches_milvus_through_the_relay_with_the_key_in_its_metadata
     assert milvus.methods() == ['Connect', 'DescribeCollection']
     for call in milvus.calls:
         _assert_only_the_key(call, APIKEY)
-    # The node kept neither the label, the engine's token nor the slot: they went straight into the client
-    kept = json.dumps({name: str(value) for name, value in vars(store).items()})
+    # The node's own attributes hold neither the label, the engine's token nor
+    # the slot: they went straight into the client. The pymilvus client itself
+    # keeps what it was handed (its config's token, its connection registry),
+    # as any SDK holds its credential; it is the one place they live
+    kept = json.dumps({name: repr(value) for name, value in vars(store).items() if name != 'client'})
+    assert store.client is not None
     for secret in _slot_parts():
         assert secret not in kept
 

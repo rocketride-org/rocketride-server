@@ -76,15 +76,17 @@ Usage: each stream is one request to the meter (bytes each way, the upstream's
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import ipaddress
 import logging
+import re
 import socket
 import ssl
 import time
 from dataclasses import replace
 from typing import Any, Deque, Dict, Iterable, List, Optional, Set, Tuple
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import h2.config
 import h2.connection
@@ -143,8 +145,16 @@ CONNECTION_WINDOW = 1 << 22
 #: Resets from the engine within :data:`RESET_WINDOW` seconds that end its connection.
 MAX_RESETS = 100
 
-#: The span over which :data:`MAX_RESETS` is counted, in seconds.
+#: The span over which :data:`MAX_RESETS` and :data:`MAX_EMPTY_FRAMES` are counted, in seconds.
 RESET_WINDOW = 10.0
+
+#: Empty DATA frames (no END_STREAM) within :data:`RESET_WINDOW` that end a
+#: connection, either side: they cost no window, so no window bounds them.
+MAX_EMPTY_FRAMES = 100
+
+#: Bytes a connection may send before its first complete request: the preface,
+#: settings and one request's headers fit well inside it.
+MAX_BEFORE_REQUEST = 64 * 1024
 
 #: Seconds a connection with no open stream may go without a byte from the engine.
 IDLE_TIMEOUT = 300.0
@@ -176,11 +186,23 @@ _RESPONSE_DROPPED = frozenset(
     {b'connection', b'keep-alive', b'proxy-connection', b'transfer-encoding', b'upgrade', b'te'}
 )
 
+#: The engine's metadata every gRPC call carries on: the protocol's own.
+#: Anything else goes on only when its type lists it (``grpcMetadata``).
+_PROTOCOL_METADATA = frozenset(
+    {b'content-type', b'user-agent', b'grpc-timeout', b'grpc-encoding', b'grpc-accept-encoding'}
+)
+
 #: Response headers a body cannot be read without: one holding a secret withholds the response.
 _REPRESENTATION = frozenset({b'content-type', b'grpc-encoding'})
 
 #: The characters ``grpc-message`` carries as they are (gRPC's percent-encoding).
 _MESSAGE_SAFE = ''.join(chr(c) for c in range(0x20, 0x7F) if chr(c) != '%')
+
+#: A gRPC service's full name in a request's path: dotted identifiers.
+_SERVICE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*')
+
+#: A gRPC method's name in a request's path.
+_METHOD_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 
 
 class _Refusal(Exception):
@@ -285,6 +307,48 @@ class _Wake:
     async def wait(self) -> None:
         """Wait for the next wake."""
         await self._event.wait()
+
+
+class _Burst:
+    """A count of events within a sliding window: true once there have been too many."""
+
+    def __init__(self, limit: int, window: float) -> None:
+        """
+        Args:
+            limit: The events allowed within the window.
+            window: The window, in seconds.
+        """
+        self._limit = limit
+        self._window = window
+        self._times: Deque[float] = collections.deque()
+
+    def note(self) -> bool:
+        """Count one event now; True when the window now holds more than the limit."""
+        now = time.monotonic()
+        self._times.append(now)
+        while self._times and now - self._times[0] > self._window:
+            self._times.popleft()
+        return len(self._times) > self._limit
+
+
+class _DrainingStateMachine(h2.connection.H2ConnectionStateMachine):
+    """
+    h2's connection state machine, except that a GOAWAY received leaves an open client connection open.
+
+    h2 (4.4.1, measured) closes the connection on a GOAWAY and refuses every
+    frame after it, so a call the GOAWAY says will still finish (its id at or
+    under the last one named) would be cut off: a provider's graceful restart
+    would fail every call in flight. The relay opens no stream after a GOAWAY
+    (``_Upstream.usable``) and closes the connection when its last stream ends.
+    """
+
+    _transitions = {
+        **h2.connection.H2ConnectionStateMachine._transitions,
+        (h2.connection.ConnectionState.CLIENT_OPEN, h2.connection.ConnectionInputs.RECV_GOAWAY): (
+            None,
+            h2.connection.ConnectionState.CLIENT_OPEN,
+        ),
+    }
 
 
 class _PendingPool:
@@ -431,13 +495,21 @@ class _Downstream:
         )
         self.streams: Dict[int, _Stream] = {}
         self.upstreams: Dict[str, _Upstream] = {}
+        # Upstream connections replaced after a GOAWAY or a loss: closed once
+        # their last stream ends, and with this connection at the latest
+        self.retired: List[_Upstream] = []
         self.window = _Wake()
         self.closed = False
-        self._resets: Deque[float] = collections.deque()
+        self._resets = _Burst(MAX_RESETS, RESET_WINDOW)
+        self._empty = _Burst(MAX_EMPTY_FRAMES, RESET_WINDOW)
         self._proven = False
         self._calm = False
         self._goaway_sent = False
         self._aborted = False
+        # Bytes read before the first complete request: h2 buffers an unfinished
+        # header block (up to 64 CONTINUATION frames) before it checks its size
+        self._before_request = 0
+        self._requested = False
 
     # ---- lifetime ---------------------------------------------------------------
 
@@ -462,6 +534,14 @@ class _Downstream:
                     break
                 if not data:
                     break
+                # A connection that has sent no complete request yet holds no
+                # more than a request's headers: an unfinished header block
+                # held open (CONTINUATION frames) is ended, not buffered
+                if not self._requested:
+                    self._before_request += len(data)
+                    if self._before_request > MAX_BEFORE_REQUEST:
+                        self.goaway(h2.errors.ErrorCodes.ENHANCE_YOUR_CALM)
+                        break
                 try:
                     events = self.h2.receive_data(data)
                 except h2.exceptions.ProtocolError as error:
@@ -524,9 +604,10 @@ class _Downstream:
                     await stream.task
                 except BaseException:  # noqa: BLE001 - a cancelled stream's own end
                     pass
-        for upstream in list(self.upstreams.values()):
+        for upstream in [*self.upstreams.values(), *self.retired]:
             await upstream.close()
         self.upstreams.clear()
+        self.retired.clear()
         if self._goaway_sent and not self._aborted:
             await self._linger()
         try:
@@ -565,6 +646,7 @@ class _Downstream:
     def _event(self, event: h2.events.Event) -> None:
         """Act on one event from the engine."""
         if isinstance(event, h2.events.RequestReceived):
+            self._requested = True
             # The relay's own cap, from the first byte: h2 applies the
             # announced one only once the engine acknowledges it
             if len(self.streams) >= MAX_STREAMS:
@@ -574,6 +656,12 @@ class _Downstream:
             self.streams[event.stream_id] = stream
             stream.task = asyncio.get_running_loop().create_task(stream.run())
         elif isinstance(event, h2.events.DataReceived):
+            # An empty frame costs no window, so windows do not bound it: it is
+            # never queued, and a burst of them ends the connection (CVE-2019-9518)
+            if not event.data and event.stream_ended is None:
+                if self._empty.note():
+                    self._calm = True
+                return
             stream = self.streams.get(event.stream_id)
             if stream is not None:
                 stream.from_engine(event.data, event.flow_controlled_length)
@@ -597,11 +685,7 @@ class _Downstream:
 
     def _note_reset(self) -> None:
         """Count a reset from the engine; too many in the window ends the connection (rapid reset)."""
-        now = time.monotonic()
-        self._resets.append(now)
-        while self._resets and now - self._resets[0] > RESET_WINDOW:
-            self._resets.popleft()
-        if len(self._resets) > MAX_RESETS:
+        if self._resets.note():
             self._calm = True
 
     # ---- frames out ---------------------------------------------------------------
@@ -705,6 +789,12 @@ class _Downstream:
         """
         upstream = self.upstreams.get(origin)
         if upstream is None or not upstream.usable:
+            # One replaced after a GOAWAY or a loss still carries its own
+            # streams: it is closed when the last of them ends (Stream.run's
+            # forget), and with this connection at the latest
+            if upstream is not None:
+                self.retired.append(upstream)
+                upstream.retire()
             upstream = _Upstream(self.relay, origin)
             self.upstreams[origin] = upstream
             try:
@@ -829,8 +919,16 @@ class _Stream:
             self.answered = True
             self.down.send_headers(self.stream_id, [(b':status', b'415')], end=True)
             return
+        # /<service>/<method>, each a plain identifier (a service dotted): no
+        # escape, query or other text a server might read another way
         parts = path.split('/')
-        if method != 'POST' or len(parts) != 3 or parts[0] or not parts[1] or not parts[2]:
+        if (
+            method != 'POST'
+            or len(parts) != 3
+            or parts[0]
+            or not _SERVICE_NAME.fullmatch(parts[1])
+            or not _METHOD_NAME.fullmatch(parts[2])
+        ):
             raise _Refusal(UNIMPLEMENTED, 'The proxy relays gRPC calls to /<service>/<method> only')
 
         # Step 2: the type that serves the service, before any label is read
@@ -992,11 +1090,15 @@ class _Stream:
         except Refused as refused:
             raise _refusal_of(refused.status, str(refused)) from None
 
-        # Step 3: the engine's metadata, less framing, credentials and the type's slots, plus the key
+        # Step 3: of the engine's metadata, only gRPC's own and what the type
+        # lists (grpcMetadata) goes on: any other name is dropped, so an engine
+        # cannot send a provider a header that changes what the key may do
+        # (Milvus's sourceid, CVE-2025-64513) or where it lands. Never the
+        # type's slots or a credential, whatever the type lists; then the key
+        forwarded = _PROTOCOL_METADATA | {name.encode('latin-1') for name in provider.grpc_metadata}
         drop = {name.encode('latin-1') for name in (HOP_BY_HOP | CREDENTIAL_SHAPED)}
         drop |= {p.name.encode('latin-1') for p in provider.placements('header')}
-        drop |= {b'host'}
-        kept = [(k, v) for k, v in self.headers if not k.startswith(b':') and k not in drop]
+        kept = [(k, v) for k, v in self.headers if k in forwarded and k not in drop]
         sent = [
             (b':method', b'POST'),
             (b':scheme', parts.scheme.encode('ascii')),
@@ -1101,7 +1203,7 @@ class _Stream:
         for key, value in headers:
             if key in _RESPONSE_DROPPED or (key.startswith(b':') and key != b':status'):
                 continue
-            if leaks.found_in(value.decode('latin-1')):
+            if _holds_secret(key, value, leaks):
                 if key == b'grpc-message':
                     kept.append((key, _grpc_message("The provider's message was withheld: it held the key")))
                 elif response and key in _REPRESENTATION:
@@ -1109,6 +1211,38 @@ class _Stream:
                 continue
             kept.append((key, value))
         return kept, withheld
+
+
+def _holds_secret(key: bytes, value: bytes, leaks: Any) -> bool:
+    """
+    Whether a response header or trailer carries the connection's secret, in the form the engine would read it.
+
+    A ``-bin`` value is base64 of bytes (padded or not, gRPC writes it without
+    padding), so it is decoded and the bytes are searched as well; a
+    ``grpc-message`` is percent-encoded, so it is decoded and searched as
+    well. The raw value is always searched.
+
+    Args:
+        key: The header's name, lower case.
+        value: Its value as received.
+        leaks: The connection's secret forms (``http_relay.secret_texts``).
+
+    Returns:
+        True when any form holds a secret.
+    """
+    texts = [value.decode('latin-1')]
+    if key.endswith(b'-bin'):
+        try:
+            texts.append(base64.b64decode(value + b'=' * (-len(value) % 4), altchars=None).decode('latin-1'))
+        except (ValueError, TypeError):
+            pass
+        try:
+            texts.append(base64.urlsafe_b64decode(value + b'=' * (-len(value) % 4)).decode('latin-1'))
+        except (ValueError, TypeError):
+            pass
+    elif key == b'grpc-message':
+        texts.append(unquote(value.decode('latin-1'), errors='surrogateescape'))
+    return any(leaks.found_in(text) for text in texts)
 
 
 def _grpc_status_of(headers: Iterable[Tuple[bytes, bytes]]) -> Optional[int]:
@@ -1128,20 +1262,25 @@ class _Upstream:
         self.h2 = h2.connection.H2Connection(
             h2.config.H2Configuration(client_side=True, header_encoding=None, validate_inbound_headers=True)
         )
+        # the streams a provider's GOAWAY lets finish are still read
+        self.h2.state_machine = _DrainingStateMachine()
         self.reader: Optional[asyncio.StreamReader] = None
         self.writer: Optional[asyncio.StreamWriter] = None
         self.window = _Wake()
         self.slots = _Wake()
         self.queues: Dict[int, 'asyncio.Queue[Tuple[Any, ...]]'] = {}
         self.closed = False
+        self.retired = False
         self.goaway_id: Optional[int] = None
         self._task: Optional[asyncio.Task] = None
         self._connected = asyncio.Event()
+        self._empty = _Burst(MAX_EMPTY_FRAMES, RESET_WINDOW)
+        self._writer_closed = False
 
     @property
     def usable(self) -> bool:
         """Whether new streams may open on it."""
-        return not self.closed and self.goaway_id is None
+        return not self.closed and not self.retired and self.goaway_id is None
 
     async def ready(self) -> None:
         """Wait until the connection that another stream opened is up."""
@@ -1245,6 +1384,12 @@ class _Upstream:
             self._put(event.stream_id, ('trailers', event.headers))
         elif isinstance(event, h2.events.DataReceived):
             ended = event.stream_ended is not None
+            # An empty frame costs no window: never queued, and a burst of them
+            # loses the connection, so a provider cannot grow the relay's queues
+            if not event.data and not ended:
+                if self._empty.note():
+                    self._lost()
+                return
             if event.stream_id in self.queues:
                 self._put(event.stream_id, ('data', event.data, event.flow_controlled_length, ended))
             else:
@@ -1258,10 +1403,15 @@ class _Upstream:
             # carried by the headers, data or trailers event it came with
             pass
         elif isinstance(event, h2.events.ConnectionTerminated):
-            self.goaway_id = event.last_stream_id or 0
+            # A second GOAWAY may only lower the last id; the streams over it
+            # are lost, those under it finish, and with none left it closes
+            last = event.last_stream_id or 0
+            self.goaway_id = last if self.goaway_id is None else min(self.goaway_id, last)
             for stream_id in list(self.queues):
                 if stream_id > self.goaway_id:
                     self._put(stream_id, ('lost',))
+            if not any(stream_id <= self.goaway_id for stream_id in self.queues):
+                self._lost()
 
     def _put(self, stream_id: int, item: Tuple[Any, ...]) -> None:
         queue = self.queues.get(stream_id)
@@ -1269,13 +1419,31 @@ class _Upstream:
             queue.put_nowait(item)
 
     def _lost(self) -> None:
-        """The connection ended: every stream on it hears so."""
+        """The connection ended (or is given up): every stream on it hears so, and its socket is closed."""
+        if self.closed and self._writer_closed:
+            return
         self.closed = True
         self._connected.set()
         self.window.wake()
         self.slots.wake()
         for stream_id in list(self.queues):
             self._put(stream_id, ('lost',))
+        self._close_writer()
+
+    def _close_writer(self) -> None:
+        """Close the socket, once."""
+        if self.writer is not None and not self._writer_closed:
+            self._writer_closed = True
+            try:
+                self.writer.close()
+            except Exception:  # noqa: BLE001 - already gone
+                pass
+
+    def retire(self) -> None:
+        """Take no new streams; the connection closes when its last stream ends (:meth:`forget`)."""
+        self.retired = True
+        if not self.queues:
+            self._lost()
 
     def flush(self) -> None:
         """Write what h2 has queued."""
@@ -1362,9 +1530,11 @@ class _Upstream:
         self.flush()
 
     def forget(self, stream_id: int) -> None:
-        """Drop a finished stream's queue; a slot under the cap may be free."""
+        """Drop a finished stream's queue; a slot under the cap may be free, and a retired or GOAWAY'd connection with none left closes."""
         self.queues.pop(stream_id, None)
         self.slots.wake()
+        if (self.retired or self.goaway_id is not None) and not self.queues:
+            self._lost()
 
     def ack(self, stream_id: int, size: int) -> None:
         """Give the provider back window for data the engine has taken (the connection's share for a closed stream too)."""
@@ -1391,8 +1561,4 @@ class _Upstream:
                 await self._task
             except BaseException:  # noqa: BLE001 - its own end
                 pass
-        if self.writer is not None:
-            try:
-                self.writer.close()
-            except Exception:  # noqa: BLE001 - already gone
-                pass
+        self._close_writer()

@@ -168,6 +168,7 @@ SCHEMA_KEYS = frozenset(
         'transport',
         'grpcServices',
         'unprefixed',
+        'grpcMetadata',
     }
 )
 
@@ -192,6 +193,12 @@ ENCODINGS = ('base64',)
 #: A gRPC service's full name, as ``:path`` carries it: dotted identifiers
 #: (``milvus.proto.milvus.MilvusService``).
 _GRPC_SERVICE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*')
+
+#: The longest gRPC service name taken, as the engine takes it.
+_GRPC_SERVICE_MAX = 256
+
+#: Metadata a gRPC type may never let through from the engine: credential-shaped names.
+_CREDENTIAL_METADATA = frozenset({'authorization', 'x-api-key', 'api-key', 'proxy-authorization', 'cookie'})
 
 #: The keys each kind of placement holds.
 PLACEMENT_KEYS: Mapping[str, FrozenSet[str]] = {
@@ -239,6 +246,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'transport',
         'grpcServices',
         'unprefixed',
+        'grpcMetadata',
     }
 )
 
@@ -640,6 +648,8 @@ class CredentialType:
             field; None for any other origin.
         transport: ``http`` or ``grpc``: the relay that serves it.
         grpc_services: For ``grpc``, the gRPC services whose streams it serves.
+        grpc_metadata: For ``grpc``, the engine metadata names it lets through
+            beyond gRPC's own (``grpcMetadata``); every other name is dropped.
         unprefixed: Whether the HTTP listener also serves it at a path with
             no ``/h/<type>/`` prefix (an SDK that cannot add one: weaviate-client's
             REST half), hook headers only, the engine's token required.
@@ -667,6 +677,7 @@ class CredentialType:
     transport: str = 'http'
     grpc_services: Tuple[str, ...] = ()
     unprefixed: bool = False
+    grpc_metadata: Tuple[str, ...] = ()
 
     def region(self, region_id: Any) -> Optional[Region]:
         """
@@ -1152,8 +1163,9 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSe
             if name.lower() in _RESERVED_HEADERS:
                 raise CredentialTypeError(f'{where} names {name!r}, a header the proxy writes itself')
             name = name.lower()
+            # Given, it names an encoding: an empty one is refused, as the engine refuses it
             encoding = raw.get('encoding', '')
-            if encoding not in ('', *ENCODINGS):
+            if 'encoding' in raw and encoding not in ENCODINGS:
                 raise CredentialTypeError(f'{where} has the encoding {encoding!r}, not {", ".join(ENCODINGS)}')
         return Placement(kind, value, name=name, optional=optional, encoding=encoding)
     if kind == 'url':
@@ -1460,7 +1472,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # header placements only; its requests are protobuf streams to fixed
     # method paths, so no client base, no body targets, no usage tap and no
     # query; and the services it lists are how the gRPC relay picks it
-    transport, grpc_services = _transport(schema, where, placements, allow, deny, client_base, body_targets, usage)
+    transport, grpc_services, grpc_metadata = _transport(
+        schema, where, placements, allow, deny, client_base, body_targets, usage
+    )
 
     # Step 8c: served unprefixed on the HTTP listener as well. Such a request
     # names no type, so its label comes from the hooks' header only: a type
@@ -1529,6 +1543,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         host_template=host_template,
         transport=transport,
         grpc_services=grpc_services,
+        grpc_metadata=grpc_metadata,
         unprefixed=unprefixed,
     )
 
@@ -1861,9 +1876,9 @@ def _transport(
     client_base: str,
     body_targets: Tuple[BodyTarget, ...],
     usage: str,
-) -> Tuple[str, Tuple[str, ...]]:
+) -> Tuple[str, Tuple[str, ...], Tuple[str, ...]]:
     """
-    Read a type's ``transport`` and, for ``grpc``, its ``grpcServices``.
+    Read a type's ``transport`` and, for ``grpc``, its ``grpcServices`` and ``grpcMetadata``.
 
     Args:
         schema: The type's schema.
@@ -1876,30 +1891,38 @@ def _transport(
         usage: Its usage parser's name, read.
 
     Returns:
-        ``(transport, the gRPC services it serves)``.
+        ``(transport, the gRPC services it serves, the engine metadata it lets through)``.
 
     Raises:
         CredentialTypeError: A transport the proxy has no relay for; a
-            ``grpcServices`` on an HTTP type; a gRPC type with a non-header
-            placement, a client base, body targets, a usage parser, a rule
-            on the query or no well-formed services.
+            ``grpcServices`` or ``grpcMetadata`` on an HTTP type; a gRPC type
+            with a non-header placement, a client base, body targets (an
+            empty list included), a usage parser, a rule on the query, no
+            well-formed services, metadata names that are not header names,
+            or that name a credential, a slot or a header the proxy writes;
+            or one that is also unprefixed.
     """
     # Step 1: the transport, HTTP unless it says otherwise
     transport = schema.get('transport', 'http')
     if not isinstance(transport, str) or transport not in TRANSPORTS:
         raise CredentialTypeError(f'{where}: transport is {" or ".join(TRANSPORTS)}, not {transport!r}')
     if transport == 'http':
-        if 'grpcServices' in schema:
-            raise CredentialTypeError(f'{where}: grpcServices is for a type whose transport is grpc')
-        return transport, ()
+        for key in ('grpcServices', 'grpcMetadata'):
+            if key in schema:
+                raise CredentialTypeError(f'{where}: {key} is for a type whose transport is grpc')
+        return transport, (), ()
 
-    # Step 2: what a gRPC stream can carry: metadata, and nothing of HTTP's
+    # Step 2: what a gRPC stream can carry: metadata, and nothing of HTTP's.
+    # Never served unprefixed too: that route is HTTP's, and would carry a
+    # query a gRPC type's rules never judge
     kinds = sorted({p.kind for p in placements if p.kind != 'header'})
     if kinds:
         raise CredentialTypeError(f'{where}: a grpc type takes its credential in headers only, not {", ".join(kinds)}')
+    if schema.get('unprefixed') is True:
+        raise CredentialTypeError(f'{where}: a grpc type is not served unprefixed (that route is HTTP)')
     if client_base:
         raise CredentialTypeError(f'{where}: a grpc type has no clientBase')
-    if body_targets:
+    if body_targets or 'bodyTargets' in schema:
         raise CredentialTypeError(f'{where}: a grpc type has no bodyTargets (its bodies are protobuf)')
     if usage:
         raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
@@ -1911,14 +1934,32 @@ def _transport(
     if not isinstance(services, list) or not services:
         raise CredentialTypeError(f'{where}: a grpc type lists the gRPC services it serves in grpcServices')
     for service in services:
-        if not isinstance(service, str) or not _GRPC_SERVICE.fullmatch(service):
+        if not isinstance(service, str) or len(service) > _GRPC_SERVICE_MAX or not _GRPC_SERVICE.fullmatch(service):
             raise CredentialTypeError(
                 f'{where}: grpcServices holds {service!r}, which is not a gRPC service name '
                 '(dotted identifiers, such as "milvus.proto.milvus.MilvusService")'
             )
     if len(set(services)) != len(services):
         raise CredentialTypeError(f'{where}: grpcServices names a service twice')
-    return transport, tuple(services)
+
+    # Step 4: the engine metadata it lets through beyond gRPC's own: header
+    # names, none a credential, one of its slots or one the proxy writes
+    metadata = schema.get('grpcMetadata', [])
+    if not isinstance(metadata, list):
+        raise CredentialTypeError(f'{where}: grpcMetadata lists the metadata names the proxy lets through')
+    slots = {p.name for p in placements if p.kind == 'header'}
+    names = []
+    for entry in metadata:
+        if not isinstance(entry, str) or not _HEADER_NAME.fullmatch(entry) or entry != entry.lower():
+            raise CredentialTypeError(f'{where}: grpcMetadata holds {entry!r}, which is not a lower-case header name')
+        if entry in _RESERVED_HEADERS or entry in _CREDENTIAL_METADATA or entry in slots:
+            raise CredentialTypeError(
+                f'{where}: grpcMetadata names {entry!r}, a credential, one of its slots or a header the proxy writes'
+            )
+        names.append(entry)
+    if len(set(names)) != len(names):
+        raise CredentialTypeError(f'{where}: grpcMetadata names a header twice')
+    return transport, tuple(services), tuple(names)
 
 
 class CredentialTypes:

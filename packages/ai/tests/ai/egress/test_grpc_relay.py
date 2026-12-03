@@ -87,6 +87,9 @@ class _Provider:
                 context.abort(grpc.StatusCode.NOT_FOUND, 'nothing here')
             if request == b'echo-key-trailer':
                 context.set_trailing_metadata((('x-echo', APIKEY),))
+            if request == b'echo-key-bin':
+                # the key inside binary metadata: gRPC sends it as unpadded base64
+                context.set_trailing_metadata((('x-detail-bin', b'invalid token ' + APIKEY.encode()),))
             if request == b'echo-key-message':
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT, f'bad key {APIKEY}')
             context.set_trailing_metadata((('x-trailer-bin', b'\xde\xad\xbe\xef'), ('x-trailer', 'kept')))
@@ -121,6 +124,7 @@ class _Provider:
                 grpc.method_handlers_generic_handler('pkg.Echo', handlers),
                 grpc.method_handlers_generic_handler('pkg.Base', handlers),
                 grpc.method_handlers_generic_handler('pkg.Locked', {**handlers, 'Drop': handlers['Unary']}),
+                grpc.method_handlers_generic_handler('pkg.Meta', handlers),
                 grpc.method_handlers_generic_handler('grpc.health.v1.Health', {'Check': handlers['Unary']}),
             )
         )
@@ -161,6 +165,8 @@ def _types():
             grpcServices=['pkg.Base'],
         ),
         locked=kind(bearer, transport='grpc', grpcServices=['pkg.Locked'], deny=[{'url': r'^/pkg\.Locked/Drop$'}]),
+        # a type that lets one piece of the engine's own metadata through
+        meta=kind(bearer, transport='grpc', grpcServices=['pkg.Meta'], grpcMetadata=['x-custom']),
     )
 
 
@@ -445,6 +451,69 @@ def test_an_unreachable_provider_is_unavailable_and_concurrent_calls_all_hear_so
     assert codes == [grpc.StatusCode.UNAVAILABLE] * 5
 
 
+def test_only_grpcs_own_metadata_and_what_the_type_lists_reach_the_provider(stack):
+    # Milvus's sourceid (CVE-2025-64513) and a database pick never leave the proxy;
+    # a name the type lists does
+    extra = (
+        ('sourceid', 'QEBtaWx2dXMtbWVtYmVyQEA='),
+        ('dbname', 'other_db'),
+        ('x-custom', 'kept-when-listed'),
+        ('x-other', 'never'),
+    )
+    with _channel(stack['port']) as channel:
+        _unary(channel, '/pkg.Echo/Unary', metadata=(*_hooks(), *extra))
+        echoed = stack['provider'].seen[-1]
+        _unary(channel, '/pkg.Meta/Unary', metadata=(*_hooks(), *extra))
+        listed = stack['provider'].seen[-1]
+    for name in ('sourceid', 'dbname', 'x-custom', 'x-other'):
+        assert name not in echoed
+    assert listed['x-custom'] == 'kept-when-listed'
+    for name in ('sourceid', 'dbname', 'x-other'):
+        assert name not in listed
+    # and what gRPC itself needs still goes: the provider read the call and its deadline
+    assert echoed['authorization'] == f'Bearer {APIKEY}' and 'user-agent' in echoed
+
+
+def test_a_key_inside_binary_metadata_never_reaches_the_engine(stack):
+    with _channel(stack['port']) as channel:
+        _, call = _unary(channel, '/pkg.Echo/Unary', b'echo-key-bin')
+    trailers = dict(call.trailing_metadata())
+    assert 'x-detail-bin' not in trailers
+    assert APIKEY.encode() not in b''.join(v if isinstance(v, bytes) else v.encode() for v in trailers.values())
+
+
+@pytest.mark.parametrize('secret', ['a/b c%d-e-f', 'k?y&x=1-long', 'plain-key-value'])
+def test_the_filter_finds_a_secret_in_every_form_a_header_or_trailer_carries_it(secret):
+    from urllib.parse import quote
+
+    from ai.egress.http_relay import secret_texts
+
+    leaks = secret_texts(Grant(f'=control/{HEX}', 'n', 'echo', 'http://o', {'apikey': secret}))
+    raw = secret.encode()
+    padded = base64.b64encode(b'x ' + raw)
+    for key, value in (
+        (b'x-plain', raw),
+        (b'x-detail-bin', padded),
+        (b'x-detail-bin', padded.rstrip(b'=')),
+        (b'x-detail-bin', base64.urlsafe_b64encode(b'x ' + raw).rstrip(b'=')),
+        (b'grpc-message', quote(f'bad {secret}', safe=grpc_relay._MESSAGE_SAFE).encode()),
+    ):
+        assert grpc_relay._holds_secret(key, value, leaks), (key, value)
+    assert not grpc_relay._holds_secret(b'x-detail-bin', base64.b64encode(b'harmless'), leaks)
+
+
+@pytest.mark.parametrize(
+    'path', ['/pkg.Echo/Un%61ry', '/pkg.Echo/Unary?x=1', '/pkg..Echo/Unary', '/pkg.Echo/Unary/extra', '/pkg.Echo/1x']
+)
+def test_a_method_path_that_is_not_service_and_method_identifiers_is_unimplemented(stack, path):
+    asked, calls = stack['identity'].asked, stack['provider'].calls
+    with _channel(stack['port']) as channel:
+        with pytest.raises(grpc.RpcError) as refused:
+            _unary(channel, path)
+    assert refused.value.code() == grpc.StatusCode.UNIMPLEMENTED
+    assert (stack['identity'].asked, stack['provider'].calls) == (asked, calls)
+
+
 def test_the_environments_proxies_change_nothing(stack, monkeypatch):
     # a dead proxy in every variable grpcio and the relay could read: the call goes as before
     for name in ('HTTPS_PROXY', 'HTTP_PROXY', 'GRPC_PROXY', 'https_proxy', 'http_proxy', 'grpc_proxy'):
@@ -523,14 +592,22 @@ def test_a_reset_flood_ends_the_connection_with_enhance_your_calm(stack):
     assert ended and ended[0].error_code == h2.errors.ErrorCodes.ENHANCE_YOUR_CALM
 
 
-def test_streams_past_the_cap_are_refused_before_the_settings_are_acknowledged(stack):
+def test_streams_past_the_cap_are_refused_before_the_settings_are_acknowledged(stack, monkeypatch):
     # The client never acknowledges the relay's settings: the cap holds from the
     # first byte. Before the acknowledgement h2 enforces its own default (100,
     # the relay's MAX_STREAMS too) by ending the connection with a protocol
     # error; the relay's own count refuses a stream past the cap. Either way no
     # stream past the cap is relayed
     assert grpc_relay.MAX_STREAMS <= 100
-    calls = stack['provider'].calls
+    # the most streams any connection of the relay held at once, read after each engine event
+    most = {'streams': 0}
+    original = grpc_relay._Downstream._event
+
+    def counting(self, event):
+        original(self, event)
+        most['streams'] = max(most['streams'], len(self.streams))
+
+    monkeypatch.setattr(grpc_relay._Downstream, '_event', counting)
     sock = socket.create_connection(('127.0.0.1', stack['port']), timeout=10)
     conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=True, header_encoding=None))
     conn.initiate_connection()
@@ -552,8 +629,93 @@ def test_streams_past_the_cap_are_refused_before_the_settings_are_acknowledged(s
         e for e in seen if isinstance(e, h2.events.StreamReset) and e.error_code == h2.errors.ErrorCodes.REFUSED_STREAM
     ]
     assert len(refused) >= 5 or (ended and ended[0].error_code != h2.errors.ErrorCodes.NO_ERROR)
-    # nothing past the cap reached the provider
-    assert stack['provider'].calls - calls <= grpc_relay.MAX_STREAMS
+    # no connection of the relay ever held a stream past the cap
+    assert most['streams'] <= grpc_relay.MAX_STREAMS
+
+
+def test_a_flood_of_empty_data_frames_from_the_engine_ends_the_connection(stack):
+    # an empty DATA frame costs no window: none is queued, and a burst ends the connection
+    sock, conn = _raw(stack['port'])
+    with sock:
+        conn.send_headers(1, _request_headers(b'/pkg.Echo/ClientStream'))
+        for _ in range(grpc_relay.MAX_EMPTY_FRAMES + 20):
+            conn.send_data(1, b'')
+        sock.sendall(conn.data_to_send())
+        seen = _events_until(sock, conn, lambda evs: any(isinstance(e, h2.events.ConnectionTerminated) for e in evs))
+    ended = [e for e in seen if isinstance(e, h2.events.ConnectionTerminated)]
+    assert ended and ended[0].error_code == h2.errors.ErrorCodes.ENHANCE_YOUR_CALM
+    # nothing was queued for the stream meanwhile
+    for down in list(stack['relay'].connections):
+        for stream in list(down.streams.values()):
+            assert stream.inbox.qsize() <= 1
+
+
+def test_an_unfinished_header_block_held_open_ends_the_connection_before_it_is_buffered(stack):
+    # HEADERS without END_HEADERS, then CONTINUATION frames: h2 would buffer up to
+    # 64 of them; the relay ends a connection that sends more than a request's
+    # worth of bytes before its first complete request
+    from hyperframe.frame import ContinuationFrame, HeadersFrame
+
+    sock, conn = _raw(stack['port'])
+    with sock:
+        first = HeadersFrame(1)
+        first.data = b'\x00' * 1000
+        sock.sendall(first.serialize())
+        for _ in range(8):
+            more = ContinuationFrame(1)
+            more.data = b'\x00' * 16000
+            try:
+                sock.sendall(more.serialize())
+            except OSError:
+                break
+        seen = _events_until(sock, conn, lambda evs: any(isinstance(e, h2.events.ConnectionTerminated) for e in evs))
+    ended = [e for e in seen if isinstance(e, h2.events.ConnectionTerminated)]
+    assert ended and ended[0].error_code == h2.errors.ErrorCodes.ENHANCE_YOUR_CALM
+
+
+def test_a_provider_flooding_empty_data_frames_loses_its_connection_and_the_call_ends(stack):
+    """A provider that sends response headers and then only empty DATA frames: the relay drops it, queuing nothing."""
+    listener = socket.create_server(('127.0.0.1', 0))
+    sent = threading.Event()
+
+    def serve():
+        raw, _ = listener.accept()
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False, header_encoding=None))
+        conn.initiate_connection()
+        raw.sendall(conn.data_to_send())
+        raw.settimeout(10)
+        try:
+            while not sent.is_set():
+                data = raw.recv(65536)
+                if not data:
+                    return
+                for event in conn.receive_data(data):
+                    if isinstance(event, h2.events.RequestReceived):
+                        conn.send_headers(
+                            event.stream_id, [(b':status', b'200'), (b'content-type', b'application/grpc')]
+                        )
+                        for _ in range(grpc_relay.MAX_EMPTY_FRAMES * 50):
+                            conn.send_data(event.stream_id, b'')
+                        sent.set()
+                raw.sendall(conn.data_to_send())
+            time.sleep(1)
+        except OSError:
+            return
+        finally:
+            raw.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    port = listener.getsockname()[1]
+    relay = GrpcRelay(identity=_Identity(f'http://127.0.0.1:{port}'), types=_types(), allow_private=True)
+    relay_port = stack['core'].add_tcp_listener('grpc-empty-flood', relay.handle, '127.0.0.1').port
+    try:
+        with _channel(relay_port) as channel:
+            with pytest.raises(grpc.RpcError) as ended:
+                _unary(channel, '/pkg.Echo/Unary', timeout=20)
+        assert ended.value.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.CANCELLED, grpc.StatusCode.INTERNAL)
+        assert sent.is_set()
+    finally:
+        listener.close()
 
 
 def test_a_header_list_past_the_limit_ends_the_connection(stack):

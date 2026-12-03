@@ -1437,7 +1437,8 @@ def create_http_app(
         """
         # Step 1: a type that opts in; with none, the route serves nothing
         started, clock = time.time(), time.perf_counter()
-        candidates = [ctype for ctype in types if ctype.unprefixed]
+        # (an HTTP type only: a gRPC type's rules never judge an HTTP request's query)
+        candidates = [ctype for ctype in types if ctype.unprefixed and ctype.transport == 'http']
         if not candidates:
             return _error(404, 'unknown_provider', 'The proxy serves a credential under /h/<type>/ only')
 
