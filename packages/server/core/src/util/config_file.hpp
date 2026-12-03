@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 // This class loads, and manipulates config file formatted files
 // typical of the old dos days of configs, works with samba config
 // files primarily.
@@ -333,4 +333,4 @@ private:
     Text m_path;
 };
 
-}  // namespace ap::util
+}  // namespace rocketride::util

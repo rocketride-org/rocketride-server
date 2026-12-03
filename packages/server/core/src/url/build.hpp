@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::url {
+namespace rocketride::url {
 
 // Define a parameter definition with default, used in static
 // or constexpr scopes for global definitions in url schemas
@@ -89,4 +89,4 @@ inline decltype(auto) builder() noexcept { return Builder(); }
 
 inline decltype(auto) end() noexcept { return End(); }
 
-}  // namespace ap::url
+}  // namespace rocketride::url

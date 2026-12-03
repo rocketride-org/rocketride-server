@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 template <typename T>
 ErrorOr<Value> toJsonEx(const T &type) noexcept;
@@ -119,13 +119,13 @@ inline Text unescape(TextView str) noexcept {
     return retval;
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json
 
 // Aborts on error
-#define _tj ::ap::json::toJson
+#define _tj ::rocketride::json::toJson
 
 // Checked version, returns ErrorOr<json::Value>
-#define _tjc ::ap::json::toJsonEx
+#define _tjc ::rocketride::json::toJsonEx
 
 // Exception-aware version, returns json::Value but may throw
-#define _tje *::ap::json::toJsonEx
+#define _tje *::rocketride::json::toJsonEx

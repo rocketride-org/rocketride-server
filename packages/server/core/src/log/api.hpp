@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // Maps a level from a Lvl enum, a TextView, or a uint32_t level id
 // if a valid level is encountered the Lvl enum will be returned
@@ -170,4 +170,4 @@ util::Scope enableLevelScope(Levels &&...levels) noexcept {
     return util::Scope([=] { log::disableLevel(levels...); });
 }
 
-}  // namespace ap::log
+}  // namespace rocketride::log

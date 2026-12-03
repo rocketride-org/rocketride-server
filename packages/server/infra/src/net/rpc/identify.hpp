@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net::rpc {
+namespace rocketride::net::rpc {
 
 // Identify exchanges information about the peer and the
 // client, nodeName/nodeId, its the lowest level handshake
@@ -65,4 +65,4 @@ struct IdentifyParam {
 // logical command fields on top of this param
 using Identify = Command<IdentifyParam>;
 
-}  // namespace engine::net::rpc
+}  // namespace rocketride::net::rpc

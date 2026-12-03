@@ -25,7 +25,7 @@
 
 #include <limits>
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 
 //-------------------------------------------------------------------------
@@ -1132,4 +1132,4 @@ public:
         return toDictRecurse(m_pjson);
     }
 };
-}  // namespace engine::python
+}  // namespace rocketride::python

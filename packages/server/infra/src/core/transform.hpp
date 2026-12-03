@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 
 inline void __transform(const file::StatInfo &fsInfo,
                         ComponentInfo &info) noexcept {
@@ -54,4 +54,4 @@ inline auto __transform(const file::StatInfo &fs, StatInfo &prov) noexcept {
 // has ever read one back. The case below pins what the write stores so the
 // next person starts from the fact rather than from this comment.
 
-}  // namespace engine
+}  // namespace rocketride

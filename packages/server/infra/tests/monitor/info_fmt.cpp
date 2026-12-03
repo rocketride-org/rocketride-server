@@ -22,9 +22,11 @@
 // =============================================================================
 #include "test.h"
 
+namespace rocketride::monitor {
+
 namespace {
 /// A monitor that keeps every info() payload, as the egress tests' one does
-class Kept : public engine::monitor::TestConsole {
+class Kept : public rocketride::monitor::TestConsole {
 public:
     using TestConsole::TestConsole;
 
@@ -35,7 +37,7 @@ public:
     std::vector<json::Value> infos;
 
     void info(const json::Value &said) noexcept override {
-        engine::monitor::TestConsole::info(said);
+        rocketride::monitor::TestConsole::info(said);
         infos.push_back(said);
     }
 };
@@ -61,7 +63,7 @@ public:
 // runner with it.
 //-----------------------------------------------------------------------------
 TEST_CASE("monitor::a message that is not json is reported, not fatal") {
-    Kept mon{engine::monitor::Monitor::FactoryArgs{"TestConsole"}};
+    Kept mon{rocketride::monitor::Monitor::FactoryArgs{"TestConsole"}};
 
     SECTION("a message that IS json arrives as the object it is") {
         mon.infoFmt(R"({"name": "{}"})", "plain.txt");
@@ -99,3 +101,5 @@ TEST_CASE("monitor::a message that is not json is reported, not fatal") {
         REQUIRE(mon.infos[0]["name"].asString() == "plain.txt");
     }
 }
+
+}  // namespace rocketride::monitor

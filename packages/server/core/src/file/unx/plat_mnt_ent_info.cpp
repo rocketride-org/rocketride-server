@@ -23,20 +23,20 @@
 
 #include <core.h>
 
-using namespace ap;
-using namespace ap::file;
+using namespace rocketride;
+using namespace rocketride::file;
 
-namespace ap::file {
+namespace rocketride::file {
 
 // forward declarations
 SharedPtr<MntEntInfoCache> refreshMounting() noexcept;
 
-}  // namespace ap::file
+}  // namespace rocketride::file
 
 namespace {
 
 // Mapping of file system as defined by *nix to enumeration
-_const std::array<Pair<ap::file::FsType, TextView>, 52> g_fsExtLookupNames = {
+_const std::array<Pair<rocketride::file::FsType, TextView>, 52> g_fsExtLookupNames = {
     {{FsType::Auto, "auto"},
      {FsType::Adfs, "adfs"},
      {FsType::Affs, "affs"},
@@ -137,7 +137,7 @@ ErrorOr<MntEntInfoHolder> getGlobalCacheMntEnt(uint64_t deviceId) noexcept {
 
 }  // namespace
 
-namespace ap::file {
+namespace rocketride::file {
 
 // Return if a file system type is by its nature removable.
 Opt<bool> isRemovable(FsType type) noexcept {
@@ -247,4 +247,4 @@ bool isOnRemovableDrive(const Path &path) noexcept {
     return (*(result->infoIter)).second.removable;
 }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

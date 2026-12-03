@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory::adapter {
+namespace rocketride::memory::adapter {
 
 template <typename BackingT, typename Enable = void>
 class Input;
@@ -84,4 +84,4 @@ private:
     Opt<file::Path> m_path;
 };
 
-}  // namespace ap::memory::adapter
+}  // namespace rocketride::memory::adapter

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Converts a numeric value to hex, always zero fills to width
 // of number, allows for prefxi toggle
@@ -325,4 +325,4 @@ inline Text repeat(TextView val, size_t count) noexcept {
     return result;
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

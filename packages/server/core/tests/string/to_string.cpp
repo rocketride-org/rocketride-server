@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 struct WillFail {
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
@@ -130,3 +132,5 @@ TEST_CASE("string::toString") {
         }
     }
 }
+
+}  // namespace rocketride::string

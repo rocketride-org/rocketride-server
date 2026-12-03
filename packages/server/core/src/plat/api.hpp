@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -241,4 +241,4 @@ inline Text domainFromUsername(TextView username) noexcept {
     return {};
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

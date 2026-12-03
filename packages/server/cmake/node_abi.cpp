@@ -39,8 +39,8 @@
 /// @details
 ///		The layout stamp of the headers this module was compiled with
 ///	@returns
-///		engine::store::abiStamp() as this module sees the classes
+///		rocketride::store::abiStamp() as this module sees the classes
 //-------------------------------------------------------------------------
 extern "C" ROCKETRIDE_NODE_API uint64_t rocketrideNodeAbi() noexcept {
-    return engine::store::abiStamp();
+    return rocketride::store::abiStamp();
 }

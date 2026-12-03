@@ -25,7 +25,7 @@
 
 #include <sys/prctl.h>
 
-namespace ap::plat::lin {
+namespace rocketride::plat::lin {
 
 namespace {
 
@@ -34,9 +34,9 @@ const char *const DumpableEnv = "RR_DUMPABLE";
 
 /// Whether the engine runs hosted: the server is started --saas, its tasks
 /// --hosted, and neither can be removed by a pipeline. The test moved to
-/// application::hosted() when a second rule needed it; this name is kept so
+/// app::hosted() when a second rule needed it; this name is kept so
 /// the call sites below read as they did
-bool hosted() noexcept { return application::hosted(); }
+bool hosted() noexcept { return app::hosted(); }
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -100,4 +100,4 @@ void init() noexcept {
 
 void deinit() noexcept { minidumpDeregister(); }
 
-}  // namespace ap::plat::lin
+}  // namespace rocketride::plat::lin

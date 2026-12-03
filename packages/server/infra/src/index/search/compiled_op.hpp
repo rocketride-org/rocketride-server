@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::search {
+namespace rocketride::index::search {
 
 // Compiled search operation
 struct CompiledOp : Op {
@@ -134,7 +134,7 @@ public:
     WordIdSet wordIds;
 
     // Glob, Like
-    globber::Glob glob;
+    glob::Glob glob;
 
     // Regexp
     std::regex regex;
@@ -223,4 +223,4 @@ inline CompiledOps compileOps(const WordDbRead &db, Ops &&ops) noexcept(false) {
     return compiledOps;
 }
 
-}  // namespace engine::index::search
+}  // namespace rocketride::index::search

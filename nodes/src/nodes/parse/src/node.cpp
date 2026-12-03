@@ -45,9 +45,9 @@
 ///		true if the node initialized
 //-------------------------------------------------------------------------
 extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
-    using namespace engine::store::filter::parse;
+    using namespace rocketride::store::filter::parse;
 
-    if (auto ccode = ap::Factory::registerFactory(IFilterInstance::Factory,
+    if (auto ccode = rocketride::Factory::registerFactory(IFilterInstance::Factory,
                                                   IFilterGlobal::Factory)) {
         LOG(Services, "Failed to register the parse factories:", ccode);
         return false;
@@ -62,8 +62,8 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 ///		points into this module once it is unloaded.
 //-------------------------------------------------------------------------
 extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
-    using namespace engine::store::filter::parse;
+    using namespace rocketride::store::filter::parse;
 
-    ap::Factory::deregisterFactory(IFilterInstance::Factory,
+    rocketride::Factory::deregisterFactory(IFilterInstance::Factory,
                                    IFilterGlobal::Factory);
 }

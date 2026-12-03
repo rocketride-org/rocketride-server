@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::util {
+namespace rocketride::util {
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -75,7 +75,7 @@ bool printableEnvKeys(TextView keys) noexcept {
 //-----------------------------------------------------------------------------
 bool refuseEnvRead(const char *text, size_t length,
                    EnvRefusal why) noexcept {
-    const bool sealed = application::environmentSealed();
+    const bool sealed = app::environmentSealed();
     if (!sealed && why == EnvRefusal::Sealed) return false;
 
     // Rate limited: the caller may be a loop over every string of a
@@ -112,4 +112,4 @@ bool refuseEnvRead(const char *text, size_t length,
     return true;
 }
 
-}  // namespace ap::util
+}  // namespace rocketride::util

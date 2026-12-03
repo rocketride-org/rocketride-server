@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 namespace {
 
@@ -153,4 +153,4 @@ inline ErrorOr<Buffer> toData(const Args &...args) noexcept {
     return out;
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

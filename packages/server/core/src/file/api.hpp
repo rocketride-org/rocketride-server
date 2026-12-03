@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 namespace {
 
@@ -320,4 +320,4 @@ inline ErrorOr<size_t> count(const Path &path) noexcept {
     return count;
 }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

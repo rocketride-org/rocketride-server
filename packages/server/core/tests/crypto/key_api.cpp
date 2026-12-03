@@ -23,9 +23,11 @@
 
 #include "test.h"
 
+namespace rocketride::crypto {
+
 TEST_CASE("crypto::deriveKeyDataFromPassword") {
     using namespace crypto;
-    using namespace crypto::impl;
+    using namespace impl;
 
     auto makeHexKey = [](TextView password, TextView salt, size_t iterations,
                          size_t keyLength) {
@@ -56,7 +58,7 @@ TEST_CASE("crypto::deriveKeyDataFromPassword") {
 
 TEST_CASE("crypto::deriveKeyDataFromKey") {
     using namespace crypto;
-    using namespace crypto::impl;
+    using namespace impl;
 
     auto makeHexKey = [&](size_t keyLength, TextView hexKeyData,
                           TextView hexSalt, TextView hexInfo) {
@@ -91,3 +93,5 @@ TEST_CASE("crypto::deriveKeyDataFromKey") {
             "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d"
             "201395faa4b61a96c8");
 }
+
+}  // namespace rocketride::crypto

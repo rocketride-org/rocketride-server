@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store::filter::parse::Tika {
+namespace rocketride::store::filter::parse::Tika {
 //-------------------------------------------------------------------------
 /// @details
 ///		This class allows us to wrap a memory buffer and send it
@@ -117,4 +117,4 @@ private:
     //-----------------------------------------------------------------
     IBuffer &m_buffer;
 };
-}  // namespace engine::store::filter::parse::Tika
+}  // namespace rocketride::store::filter::parse::Tika

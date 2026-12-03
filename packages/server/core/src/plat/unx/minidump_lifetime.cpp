@@ -26,25 +26,25 @@
 #define AP_PLAT_MINIDUMP_CPP_PRIVATE_INCLUDE
 #include "minidump.hpp"
 
-namespace ap::plat {
+namespace rocketride::plat {
 
-namespace internal {
+namespace detail {
 
 auto &minidumpLifetime() noexcept {
     static Opt<Minidump> minidump;
     return minidump;
 }
 
-}  // namespace internal
+}  // namespace detail
 
 void minidumpRegister() noexcept {
     if (!dev::dumpsEnabled())
         return;
 
     // Idempotent: restarting the handler per task would leak handler processes.
-    if (!internal::minidumpLifetime()) internal::minidumpLifetime().emplace();
+    if (!detail::minidumpLifetime()) detail::minidumpLifetime().emplace();
 }
 
-void minidumpDeregister() noexcept { internal::minidumpLifetime().reset(); }
+void minidumpDeregister() noexcept { detail::minidumpLifetime().reset(); }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

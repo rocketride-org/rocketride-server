@@ -23,8 +23,7 @@
 
 #include "test.h"
 
-using namespace ap;
-using namespace ap::file;
+namespace rocketride::file {
 
 TEST_CASE("file::MntEntInfo") {
     REQUIRE(!isOnRemovableDrive("/"));
@@ -32,3 +31,5 @@ TEST_CASE("file::MntEntInfo") {
         REQUIRE(isOnRemovableDrive("/Volumes/UNTITLED"));
     }
 }
+
+}  // namespace rocketride::file

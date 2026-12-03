@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::filesys::smb {
+namespace rocketride::store::filter::filesys::smb {
 
 //-----------------------------------------------------------------
 /// @details
@@ -95,7 +95,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
                 // A path string (the server's form) becomes {path} in place,
                 // so the rewrite below and every later reader see an object
                 sectionEntry =
-                    ap::file::Selections::selectionItem(sectionEntry);
+                    rocketride::file::Selections::selectionItem(sectionEntry);
                 Text path;
 
                 // Get the parameters
@@ -149,7 +149,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         auto &includeSection = config.serviceConfig["include"];
         for (const auto &item : includeSection) {
             // A path string is read as {path}
-            const auto sectionEntry = ap::file::Selections::selectionItem(item);
+            const auto sectionEntry = rocketride::file::Selections::selectionItem(item);
             Text path;
 
             // Get the parameters
@@ -157,7 +157,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
                 return ccode;
 
             Text shareName = Path{path}.at(1);
-            if (ap::globber::containsWildcard(shareName)) {
+            if (glob::containsWildcard(shareName)) {
                 // get list of all possible shares
                 ErrorOr<std::vector<Text>> shares =
                     file::smb::enumShares(config.shareConfig, shareName);
@@ -237,7 +237,7 @@ Error IFilterEndpoint::validatePaths(json::Value &service, TextView sectionName,
 
         for (const auto &item : section) {
             // A path string is read as {path}
-            const auto sectionEntry = ap::file::Selections::selectionItem(item);
+            const auto sectionEntry = rocketride::file::Selections::selectionItem(item);
             Text path;
 
             // Get the parameters
@@ -265,4 +265,4 @@ Error IFilterEndpoint::validatePaths(json::Value &service, TextView sectionName,
     }
     return {};
 }
-}  // namespace engine::store::filter::filesys::smb
+}  // namespace rocketride::store::filter::filesys::smb

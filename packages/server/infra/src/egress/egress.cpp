@@ -37,7 +37,7 @@
 #include <openssl/pem.h>
 #include <openssl/pemerr.h>
 
-namespace engine::egress {
+namespace rocketride::egress {
 // The credential call goes out through rocketlib's own channel, so this
 // file names pybind as every file that touches it does
 namespace py = pybind11;
@@ -504,7 +504,7 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
 ///		the same path
 //-------------------------------------------------------------------------
 Text operatorCertificates() noexcept {
-    const Text path = ap::plat::env("RR_OUTBOUND_CA_FILE");
+    const Text path = rocketride::plat::env("RR_OUTBOUND_CA_FILE");
     if (path.empty()) return {};
     auto text = file::fetchString(file::Path{path});
     if (!text) return {};
@@ -610,7 +610,7 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
     json::Value fields;
     Error failure;
     _block() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         try {
             py::dict arguments;
             arguments["type"] = std::string(type);
@@ -662,7 +662,7 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
                 }
 
                 if (answered.contains("fields"))
-                    fields = engine::python::pyjson::dictToJson(
+                    fields = rocketride::python::pyjson::dictToJson(
                         answered["fields"]);
             }
         } catch (py::error_already_set &e) {
@@ -793,4 +793,4 @@ SharedBinding exchangeBinding(SharedBinding binding) noexcept {
     return binding;
 }
 
-}  // namespace engine::egress
+}  // namespace rocketride::egress

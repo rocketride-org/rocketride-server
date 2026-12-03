@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Writes data to the buffer.
@@ -177,4 +177,4 @@ Error MemoryBuffer::setComplete() noexcept {
     LOGT("complete");
     return m_completeEvent.set();
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

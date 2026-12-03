@@ -30,12 +30,11 @@ namespace py = pybind11;
 /// @details
 ///     This caster will convert an IJson or py::dict <=> json::Value
 //-------------------------------------------------------------
-namespace json = ap::json;
-using engine::python::IJson;
+using rocketride::python::IJson;
 template <>
-struct type_caster<json::Value> {
+struct type_caster<rocketride::json::Value> {
 public:
-    PYBIND11_TYPE_CASTER(json::Value, _("json::Value"));
+    PYBIND11_TYPE_CASTER(rocketride::json::Value, _("json::Value"));
 
     //-------------------------------------------------------------
     /// @details
@@ -45,13 +44,13 @@ public:
         // If this is a dict
         if (py::isinstance<py::dict>(src)) {
             // Create an empty value
-            value = json::Value();
+            value = rocketride::json::Value();
 
             // Get the src as a py::dict
             py::dict dict = src.cast<py::dict>();
 
             // Set the value from the dict
-            engine::python::setJsonValue(value, dict);
+            rocketride::python::setJsonValue(value, dict);
             return true;
         }
 
@@ -76,10 +75,10 @@ public:
     /// @details
     ///     Cast a json::Value to a py::dict
     //-------------------------------------------------------------
-    static py::handle cast(const json::Value &src,
+    static py::handle cast(const rocketride::json::Value &src,
                            py::return_value_policy policy, py::handle parent) {
         // Get the value
-        auto obj = engine::python::getPythonValue(src);
+        auto obj = rocketride::python::getPythonValue(src);
 
         // Return it and release the refcount
         return obj.release();
@@ -90,7 +89,7 @@ public:
 /// @details
 ///     This caster will convert an Text <=> py::str
 //-------------------------------------------------------------
-using ap::Text;
+using rocketride::Text;
 template <>
 struct type_caster<Text> {
 public:
@@ -121,7 +120,7 @@ public:
 ///     throw the error if an error occured. Otherwise it
 ///     will return none
 //-------------------------------------------------------------
-using ap::Error;
+using rocketride::Error;
 template <>
 struct type_caster<Error> {
 public:

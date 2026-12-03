@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task::stat {
+namespace rocketride::task::stat {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define a class to get the current status on a target of
@@ -85,4 +85,4 @@ private:
     bool m_deleted = false;
 };
 
-}  // namespace engine::task::stat
+}  // namespace rocketride::task::stat

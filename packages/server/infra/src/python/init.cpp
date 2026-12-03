@@ -40,12 +40,13 @@
 
 namespace {
 namespace py = pybind11;
+using namespace rocketride;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		Option to force into python mode
 //-------------------------------------------------------------------------
-static application::Opt ExecPython{"--python"};
+static app::Opt ExecPython{"--python"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -105,7 +106,7 @@ Error checkStatus(::PyStatus status) {
 ///
 ///     It must be the first Python call in the process (Py_DecodeLocale
 ///     already follows it) and runs once: init() is its only caller, and
-///     engine::init() calls init() once. A failure stops the start; Python
+///     rocketride::init() calls init() once. A failure stops the start; Python
 ///     is never left half configured.
 ///------------------------------------------------------------------------
 Error preInitialize() {
@@ -132,7 +133,7 @@ Error setPaths() {
 
     auto python = localfcn()->Error {
         // Get our root directory to the python files1
-        const auto root = engine::python::rootDir();
+        const auto root = rocketride::python::rootDir();
 
         // Create our array of paths
         //
@@ -148,10 +149,10 @@ Error setPaths() {
         // same module
         std::vector<file::Path> paths;
 
-        if (const auto &projectDir = application::projectDir()) {
+        if (const auto &projectDir = app::projectDir()) {
             // The server's own tree: the rocketride-server submodule's in a
             // super module that holds the rr server repo, else the project's
-            const auto serverDir = application::serverSourceDir(projectDir);
+            const auto serverDir = app::serverSourceDir(projectDir);
             // If we are running in submodule mode
             if (serverDir != projectDir) {
                 // We will target the extension/src directory which is how we can
@@ -183,7 +184,7 @@ Error setPaths() {
         // layout). When it has any other name, pushing its parent would
         // import a sibling <parent>/nodes/ or fail, so register a meta_path
         // finder mapping the "nodes" namespace package directly to it.
-        if (const auto nodes = application::nodesSourceDir()) {
+        if (const auto nodes = app::nodesSourceDir()) {
             LOG(Python, "Python node sources:", nodes);
             if (Text{nodes.fileName()} == "nodes") {
                 paths.push_back(nodes.parent());
@@ -242,7 +243,7 @@ Error setPaths() {
     // Call it
     if (auto ccode = callPython(python)) return ccode;
     if (customNodesDir)
-        return engine::python::registerNodesSourceFinder(customNodesDir);
+        return rocketride::python::registerNodesSourceFinder(customNodesDir);
     return {};
 }
 
@@ -263,7 +264,7 @@ Error setConfig(int argc, wchar_t **argv) {
     Text path;
 
     // Get our root directory to the python files
-    const auto root = engine::python::rootDir();
+    const auto root = rocketride::python::rootDir();
 
     // Initialize the isolated config
     ::PyConfig_InitIsolatedConfig(&g_config);
@@ -301,7 +302,7 @@ Error clearConfig() {
 }
 }  // namespace
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 using namespace pybind11::literals;
 
@@ -325,7 +326,7 @@ thread_local bool tls_profiler_checked = false;
 //---------------------------------------------------------------------
 void collect() {
     // Ensure the Python interpreter is initialized
-    engine::python::LockPython lock;
+    python::LockPython lock;
 
     // Import the gc module and run a manual garbage collection
     py::module gc = py::module::import("gc");
@@ -421,18 +422,18 @@ void syncThreadName() noexcept {
 
             // A context made now is born with the name; one made earlier
             // holds only the placeholder
-            auto ctx = ap::async::ThreadApi::thisCtx(name);
-            if (ctx->name() == ap::async::ThreadApi::ExternalName)
-                ctx->setName(ap::TextView{name});
+            auto ctx = async::ThreadApi::thisCtx(name);
+            if (ctx->name() == async::ThreadApi::ExternalName)
+                ctx->setName(TextView{name});
 
-            if (ctx->name() == ap::TextView{name}) {
+            if (ctx->name() == TextView{name}) {
                 LOG(Python, "Engine thread name taken from Python:", name);
                 return;
             }
         }
 
         // Python knows this thread only as Dummy-N: it takes the engine's
-        std::string name = std::string(ap::async::getCurrentThreadName());
+        std::string name = std::string(async::getCurrentThreadName());
         LOG(Python, "Updating thread name to", name);
         currentThread.attr("name") = name;
     } catch (const py::error_already_set &e) {
@@ -503,7 +504,7 @@ bool isPython() noexcept {
     if (ExecPython) return true;
 
     // Get the  arguments
-    auto args = application::args();
+    auto args = app::args();
 
     // Output the command arguments
     LOG(Python, args);
@@ -701,7 +702,7 @@ Error init() noexcept {
     if (auto ccode = preInitialize()) return ccode;
 
     // Get the original arguments
-    auto args = application::args();
+    auto args = app::args();
     const bool pythonMode = isPython();
     if (pythonMode) {
         bool warnNodePath = false;
@@ -759,7 +760,7 @@ Error init() noexcept {
     // so the mark is set there: a wrapper set now marks the exit, then runs
     // the original. Should the wrap fail, an atexit hook (later: after the
     // threads are joined and the script's own handlers ran) is the fallback
-    const auto mark = [] { engine::monitor::sink::exitBegun(); };
+    const auto mark = [] { rocketride::monitor::sink::exitBegun(); };
     try {
         py::module_ threading = py::module_::import("threading");
         py::object original = threading.attr("_shutdown");
@@ -783,7 +784,7 @@ Error init() noexcept {
     // Wrap os._exit under the output sink so Python hard exits flush
     // sys.stdout/sys.stderr and drain the in-process fd 1 / fd 2 pipes before
     // kernel _exit(2) kills the reader threads (R14-C11-02-b1).
-    if (engine::monitor::sink::installed()) {
+    if (rocketride::monitor::sink::installed()) {
         try {
             py::module_ os = py::module_::import("os");
             py::object origExit = os.attr("_exit");
@@ -828,7 +829,7 @@ Error init() noexcept {
                         settling = true;
                         util::Guard resetSettling{
                             [] {}, [&] { settling = false; }};
-                        engine::monitor::sink::exitBegun();
+                        rocketride::monitor::sink::exitBegun();
 
                         // Flush sys.stdout and sys.stderr on detached threads
                         // under a bounded budget so a blocked stream lock or
@@ -895,7 +896,7 @@ Error init() noexcept {
                                     std::chrono::steady_clock::now())
                                     .count();
                             if (left > 0)
-                                engine::monitor::sink::settle(
+                                rocketride::monitor::sink::settle(
                                     static_cast<uint32_t>(left));
 
                             allFlushed =
@@ -1045,11 +1046,11 @@ Error executePythonArguments(py::object &argv) {
         py::gil_scoped_release release;
 
         // Run the tasks specified on the command line
-        ccode = engine::task::executeArguments(args);
+        ccode = task::executeArguments(args);
     }
 
     // Save off any completion code
-    engine::python::setProcessCommandLineResults(ccode);
+    python::setProcessCommandLineResults(ccode);
 
     // Log the final output in Python (after re-acquiring the GIL)
     LOG(Python, "Python completed command line processing with", ccode);
@@ -1059,7 +1060,7 @@ Error executePythonArguments(py::object &argv) {
 //-------------------------------------------------------------------------
 /// @details
 ///		The names are interned for the life of the process, and the views
-///		handed out point into that pool. ap::Location holds string_views and
+///		handed out point into that pool. rocketride::Location holds string_views and
 ///		Error keeps a Location by value, so a location built over a
 ///		caller-local (or later overwritten) std::string outlives its own
 ///		storage - every later read of it, such as the completionError
@@ -1071,7 +1072,7 @@ Error executePythonArguments(py::object &argv) {
 ///
 ///		The pool and its lock are leaked on purpose rather than left as
 ///		ordinary function-local statics. Those are destroyed in reverse
-///		order of construction, and engine::config::monitor()
+///		order of construction, and rocketride::config::monitor()
 ///		(config/global.hpp) is constructed first - so the pool would be gone
 ///		while the monitor still holds Errors viewing into it, putting the
 ///		same dangling read back at shutdown. Leaking is what makes "life of
@@ -1084,4 +1085,4 @@ std::string_view internLocationText(std::string text) {
     const std::lock_guard<std::mutex> guard(internLock);
     return *internPool.insert(std::move(text)).first;
 }
-}  // namespace engine::python
+}  // namespace rocketride::python

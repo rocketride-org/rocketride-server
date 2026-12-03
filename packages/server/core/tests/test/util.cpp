@@ -35,6 +35,8 @@
 
 #include "test.h"
 
+namespace rocketride::test {
+
 namespace {
 //-----------------------------------------------------------------------------
 /// @details
@@ -81,3 +83,5 @@ TEST_CASE(
             recorded.starts_with("REQUIRE_ERROR( failed, Ec::InvalidParam"));
     }
 }
+
+}  // namespace rocketride::test

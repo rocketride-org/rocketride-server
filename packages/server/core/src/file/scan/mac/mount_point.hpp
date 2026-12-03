@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::scan {
+namespace rocketride::file::scan {
 
 // Mac version of the os mount point enumerator
 template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
@@ -84,4 +84,4 @@ private:
     std::set<Text> m_mountDirUsed;
 };
 
-}  // namespace ap::file::scan
+}  // namespace rocketride::file::scan

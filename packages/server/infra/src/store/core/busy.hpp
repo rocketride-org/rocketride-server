@@ -38,7 +38,7 @@
 ///		advance it. Child processes have clocks of their own and are not in
 ///		it.
 //-------------------------------------------------------------------------
-namespace engine::store::busy {
+namespace rocketride::store::busy {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -85,4 +85,4 @@ using Clock = bool (*)(uint64_t &ns) noexcept;
 //-------------------------------------------------------------------------
 void setClock(Clock clock) noexcept;
 
-}  // namespace engine::store::busy
+}  // namespace rocketride::store::busy

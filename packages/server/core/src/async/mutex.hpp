@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 using SharedMutex = std::shared_mutex;
 using Mutex = std::recursive_mutex;
@@ -41,4 +41,4 @@ struct LockTraits<SharedMutex> {
     _const auto Try = true;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

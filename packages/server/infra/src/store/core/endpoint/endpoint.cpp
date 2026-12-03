@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Destructor - ends the endpoint
@@ -515,4 +515,4 @@ Error IServiceEndpoint::openKeyValueStorage() noexcept {
     return {};
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

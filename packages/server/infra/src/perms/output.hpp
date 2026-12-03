@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 //-------------------------------------------------------------------------
 /// @details
 ///     Gather the permissions info
@@ -48,4 +48,4 @@ ErrorOr<Text> outputPermission(
 ///     Error or PermissionSet
 ErrorOr<PermissionSet> getPermissions(Text &osPath) noexcept;
 #endif
-}  // namespace engine::perms
+}  // namespace rocketride::perms

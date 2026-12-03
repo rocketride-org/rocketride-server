@@ -24,7 +24,7 @@
 #pragma once
 #include <sys/statvfs.h>
 #include "api.h"
-namespace ap::plat {
+namespace rocketride::plat {
 
 inline Text hostName() noexcept {
     Array<char, 256> name = {};
@@ -423,4 +423,4 @@ inline ErrorOr<std::vector<Processor>> getProcessors() noexcept {
     return res;
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

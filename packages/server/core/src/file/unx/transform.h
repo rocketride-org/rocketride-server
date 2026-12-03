@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 struct StatInfo;
 
@@ -41,4 +41,4 @@ void __transform(StatInfo &info, const PlatStatInfoEx &platInfoEx,
 void __toJson(const PlatStatInfoEx &info, json::Value &val) noexcept;
 void __fromJson(PlatStatInfoEx &info, const json::Value &val) noexcept;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

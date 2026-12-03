@@ -62,7 +62,7 @@ function(rocketride_engine_abi targetName)
     # stamp and commit), no layout, and present only where the engine was
     # configured. Hashed, it made every engine build's stamp its own and a
     # node built beside a downloaded engine hash a header set without it
-    list(REMOVE_ITEM headers "core/src/application/version.h")
+    list(REMOVE_ITEM headers "core/src/app/version.h")
     list(SORT headers)
 
     # Step 2: each file's hash, under its path, then the hash of them all

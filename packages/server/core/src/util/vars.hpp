@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -134,7 +134,7 @@ public:
                 break;  // No closing '%', stop processing
 
             // Extract token name
-            ap::string::Str<ap::Utf8Chr, ap::string::NoCase<char>,
+            string::Str<Utf8Chr, string::NoCase<char>,
                             std::allocator<char>>
                 token = str.substr(start + 1, end - start - 1);
 
@@ -286,4 +286,4 @@ private:
     Container m_vars;
 };
 
-}  // namespace ap::util
+}  // namespace rocketride::util

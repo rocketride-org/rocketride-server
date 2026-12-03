@@ -35,7 +35,7 @@
 #include <azure/core/http/curl_transport.hpp>
 #endif
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 
 // Defined below, next to the rest of the PEM handling; clientOptions needs
 // it on Windows, where the transport trusts certificate BODIES rather than
@@ -155,7 +155,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
             for (auto &path : paths) {
                 // A path string (the server's form) becomes {path} in
                 // place, so every later reader sees an object
-                path = ap::file::Selections::selectionItem(path);
+                path = rocketride::file::Selections::selectionItem(path);
                 path["path"] =
                     _tj(m_blobConfig.account + "/" + path["path"].asString());
             }
@@ -552,4 +552,4 @@ IFilterEndpoint::getAccessPolicy(Path &path) noexcept {
     return permsValue;
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

@@ -23,9 +23,9 @@
 
 #include <infra.h>
 
-using namespace engine::net::rpc::v3::keystore;
+using namespace rocketride::net::rpc::v3::keystore;
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 /**
  * @brief Constructor
@@ -175,4 +175,4 @@ Text ServiceKeyStore::servicePartition(TextView partition) noexcept {
     return _ts(m_serviceKey, "/", partition);
 }
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

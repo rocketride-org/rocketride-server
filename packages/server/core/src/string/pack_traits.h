@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::string::internal {
+namespace rocketride::string::detail {
 
 template <typename ArgType>
 struct PackTraits;
 
-}  // namespace ap::string::internal
+}  // namespace rocketride::string::detail

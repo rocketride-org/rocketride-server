@@ -26,9 +26,9 @@
 #include "msservices.hpp"
 
 extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
-    using namespace engine::store::filter;
+    using namespace rocketride::store::filter;
 
-    if (auto ccode = ap::Factory::registerFactory(
+    if (auto ccode = rocketride::Factory::registerFactory(
             sharepoint::IFilterInstance::Factory,
             sharepoint::IFilterGlobal::Factory,
             sharepoint::IFilterEndpoint::Factory)) {
@@ -40,9 +40,9 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 }
 
 extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
-    using namespace engine::store::filter;
+    using namespace rocketride::store::filter;
 
-    ap::Factory::deregisterFactory(
+    rocketride::Factory::deregisterFactory(
         sharepoint::IFilterInstance::Factory,
         sharepoint::IFilterGlobal::Factory,
         sharepoint::IFilterEndpoint::Factory);

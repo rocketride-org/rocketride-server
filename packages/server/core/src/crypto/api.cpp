@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Track global init calls, only one call is allowed
 static auto g_cryptoInitialized = false;
@@ -78,7 +78,7 @@ ImmutableKeyId immutableKeyId(InputData key) noexcept {
 
 // The default path to the CA file on Unix systems
 file::Path commonCertPath() noexcept {
-    return application::execDir() / "cacert.pem";
+    return app::execDir() / "cacert.pem";
 }
 
 // Get the cipher, key, and embedded key ID used by the engine to encrypt user
@@ -98,4 +98,4 @@ InputData engineKeyId() noexcept {
     return engineKeyId;
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

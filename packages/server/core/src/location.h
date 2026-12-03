@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // This structure is used to pass information about where
 // an exception was thrown, or where something was called, including
@@ -64,7 +64,7 @@ struct Location {
     bool m_fullPath = false;
 };
 
-}  // namespace ap
+}  // namespace rocketride
 
 // Posix compilers have a nice pretty function macro, use that
 // rather then the c standard function, on windows the built in
@@ -76,7 +76,7 @@ struct Location {
 #endif
 
 // Use this macro to instantiate a location
-#define _location (::ap::Location{__FILE__, __LINE__, CURRENT_FUNCTION})
+#define _location (::rocketride::Location{__FILE__, __LINE__, CURRENT_FUNCTION})
 
 // LocationOr allows for default argument usage, say you have a function
 // that you optionally want the caller to pass in their location but

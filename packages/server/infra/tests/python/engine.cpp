@@ -25,13 +25,15 @@
 
 #include "test.h"
 
+namespace rocketride::python {
+
 namespace py = pybind11;
 
 TEST_CASE("python::config") {
-    auto rootDir = application::execDir();
-    auto extensionDir = application::projectDir() ? application::projectDir() / "extension" : "";
-    auto packagesDir = application::projectDir() ? application::projectDir() / "packages" : "";
-    auto nodesDir = application::projectDir() ? application::projectDir() / "nodes" : "";
+    auto rootDir = app::execDir();
+    auto extensionDir = app::projectDir() ? app::projectDir() / "extension" : "";
+    auto packagesDir = app::projectDir() ? app::projectDir() / "packages" : "";
+    auto nodesDir = app::projectDir() ? app::projectDir() / "nodes" : "";
 
     const auto python = localfcn()->Error {
         py::module_ sys = py::module_::import("sys");
@@ -88,7 +90,7 @@ assert back == text, back
 }
 
 TEST_CASE("python::webhook") {
-    REQUIRE_NO_ERROR(engine::python::loadModule("nodes.webhook", true));
+    REQUIRE_NO_ERROR(python::loadModule("nodes.webhook", true));
 }
 
 TEST_CASE("python::isCancelled observes native cancellation") {
@@ -99,14 +101,14 @@ TEST_CASE("python::isCancelled observes native cancellation") {
         // Set just the flag: globalCancel() also arms a process-exit failsafe.
         // Restore it on every exit so other tests are not cancelled.
         util::Guard cancelScope{
-            [&] { ap::async::globalCancelFlag() = true; },
-            [&] { ap::async::globalCancelFlag() = false; }};
+            [&] { async::globalCancelFlag() = true; },
+            [&] { async::globalCancelFlag() = false; }};
         REQUIRE(isCancelled().cast<bool>());
         return {};
     };
 
     REQUIRE_NO_ERROR(callPython(python));
-    REQUIRE_FALSE(ap::async::cancelled());
+    REQUIRE_FALSE(async::cancelled());
 }
 
 TEST_CASE("python::an error keeps its location after the next exception") {
@@ -251,14 +253,14 @@ TEST_CASE("python::an error code outside Ec fails only the call") {
 TEST_CASE("python::stripRetiredPythonOpts") {
     SECTION("strips --node_path=<dir> and --node_path= before script") {
         bool warn = false;
-        const auto out = engine::python::stripRetiredPythonOpts(
+        const auto out = rocketride::python::stripRetiredPythonOpts(
             {"./engine", "--node_path=/tmp/custom", "./ai/eaas.py", "--help"},
             warn);
         REQUIRE(warn);
         REQUIRE(out ==
                 std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
 
-        const auto emptyVal = engine::python::stripRetiredPythonOpts(
+        const auto emptyVal = rocketride::python::stripRetiredPythonOpts(
             {"./engine", "--node_path=", "./ai/eaas.py", "--help"}, warn);
         REQUIRE(warn);
         REQUIRE(emptyVal ==
@@ -267,7 +269,7 @@ TEST_CASE("python::stripRetiredPythonOpts") {
 
     SECTION("strips space-separated --node_path <dir> before script and -c") {
         bool warn = false;
-        const auto out = engine::python::stripRetiredPythonOpts(
+        const auto out = rocketride::python::stripRetiredPythonOpts(
             {"./engine", "--node_path", "/tmp/custom", "./ai/eaas.py",
              "--help"},
             warn);
@@ -275,7 +277,7 @@ TEST_CASE("python::stripRetiredPythonOpts") {
         REQUIRE(out ==
                 std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
 
-        const auto withC = engine::python::stripRetiredPythonOpts(
+        const auto withC = rocketride::python::stripRetiredPythonOpts(
             {"./engine", "-W", "ignore", "--node_path", "/tmp/custom", "-c",
              "print(1)"},
             warn);
@@ -286,7 +288,7 @@ TEST_CASE("python::stripRetiredPythonOpts") {
 
     SECTION("preserves --check-hash-based-pycs value while stripping --node_path") {
         bool warn = false;
-        const auto spaced = engine::python::stripRetiredPythonOpts(
+        const auto spaced = rocketride::python::stripRetiredPythonOpts(
             {"./engine", "--check-hash-based-pycs", "always",
              "--node_path=/tmp/custom", "script.py"},
             warn);
@@ -295,7 +297,7 @@ TEST_CASE("python::stripRetiredPythonOpts") {
                                             "--check-hash-based-pycs", "always",
                                             "script.py"});
 
-        const auto equals = engine::python::stripRetiredPythonOpts(
+        const auto equals = rocketride::python::stripRetiredPythonOpts(
             {"./engine", "--check-hash-based-pycs=always",
              "--node_path=/tmp/custom", "script.py"},
             warn);
@@ -304,7 +306,7 @@ TEST_CASE("python::stripRetiredPythonOpts") {
                                             "--check-hash-based-pycs=always",
                                             "script.py"});
 
-        const auto dangling = engine::python::stripRetiredPythonOpts(
+        const auto dangling = rocketride::python::stripRetiredPythonOpts(
             {"./engine", "--check-hash-based-pycs"}, warn);
         REQUIRE_FALSE(warn);
         REQUIRE(dangling ==
@@ -313,7 +315,7 @@ TEST_CASE("python::stripRetiredPythonOpts") {
 
     SECTION("does not swallow script if --node_path has no value") {
         bool warn = false;
-        const auto out = engine::python::stripRetiredPythonOpts(
+        const auto out = rocketride::python::stripRetiredPythonOpts(
             {"./engine", "--node_path", "./ai/eaas.py", "--help"}, warn);
         REQUIRE(warn);
         REQUIRE(out ==
@@ -325,19 +327,19 @@ TEST_CASE("python::stripRetiredPythonOpts") {
         const std::vector<Text> afterScript{"./engine", "./ai/eaas.py",
                                             "--node_path=/tmp/custom",
                                             "--help"};
-        REQUIRE(engine::python::stripRetiredPythonOpts(afterScript, warn) ==
+        REQUIRE(rocketride::python::stripRetiredPythonOpts(afterScript, warn) ==
                 afterScript);
         REQUIRE_FALSE(warn);
 
         const std::vector<Text> afterC{"./engine", "-c", "import sys",
                                        "--node_path=/tmp/custom"};
-        REQUIRE(engine::python::stripRetiredPythonOpts(afterC, warn) == afterC);
+        REQUIRE(rocketride::python::stripRetiredPythonOpts(afterC, warn) == afterC);
         REQUIRE_FALSE(warn);
     }
 }
 
 TEST_CASE("python::nodesSourceDirNotNamedNodes") {
-    const auto base = testPath() / "nodes-nonstandard-dir";
+    const auto base = test::testPath() / "nodes-nonstandard-dir";
     const auto mySources = base / "mysources";
     const auto siblingNodes = base / "nodes";
     const auto myNode = mySources / "fx_ns_probe";
@@ -362,7 +364,7 @@ TEST_CASE("python::nodesSourceDirNotNamedNodes") {
     py::object savedModules;
     util::Guard restorePython{
         [&] {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             auto sys = py::module_::import("sys");
             savedMetaPath = sys.attr("meta_path").attr("copy")();
             savedPath = sys.attr("path").attr("copy")();
@@ -378,7 +380,7 @@ TEST_CASE("python::nodesSourceDirNotNamedNodes") {
             savedModules = modsCopy;
         },
         [&] {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             auto sys = py::module_::import("sys");
             if (savedMetaPath) {
                 sys.attr("meta_path").attr("clear")();
@@ -405,7 +407,7 @@ TEST_CASE("python::nodesSourceDirNotNamedNodes") {
             py::module_::import("importlib").attr("invalidate_caches")();
         }};
 
-    REQUIRE_NO_ERROR(engine::python::registerNodesSourceFinder(mySources));
+    REQUIRE_NO_ERROR(rocketride::python::registerNodesSourceFinder(mySources));
 
     REQUIRE_NO_ERROR(callPython(localfcn()->Error {
         auto importlib = py::module_::import("importlib");
@@ -441,3 +443,5 @@ TEST_CASE("python::nodesSourceDirNotNamedNodes") {
         return {};
     }));
 }
+
+}  // namespace rocketride::python

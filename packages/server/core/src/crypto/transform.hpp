@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 template <size_t DigestLenT>
 inline void __transform(TextView source, Hash<DigestLenT> &hash) noexcept {
     hash = _fs<Hash<DigestLenT>>(source);
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

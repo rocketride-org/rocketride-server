@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 // Helper class to manage a sid which is a really old school c
 // api that is not const aware and all based around void *'s
 class Sid {
@@ -209,12 +209,12 @@ private:
     size_t m_length = {};
 };
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms
 
 // Implement std::hash for Sid so it can be used as a std::unordered_map key
 template <>
-struct std::hash<::engine::perms::Sid> {
-    size_t operator()(const ::engine::perms::Sid &sid) const noexcept {
-        return std::hash<::ap::InputData>()(sid);
+struct std::hash<::rocketride::perms::Sid> {
+    size_t operator()(const ::rocketride::perms::Sid &sid) const noexcept {
+        return std::hash<::rocketride::InputData>()(sid);
     }
 };

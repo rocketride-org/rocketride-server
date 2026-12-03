@@ -31,7 +31,7 @@
 
 #include "azure.hpp"
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 // The same conversion as the engine's own (infra/src/core/transform.hpp),
 // which this one shadows inside the azure namespace, and fixed the same
 // way: a record that will not parse must not end the engine
@@ -42,7 +42,7 @@ inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {
     // the non-Ex dispatch, whose ASSERTD checks in release builds too, so a
     // record that had been corrupted or hand-edited ended the whole engine.
     //
-    // IT CANNOT RETURN AN ERROR: ap::transform ignores what a __transform
+    // IT CANNOT RETURN AN ERROR: rocketride::transform ignores what a __transform
     // hands back, so this protocol has no error channel at all. What it can
     // do is leave the target as the caller had it - defaulted - and say so
     // on the json channel, which is where a record that will not parse
@@ -248,4 +248,4 @@ Error IFilterEndpoint::processContainers(
     return {};
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

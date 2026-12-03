@@ -26,7 +26,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 class Semaphore {
 public:
     Semaphore(int count_ = 0) : m_count(count_) {}
@@ -70,4 +70,4 @@ private:
     int m_count;
     bool m_cancelled = false;
 };
-}  // namespace ap::async
+}  // namespace rocketride::async

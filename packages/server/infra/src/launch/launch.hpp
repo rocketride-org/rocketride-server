@@ -34,7 +34,7 @@
 //
 //     {"v":1,"egress":{<the egress section>}}\n
 //
-//  - read(): engine::init reads the line before the monitor, Python, the
+//  - read(): rocketride::init reads the line before the monitor, Python, the
 //    stdin monitor or any node, so a child a node starts later inherits a
 //    stdin that holds nothing of it. The read is bounded in size (MaxBytes)
 //    and in time (TimeoutMs); the raw text is wiped once parsed.
@@ -49,7 +49,7 @@
 // cause, the log names the size.
 //-----------------------------------------------------------------------------
 
-namespace engine::launch {
+namespace rocketride::launch {
 
 /// The cap on the line's JSON text, its newline not counted
 /// (ai.constants.CONST_LAUNCH_LINE_MAX_BYTES): a change to one is a change
@@ -91,4 +91,4 @@ Error merge(json::Value &task) noexcept;
 /// Drop the line held, so a test can read another
 void reset() noexcept;
 
-}  // namespace engine::launch
+}  // namespace rocketride::launch

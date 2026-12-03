@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Notify the filter to control an object
@@ -175,4 +175,4 @@ Error IPythonInstanceBase::close() noexcept {
     (void)Parent::close();
     return ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine {
+namespace rocketride {
 //-------------------------------------------------------------------------
 /// @details
 ///		Handle the stack of the entries from Scan Output of Sync Service
@@ -221,4 +221,4 @@ private:
     //-----------------------------------------------------------------
     Entry::SyncScanType m_scanType = Entry::SyncScanType::FULL;
 };
-}  // namespace engine
+}  // namespace rocketride

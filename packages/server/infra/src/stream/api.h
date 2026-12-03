@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream {
+namespace rocketride::stream {
 // Make a stream
 ErrorOr<StreamPtr> makeStream(const Url& url) noexcept;
 
@@ -33,4 +33,4 @@ ROCKETRIDE_CORE_API ErrorOr<StreamPtr> openStream(const Url& url, stream::Mode m
 // Open a buffered stream based on its url and provider
 ROCKETRIDE_CORE_API ErrorOr<StreamPtr> openBufferedStream(const Url& url,
                                       stream::Mode mode) noexcept;
-}  // namespace engine::stream
+}  // namespace rocketride::stream

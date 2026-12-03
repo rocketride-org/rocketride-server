@@ -25,7 +25,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		This class manages an in-memory buffer with FIFO capability
@@ -119,4 +119,4 @@ void MemoryBuffer::__toString(Buffer &buff) const noexcept {
                            _reCast<uint64_t>(this), m_buffer.size(),
                            m_readSize);
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

@@ -25,15 +25,15 @@
 
 // Create error from parameters and report it to the monitor
 #define MONERR(type, Err, ...)                                       \
-    ::engine::config::monitor()                                      \
-        ? ::engine::config::monitor()->type(APERR(Err, __VA_ARGS__)) \
+    ::rocketride::config::monitor()                                      \
+        ? ::rocketride::config::monitor()->type(APERR(Err, __VA_ARGS__)) \
         : APERR(Err, __VA_ARGS__)
 
 #define MONCCODE(type, errorCode)                                             \
-    ::engine::config::monitor()                                               \
-        ? (::engine::config::monitor()->type(::ap::error::makeError(          \
+    ::rocketride::config::monitor()                                               \
+        ? (::rocketride::config::monitor()->type(::rocketride::error::makeError(          \
                errorCode.code(), errorCode.location(), errorCode.message())), \
            errorCode)                                                         \
         : errorCode
 
-#define MONITOR(type, ...) ::engine::config::monitor()->type(__VA_ARGS__)
+#define MONITOR(type, ...) ::rocketride::config::monitor()->type(__VA_ARGS__)

@@ -31,6 +31,8 @@
 #include <set>
 #include <string>
 
+namespace rocketride::plat {
+
 // The .dmp files currently in the crash-dump directory.
 static std::set<std::filesystem::path> dumpsIn(
     const std::filesystem::path &dir) {
@@ -64,7 +66,7 @@ static std::set<std::filesystem::path> settledDumps(
 static int runCrashChild(const std::filesystem::path &dumpDir,
                          const char *mode, const char *crashDb = nullptr,
                          const char *dumpsFlag = "--dumps") {
-    auto exe = _ts(application::execPath());
+    auto exe = _ts(app::execPath());
     // Resolve the handler here (parent) and hand it to the child explicitly: a
     // re-exec'd child can compute an empty execDir(), so it can't self-locate the
     // handler sitting next to the binary. Honor a caller-provided override (CI,
@@ -72,7 +74,7 @@ static int runCrashChild(const std::filesystem::path &dumpDir,
     const char *handlerEnv = ::getenv("RR_CRASHPAD_HANDLER");
     auto handler = (handlerEnv && *handlerEnv)
                        ? std::string(handlerEnv)
-                       : _ts(application::execDir() / "crashpad_handler");
+                       : _ts(app::execDir() / "crashpad_handler");
     const std::string dumpDirStr = dumpDir.string();
 
     pid_t pid = ::fork();
@@ -104,7 +106,7 @@ static int runCrashChild(const std::filesystem::path &dumpDir,
 // separate process. crashpad_handler is copied next to the test binary by
 // CMake; RR_CRASHPAD_HANDLER can override. Skips if neither is present.
 TEST_CASE("crashpad") {
-    auto handler = application::execDir() / "crashpad_handler";
+    auto handler = app::execDir() / "crashpad_handler";
     if (!plat::env("RR_CRASHPAD_HANDLER") && !file::exists(handler)) {
         WARN("crashpad_handler not found next to test binary; skipping");
         return;
@@ -245,3 +247,5 @@ TEST_CASE("crashpad") {
         REQUIRE(landed);
     }
 }
+
+}  // namespace rocketride::plat

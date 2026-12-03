@@ -23,15 +23,15 @@
 
 #pragma once
 
-namespace engine::net::rpc::v3::file {
+namespace rocketride::net::rpc::v3::file {
 
 // File open
 struct OpenParam {
     _const auto Name = "api.v3.file.open";
 
     struct Request {
-        ap::file::Path directory;
-        ap::file::Path filename;
+        rocketride::file::Path directory;
+        rocketride::file::Path filename;
         Text mode = "w+";
         Text nodeId = config::nodeId();
 
@@ -176,4 +176,4 @@ struct CloseParam {
 
 using Close = Command<CloseParam>;
 
-}  // namespace engine::net::rpc::v3::file
+}  // namespace rocketride::net::rpc::v3::file

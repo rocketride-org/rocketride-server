@@ -43,19 +43,19 @@ using CodecT = FastPFor256;
 
 void encode(const uint32_t *data, size_t len, uint32_t *out,
             size_t &compressedSize) noexcept {
-    _thread_local async::Tls<CodecT> codec{_location};
+    _thread_local rocketride::async::Tls<CodecT> codec{_location};
     codec->encodeArray(data, len, out, compressedSize);
 }
 
 void decode(const uint32_t *data, size_t len, uint32_t *out,
             size_t &recoveredSize) noexcept {
-    _thread_local async::Tls<CodecT> codec{_location};
+    _thread_local rocketride::async::Tls<CodecT> codec{_location};
     codec->decodeArray(data, len, out, recoveredSize);
 }
 
 // Faspfor uses avx2
 bool doesCpuSupportAvx2() noexcept {
-    auto info = plat::CpuInfo();
+    auto info = rocketride::plat::CpuInfo();
     return info.AVX2();
 }
 

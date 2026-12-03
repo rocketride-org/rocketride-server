@@ -25,11 +25,11 @@
 //-------------------------------------------------------------------------
 // Forward declare
 //-------------------------------------------------------------------------
-namespace engine::store::filter::indexer {
+namespace rocketride::store::filter::indexer {
 class IFilterInstance;
 }
 
-namespace engine {
+namespace rocketride {
 //-------------------------------------------------------------------------
 /// @details
 ///     Well-known metadata property names
@@ -48,7 +48,7 @@ public:
     //-----------------------------------------------------------------
     // This is used for save/load
     //-----------------------------------------------------------------
-    using IFilterIndex = engine::store::filter::indexer::IFilterInstance;
+    using IFilterIndex = store::filter::indexer::IFilterInstance;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -107,4 +107,4 @@ protected:
     std::map<size_t, Text> m_wordIdWithKeys;
 };
 
-}  // namespace engine
+}  // namespace rocketride

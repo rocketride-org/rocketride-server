@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Define the structure that is used to track active factories
 struct FACTORY {
@@ -102,7 +102,7 @@ public:
     // linked infra statically and would load a second engine with a node
     static ROCKETRIDE_CORE_API bool &nodeModulesSupported() noexcept;
 
-    // The engine's layout stamp (engine::store::abiStamp), set by the engine
+    // The engine's layout stamp (rocketride::store::abiStamp), set by the engine
     // before it declares a node module: a module whose exported stamp differs,
     // or that exports none, is refused at load, named. 0, never set,
     // checks nothing
@@ -340,4 +340,4 @@ public:
 #endif
 };
 
-}  // namespace ap
+}  // namespace rocketride

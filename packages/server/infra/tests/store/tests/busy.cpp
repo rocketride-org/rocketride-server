@@ -23,14 +23,16 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 namespace {
 //-------------------------------------------------------------------------
 /// @details
 ///		Burn this process's CPU until its clock has advanced by ``ns``.
 //-------------------------------------------------------------------------
 void burn(uint64_t ns) {
-    auto start = engine::store::busy::processCpuNs();
-    while (engine::store::busy::processCpuNs() - start < ns) {
+    auto start = rocketride::store::busy::processCpuNs();
+    while (rocketride::store::busy::processCpuNs() - start < ns) {
     }
 }
 
@@ -55,8 +57,8 @@ bool testClock(uint64_t &ns) noexcept {
 ///		process's again however the section ends.
 //-------------------------------------------------------------------------
 struct TestClock {
-    TestClock() noexcept { engine::store::busy::setClock(testClock); }
-    ~TestClock() { engine::store::busy::setClock(nullptr); }
+    TestClock() noexcept { rocketride::store::busy::setClock(testClock); }
+    ~TestClock() { rocketride::store::busy::setClock(nullptr); }
 };
 }  // namespace
 
@@ -86,26 +88,26 @@ TEST_CASE("store::busy") {
     REQUIRE_NO_ERROR(endpoint->beginEndpoint(OPEN_MODE::SCAN));
 
     SECTION("the busy CPU grows only while a pipe is out") {
-        auto idle = engine::store::busy::busyCpuNs();
+        auto idle = rocketride::store::busy::busyCpuNs();
         burn(CONST_BURN_NS);
-        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == idle);
 
         auto pipe = endpoint->getPipe();
         REQUIRE_NO_ERROR(pipe);
         burn(CONST_BURN_NS);
-        auto during = engine::store::busy::busyCpuNs();
+        auto during = rocketride::store::busy::busyCpuNs();
         REQUIRE(during >= idle + CONST_BURN_NS / 2);
 
         REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
-        auto after = engine::store::busy::busyCpuNs();
+        auto after = rocketride::store::busy::busyCpuNs();
         REQUIRE(after >= during);
         burn(CONST_BURN_NS);
-        REQUIRE(engine::store::busy::busyCpuNs() == after);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == after);
     }
 
     SECTION("pipes out at the same time count their overlap once") {
-        auto idle = engine::store::busy::busyCpuNs();
-        auto start = engine::store::busy::processCpuNs();
+        auto idle = rocketride::store::busy::busyCpuNs();
+        auto start = rocketride::store::busy::processCpuNs();
         auto first = endpoint->getPipe();
         REQUIRE_NO_ERROR(first);
         auto second = endpoint->getPipe();
@@ -114,8 +116,8 @@ TEST_CASE("store::busy") {
         REQUIRE_NO_ERROR(endpoint->putPipe(*first));
         burn(CONST_BURN_NS);
         REQUIRE_NO_ERROR(endpoint->putPipe(*second));
-        auto both = engine::store::busy::busyCpuNs() - idle;
-        auto elapsed = engine::store::busy::processCpuNs() - start;
+        auto both = rocketride::store::busy::busyCpuNs() - idle;
+        auto elapsed = rocketride::store::busy::processCpuNs() - start;
 
         // Busy throughout both burns, once: never more than the process
         // used across the whole span, as once per pipe would be (three
@@ -123,13 +125,13 @@ TEST_CASE("store::busy") {
         REQUIRE(both >= CONST_BURN_NS);
         REQUIRE(both <= elapsed);
 
-        auto after = engine::store::busy::busyCpuNs();
+        auto after = rocketride::store::busy::busyCpuNs();
         burn(CONST_BURN_NS);
-        REQUIRE(engine::store::busy::busyCpuNs() == after);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == after);
     }
 
     SECTION("a period whose clock read failed adds nothing") {
-        auto idle = engine::store::busy::busyCpuNs();
+        auto idle = rocketride::store::busy::busyCpuNs();
         TestClock clock;
 
         // The read at the end fails: the open period reads as nothing and
@@ -139,9 +141,9 @@ TEST_CASE("store::busy") {
         auto failedEnd = endpoint->getPipe();
         REQUIRE_NO_ERROR(failedEnd);
         g_testFails = true;
-        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == idle);
         REQUIRE_NO_ERROR(endpoint->putPipe(*failedEnd));
-        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == idle);
 
         // The read at the start fails: a later good read charges nothing
         // from before the pipe went out
@@ -149,9 +151,9 @@ TEST_CASE("store::busy") {
         REQUIRE_NO_ERROR(failedStart);
         g_testFails = false;
         g_testNs = 5'000'000'000ull;
-        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == idle);
         REQUIRE_NO_ERROR(endpoint->putPipe(*failedStart));
-        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == idle);
 
         // Both reads good: the period counts, and the total kept through
         // the failures is where it adds
@@ -159,10 +161,12 @@ TEST_CASE("store::busy") {
         auto measured = endpoint->getPipe();
         REQUIRE_NO_ERROR(measured);
         g_testNs += 2'000'000ull;
-        REQUIRE(engine::store::busy::busyCpuNs() == idle + 2'000'000ull);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == idle + 2'000'000ull);
         REQUIRE_NO_ERROR(endpoint->putPipe(*measured));
-        REQUIRE(engine::store::busy::busyCpuNs() == idle + 2'000'000ull);
+        REQUIRE(rocketride::store::busy::busyCpuNs() == idle + 2'000'000ull);
     }
 
     REQUIRE_NO_ERROR(endpoint->endEndpoint());
 }
+
+}  // namespace rocketride::store

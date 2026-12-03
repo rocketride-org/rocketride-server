@@ -23,15 +23,17 @@
 
 #include "store.h"
 
+namespace rocketride::store {
+
 /**
  * Generic parse filter test class
  */
-class GenericParseFilterTest : public IFilterTest {
+class GenericParseFilterTest : public test::IFilterTest {
 public:
     GenericParseFilterTest(
         TextVector filters,
         json::Value testConfig = json::Value(json::ValueType::nullValue))
-        : IFilterTest(filters, testConfig) {}
+        : test::IFilterTest(filters, testConfig) {}
 
     Text getText() const noexcept { return getText(getEntry()); }
 
@@ -369,7 +371,7 @@ TEST_CASE("store::parse") {
         // length hint 0 and still parses the document cleanly
         {
             const file::Path pdfPath =
-                application::execDir() / "datasets" / "minimal.pdf";
+                app::execDir() / "datasets" / "minimal.pdf";
             const ErrorOr<Buffer> pdfContent = file::fetch(pdfPath);
             REQUIRE_NO_ERROR(pdfContent);
 
@@ -390,7 +392,7 @@ TEST_CASE("store::parse") {
             REQUIRE(filter.getText(pdfEntry).contains("Hello World"));
         }
 
-        const auto &mon = ::engine::config::monitor();
+        const auto &mon = ::rocketride::config::monitor();
         REQUIRE(mon != nullptr);
         mon->warnings().clear();
         const auto errsBefore = mon->errors().size();
@@ -562,7 +564,7 @@ TEST_CASE("store::parse") {
         REQUIRE_NO_ERROR(filter.connect());
 
         auto feedCorrupt = [&](TextView name, const std::string &bytes) {
-            auto &mon = ::engine::config::monitor();
+            auto &mon = ::rocketride::config::monitor();
             REQUIRE(mon);
             {
                 auto guard = mon->lock();
@@ -632,3 +634,5 @@ TEST_CASE("store::ocr_parse", "[.]") {
         // REQUIRE(filter.getText() == Utf8{u"titf"});
     }
 }
+
+}  // namespace rocketride::store

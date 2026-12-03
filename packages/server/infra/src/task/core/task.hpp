@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::task {
+namespace rocketride::task {
 //-------------------------------------------------------------------------
 /// @details
 ///		Forward declare so Exec task can get to it
@@ -326,4 +326,4 @@ private:
     //-----------------------------------------------------------------
     store::pipeline::PipelineConfig m_pipelineConfig;
 };
-}  // namespace engine::task
+}  // namespace rocketride::task

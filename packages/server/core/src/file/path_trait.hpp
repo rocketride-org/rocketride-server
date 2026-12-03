@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // The path trait properly sorts strings holding paths in path order
 template <typename ChrT, template <typename ChrTT> typename ChrTraitsT>
@@ -112,4 +112,4 @@ struct PathTrait : public ChrTraitsT<ChrT> {
     }
 };
 
-}  // namespace ap::file
+}  // namespace rocketride::file

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::stream::zipfile {
+namespace rocketride::stream::zipfile {
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this component
@@ -168,4 +168,4 @@ public:
         return {};
     }
 };
-}  // namespace engine::stream::zipfile
+}  // namespace rocketride::stream::zipfile

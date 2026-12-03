@@ -26,11 +26,11 @@
 #include <atomic>
 
 // Forward declare Error in the ap space
-namespace ap {
+namespace rocketride {
 class Error;
-}  // namespace ap
+}  // namespace rocketride
 
-namespace ap::dev {
+namespace rocketride::dev {
 
 template <typename... DebugInfo>
 void enterDebugger(Location location, DebugInfo&&... info) noexcept;
@@ -58,4 +58,4 @@ ROCKETRIDE_CORE_API void setCrashOutputDrainCallback(
     CrashOutputDrainCallback callback) noexcept;
 ROCKETRIDE_CORE_API void drainOutputForCrash() noexcept;
 
-}  // namespace ap::dev
+}  // namespace rocketride::dev

@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::config {
+namespace rocketride::config {
 
 Text &nodeId(bool verify) noexcept {
     static Text id;
@@ -41,9 +41,9 @@ util::Vars &vars() noexcept {
     return vrs;
 }
 
-Ptr<engine::monitor::Monitor> &monitor() noexcept {
-    static Ptr<engine::monitor::Monitor> mon =
-        nullPtr<engine::monitor::Monitor>();
+Ptr<monitor::Monitor> &monitor() noexcept {
+    static Ptr<monitor::Monitor> mon =
+        nullPtr<monitor::Monitor>();
     return mon;
 }
 
@@ -55,13 +55,13 @@ const ErrorOr<json::Value> &user() noexcept {
             return res;
 
         // Didn't find it in cwd, well try exec path
-        if (auto res = file::fetchFromData<json::Value>(application::execDir() /
+        if (auto res = file::fetchFromData<json::Value>(app::execDir() /
                                                         "user.json"))
             return res;
 
         // Now, look two levels up so to see if it is there. This will be for
         // running in the build/engine directory
-        auto path = application::execDir() / ".." / ".." / "user.json";
+        auto path = app::execDir() / ".." / ".." / "user.json";
 
         // Resolve it
         path = path.resolve();
@@ -77,4 +77,4 @@ const ErrorOr<json::Value> &user() noexcept {
     return res;
 }
 
-}  // namespace engine::config
+}  // namespace rocketride::config

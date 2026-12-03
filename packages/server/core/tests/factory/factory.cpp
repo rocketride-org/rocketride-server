@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::factory {
+
 static uint32_t MyDerived2Closed = false, MyDerived1Closed = false;
 
 struct MyInterface {
@@ -207,3 +209,5 @@ TEST_CASE("Factory refuses a node module built against another layout") {
         REQUIRE(initialized);
     }
 }
+
+}  // namespace rocketride::factory

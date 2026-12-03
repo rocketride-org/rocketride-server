@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		The registry of live node globals the engine-wide sweep walks, and
@@ -131,7 +131,7 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
         } else {
             // Load our util module so we can setup a dummy IEndpoint
             Text utilName = "rocketlib";
-            auto pyUtil = engine::python::loadModule(utilName);
+            auto pyUtil = python::loadModule(utilName);
             if (!pyUtil) return pyUtil.ccode();
 
             // Get the module
@@ -178,7 +178,7 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
             const char *baseName =
                 configMode ? "IValidatorBase" : "IGlobalBase";
             Text utilName = "rocketlib";
-            auto pyUtil = engine::python::loadModule(utilName);
+            auto pyUtil = rocketride::python::loadModule(utilName);
             if (!pyUtil) return pyUtil.ccode();
 
             if (!py::hasattr(*pyUtil, baseName))
@@ -232,8 +232,8 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
                               &IPythonGlobalBase::sweepProcess);
             if (auto ccode = s_sweeper->start()) {
                 s_sweeper.reset();
-                if (::engine::config::monitor())
-                    ::engine::config::monitor()->error(APERR(
+                if (::rocketride::config::monitor())
+                    ::rocketride::config::monitor()->error(APERR(
                         ccode, "The IGlobal sweep thread did not start"));
             }
         }
@@ -267,7 +267,7 @@ IPythonGlobalBase::~IPythonGlobalBase() noexcept {
 
     // Clean up python side
     _block() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
 
         _block() {
             std::lock_guard<std::mutex> guard(m_slotsLock);
@@ -358,7 +358,7 @@ GlobalContext IPythonGlobalBase::makeContext(const Text &controlId,
                          pipeType.logicalType,
                          physicalType,
                          pipeType.capabilities,
-                         engine::python::pyjson::jsonToDict(connConfig)};
+                         rocketride::python::pyjson::jsonToDict(connConfig)};
 }
 
 //-------------------------------------------------------------------------
@@ -408,7 +408,7 @@ Error IPythonGlobalBase::endFilterGlobal() noexcept {
 
     // Release the endpoint, the class and the module
     _block() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
 
         m_pyEndpoint = {};
         m_pyGlobalClass = {};
@@ -563,7 +563,7 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
 void IPythonGlobalBase::announceSlot(const GlobalSlot &slot,
                                      const char *action,
                                      const char *why) noexcept {
-    auto &monitor = ::engine::config::monitor();
+    auto &monitor = ::rocketride::config::monitor();
     if (!monitor || !monitor->isAppMonitor()) return;
 
     const SlotKey &key = slot.key;
@@ -606,7 +606,7 @@ Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
 
     // The object goes whether or not endGlobal succeeded
     _block() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
 
         slot.global = {};
     }
@@ -642,7 +642,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
         const py::list list = py::reinterpret_borrow<py::list>(carried);
         if (*m_stackIndex < list.size()
             && py::isinstance<py::dict>(list[*m_stackIndex]))
-            config = engine::python::pyjson::dictToJson(
+            config = rocketride::python::pyjson::dictToJson(
                 list[*m_stackIndex].cast<py::dict>());
         return {};
     };
@@ -676,7 +676,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
         // handle: `return slot` moves the handle out before the guard runs
         GlobalSlot &held = *slot;
         _block() {
-            engine::python::UnlockPython unlock;
+            rocketride::python::UnlockPython unlock;
             held.lock.lock();
         }
         util::Guard unlockSlot{[] {}, [&held] { held.lock.unlock(); }};
@@ -774,7 +774,7 @@ void IPythonGlobalBase::releaseSlot(SlotPtr &slot) noexcept {
     if (last && slot->released.load()) {
         GlobalSlot &held = *slot;
         _block() {
-            engine::python::UnlockPython unlock;
+            rocketride::python::UnlockPython unlock;
             held.lock.lock();
         }
         std::lock_guard<std::mutex> guard(held.lock, std::adopt_lock);
@@ -824,8 +824,8 @@ void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
 
     // Step 2: end it; a failed endGlobal is reported, and the slot goes
     // either way
-    if (auto ccode = endSlot(*slot); ccode && ::engine::config::monitor())
-        ::engine::config::monitor()->error(_mv(ccode));
+    if (auto ccode = endSlot(*slot); ccode && ::rocketride::config::monitor())
+        ::rocketride::config::monitor()->error(_mv(ccode));
 
     // Step 3: out of the map only now, with the old global ended; the key
     // is erased only while it still names this slot
@@ -1022,7 +1022,7 @@ void IPythonGlobalBase::capCallerSlots(const SlotKey &wanted) noexcept {
         // credential fetch - would name the wrong one, and the wrong caller
         // would be billed for it. An empty scope makes it engine-level work
         // for its duration, which is what a teardown is
-        engine::egress::BindingScope engineLevel{engine::egress::SharedBinding{}};
+        rocketride::egress::BindingScope engineLevel{rocketride::egress::SharedBinding{}};
         retireSlot(oldest, "capped");
     }
 
@@ -1124,4 +1124,4 @@ void IPythonGlobalBase::sweepProcess() noexcept {
     }
 }
 
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

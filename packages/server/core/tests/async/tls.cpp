@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace async;
+namespace rocketride::async {
 
 static auto g_constructed = 0;
 
@@ -42,7 +42,7 @@ static MyObj &myObj() noexcept {
 
 TEST_CASE("async::Tls") {
     SECTION("Basic") {
-        auto thread = async::Thread{_location, "MyThread"};
+        auto thread = Thread{_location, "MyThread"};
         Atomic<bool> verified = {false};
         REQUIRE(myObj().getStuff() == 5);
         auto callback = [&]() noexcept {
@@ -64,10 +64,12 @@ TEST_CASE("async::Tls") {
     SECTION("Com") {
         LOG(Test, "Spawning com initialized thread");
 
-        async::Thread thr(_location, "Com+test",
+        Thread thr(_location, "Com+test",
                           [&] { return plat::ComInit::init(); });
 
         thr.start();
     }
 #endif
 }
+
+}  // namespace rocketride::async

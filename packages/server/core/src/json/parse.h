@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 template <typename T = json::Value, typename... Args>
 ErrorOr<T> parse(TextView jsonString, Args&&... args) noexcept;
@@ -34,4 +34,4 @@ ErrorOr<T> parse(TextView jsonString, Args&&... args) noexcept;
 template <typename T = json::Value, typename... Args>
 ErrorOr<T> parseData(TextView jsonString, Args&&... args) noexcept;
 
-}  // namespace ap::json
+}  // namespace rocketride::json

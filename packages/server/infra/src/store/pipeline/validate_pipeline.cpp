@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pipeline {
+namespace rocketride::store::pipeline {
 
 ErrorOr<json::Value> validatePipeline(json::Value root) noexcept;
 ErrorOr<json::Value> validateComponent(json::Value root) noexcept;
@@ -51,7 +51,7 @@ json::Value validateJobConfig() noexcept {
  * @brief Clears the monitor's errors and warnings before a node is checked.
  */
 void resetMonitor() noexcept {
-    if (::engine::config::monitor()) MONITOR(reset);
+    if (::rocketride::config::monitor()) MONITOR(reset);
 }
 
 /**
@@ -59,7 +59,7 @@ void resetMonitor() noexcept {
  */
 template <typename Add>
 void collectMonitor(Add &&add) noexcept {
-    if (!::engine::config::monitor()) return;
+    if (!::rocketride::config::monitor()) return;
     for (auto &error : MONITOR(errors)) add(error);
     for (auto &warning : MONITOR(warnings)) add(warning);
 }
@@ -640,4 +640,4 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     return root;
 }
 
-}  // namespace engine::store::pipeline
+}  // namespace rocketride::store::pipeline

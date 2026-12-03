@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Transform a System to a SystemStamp (useful for when you want to
 // adjust its bias)
@@ -134,4 +134,4 @@ inline void __transform(const time::PreciseStamp &stamp, timeval &tv) noexcept {
     tv.tv_usec = _nc<decltype(tv.tv_usec)>(microseconds.count());
 };
 
-}  // namespace ap
+}  // namespace rocketride

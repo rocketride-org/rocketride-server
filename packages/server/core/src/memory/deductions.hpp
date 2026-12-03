@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 // DataView deductions for strings and arrays
 template <typename ChrT, typename TraitsT, typename AllocT>
@@ -58,4 +58,4 @@ Data(Array<DataT, Len> &) -> Data<DataT>;
 template <typename DataT, size_t Len>
 Data(const Array<DataT, Len> &) -> Data<const DataT>;
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

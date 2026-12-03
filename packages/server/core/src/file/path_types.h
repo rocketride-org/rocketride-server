@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // Define a path string, a string with the platform path trait
 template <typename ChrT = Utf8Chr>
@@ -44,4 +44,4 @@ using PathStrView =
                        string::StrView<ChrT, WinPathTrait<ChrT>>,
                        string::StrView<ChrT, UnxPathTrait<ChrT>>>;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

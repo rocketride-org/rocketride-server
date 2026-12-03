@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::util {
+
 template <typename KeyT>
 struct StatefulCollator {
     using KeyType = KeyT;
@@ -121,3 +123,5 @@ TEST_CASE("util::flat") {
         }
     }
 }
+
+}  // namespace rocketride::util

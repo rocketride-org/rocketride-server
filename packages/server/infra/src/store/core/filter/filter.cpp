@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 namespace {
 //-------------------------------------------------------------------------
 /// @details
@@ -75,7 +75,7 @@ template <typename Ready>
 bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal,
                  std::chrono::milliseconds bound = {},
                  const Text *building = nullptr) noexcept {
-    std::optional<engine::python::UnlockPython> unlocked;
+    std::optional<rocketride::python::UnlockPython> unlocked;
     if (Py_IsInitialized() && PyGILState_Check()) unlocked.emplace();
 
     const bool timed = bound.count() > 0 || t_building > 0;
@@ -417,7 +417,7 @@ bool IServiceFilterInstance::isBound() const noexcept {
 Error IServiceFilterInstance::endFilterInstance() noexcept {
     // Drop any retained Python Entry under the GIL before teardown destroys
     // this instance on a non-GIL C++ thread (R15-C11-01-b1, R08-C11-06-b1)
-    engine::python::dropPyObject(pyCurrentEntry);
+    rocketride::python::dropPyObject(pyCurrentEntry);
 
     // Reset all of our ptrs
     endpoint.reset();
@@ -433,4 +433,4 @@ Error IServiceFilterInstance::endFilterInstance() noexcept {
     if (m_pIOBuffer) Memory::release(&m_pIOBuffer);
     return {};
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

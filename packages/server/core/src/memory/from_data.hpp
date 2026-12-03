@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 namespace {
 
@@ -194,4 +194,4 @@ inline Error fromDataAssign(const Input &in, T &result,
     return unpack(in, result, std::forward<Args>(args)...);
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

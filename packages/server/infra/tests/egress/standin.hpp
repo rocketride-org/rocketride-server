@@ -67,7 +67,7 @@
 #include <optional>
 #include <set>
 
-namespace engine::test {
+namespace rocketride::test {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -818,4 +818,4 @@ private:
     std::set<Socket> m_clients;
 };
 
-}  // namespace engine::test
+}  // namespace rocketride::test

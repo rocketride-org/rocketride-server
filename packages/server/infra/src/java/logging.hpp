@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::java {
+namespace rocketride::java {
 class Logging final {
 private:
     struct LoggingMethods {
@@ -105,7 +105,7 @@ inline void logCallback(JNIEnv *env, jclass clazz, jstring string) noexcept {
         }
 
         // If we are executing --tika, always output
-        if (engine::java::ExecTika)
+        if (java::ExecTika)
             LOG(Always, text);
         else
             LOG(Java, "JAVA:", text);
@@ -127,4 +127,4 @@ inline void logRegisterCallbacks() noexcept(false) {
     registerNativeCallbacks("com/rocketride/Logging", nativeMethodTable,
                             std::size(nativeMethodTable));
 }
-}  // namespace engine::java
+}  // namespace rocketride::java

@@ -22,7 +22,7 @@
 // =============================================================================
 
 #pragma once
-namespace ap::string::unicode {
+namespace rocketride::string::unicode {
 
 // Functions for addressing UTF-8 by UTF-16 or UTF-32 characters
 namespace utf8 {
@@ -330,4 +330,4 @@ inline UtfCharsEx utfLengthsEx(Utf16View utf16) noexcept {
 using namespace utf8;
 using namespace utf16;
 
-}  // namespace ap::string::unicode
+}  // namespace rocketride::string::unicode

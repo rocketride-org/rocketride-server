@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::updateObjects {
+namespace rocketride::task::update_objects {
 
 //-----------------------------------------------------------------
 /// @details
@@ -137,4 +137,4 @@ Error Task::processItem(Entry &entry) noexcept {
     // And done
     return {};
 }
-}  // namespace engine::task::updateObjects
+}  // namespace rocketride::task::update_objects

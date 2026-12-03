@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::file::snap {
+namespace rocketride::file::snap {
 
 // Creates a snap context for all volumes on system
 ErrorOr<Context> create(bool persist) noexcept {
@@ -198,4 +198,4 @@ Error destroy(Context &ctx) noexcept {
     return VssClient::destroy(ctx.snaps);
 }
 
-}  // namespace ap::file::snap
+}  // namespace rocketride::file::snap

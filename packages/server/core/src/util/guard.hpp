@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::util {
+namespace rocketride::util {
 
 // Winner of the 'Most useful class' award 5 years and counting,
 // this incredibly simple but useful class just does stuff on destruction,
@@ -91,4 +91,4 @@ protected:
 // Concrete specialization suitable for member variables, etc.
 using Scope = Guard<std::function<void()>>;
 
-}  // namespace ap::util
+}  // namespace rocketride::util

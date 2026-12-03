@@ -28,6 +28,8 @@
 
 #include "test.h"
 
+namespace rocketride::store {
+
 namespace py = pybind11;
 
 namespace {
@@ -871,7 +873,7 @@ Text refusal(const Error &ccode) {
 file::Path writeFixture(
     const char *name,
     std::initializer_list<std::pair<const char *, TextView>> files) {
-    const auto root = testPath() / name;
+    const auto root = test::testPath() / name;
     for (const auto &[relative, text] : files) {
         const auto path = root / relative;
         const auto parent = path.parent();
@@ -2162,7 +2164,7 @@ TEST_CASE("store::Services::oldFormat") {
 // load fails and the error names the file, so a stale node cannot be loaded
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::oldFormatFailsLoad") {
-    const auto root = testPath() / "services-old-format";
+    const auto root = test::testPath() / "services-old-format";
     const auto nodeDir = root / "stale_node";
     if (!file::exists(root)) REQUIRE_NO_ERROR(file::mkdir(root));
     if (!file::exists(nodeDir)) REQUIRE_NO_ERROR(file::mkdir(nodeDir));
@@ -2186,7 +2188,7 @@ TEST_CASE("store::Services::oldFormatFailsLoad") {
 }
 
 TEST_CASE("store::Services::retiredMultitenantCapability") {
-    const auto root = testPath() / "services-retired-multitenant";
+    const auto root = test::testPath() / "services-retired-multitenant";
     const auto nodeDir = root / "mt_node";
     if (!file::exists(root)) REQUIRE_NO_ERROR(file::mkdir(root));
     if (!file::exists(nodeDir)) REQUIRE_NO_ERROR(file::mkdir(nodeDir));
@@ -2747,7 +2749,7 @@ TEST_CASE("store::Services::custom") {
     SECTION("custom services: rocketlib") {
         const auto python = localfcn()->Error {
             py::module_::import("__main__").attr("custom") =
-                engine::python::pyjson::jsonToDict(customNode("custom_py"));
+                python::pyjson::jsonToDict(customNode("custom_py"));
             py::exec(R"(
 import engLib, rocketlib, json
 assert 'custom_py' in rocketlib.getServiceDefinitions(custom=[custom])['services']
@@ -2968,10 +2970,10 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
 // nodes folder beside the executable, in a packaged engine and in a dev
 // build alike. A dev build no longer scans its source tree by itself: the
 // node sources are the folder the engine is started with (--nodes=<folder>,
-// application::nodesSourceDir), scanned first
+// app::nodesSourceDir), scanned first
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::installedNodesRoot") {
-    const auto root = testPath() / "services-nodes-root";
+    const auto root = test::testPath() / "services-nodes-root";
     const auto execDir = root / "packaged" / "bin";
     const auto devExecDir = root / "server" / "dist" / "server";
 
@@ -3011,3 +3013,5 @@ TEST_CASE("store::Services::loadServices keeps what is registered") {
     REQUIRE(added);
     CHECK((*added)->serviceDefinition["title"].asString() == "Only installed");
 }
+
+}  // namespace rocketride::store

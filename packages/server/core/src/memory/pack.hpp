@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory {
+namespace rocketride::memory {
 
 template <typename DataT, typename AllocT, typename In>
 inline void __fromData(Data<DataT, AllocT> &data,
@@ -53,4 +53,4 @@ inline void __toData(const Data<DataT, AllocT> &data,
     out.write({_reCast<const uint8_t *>(data.data()), byteSize});
 }
 
-}  // namespace ap::memory
+}  // namespace rocketride::memory

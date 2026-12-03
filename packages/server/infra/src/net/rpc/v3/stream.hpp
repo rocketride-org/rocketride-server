@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net::rpc::v3::stream {
+namespace rocketride::net::rpc::v3::stream {
 
 struct OpenParam {
     _const auto Name = "api.v3.stream.open";
@@ -89,4 +89,4 @@ struct CloseParam {
 
 using Close = Command<CloseParam>;
 
-}  // namespace engine::net::rpc::v3::stream
+}  // namespace rocketride::net::rpc::v3::stream

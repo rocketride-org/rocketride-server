@@ -25,7 +25,7 @@
 
 #include "../parse.hpp"
 
-namespace engine::store::filter::parse::Tika {
+namespace rocketride::store::filter::parse::Tika {
 //---------------------------------------------------------------------
 /// @details
 ///		This function is called by tika when something has been
@@ -83,7 +83,7 @@ bool TikaGlobal::onTextOrTableExtracted(JNIEnv *env, jclass clazz,
     const Utf16View utf16(chars.data(), _cast<size_t>(length));
 
     // Dump it out if needed
-    if (::ap::log::isLevelEnabled<false>(Lvl::ExtractedText)) {
+    if (log::isLevelEnabled<false>(Lvl::ExtractedText)) {
         Text line;
 
         // Output it
@@ -417,7 +417,7 @@ void TikaGlobal::registerTikaCallbacks() noexcept(false) {
          _constCast<char *>("(JILjava/lang/String;[B)Z"),
          _reCast<void *>(&onWriteMediaBuffer)}};
 
-    engine::java::registerNativeCallbacks("com/rocketride/tika_api/TikaApi",
+    java::registerNativeCallbacks("com/rocketride/tika_api/TikaApi",
                                           nativeMethodTable,
                                           std::size(nativeMethodTable));
 }
@@ -505,4 +505,4 @@ jboolean TikaGlobal::onWriteMediaBuffer(JNIEnv *env, jclass clazz,
     return JNI_TRUE;
 }
 
-}  // namespace engine::store::filter::parse::Tika
+}  // namespace rocketride::store::filter::parse::Tika

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // Deal with the fact that we cannot generically declare string
 // literals when the encoding type changes
@@ -283,4 +283,4 @@ struct WinPathApi {
     }
 };
 
-}  // namespace ap::file
+}  // namespace rocketride::file
