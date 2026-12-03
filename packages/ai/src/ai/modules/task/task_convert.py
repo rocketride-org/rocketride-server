@@ -83,9 +83,9 @@ or old, rather than dropping the endpoint and running on the provider.
 
 After it, ``legacy.scopeFromPaths`` (E5 D2): a store node whose credential
 scope is a field of its own (``containers``, ``buckets``) has that field
-filled from the first segment of each of its paths when the pipe lists none,
-with a warning naming what was derived; a path outside a list the pipe does
-hold is refused.
+filled from the first segment of each of its paths when the pipe sets none,
+with a warning naming what was derived; a path outside a scope the pipe does
+set is refused, and so is every path when that scope cannot be read as names.
 
 Pipeline level: a string component id must be one dot-free segment (B5);
 deleted providers (``autopipe``, ``remote``, ``vectorizer``) are errors; an
@@ -202,6 +202,7 @@ class _Plan:
 
     root_leaves: Dict[str, _Leaf]
     selectors: List[_Selector]  # the first is the PRIMARY one (the first at the root)
+    groups: Set[str] = field(default_factory=set)  # the root block each root-level group is stored in
 
     @property
     def primary(self) -> Optional[_Selector]:
@@ -273,9 +274,10 @@ def _resolves(schema: Mapping[str, Any], config: Any) -> Optional[str]:
 
 
 def _index_schema(schema: Mapping[str, Any]) -> _Plan:
-    """Index the resolved schema: root leaves and every selector with its branches' leaves."""
+    """Index the resolved schema: root leaves, every selector with its branches' leaves, and the root groups."""
     root_leaves: Dict[str, _Leaf] = {}
     selectors: List[_Selector] = []
+    groups: Set[str] = set()
 
     def collect(props: Iterable[Any], into: Dict[str, _Leaf]) -> None:
         for prop in props or []:
@@ -296,6 +298,9 @@ def _index_schema(schema: Mapping[str, Any]) -> _Plan:
                 continue
             members = prop.get('properties')
             if isinstance(members, list) and prop.get('type') != 'array':
+                # A group at the root, with members or none (an open group): the block it is stored in
+                if into is root_leaves and isinstance(path or name, str):
+                    groups.add(str(path or name).split('.')[0])
                 if members:
                     collect(members, into)  # a group: its members are the leaves
                 elif isinstance(name, str):
@@ -305,7 +310,9 @@ def _index_schema(schema: Mapping[str, Any]) -> _Plan:
                 into[name] = _Leaf(name, path, prop)
 
     collect(schema.get('properties') or [], root_leaves)
-    return _Plan(root_leaves, selectors)
+    # A root leaf stored at a dotted path sits in a block too (parameters.account names parameters)
+    groups.update(leaf.path.split('.')[0] for leaf in root_leaves.values() if '.' in leaf.path)
+    return _Plan(root_leaves, selectors, groups)
 
 
 # ============================================================================
@@ -336,8 +343,16 @@ def _get_path(tree: Mapping[str, Any], path: str) -> Any:
 
 
 #: What a path's first segment cannot hold to be derived as a scope name: a
-#: wildcard (``*``, ``?``, ``[``) or a placeholder (``${...}``).
-_NOT_A_NAME = re.compile(r'[*?\[]|\$\{')
+#: wildcard (``*``, ``?``, ``[``), a placeholder (``${...}``), a scheme or a
+#: drive (``s3://``, ``C:\``), or whitespace at either edge; nor can it be
+#: ``.`` or ``..``.
+_NOT_A_NAME = re.compile(r'[*?\[:]|\$\{|^\s|\s$|^\.\.?$')
+
+#: What a scope field set to something other than names gives instead of a list.
+_UNCHECKABLE_SCOPE = (
+    '{field} is set to a value that is not a list of names (a ${{...}} placeholder or another value that '
+    'cannot be read here), so the {source} paths cannot be checked against it: write {field} as a list of names'
+)
 
 
 def _is_default(value: Any, descriptor: Mapping[str, Any]) -> bool:
@@ -373,8 +388,9 @@ def _named_value(value: Any) -> str:
     named ``https://host/v1``). A value that is URL-like but cannot be parsed
     as one (an unmatched ``[``, or userinfo or a query with no scheme and
     host) is named by a fixed marker instead, since what in it is a secret
-    cannot be told. Any other value (a region, a ``${...}``) is named as
-    written.
+    cannot be told. An object or a list is named by a fixed marker too,
+    never by its contents. Any other value (a region, a ``${...}``) is named
+    as written.
 
     Args:
         value: The stored value.
@@ -382,6 +398,10 @@ def _named_value(value: Any) -> str:
     Returns:
         The text to name.
     """
+    if isinstance(value, Mapping):
+        return _OBJECT_VALUE
+    if isinstance(value, (list, tuple, set)):
+        return _LIST_VALUE
     text = str(value).strip() if value is not None else ''
     try:
         parts = urlsplit(text)
@@ -396,6 +416,10 @@ def _named_value(value: Any) -> str:
 
 #: What a warning names in place of a URL-like value that cannot be parsed (and so cannot be redacted).
 _UNPARSABLE_URL = '(a URL that could not be parsed; open the pipe to see it)'
+
+#: What a warning names in place of an object or a list value, whose contents it never prints.
+_OBJECT_VALUE = '<object>'
+_LIST_VALUE = '<list>'
 
 
 def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List[Any]:
@@ -435,6 +459,55 @@ def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List
         elif isinstance(value, dict) and name in active:
             found.extend(inner for inner_name, inner in value.items() if inner_name == key)
     return found
+
+
+#: The members a ``legacy.scopeFromPaths`` rule has.
+SCOPE_RULE_MEMBERS = frozenset({'field', 'from', 'message'})
+
+
+def _root_array_leaf(plan: _Plan, name: Any) -> Optional[_Leaf]:
+    """The root leaf stored at exactly ``name`` (no group around it) whose type is ``array``, or None."""
+    if not isinstance(name, str) or not name:
+        return None
+    return next(
+        (leaf for leaf in plan.root_leaves.values() if leaf.path == name and leaf.descriptor.get('type') == 'array'),
+        None,
+    )
+
+
+def scope_rule_problems(rule: Any, plan: _Plan) -> List[str]:
+    """
+    What is wrong with a ``legacy.scopeFromPaths`` rule, read against the node's schema.
+
+    A well-formed rule has exactly ``field``, ``from`` and a ``message`` naming
+    ``{value}``, and its ``field`` and ``from`` each name a different array
+    the schema stores at the root (not inside a group, not inside a branch).
+    The converter skips a rule with any problem, as it skips a malformed
+    refuse or warn rule, and never writes through it; CI runs this same
+    check over every shipped services file, so a shipped one never fails
+    open (test_task_convert's ``_refuse_rule_problems``).
+
+    Args:
+        rule: The rule as the services file holds it.
+        plan: The node's schema, indexed (``_index_schema``).
+
+    Returns:
+        The problems, one line each; empty when the rule is well formed.
+    """
+    if not isinstance(rule, dict):
+        return ['not an object']
+    problems: List[str] = []
+    if set(rule) - SCOPE_RULE_MEMBERS:
+        problems.append(f'unknown members {sorted(set(rule) - SCOPE_RULE_MEMBERS)}')
+    message = rule.get('message')
+    if not isinstance(message, str) or '{value}' not in message:
+        problems.append('no message naming {value}')
+    for member in ('field', 'from'):
+        if _root_array_leaf(plan, rule.get(member)) is None:
+            problems.append(f'{member} {rule.get(member)!r} is no array the schema stores at the root')
+    if rule.get('field') == rule.get('from'):
+        problems.append('field and from name the same array')
+    return problems
 
 
 # ============================================================================
@@ -492,8 +565,9 @@ class _Component:
         if self.selector_key not in config and isinstance(default, str):
             names.add(default)
         # A group of the schema (a C++ node's ``parameters``) is no selection:
-        # it always takes effect, so a key inside it is read
-        names.update(leaf.path.split('.')[0] for leaf in self.plan.root_leaves.values() if '.' in leaf.path)
+        # it always takes effect, so a key inside it is read. Taken from the
+        # schema's own group declarations, so a group with no members counts too
+        names.update(self.plan.groups)
         return names
 
     def _selector_unresolved(self, config: Mapping[str, Any]) -> bool:
@@ -614,11 +688,24 @@ class _Component:
         the rule ``{"field": ..., "from": ..., "message": ...}`` fills the field
         from them: the first segment of each ``from`` item (a path string, or
         ``{"path": ...}`` as older pipes store one), without repeats, sorted,
-        and a warning whose ``{value}`` names what was derived. A field that
-        already lists names is the person's: every path must start with one
-        of them, and one that does not is refused. A first segment that is
-        no single name (a wildcard, a ``${...}``) cannot be derived and is
-        refused too. No paths, nothing derived.
+        and a warning whose ``{value}`` names what was derived.
+
+        A field that is set (anything but absent, None, ``''`` or ``[]``) is
+        the person's and is never overwritten: every path must start with one
+        of its names, and one that does not is refused. A string is one name
+        (``"alpha"`` lists ``alpha``). A ``${...}`` placeholder, or any other
+        value that is no list of names, cannot be checked here, so every path
+        is refused (fail closed) with one fixed message.
+
+        A first segment that is no single name (a wildcard, a ``${...}``, a
+        scheme or a drive with its ``:``, ``.`` or ``..``, or whitespace at
+        either edge, refused rather than trimmed, since a trimmed name may not
+        be the one the node reads) cannot be derived and is refused, as is a
+        path with a ``..`` segment anywhere, which climbs out of its first.
+        No paths, nothing derived.
+
+        A rule that is malformed against the node's schema
+        (:func:`scope_rule_problems`) is skipped and never written through.
 
         Args:
             config: The component's config as it will be written.
@@ -627,45 +714,49 @@ class _Component:
             ``(the config with the field filled, or None when nothing changed;
             the warnings; the errors)``. With errors the config is None.
         """
-        # A malformed rule is skipped, as a refuse or warn rule is
+        # A malformed rule is skipped, as a refuse or warn rule is, and CI checks the shipped
+        # ones against their schemas; field and from are then arrays stored at the root
         rule = self.legacy.get('scopeFromPaths')
-        if not isinstance(rule, dict):
+        if rule is None or scope_rule_problems(rule, self.plan):
             return None, [], []
-        field_name, source, message = rule.get('field'), rule.get('from'), rule.get('message')
-        if not all(isinstance(text, str) and text for text in (field_name, source, message)):
-            return None, [], []
-        if '{value}' not in message:
-            return None, [], []
-        leaf = self.plan.root_leaves.get(field_name)
-        if leaf is None:
-            return None, [], []
+        field_name, source, message = rule['field'], rule['from'], rule['message']
 
         # Step 1: the first segment of every path, a path string or {path}
         items = config.get(source)
         segments: List[Tuple[str, str]] = []
         for item in items if isinstance(items, list) else []:
             path = item.get('path') if isinstance(item, dict) else item
-            if not isinstance(path, str):
+            if not isinstance(path, str) or not path.strip():
                 continue
-            first = re.split(r'[/\\]', path.strip().lstrip('/\\'), maxsplit=1)[0]
+            first = re.split(r'[/\\]', path.lstrip('/\\'), maxsplit=1)[0]
             if first:
                 segments.append((path, first))
         if not segments:
             return None, [], []
 
-        # Step 2: a segment that is no single name cannot be a scope
-        errors = [
-            f'the {source} path {_named_value(path)} starts with {_named_value(first)}, which names no single '
-            f'one of its {field_name}: name each in its own path'
-            for path, first in segments
-            if _NOT_A_NAME.search(first)
-        ]
+        # Step 2: a segment that is no single name cannot be a scope, nor can a path that climbs out of it
+        errors = []
+        for path, first in segments:
+            if _NOT_A_NAME.search(first):
+                errors.append(
+                    f'the {source} path {_named_value(path)} starts with {_named_value(first)}, which names no '
+                    f'single one of its {field_name}: name each in its own path'
+                )
+            elif '..' in re.split(r'[/\\]', path):
+                errors.append(
+                    f'the {source} path {_named_value(path)} has a .. segment, so its first segment is not the '
+                    f'one of its {field_name} it reads: write it without ..'
+                )
         if errors:
             return None, [], errors
 
-        # Step 3: names already listed are the person's; every path must start with one
-        listed = _get_path(config, leaf.path)
-        if isinstance(listed, list) and listed:
+        # Step 3: a set field is the person's, never overwritten; every path must start with one of its names
+        listed = config.get(field_name)
+        if listed is not None and listed != '' and listed != []:
+            if isinstance(listed, str) and '${' not in listed:
+                listed = [listed]
+            if not isinstance(listed, list):
+                return None, [], [_UNCHECKABLE_SCOPE.format(field=field_name, source=source)]
             names = {name for name in listed if isinstance(name, str)}
             errors = [
                 f'the {source} path {_named_value(path)} starts with {_named_value(first)}, which {field_name} '
@@ -678,7 +769,7 @@ class _Component:
         # Step 4: none listed, so derive them, and say what was derived
         derived = sorted({first for _, first in segments})
         out = copy.deepcopy(dict(config))
-        _set_path(out, leaf.path, derived)
+        out[field_name] = derived
         named = ', '.join(_named_value(name) for name in derived)
         return out, [message.replace('{value}', named)], []
 
