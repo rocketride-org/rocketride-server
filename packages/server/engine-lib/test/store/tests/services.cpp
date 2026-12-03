@@ -1222,6 +1222,78 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE_ERROR(badName, Ec::InvalidParam, "names no \"type\"");
     }
 
+    SECTION(
+        "a type's test is one fixed request of a form the proxy can send, "
+        "as the shared case table says") {
+        // R344 group 4b: this parser and the proxy's (credential_types.py
+        // _read_test) take and refuse the same tests with the same words,
+        // from testdata/contracts/type_test_cases.json (synced into the
+        // datasets folder); whether the type's own rules permit a test is
+        // the proxy's alone
+        auto contents =
+            file::fetchString(datasetsPath() / "type_test_cases.json");
+        REQUIRE(contents);
+        auto table = json::parse(*contents);
+        REQUIRE_NO_ERROR(table);
+        const auto &reasons = (*table)["reasons"];
+        const auto &cases = (*table)["cases"];
+        REQUIRE(cases.size() > 50);
+
+        for (const auto &one : cases) {
+            const auto name = one["name"].asString();
+            INFO(name);
+            auto type = ownType();
+            // The proxy's half judges a test against rules: here they
+            // allow everything, as the table's types do
+            type["allow"] = json::parse(R"js([{ "url": "^/" }])js").value();
+            type.removeMember("deny");
+            if (one["transport"].asString() == "grpc") {
+                type["transport"] = "grpc";
+                type["grpcServices"] =
+                    json::parse(
+                        R"js(["p.S", "milvus.proto.milvus.MilvusService"])js")
+                        .value();
+                type.removeMember("allow");
+                type.removeMember("scopes");
+                type["properties"] =
+                    json::parse(R"js(["fx.url", "fx.apikey"])js").value();
+            }
+            type["test"] = one["test"];
+            auto resolved = resolveDefinition(credentialNode(type));
+            if (one["refused"].isNull()) {
+                REQUIRE_NO_ERROR(resolved);
+                continue;
+            }
+            auto reason = reasons[one["refused"].asString()].asString();
+            if (const auto at = reason.find("{member}");
+                at != std::string::npos)
+                reason.replace(at, 8, one["member"].asString());
+            REQUIRE_ERROR(resolved, Ec::InvalidParam, _ts("test: ", reason));
+        }
+    }
+
+    SECTION("a node's matches pairs a connection field with a config path") {
+        // azure's account label and its connection's account (R344 A2): the
+        // server compares them; the engine takes the member and checks its
+        // shape
+        auto taken = resolveDefinition(credentialNode(
+            R"js({ "type": "qdrant", "matches": { "url": "parameters.url" } })js"_json));
+        REQUIRE_NO_ERROR(taken);
+
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "matches": "url" })js",
+                 R"js({ "type": "qdrant", "matches": {} })js",
+                 R"js({ "type": "qdrant", "matches": { "url": "" } })js",
+                 R"js({ "type": "qdrant", "matches": { "url": "   " } })js",
+                 R"js({ "type": "qdrant", "matches": { "url": 7 } })js",
+             }) {
+            INFO(block);
+            auto refused =
+                resolveDefinition(credentialNode(json::parse(block).value()));
+            REQUIRE_ERROR(refused, Ec::InvalidParam, "has \"matches\"");
+        }
+    }
+
     SECTION("a node that declares a shared type again is refused") {
         auto again = ownType();
         again["type"] = "openai";

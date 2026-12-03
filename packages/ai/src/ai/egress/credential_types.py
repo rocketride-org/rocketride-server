@@ -139,7 +139,7 @@ import ipaddress
 import re
 import ssl
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
@@ -192,8 +192,57 @@ SCHEMA_KEYS = frozenset(
         'grpcMetadata',
         'objectPaths',
         'tls',
+        # A connection's Test: one request a person asks for, on demand (R344 group 4b)
+        'test',
+        'testList',
     }
 )
+
+#: The methods a type's HTTP test may send.
+TEST_METHODS = frozenset({'GET', 'HEAD', 'POST', 'PUT'})
+
+#: The members of a type's HTTP test, and of its gRPC test.
+TEST_HTTP_KEYS = frozenset({'method', 'path', 'headers', 'body', 'expect'})
+TEST_GRPC_KEYS = frozenset({'grpc', 'request', 'statusField'})
+
+#: Where a scoped type's test names the target it is run for: one whole path segment.
+TEST_SCOPE = '$scope'
+
+#: The target a type's test is judged with against its own rules at load.
+TEST_SAMPLE_SCOPE = 'rr-test-scope'
+
+#: The unlike targets a scoped test is judged for at load: a refusal one of them escapes
+#: depends on the target, and is left to the live relay (:func:`_judge_test`).
+TEST_SAMPLE_SCOPES = (TEST_SAMPLE_SCOPE, 'a', 'z9', 'Sample.Target_0')
+
+#: A gRPC test's method: ``/package.Service/Method``.
+_GRPC_METHOD = re.compile(r'^/[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+/[A-Za-z_][A-Za-z0-9_]*$')
+
+#: Why a type's test is not a form the proxy can send, by case: the words the
+#: engine's parser (``services.cpp`` ``checkTypeTest``) writes too, each
+#: refusal "<member>: <reason>", and the shared case table
+#: ``testdata/contracts/type_test_cases.json`` pins for both parsers.
+TEST_REASONS: Dict[str, str] = {
+    'object': 'is not an object',
+    'http_member': 'holds the member "{member}", which an HTTP test does not take',
+    'grpc_member': 'holds the member "{member}", which a gRPC test does not take',
+    'method': 'has a method that is not GET, HEAD, POST or PUT',
+    'path': 'has a path that is not printable ASCII starting with "/", with no space or "#"',
+    'scope': 'names $scope other than as one whole segment of its path (never in its query), or another $',
+    'headers': 'has headers that are not an object of HTTP token names and fixed printable text with no $',
+    'body': 'has a body that is not {contentType, text} or {contentType, base64}',
+    'body_content_type': 'has a body whose contentType is not fixed printable text with no $',
+    'body_one_of': 'has a body that holds neither or both of text and base64',
+    'body_text': 'has a body whose text is not text',
+    'body_base64': 'has a body whose base64 is not base64 text',
+    'expect': 'has an expect that is not a list of HTTP statuses',
+    'grpc_method': 'names no gRPC method /package.Service/Method',
+    'grpc_request': 'has a request that is not base64 text',
+    'grpc_status_field': 'has a statusField that is not true or false',
+}
+
+#: The characters of an HTTP token (RFC 9110 tchar): a test header's name.
+_TOKEN_CHARS = frozenset("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 
 #: The field the engine adds to a type with regions: the connection's choice among them.
 REGION_FIELD = 'region'
@@ -272,6 +321,8 @@ _HTTP_ONLY_KEYS = frozenset(
         'grpcMetadata',
         'objectPaths',
         'tls',
+        'test',
+        'testList',
     }
 )
 
@@ -652,6 +703,54 @@ class TlsFields:
 
 
 @dataclass(frozen=True)
+class TypeTest:
+    """
+    One request a connection's Test sends (``test``, ``testList``; R344 group 4b), checked at load.
+
+    An HTTP test names ``method`` and ``path`` (``path`` may carry a query;
+    a scoped type's ``test`` names :data:`TEST_SCOPE` once, as a whole path
+    segment, for the target it is run for), fixed ``headers``, a fixed
+    ``body`` with its ``content_type``, and the statuses that pass
+    (``expect``; empty: any 2xx). A gRPC test names its unary method
+    (``grpc``), a fixed request message (``request``; empty for ``{}``) and
+    whether the response's first field, a ``common.Status``, must also say
+    code 0 (``status_field``, Milvus's way of answering an error with gRPC OK).
+
+    Attributes:
+        method: The HTTP method; ``''`` for a gRPC test.
+        path: The HTTP path and query, :data:`TEST_SCOPE` where the target goes.
+        headers: Fixed request headers, each ``(name, value)``.
+        body: The fixed body; empty for none.
+        content_type: The body's media type; ``''`` with no body.
+        expect: The statuses that pass; empty: any 2xx.
+        grpc: The gRPC method, ``/package.Service/Method``; ``''`` for HTTP.
+        request: The gRPC request message's bytes.
+        status_field: Whether a gRPC answer's first field must say code 0.
+    """
+
+    method: str = ''
+    path: str = ''
+    headers: Tuple[Tuple[str, str], ...] = ()
+    body: bytes = field(default=b'', repr=False)
+    content_type: str = ''
+    expect: Tuple[int, ...] = ()
+    grpc: str = ''
+    request: bytes = field(default=b'', repr=False)
+    status_field: bool = False
+
+    @property
+    def scoped(self) -> bool:
+        """Whether it is run once per target, :data:`TEST_SCOPE` standing for it."""
+        return TEST_SCOPE in self.path.split('?', 1)[0].split('/')
+
+    def target(self, scope: str = '') -> str:
+        """The HTTP path and query it sends, its :data:`TEST_SCOPE` segment the given target."""
+        path, sep, query = self.path.partition('?')
+        segments = [scope if segment == TEST_SCOPE else segment for segment in path.split('/')]
+        return '/'.join(segments) + sep + query
+
+
+@dataclass(frozen=True)
 class CredentialType:
     """
     One credential type, as the proxy serves it.
@@ -699,6 +798,11 @@ class CredentialType:
         unprefixed: Whether the HTTP listener also serves it at a path with
             no ``/h/<type>/`` prefix (an SDK that cannot add one: weaviate-client's
             REST half), hook headers only, the engine's token required.
+        test: The request a connection's Test sends (``test``); None when the
+            type has no test. A scoped type's test is run once per target.
+        test_list: The listing request its Test sends when a connection's
+            scope is a pattern or every target (``testList``), which no single
+            target could stand for; None when it has none.
     """
 
     name: str
@@ -726,6 +830,8 @@ class CredentialType:
     grpc_services: Tuple[str, ...] = ()
     unprefixed: bool = False
     grpc_metadata: Tuple[str, ...] = ()
+    test: Optional[TypeTest] = None
+    test_list: Optional[TypeTest] = None
 
     def region(self, region_id: Any) -> Optional[Region]:
         """
@@ -1712,10 +1818,20 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
                 'writes after the rules judge a request'
             )
 
-    return CredentialType(
+    # Step 9: its Test (R344 group 4b): requests a person asks for, of a form the proxy can send
+    rule_set = RuleSet(allow, deny, scoped)
+    # Absent is none; present, even null, is read (the engine refuses "test": null too)
+    test = _read_test(schema, 'test', f'{where}: test', transport, scoped, listing=False)
+    test_list = _read_test(schema, 'testList', f'{where}: testList', transport, scoped, listing=True)
+    if test_list is not None and not scoped:
+        raise CredentialTypeError(f'{where}: testList lists what a scope names, but the type has no {name}.scopes')
+
+    ctype = CredentialType(
         name=name,
         auth=placements,
-        rules=RuleSet(allow, deny, scoped),
+        rules=rule_set,
+        test=test,
+        test_list=test_list,
         body_targets=body_targets,
         object_paths=object_paths,
         tls=tls,
@@ -1735,6 +1851,261 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         grpc_metadata=grpc_metadata,
         unprefixed=unprefixed,
     )
+
+    # Step 10: each test judged by the very function a live request is, so a test
+    # can never do what the type forbids
+    _judge_test(ctype, test, f'{where}: test', judged)
+    _judge_test(ctype, test_list, f'{where}: testList', judged)
+    return ctype
+
+
+def _token(text: str) -> bool:
+    """Whether a header name is an HTTP token (RFC 9110's tchar), as the engine's parser checks one."""
+    return bool(text) and all(c in _TOKEN_CHARS for c in text)
+
+
+def _fixed_text(text: str) -> bool:
+    """Whether a header value is fixed printable ASCII text: a space, no other control, no ``$`` (no field)."""
+    return all(' ' <= c <= '~' for c in text) and '$' not in text
+
+
+def _read_test(
+    schema: Mapping[str, Any], key: str, where: str, transport: str, scoped: bool, *, listing: bool
+) -> Optional[TypeTest]:
+    """
+    A type's ``test`` or ``testList``: one fixed request of a form the proxy can send.
+
+    The engine's parser (``services.cpp`` ``checkTypeTest``) refuses exactly
+    the same forms with the same reason (:data:`TEST_REASONS`), as the shared
+    case table ``testdata/contracts/type_test_cases.json`` pins for both.
+    Whether a scoped type's test names its target, and whether the type's own
+    rules permit it (:func:`_judge_test`, once the type is built), are this
+    parser's alone: the engine has no rule evaluator.
+
+    Args:
+        schema: The type as authored.
+        key: The member: ``test`` or ``testList``. Absent, there is none;
+            present, even null, it is read (null is no object).
+        where: What a refusal names (``... test`` or ``... testList``).
+        transport: The type's transport: an HTTP test for ``http``, a gRPC one for ``grpc``.
+        scoped: Whether the type has scopes: its ``test`` then names
+            :data:`TEST_SCOPE`, and its ``testList`` never does.
+        listing: It is ``testList``.
+
+    Returns:
+        The test, or None when absent.
+
+    Raises:
+        CredentialTypeError: A member the form does not take, a method, path,
+            header, body, status or gRPC method it cannot send, or a target
+            named where it may not be or missing where it must be.
+    """
+    if key not in schema:
+        return None
+    raw = schema[key]
+
+    def refuse(reason: str) -> CredentialTypeError:
+        return CredentialTypeError(f'{where}: {reason}')
+
+    if not isinstance(raw, Mapping):
+        raise refuse(TEST_REASONS['object'])
+
+    # The gRPC form: a unary method, a fixed message
+    if transport == 'grpc':
+        unknown = sorted(str(key) for key in raw if key not in TEST_GRPC_KEYS)
+        if unknown:
+            raise refuse(TEST_REASONS['grpc_member'].format(member=unknown[0]))
+        method = raw.get('grpc')
+        if not isinstance(method, str) or not _GRPC_METHOD.fullmatch(method):
+            raise refuse(TEST_REASONS['grpc_method'])
+        request = _test_bytes(raw.get('request', ''))
+        if request is None:
+            raise refuse(TEST_REASONS['grpc_request'])
+        status_field = raw.get('statusField', False)
+        if not isinstance(status_field, bool):
+            raise refuse(TEST_REASONS['grpc_status_field'])
+        return TypeTest(grpc=method, request=request, status_field=status_field)
+
+    # The HTTP form
+    unknown = sorted(str(key) for key in raw if key not in TEST_HTTP_KEYS)
+    if unknown:
+        raise refuse(TEST_REASONS['http_member'].format(member=unknown[0]))
+    method = raw.get('method')
+    # A string first: a list is no method, and no TypeError from the set (CodeRabbit)
+    if not isinstance(method, str) or method not in TEST_METHODS:
+        raise refuse(TEST_REASONS['method'])
+    path = raw.get('path')
+    if not isinstance(path, str) or not path.startswith('/') or any(not ('!' <= c <= '~') or c == '#' for c in path):
+        raise refuse(TEST_REASONS['path'])
+    segments = path.split('?', 1)[0].split('/')
+    named = segments.count(TEST_SCOPE)
+    # Every $scope written is one whole segment of the route: none in a segment's text or the query
+    if '$' in path.replace(TEST_SCOPE, '') or named > 1 or path.count(TEST_SCOPE) != named:
+        raise refuse(TEST_REASONS['scope'])
+    headers_raw = raw.get('headers', {})
+    if not isinstance(headers_raw, Mapping) or not all(
+        isinstance(name, str) and _token(name) and isinstance(value, str) and _fixed_text(value)
+        for name, value in headers_raw.items()
+    ):
+        raise refuse(TEST_REASONS['headers'])
+    headers = tuple((name.lower(), value) for name, value in headers_raw.items())
+    body, content_type = b'', ''
+    if 'body' in raw:
+        body_raw = raw['body']
+        if not isinstance(body_raw, Mapping) or set(body_raw) - {'contentType', 'text', 'base64'}:
+            raise refuse(TEST_REASONS['body'])
+        content_type = body_raw.get('contentType')
+        if not isinstance(content_type, str) or not content_type or not _fixed_text(content_type):
+            raise refuse(TEST_REASONS['body_content_type'])
+        if ('text' in body_raw) == ('base64' in body_raw):
+            raise refuse(TEST_REASONS['body_one_of'])
+        if 'text' in body_raw:
+            if not isinstance(body_raw['text'], str):
+                raise refuse(TEST_REASONS['body_text'])
+            body = body_raw['text'].encode('utf-8')
+        else:
+            decoded = _test_bytes(body_raw['base64'])
+            if decoded is None:
+                raise refuse(TEST_REASONS['body_base64'])
+            body = decoded
+    expect = raw.get('expect', [])
+    if not isinstance(expect, list) or not all(
+        isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 for status in expect
+    ):
+        raise refuse(TEST_REASONS['expect'])
+
+    # This parser's alone: where the target goes (the engine reads no scopes)
+    if scoped and not listing and not named:
+        raise refuse(f"a scoped type's test names {TEST_SCOPE}, the target it is run for")
+    if named and (listing or not scoped):
+        raise refuse(f"names {TEST_SCOPE}, which only a scoped type's test, not a listing, may name")
+    return TypeTest(
+        method=method,
+        path=path,
+        headers=headers,
+        body=body,
+        content_type=content_type,
+        expect=tuple(expect),
+    )
+
+
+def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str, judged: Set[Tuple[str, str]]) -> None:
+    """
+    Refuse a type whose own rules would refuse its test, judged by the very function a live request is.
+
+    :func:`~ai.egress.http_relay.check_request` with the request as the Test
+    sends it: a scoped test for each of several unlike targets granted
+    (:data:`TEST_SAMPLE_SCOPES`), any other with none; its fixed headers and
+    content type; for a gRPC test ``POST`` and its method's path, as the gRPC
+    relay judges one. So its deny readings (a decoded or merged path, R337;
+    an object path's most lenient reading and its refusals, R261) and its
+    ambiguity checks apply, and a test can never do what the type forbids.
+
+    Only a refusal that does not rest on a connection refuses the type:
+    one that some sample target escapes depends on the target, and one that
+    lifts once the conditions on what the credential writes (its headers
+    and query parameters, absent until a connection is there) are set aside
+    depends on the credential. The live relay decides both, per request. A
+    gRPC test names a service the type serves.
+
+    Args:
+        ctype: The type, as parsed.
+        test: Its test or listing test; None for none.
+        where: What a refusal names.
+        judged: ``(kind, name)`` of every header and query parameter the type's rules judge.
+
+    Raises:
+        CredentialTypeError: The type's rules refuse the request, or a gRPC
+            test names a service the type does not serve.
+    """
+    if test is None:
+        return
+    # The relay's own judgement, imported here: the relay imports this module
+    from .http_relay import Refused, check_request, header_values_in
+
+    if test.grpc:
+        # The gRPC relay finds a call's type by its service: one the type does not serve reaches none
+        service = test.grpc.split('/')[1]
+        if service not in ctype.grpc_services:
+            raise CredentialTypeError(f'{where}: names the gRPC service {service}, which the type does not serve')
+    headers = [*test.headers, *([('content-type', test.content_type)] if test.content_type else [])]
+    method = 'POST' if test.grpc else test.method
+
+    def refusal(judged_type: CredentialType, scope: Optional[str]) -> Optional[Any]:
+        """The relay's refusal of the test as sent for one target (None: unscoped), or None when it passes."""
+        if test.grpc:
+            path, query = test.grpc, ''
+        else:
+            path, _, query = test.target(scope or '').partition('?')
+        targets = (scope,) if scope is not None else ()
+        try:
+            check_request(judged_type, targets, method, path, header_values_in(headers), query)
+        except Refused as refused:
+            return refused
+        return None
+
+    # A scoped test is judged for several unlike targets, any of which a connection may
+    # list: a refusal some target escapes depends on the target (a deny on a name, say),
+    # so the live relay decides it per target; one that holds for every target does not
+    # (CodeRabbit on #3705)
+    scopes: Tuple[Optional[str], ...] = TEST_SAMPLE_SCOPES if test.scoped else (None,)
+    refused = [refusal(ctype, scope) for scope in scopes]
+    if not all(refused):
+        return
+
+    # A rule on a header or query parameter the credential writes judges a value only a
+    # connection has. Judged again with those conditions set aside (an allow rule's
+    # dropped, a deny rule holding one left out), a test some target then passes was
+    # refused over the credential alone: the live relay decides it, and the type is not
+    # refused here (CodeRabbit on #3705)
+    headers_written = {placement.name.lower() for placement in ctype.placements('header')}
+    query_written = {placement.name.lower() for placement in ctype.placements('query')}
+    if any(
+        (kind == 'header' and name in headers_written) or (kind == 'query' and name in query_written)
+        for kind, name in judged
+    ):
+        loosened = replace(ctype, rules=_without_credential(ctype.rules, headers_written, query_written))
+        if not all(refusal(loosened, scope) for scope in scopes):
+            return
+
+    raise CredentialTypeError(
+        f"{where}: the type's own rules refuse its test, {method} {test.grpc or test.path} ({refused[0].code})"
+    )
+
+
+def _without_credential(rules: RuleSet, headers: Set[str], query: Set[str]) -> RuleSet:
+    """
+    A type's rules with every condition on what the credential writes set aside.
+
+    An allow rule's conditions on these headers and query parameters are
+    dropped; a deny rule holding one is left out. The result is a request's
+    verdict when nothing turns on the values the credential writes
+    (:func:`_judge_test`).
+    """
+
+    def loosen(rule: Any) -> Any:
+        return replace(
+            rule,
+            headers=tuple((name, expression) for name, expression in rule.headers if name not in headers),
+            query=tuple((name, expression) for name, expression in rule.query if name not in query),
+        )
+
+    def holds_one(rule: Any) -> bool:
+        return any(name in headers for name, _ in rule.headers) or any(name in query for name, _ in rule.query)
+
+    allow = None if rules.allow is None else tuple(loosen(rule) for rule in rules.allow)
+    deny = tuple(rule for rule in rules.deny if not holds_one(rule))
+    return RuleSet(allow, deny, rules.scoped)
+
+
+def _test_bytes(raw: Any) -> Optional[bytes]:
+    """A test's fixed bytes, written as base64 (empty text is none); None for text that is not base64."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        return base64.b64decode(raw, validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 # ==== Reading a login type ============================================================

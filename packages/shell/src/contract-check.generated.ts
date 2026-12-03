@@ -912,6 +912,8 @@ import type { CredentialListFilter as Frozen_CredentialListFilter } from '../con
 import type { CredentialListFilter as Current_CredentialListFilter } from './api';
 import type { UpdateCredentialParams as Frozen_UpdateCredentialParams } from '../contract/versions/v15';
 import type { UpdateCredentialParams as Current_UpdateCredentialParams } from './api';
+import type { CredentialTargetResult as Frozen_CredentialTargetResult } from '../contract/versions/v15';
+import type { CredentialTargetResult as Current_CredentialTargetResult } from './api';
 import type { CredentialTestResult as Frozen_CredentialTestResult } from '../contract/versions/v15';
 import type { CredentialTestResult as Current_CredentialTestResult } from './api';
 import type { ConnectionsTeam as Frozen_ConnectionsTeam } from '../contract/versions/v15';
@@ -966,6 +968,10 @@ import type { ServiceParamDescriptor as Frozen_ServiceParamDescriptor } from '..
 import type { ServiceParamDescriptor as Current_ServiceParamDescriptor } from './api';
 import type { ServiceDefinitionsResponse as Frozen_ServiceDefinitionsResponse } from '../contract/versions/v15';
 import type { ServiceDefinitionsResponse as Current_ServiceDefinitionsResponse } from './api';
+import type { CredentialBindingReason as Frozen_CredentialBindingReason } from '../contract/versions/v15';
+import type { CredentialBindingReason as Current_CredentialBindingReason } from './api';
+import type { CredentialBinding as Frozen_CredentialBinding } from '../contract/versions/v15';
+import type { CredentialBinding as Current_CredentialBinding } from './api';
 import type { ConvertResult as Frozen_ConvertResult } from '../contract/versions/v15';
 import type { ConvertResult as Current_ConvertResult } from './api';
 import type { DatabaseTransaction as Frozen_DatabaseTransaction } from '../contract/versions/v15';
@@ -1932,6 +1938,8 @@ const _t_CredentialListFilter: Frozen_CredentialListFilter = {} as Current_Crede
 void _t_CredentialListFilter;
 const _t_UpdateCredentialParams: Frozen_UpdateCredentialParams = {} as Current_UpdateCredentialParams;
 void _t_UpdateCredentialParams;
+const _t_CredentialTargetResult: Frozen_CredentialTargetResult = {} as Current_CredentialTargetResult;
+void _t_CredentialTargetResult;
 const _t_CredentialTestResult: Frozen_CredentialTestResult = {} as Current_CredentialTestResult;
 void _t_CredentialTestResult;
 const _t_ConnectionsTeam: Frozen_ConnectionsTeam = {} as Current_ConnectionsTeam;
@@ -1986,6 +1994,10 @@ const _t_ServiceParamDescriptor: Frozen_ServiceParamDescriptor = {} as Current_S
 void _t_ServiceParamDescriptor;
 const _t_ServiceDefinitionsResponse: Frozen_ServiceDefinitionsResponse = {} as Current_ServiceDefinitionsResponse;
 void _t_ServiceDefinitionsResponse;
+const _t_CredentialBindingReason: Frozen_CredentialBindingReason = {} as Current_CredentialBindingReason;
+void _t_CredentialBindingReason;
+const _t_CredentialBinding: Frozen_CredentialBinding = {} as Current_CredentialBinding;
+void _t_CredentialBinding;
 const _t_ConvertResult: Frozen_ConvertResult = {} as Current_ConvertResult;
 void _t_ConvertResult;
 const _t_DatabaseTransaction: Frozen_DatabaseTransaction = {} as Current_DatabaseTransaction;

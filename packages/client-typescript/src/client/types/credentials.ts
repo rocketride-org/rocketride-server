@@ -130,6 +130,22 @@ export interface UpdateCredentialParams {
 	scopesLoaded?: string[];
 }
 
+/** One request of a credential's test: for one target of a type with targets, else the one request. */
+export interface CredentialTargetResult {
+	/** The target it was run for; absent for a type with no targets. */
+	scope?: string;
+	/** Whether it passed: the provider answered one of the statuses the type expects. */
+	ok: boolean;
+	/** The HTTP status the provider or the proxy answered; absent when none came back. */
+	status?: number;
+	/** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
+	code?: string;
+	/** The proxy's refusal code when the proxy refused it before the provider saw it (`request_not_allowed`; for gRPC, the status's name). */
+	refusal?: string;
+	/** What it found, in words a person reads; never a body, a header's value or a secret. */
+	message: string;
+}
+
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
 	/** Whether the provider accepted the credential (no verdict when `available` is false). */
@@ -142,6 +158,10 @@ export interface CredentialTestResult {
 	available?: boolean;
 	/** What the test found or why it failed, in words a person reads. */
 	message?: string;
+	/** One per request sent, in order; absent from a server that predates them. */
+	results?: CredentialTargetResult[];
+	/** The targets past the most one test runs for, which were not tested. */
+	untested?: string[];
 }
 
 // =============================================================================

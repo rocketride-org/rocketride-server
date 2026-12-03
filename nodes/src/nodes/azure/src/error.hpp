@@ -129,9 +129,30 @@ inline Error requestError(
         failure.StatusCode == HttpStatusCode::Forbidden ||
         (failure.RawResponse &&
          failure.RawResponse->GetHeaders().count(ProxyRefusalHeader) != 0);
-    if (auto reason = proxyRefusal(failure))
+    if (auto reason = proxyRefusal(failure)) {
+        // A storage account the proxy could not reach, or that did not
+        // answer in time, was never refused: said so, with the proxy's cause
+        // (O16: a TLS check, DNS, a refused connection, a timeout). A failed
+        // TLS check names the connection's two fields that settle it (O7)
+        if (failure.StatusCode == HttpStatusCode::BadGateway ||
+            failure.StatusCode == HttpStatusCode::GatewayTimeout) {
+            const bool tls = reason.find("TLS") != Text::npos;
+            return APERRLL(
+                Error, Ec::RequestFailed, location, desc,
+                _ts(": the storage account could not be reached through the "
+                    "egress proxy: ",
+                    reason,
+                    tls ? _ts(". For an account behind a private CA, give "
+                              "that CA in its Azure Blob Storage connection's "
+                              "CA certificate (optional) field in Settings > "
+                              "Agent Connections; only for a self-signed "
+                              "one, turn off Verify the storage account's "
+                              "certificate")
+                        : Text{}));
+        }
         return APERRLL(Error, Ec::NoPermissions, location, desc,
                        _ts(": refused by the egress proxy: ", reason));
+    }
     return APERRLL(Error, refused ? Ec::NoPermissions : Ec::Exception, location,
                    desc, failure.what());
 }
