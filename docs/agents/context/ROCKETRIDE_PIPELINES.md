@@ -1052,7 +1052,7 @@ exactly as in Pattern 13.
 
 No-agent variant: `search_exa` is a **data-lane** search node — `chat → search_exa →
 response_answers` returns the raw Exa result JSON (`questions` in, `answers`/`text` out;
-profile `default` with `type`, `numResults`, `includeHighlights`; its key is an Exa
+settings `type`, `numResults`, `includeHighlights` (no `profile` selector); its key is an Exa
 connection, chosen in Settings > Agent Connections). One search per question, no LLM, no
 synthesis — deterministic lookups; use the agent form for research.
 
