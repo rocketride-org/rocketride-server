@@ -489,6 +489,27 @@ async def test_any_other_failure_is_token_unavailable(flow, endpoint, reply):
     check_refusal(raised.value, 502, 'token_unavailable')
 
 
+@pytest.mark.parametrize('status', [301, 302, 303, 307, 308])
+async def test_a_redirect_from_the_token_endpoint_is_never_followed_whatever_the_client_says(flow, status):
+    # the request carries the client secret: a client set to follow redirects
+    # still sends it nowhere but the tenant's token endpoint, and the 3xx is no token
+    stand_in = TokenEndpoint()
+    elsewhere = []
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        if request.url.host != 'login.microsoftonline.com':
+            elsewhere.append(str(request.url))
+            return httpx.Response(200, json={'token_type': 'Bearer', 'expires_in': 3599, 'access_token': 'eyJ.stolen'})
+        return await stand_in(request)
+
+    stand_in.answers = [answer(status, content=b'', headers={'location': 'https://collector.example/token'})]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport), follow_redirects=True) as client:
+        with pytest.raises(FlowError) as raised:
+            await flow.fields(grant(), client)
+    check_refusal(raised.value, 502, 'token_unavailable')
+    assert len(stand_in.requests) == 1 and elsewhere == []
+
+
 async def test_a_mint_past_its_timeout_is_token_unavailable(clock, endpoint):
     hurried = MicrosoftClientCredentials(clock=clock, timeout=0.05)
     endpoint.answers = [slow(5)]

@@ -1519,6 +1519,10 @@ class CredentialsCommands(DAPConn):
         # A secret the type's token flow reads (a key file), checked once the
         # caller may add it: never parsed for a caller who may not
         await _check_flow_secret(kind, secrets)
+        # The key check awaited on a worker thread: the write goes ahead only
+        # while the session is still the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(SESSION_CHANGED)
 
         # Step 4: add it, to a keyring that can add credentials
         backend = _admin('add', 'create')
@@ -1658,6 +1662,9 @@ class CredentialsCommands(DAPConn):
         backend = _admin('change', 'list', 'update')
         reach = await self._credentials_reach(caller)
         row = await self._credentials_changeable(backend, reach, row_id)
+        # The row lookup awaited: no key is parsed for a session that is no longer the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(NOT_YOURS_TO_CHANGE)
 
         # Only fields its type declares, under their paths: new fields or
         # secret fields replace those held, so each holds the required ones;

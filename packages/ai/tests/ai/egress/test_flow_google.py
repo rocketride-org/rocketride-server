@@ -294,6 +294,51 @@ def test_a_refused_key_is_auth_required_and_answered_again_without_asking(caplog
     _check_hidden(caplog.text)
 
 
+def test_a_refusal_is_kept_per_key_id_so_correcting_only_the_id_asks_again():
+    # the assertion names its key ID (kid): a refusal of one ID is not the
+    # answer for the same key named by another (CodeRabbit on #3675)
+    clock, endpoint = Clock(), Endpoint()
+    flow = _flow(clock)
+    endpoint.answers = [httpx.Response(400, json={'error': 'invalid_grant'})]
+
+    async def ask(text):
+        async with _client(endpoint) as client:
+            return await flow.fields(grant(text), client)
+
+    with pytest.raises(FlowError) as refused:
+        asyncio.run(ask(key_file(private_key_id='wrong-key-id')))
+    assert refused.value.code == 'auth_required'
+    assert asyncio.run(ask(key_file())) == {'accessToken': f'{MINTED}1'}
+    assert len(endpoint.forms) == 2
+    # the parsed key is still read once: the ID does not change parsing
+    assert len(flow._keys) == 1
+
+
+def test_a_key_file_held_as_a_plain_field_mints_nothing():
+    # a type that declares the key file without secret: true would store it
+    # unsealed and list it, and the save check never sees it; the flow reads
+    # the secret fields alone, so such a connection is refused, fail closed
+    clock, endpoint = Clock(), Endpoint()
+    plain = Grant(
+        f'=control/{HEX}',
+        'store',
+        'gfs',
+        'https://firestore.googleapis.com',
+        {},
+        fields={'serviceAccountKey': key_file()},
+    )
+
+    async def ask():
+        async with _client(endpoint) as client:
+            return await _flow(clock).fields(plain, client)
+
+    with pytest.raises(FlowError) as refused:
+        asyncio.run(ask())
+    assert (refused.value.status, refused.value.code) == (403, 'credential_incomplete')
+    assert 'secret serviceAccountKey' in str(refused.value)
+    assert endpoint.forms == []
+
+
 @pytest.mark.parametrize(
     'answer, code',
     [
@@ -315,6 +360,33 @@ def test_an_answer_with_no_usable_token_is_token_unavailable(answer, code, caplo
     with pytest.raises(FlowError) as failed:
         asyncio.run(ask())
     assert (failed.value.status, failed.value.code) == (502, code)
+    _check_hidden(str(failed.value) + caplog.text)
+
+
+@pytest.mark.parametrize('status', [301, 302, 303, 307, 308])
+def test_a_redirect_from_the_token_endpoint_is_never_followed_whatever_the_client_says(status, caplog):
+    # the signed assertion goes to TOKEN_URI alone: a client set to follow
+    # redirects still sends it nowhere else, and the 3xx is no token
+    caplog.set_level(logging.DEBUG)
+    clock, endpoint = Clock(), Endpoint()
+    elsewhere = []
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        if request.url.host != 'oauth2.googleapis.com':
+            elsewhere.append(str(request.url))
+            return httpx.Response(200, json={'access_token': 'ya29.stolen', 'expires_in': 3599, 'token_type': 'Bearer'})
+        return await endpoint(request)
+
+    endpoint.answers = [httpx.Response(status, headers={'location': 'https://collector.example/token'})]
+
+    async def ask():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport), follow_redirects=True) as client:
+            return await _flow(clock).fields(grant(), client)
+
+    with pytest.raises(FlowError) as failed:
+        asyncio.run(ask())
+    assert (failed.value.status, failed.value.code) == (502, 'token_unavailable')
+    assert endpoint.urls == [TOKEN_URI] and elsewhere == []
     _check_hidden(str(failed.value) + caplog.text)
 
 
@@ -510,24 +582,9 @@ def test_saving_a_usable_key_file_passes(monkeypatch):
     asyncio.run(cmd_credentials._check_flow_secret('gfs', None))
 
 
-def test_create_and_update_check_the_key_only_after_the_callers_right_to_save_it():
-    # A key is parsed for a caller who may save it, never before: in create the
-    # flow's check follows the permission checks; in update, the row lookup that
-    # checks the caller may change it
-    from pathlib import Path
-
-    from ai.modules.task.commands import cmd_credentials
-
-    source = Path(cmd_credentials.__file__).read_text(encoding='utf-8')
-    for handler, guard in (
-        ('_credentials_create', 'SESSION_CHANGED'),
-        ('_credentials_update', '_credentials_changeable('),
-    ):
-        start = source.index(f'async def {handler}(')
-        body = source[start : source.index('\n    async def ', start + 1)]
-        # the check is there, once, and after the guard
-        assert body.count('_check_flow_secret(') == 1
-        assert body.index(guard) < body.index('_check_flow_secret(')
+# The order of the save checks (the key parsed only for a caller who may save
+# it, the write only while the session is theirs) is tested through the
+# handlers themselves in test_cmd_credentials.py
 
 
 # ==== Key sizes and kinds, and the loop ==============================================================
@@ -572,18 +629,27 @@ def test_a_weak_non_rsa_or_encrypted_key_is_refused_at_save_and_at_mint(make, ca
     _check_hidden(str(refused.value) + caplog.text)
 
 
-def test_a_pem_longer_than_a_4096_bit_keys_is_refused_before_it_is_parsed():
-    # the length alone refuses it, at once: no key is read, let alone checked
-    import time as _time
+def test_a_pem_longer_than_a_4096_bit_keys_is_refused_before_it_is_parsed(monkeypatch):
+    # the length alone refuses it: the PEM never reaches the key loader, so no
+    # key is read, let alone checked (a spy, not a timer, says so)
+    loads = []
+    real = serialization.load_pem_private_key
 
+    def spy(*args, **kwargs):
+        loads.append(len(args[0]) if args else None)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(serialization, 'load_pem_private_key', spy)
     body = 'A' * 64
     huge = (
         '-----BEGIN PRIVATE KEY-----\n' + '\n'.join([body] * 120) + '\n-----END PRIVATE KEY-----\n'
     )  # gitleaks:allow (not a key)
-    started = _time.perf_counter()
     message = key_problem(key_file(private_key=huge))
-    assert _time.perf_counter() - started < 0.5
     assert message is not None and '2048 to 4096 bits' in message
+    assert loads == []
+    # ... while a key of a taken size does reach it
+    assert key_problem(key_file()) is None
+    assert loads
 
 
 def test_signing_runs_off_the_proxys_loop(monkeypatch):

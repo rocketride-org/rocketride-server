@@ -330,21 +330,29 @@ class GoogleServiceAccount(CachedTokenFlow):
             grant: The connection's grant.
 
         Returns:
-            ``((client_email, sha256(private_key)), (client_email, private_key, private_key_id))``.
+            ``((client_email, sha256(private_key), private_key_id or ''), (client_email, private_key, private_key_id))``.
 
         Raises:
             FlowError: 403 ``credential_incomplete`` when the connection holds
                 no key file; 403 ``unsupported_credential`` for one that cannot
                 be used. The message names the field, never a value.
         """
-        text = grant.value(KEY_FIELD)
+        # The key file is read from the connection's SECRET fields only: one a
+        # type declared as a plain field would be stored unsealed and listed,
+        # and was never checked at save, so it mints nothing (fail closed)
+        text = grant.secrets.get(KEY_FIELD)
         if not isinstance(text, str) or not text:
-            raise FlowError(403, 'credential_incomplete', f'The {grant.provider} connection has no {KEY_FIELD} field')
+            raise FlowError(
+                403, 'credential_incomplete', f'The {grant.provider} connection has no secret {KEY_FIELD} field'
+            )
         read, problem = _read_key(text)
         if problem is not None:
             raise FlowError(403, 'unsupported_credential', f"The {grant.provider} connection's {KEY_FIELD} {problem}")
-        email, private_key, _ = read
-        return (email, digest(private_key)), read
+        # The token and a refusal are kept per credential the assertion is
+        # signed as: its account, its key and the key ID it names (kid). The
+        # parsed key stays per PEM digest (_signing_key): the ID does not change parsing
+        email, private_key, key_id = read
+        return (email, digest(private_key), key_id or ''), read
 
     def _signing_key(self, private_key: str) -> Optional[Any]:
         """
@@ -439,7 +447,10 @@ class GoogleServiceAccount(CachedTokenFlow):
             headers={'accept': 'application/json'},
             timeout=httpx.Timeout(self._timeout),
         )
-        return await read_answer(await client.send(request, stream=True))
+        # Never followed, whatever the shared client is set to: the assertion
+        # is a credential for an hour and goes to TOKEN_URI alone. A 3xx is
+        # an answer with no token, so token_unavailable
+        return await read_answer(await client.send(request, stream=True, follow_redirects=False))
 
 
 #: The flows the proxy runs, one per scope, registered by the egress package.

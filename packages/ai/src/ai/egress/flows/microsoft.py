@@ -181,7 +181,10 @@ class MicrosoftClientCredentials(CachedTokenFlow):
             headers={'accept': 'application/json'},
             timeout=httpx.Timeout(self._timeout),
         )
-        return await read_answer(await client.send(request, stream=True))
+        # Never followed, whatever the shared client is set to: the request
+        # carries the client secret and goes to the tenant's token endpoint
+        # alone. A 3xx is an answer with no token, so token_unavailable
+        return await read_answer(await client.send(request, stream=True, follow_redirects=False))
 
 
 #: The flow the proxy runs, registered by the egress package.
