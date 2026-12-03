@@ -843,13 +843,13 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     // There: not deleted
     auto result = (*pipe)->stat(entry);
     REQUIRE_NO_ERROR(result);
-    REQUIRE(*result == false);
+    REQUIRE(result.value() == false);
 
     // The store's own 404: deleted
     proxy.reply([](const test::StandInRequest &) { return statusReply(404); });
     result = (*pipe)->stat(entry);
     REQUIRE_NO_ERROR(result);
-    REQUIRE(*result == true);
+    REQUIRE(result.value() == true);
 
     // Anything else is an error, never a deletion: the proxy's refusals
     // (its 404 and 400 too), an authorization failure, the store's 5xx
@@ -906,7 +906,7 @@ TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
     proxy.reply(s3Reply);
     auto result = (*pipe)->stat(entry);
     REQUIRE_NO_ERROR(result);
-    REQUIRE(*result == false);
+    REQUIRE(result.value() == false);
     (*endpoint)->putPipe(*pipe);
 
     egress::uninstall();
