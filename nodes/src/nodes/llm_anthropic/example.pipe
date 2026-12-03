@@ -30,7 +30,6 @@
       "config": {
         "profile": "claude-sonnet-4-6",
         "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
         },
         "parameters": {}
       },
