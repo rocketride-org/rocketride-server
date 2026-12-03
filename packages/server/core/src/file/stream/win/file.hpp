@@ -208,7 +208,7 @@ public:
     }
 
     Error mapInit(Mode mode, uint64_t requestedSize,
-                  Opt<Ref<uint64_t>> adjustedMapSize = {}) noexcept {
+                  std::optional<std::reference_wrapper<uint64_t>> adjustedMapSize = {}) noexcept {
         if (m_hMap)
             return APERRT(Ec::InvalidParam, "Mapping already initialized",
                           m_mappedSize);
@@ -308,7 +308,7 @@ public:
         return MappedCtx{mode, data, mapOffset, mapSize};
     }
 
-    void unmap(Opt<Ref<MappedCtx>> ctx = {}) noexcept {
+    void unmap(std::optional<std::reference_wrapper<MappedCtx>> ctx = {}) noexcept {
         if (ctx) {
             // If these fail our assumptions are wrong or there is data
             // corruption

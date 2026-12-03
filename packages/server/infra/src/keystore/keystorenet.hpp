@@ -62,7 +62,7 @@ private:
      * @brief Pointer to connection
      *
      */
-    UniquePtr<net::rpc::Connection> m_cxn;
+    std::unique_ptr<net::rpc::Connection> m_cxn;
 };
 
 }  // namespace rocketride::keystore

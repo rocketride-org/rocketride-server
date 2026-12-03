@@ -354,7 +354,7 @@ inline DocIdSet selectDocs(const WordDbRead &db,
                 popDocIds();
                 std::transform(db.docIdIndex().begin(), db.docIdIndex().end(),
                                std::inserter(docIds, docIds.begin()),
-                               [](const Pair<DocId, DocHash> &item) -> DocId {
+                               [](const std::pair<DocId, DocHash> &item) -> DocId {
                                    return item.first;
                                });
 

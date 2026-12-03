@@ -33,7 +33,7 @@ namespace rocketride::perms {
 ///        Error
 //-------------------------------------------------------------------------
 ErrorOr<Text> outputPermission(
-    const Variant<CRef<PermissionSet>, CRef<GroupRecord>, CRef<UserRecord>>
+    const std::variant<std::reference_wrapper<const PermissionSet>, std::reference_wrapper<const GroupRecord>, std::reference_wrapper<const UserRecord>>
         &arg) noexcept {
     MONITOR(status, "Writing permissions");
 
@@ -42,7 +42,7 @@ ErrorOr<Text> outputPermission(
     // Based on the type -- pack it and output
     _visit(
         overloaded{
-            [&](const CRef<PermissionSet> permSetRef) noexcept {
+            [&](const std::reference_wrapper<const PermissionSet> permSetRef) noexcept {
                 auto &permSet = permSetRef.get();
                 json::Value value;
                 json::Value permValue;
@@ -59,7 +59,7 @@ ErrorOr<Text> outputPermission(
                        0, '*'},
                       'P', value.stringify(false), '\n');
             },
-            [&](const CRef<GroupRecord> groupRef) noexcept {
+            [&](const std::reference_wrapper<const GroupRecord> groupRef) noexcept {
                 auto &group = groupRef.get();
                 json::Value value;
                 value["groupId"] = group.id;
@@ -81,7 +81,7 @@ ErrorOr<Text> outputPermission(
                        0, '*'},
                       'G', value.stringify(false), '\n');
             },
-            [&](const CRef<UserRecord> userRef) noexcept {
+            [&](const std::reference_wrapper<const UserRecord> userRef) noexcept {
                 auto &user = userRef.get();
                 json::Value value;
                 value["userId"] = user.id;

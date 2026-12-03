@@ -111,7 +111,7 @@ struct HdrData {
     using HdrType = HdrT;
 
     // Our argument type, collection of tuples
-    using ArgsType = Tuple<Args...>;
+    using ArgsType = std::tuple<Args...>;
 
     // Size of all the arguments
     _const auto Size = (0 + ... + sizeof(Args));

@@ -56,18 +56,18 @@ TEST_CASE("json::convert") {
     }
 
     SECTION("Optional") {
-        // toJson on NullOpt should yield null json::Value
-        REQUIRE(_tj(Opt<Text>()).type() == ValueType::nullValue);
+        // toJson on std::nullopt should yield null json::Value
+        REQUIRE(_tj(std::optional<Text>()).type() == ValueType::nullValue);
 
         // toJson on optional with a value should yield toJson on the held value
-        REQUIRE(_tj(Opt<Text>("Text")) == "Text");
+        REQUIRE(_tj(std::optional<Text>("Text")) == "Text");
 
-        // fromJson on a null json::Value should yield NullOpt
-        REQUIRE(_fj<Opt<Text>>(Value()) == NullOpt);
+        // fromJson on a null json::Value should yield std::nullopt
+        REQUIRE(_fj<std::optional<Text>>(Value()) == std::nullopt);
 
         // fromJson on a json::Value should yield an optional with the correct
         // held value
-        REQUIRE(*_fj<Opt<Text>>(Value("Text")) == "Text");
+        REQUIRE(*_fj<std::optional<Text>>(Value("Text")) == "Text");
     }
 
     SECTION("Error propagation") {

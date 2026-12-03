@@ -33,10 +33,10 @@ struct TestOverflowHandler {
     void operator()(range_check_result r) noexcept { lastRangeCheckResult = r; }
 };
 
-// Return the cast value if no overflow occurred; otherwise, NullOpt
+// Return the cast value if no overflow occurred; otherwise, std::nullopt
 // (we don't care whether it was underflow or overflow)
 template <typename To, typename From>
-inline Opt<To> testNumericCast(From value) noexcept {
+inline std::optional<To> testNumericCast(From value) noexcept {
     auto res = numericCast<To, From, TestOverflowHandler>(value);
     if (TestOverflowHandler::lastRangeCheckResult == cInRange) return res;
     return {};

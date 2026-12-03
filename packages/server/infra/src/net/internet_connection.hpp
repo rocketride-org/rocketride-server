@@ -97,7 +97,7 @@ public:
     }
 
 private:
-    Variant<Socket, TlsConnection> m_underlyingType;
+    std::variant<Socket, TlsConnection> m_underlyingType;
 };
 
 }  // namespace rocketride::net

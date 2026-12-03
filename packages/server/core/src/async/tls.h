@@ -53,7 +53,7 @@ public:
 
 private:
     // Held type reference, actual instance lives in async::ThreadCtx
-    Ref<T> m_data;
+    std::reference_wrapper<T> m_data;
 };
 
 }  // namespace rocketride::async

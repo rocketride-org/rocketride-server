@@ -57,7 +57,7 @@ inline const CastTo *castPtr(const Ptr<CastFrom> &ptr) noexcept {
 // Calls you back to let you set it up yourself
 template <typename T, typename C>
 ErrorOr<Ptr<C>> makePtrSetup(Location location,
-                             const Function<Error(T &)> &setup) noexcept {
+                             const std::function<Error(T &)> &setup) noexcept {
     auto ptr = makePtr<T>(location);
     if (ptr) {
         if (auto ccode = setup(*ptr.get())) return ccode;
@@ -84,8 +84,8 @@ inline Ptr<T> nullPtr() noexcept {
 
 // Initializes a shared ptr to a null default state
 template <typename T>
-inline SharedPtr<T> nullSharedPtr() noexcept {
-    return SharedPtr<T>{nullptr, &Factory::objectDeleter};
+inline std::shared_ptr<T> nullSharedPtr() noexcept {
+    return std::shared_ptr<T>{nullptr, &Factory::objectDeleter};
 }
 
 }  // namespace rocketride

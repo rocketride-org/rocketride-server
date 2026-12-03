@@ -84,10 +84,10 @@ public:
         }
 
         // Destruction order matters here
-        Opt<T> container;
-        Opt<memory::ViewAllocatorArena> arena;
-        Opt<Buffer> data;
-        Atomic<bool> loaded{false};
+        std::optional<T> container;
+        std::optional<memory::ViewAllocatorArena> arena;
+        std::optional<Buffer> data;
+        std::atomic<bool> loaded{false};
     };
 
     Remote() noexcept(false) : m_mutex{makeShared<async::MutexLock>()} {}
@@ -169,11 +169,11 @@ public:
         return {};
     }
 
-    Opt<DocHash> lookupDocHash(DocId docId) const noexcept {
+    std::optional<DocHash> lookupDocHash(DocId docId) const noexcept {
         *loadContainer(m_docIdIndex);
         if (auto iter = m_docIdIndex->find(docId); iter != m_docIdIndex->end())
             return iter->second;
-        return NullOpt;
+        return std::nullopt;
     }
 
     bool hasDocId(DocId docId) const noexcept {

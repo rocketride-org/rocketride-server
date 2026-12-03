@@ -174,7 +174,7 @@ private:
     // Internal constructor when creating new paths
     FilePath(Type type, ViewType prefix, size_t length = 0,
              const CompListType &comps = {},
-             Opt<CRef<CompListType>> moreComps = {}) noexcept
+             std::optional<std::reference_wrapper<const CompListType>> moreComps = {}) noexcept
         : m_type(type) {
         // Build another base path so we can reference our own views to it
         m_path = build(type, prefix, length, comps, moreComps);
@@ -191,7 +191,7 @@ private:
     // Concatenates a path from a type prefix and components
     static StrType build(PathType type, ViewType prefix, size_t length,
                          const CompListType &comps,
-                         Opt<CRef<CompListType>> moreComps = {}) noexcept {
+                         std::optional<std::reference_wrapper<const CompListType>> moreComps = {}) noexcept {
         // Use the comps to build a new path, but don't use the
         // comps directly as they are views to another path
         StrType path;
@@ -468,7 +468,7 @@ public:
 
     // Extracts a relative sub path
     FilePath subpth(size_t compIndexStart,
-                    Opt<size_t> size = {}) const noexcept {
+                    std::optional<size_t> size = {}) const noexcept {
         // If start of sub path is out of bounds, return empty path
         if (compIndexStart >= count()) return {};
 
@@ -655,22 +655,22 @@ private:
 
     // Cached platform path, two forms, one with trailing sep, another without,
     // so we can cache both
-    mutable Opt<StrType> m_plat, m_platTrailingSep;
+    mutable std::optional<StrType> m_plat, m_platTrailingSep;
 
     // Cached long platform path, two forms just like m_plat
-    mutable Opt<StrType> m_platLong, m_platLongTrailingSep;
+    mutable std::optional<StrType> m_platLong, m_platLongTrailingSep;
 
     // Cached generic path form, always as unix separator form
-    mutable Opt<StrType> m_gen;
+    mutable std::optional<StrType> m_gen;
 
     // Cached prefix, extracted from m_path
-    mutable Opt<ViewType> m_prefix;
+    mutable std::optional<ViewType> m_prefix;
 
     // Cached component view vector, views back to main path with no allocations
-    mutable Opt<CompListType> m_components;
+    mutable std::optional<CompListType> m_components;
 
     // Path type, lazily parsed on first use of type() api
-    mutable Opt<Type> m_type;
+    mutable std::optional<Type> m_type;
 };
 
 // Global operators for Str

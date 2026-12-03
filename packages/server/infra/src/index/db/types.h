@@ -364,7 +364,7 @@ public:
 
     auto getMetadataOffset() const noexcept { return m_metadataOffset; }
 
-    Opt<WordId> addReservedWordId(ReservedWordId wordId) noexcept {
+    std::optional<WordId> addReservedWordId(ReservedWordId wordId) noexcept {
         // Allow reserved words to be written even if we're soft-capped
         if (hardCapped()) return {};
 
@@ -383,7 +383,7 @@ protected:
 
 protected:
     DocId m_id = {};
-    Opt<size_t> m_metadataOffset;
+    std::optional<size_t> m_metadataOffset;
     WordIdList m_wordIds;
 };
 
@@ -505,42 +505,42 @@ using PolyProxyNoCaseCollator =
 // Declare the primary indexes
 template <template <typename... Arg> typename AllocT = memory::ViewAllocator>
 using FlatWordDocIdSetIndex = FlatMap<WordId, ProxyDocIdSet, std::less<WordId>,
-                                      AllocT<Pair<WordId, ProxyDocIdSet>>>;
+                                      AllocT<std::pair<WordId, ProxyDocIdSet>>>;
 
 template <template <typename... Arg> typename AllocT = memory::ViewAllocator>
 using FlatDocWordIdListIndex = FlatMap<DocId, ProxyWordIdList, std::less<DocId>,
-                                       AllocT<Pair<DocId, ProxyWordIdList>>>;
+                                       AllocT<std::pair<DocId, ProxyWordIdList>>>;
 
 template <template <typename... AllocArgs> typename AllocT =
               memory::ViewAllocator>
 using FlatDocHashIndex =
-    FlatMap<DocHash, DocId, std::less<DocHash>, AllocT<Pair<DocHash, DocId>>>;
+    FlatMap<DocHash, DocId, std::less<DocHash>, AllocT<std::pair<DocHash, DocId>>>;
 
 template <template <typename... AllocArgs> typename AllocT =
               memory::ViewAllocator>
 using FlatDocIdIndex =
-    FlatMap<DocId, DocHash, std::less<DocId>, AllocT<Pair<DocId, DocHash>>>;
+    FlatMap<DocId, DocHash, std::less<DocId>, AllocT<std::pair<DocId, DocHash>>>;
 
 template <template <typename... AllocArgs> typename AllocT =
               memory::ViewAllocator>
 using FlatWordIdIndex = FlatMap<WordId, ProxyWord, std::less<WordId>,
-                                AllocT<Pair<WordId, ProxyWord>>>;
+                                AllocT<std::pair<WordId, ProxyWord>>>;
 
 template <template <typename... Args> typename AllocT = memory::ViewAllocator>
 using FlatWordCaseIndex =
     FlatMap<ProxyWord, WordId, ProxyCaseCollator<AllocT<char>>,
-            AllocT<Pair<ProxyWord, WordId>>>;
+            AllocT<std::pair<ProxyWord, WordId>>>;
 
 template <template <typename... Args> typename AllocT = memory::ViewAllocator>
 using FlatWordNoCaseIndex =
     FlatMultiMap<ProxyWord, WordId, ProxyNoCaseCollator<AllocT<char>>,
-                 AllocT<Pair<ProxyWord, WordId>>>;
+                 AllocT<std::pair<ProxyWord, WordId>>>;
 
 using DocMetadataIndex = std::map<DocId, std::vector<WordId>>;
 using WordDocIdSetIndex = std::map<WordId, FlatSet<DocId>>;
 using DocWordIdListIndex = std::map<DocId, ProxyWordIdList>;
 using DocHashIndex = std::map<DocHash, DocId>;
-using DocIdIndex = std::map<DocId, CRef<DocHash>>;
+using DocIdIndex = std::map<DocId, std::reference_wrapper<const DocHash>>;
 using WordIdIndex = std::map<WordId, ProxyWord>;
 
 using PolyDocMetadataIndex = PmrMap<DocId, std::vector<WordId>>;
@@ -553,22 +553,22 @@ using PolyWordDocIdSetIndex = PmrMap<WordId, FlatSet<DocId>>;
 
 using PolyDocWordIdListIndex = PmrMap<DocId, ProxyWordIdList>;
 using PolyDocHashIndex = PmrMap<DocHash, DocId>;
-using PolyDocIdIndex = PmrMap<DocId, CRef<DocHash>>;
+using PolyDocIdIndex = PmrMap<DocId, std::reference_wrapper<const DocHash>>;
 using PolyWordIdIndex = PmrMap<WordId, ProxyWord>;
 
 template <template <typename... Args> typename AllocT = std::allocator>
 using WordCaseIndex =
     std::map<ProxyWord, WordId, ProxyCaseCollator<AllocT<char>>,
-             AllocT<Pair<const ProxyWord, WordId>>>;
+             AllocT<std::pair<const ProxyWord, WordId>>>;
 using PolyWordCaseIndex = PmrMap<ProxyWord, WordId, PolyProxyCaseCollator>;
 
 template <template <typename... Args> typename AllocT = std::allocator>
 using WordNoCaseIndex =
     std::multimap<ProxyWord, WordId, ProxyNoCaseCollator<AllocT<char>>,
-                  AllocT<Pair<const ProxyWord, WordId>>>;
+                  AllocT<std::pair<const ProxyWord, WordId>>>;
 using PolyWordNoCaseIndex =
     PmrMultimap<ProxyWord, WordId, PolyProxyNoCaseCollator>;
 
-using WordAddCallback = Function<void(CountSize countSize)>;
+using WordAddCallback = std::function<void(CountSize countSize)>;
 
 }  // namespace rocketride::index::db

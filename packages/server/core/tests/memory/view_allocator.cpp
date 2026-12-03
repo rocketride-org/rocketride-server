@@ -109,7 +109,7 @@ TEST_CASE("memory::ViewAllocator") {
 
         using Key = size_t;
 
-        using EntryType = Pair<Key, Entry>;
+        using EntryType = std::pair<Key, Entry>;
 
         using AllocatorType = Allocator<EntryType>;
         using ArenaType = typename AllocatorType::ArenaType;

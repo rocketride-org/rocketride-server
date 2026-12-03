@@ -81,7 +81,7 @@ public:
 
     // Construct from immutable container
     template <typename T, typename = std::enable_if_t<traits::HasValueTypeV<T>>>
-    DataView(const T &data, Opt<size_t> size = {}) noexcept {
+    DataView(const T &data, std::optional<size_t> size = {}) noexcept {
         static_assert(
             sizeof(DataT) == sizeof(typename T::value_type),
             "Cannot construct view from fundamentally different type sizes");
@@ -92,7 +92,7 @@ public:
 
     // Construct from mutable container
     template <typename T, typename = std::enable_if_t<traits::HasValueTypeV<T>>>
-    DataView(T &data, Opt<size_t> size = {}) noexcept {
+    DataView(T &data, std::optional<size_t> size = {}) noexcept {
         static_assert(
             sizeof(DataT) == sizeof(typename T::value_type),
             "Cannot construct view from fundamentally different type sizes");
@@ -181,7 +181,7 @@ public:
 
     template <typename T = DataType>
     DataView<const T> sliceAt(size_t offset = 0,
-                              Opt<size_t> size = {}) const noexcept {
+                              std::optional<size_t> size = {}) const noexcept {
         auto avail = sizeAt(offset);
         auto requested = size.value_or(avail);
         if (requested > avail) requested = avail;
@@ -190,12 +190,12 @@ public:
     }
 
     template <typename T = DataType>
-    auto slice(Opt<size_t> size = {}) const noexcept {
+    auto slice(std::optional<size_t> size = {}) const noexcept {
         return sliceAt(0, size);
     }
 
     template <typename T = DataType>
-    DataView<T> sliceAt(size_t offset = 0, Opt<size_t> size = {}) noexcept {
+    DataView<T> sliceAt(size_t offset = 0, std::optional<size_t> size = {}) noexcept {
         auto avail = sizeAt(offset);
         auto requested = size.value_or(avail);
         if (requested > avail) requested = avail;
@@ -204,7 +204,7 @@ public:
     }
 
     template <typename T = DataType>
-    auto slice(Opt<size_t> size = {}) noexcept {
+    auto slice(std::optional<size_t> size = {}) noexcept {
         return sliceAt(0, size);
     }
 
@@ -384,7 +384,7 @@ public:
 
     template <typename T = DataType>
     decltype(auto) castAt(size_t offset,
-                          Opt<size_t> expectedLength = {}) noexcept {
+                          std::optional<size_t> expectedLength = {}) noexcept {
         if constexpr (traits::IsStrViewV<T>) {
             static_assert(
                 sizeof(DataType) == sizeof(traits::IdentifyValueType<T>),
@@ -404,17 +404,17 @@ public:
     template <typename T = DataType,
               typename = std::enable_if_t<std::is_standard_layout_v<T>>>
     decltype(auto) castAt(size_t offset,
-                          Opt<size_t> expectedLength = {}) const noexcept {
+                          std::optional<size_t> expectedLength = {}) const noexcept {
         return _reCast<const T *>(&at(offset, expectedLength));
     }
 
     template <typename T = DataType>
-    decltype(auto) cast(Opt<size_t> expectedLength = {}) noexcept {
+    decltype(auto) cast(std::optional<size_t> expectedLength = {}) noexcept {
         return castAt<T>(0, expectedLength);
     }
 
     template <typename T = DataType>
-    decltype(auto) cast(Opt<size_t> expectedLength = {}) const noexcept {
+    decltype(auto) cast(std::optional<size_t> expectedLength = {}) const noexcept {
         return castAt<T>(0, expectedLength);
     }
 

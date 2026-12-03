@@ -205,7 +205,7 @@ public:
     }
 
 private:
-    Array<uint8_t, SECURITY_MAX_SID_SIZE> m_sid;
+    std::array<uint8_t, SECURITY_MAX_SID_SIZE> m_sid;
     size_t m_length = {};
 };
 

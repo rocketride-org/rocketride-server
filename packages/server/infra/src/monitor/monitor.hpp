@@ -195,7 +195,7 @@ protected:
     ///	@details
     ///		Flag to indicate we have output the >EXIT code
     //-----------------------------------------------------------------
-    Atomic<bool> m_exitCalled{};
+    std::atomic<bool> m_exitCalled{};
 
 private:
     //-----------------------------------------------------------------
@@ -255,7 +255,7 @@ private:
     /// @details
     ///		thisis the thread that is going to do the auto updates
     //-------------------------------------------------------------
-    Opt<async::Thread> m_updateThread;
+    std::optional<async::Thread> m_updateThread;
 
     //-------------------------------------------------------------
     /// @details

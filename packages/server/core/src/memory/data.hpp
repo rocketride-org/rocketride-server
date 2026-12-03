@@ -263,7 +263,7 @@ public:
 
     template <typename T, typename A>
     auto copyAt(size_t offset, const Data<T, A> &data,
-                Opt<size_t> length = {}) noexcept {
+                std::optional<size_t> length = {}) noexcept {
         const auto requested = length.value_or(data.size());
         std::memcpy(castAt(offset, requested), data.cast(requested), requested);
     }
@@ -294,7 +294,7 @@ public:
 
     template <typename T = value_type>
     DataView<const T> sliceAt(size_t offset = 0,
-                              Opt<size_t> length = {}) const noexcept {
+                              std::optional<size_t> length = {}) const noexcept {
         auto avail = sizeAt(offset);
         auto requested = length.value_or(avail);
         if (requested > avail) requested = avail;
@@ -303,12 +303,12 @@ public:
     }
 
     template <typename T = value_type>
-    auto slice(Opt<size_t> length = {}) const noexcept {
+    auto slice(std::optional<size_t> length = {}) const noexcept {
         return sliceAt(0, length);
     }
 
     template <typename T = value_type>
-    DataView<T> sliceAt(size_t offset = 0, Opt<size_t> length = {}) noexcept {
+    DataView<T> sliceAt(size_t offset = 0, std::optional<size_t> length = {}) noexcept {
         auto avail = sizeAt(offset);
         auto requested = length.value_or(avail);
         if (requested > avail) requested = avail;
@@ -317,7 +317,7 @@ public:
     }
 
     template <typename T = value_type>
-    auto slice(Opt<size_t> length = {}) noexcept {
+    auto slice(std::optional<size_t> length = {}) noexcept {
         return sliceAt(0, length);
     }
 
@@ -338,7 +338,7 @@ public:
     template <typename ChrT = Utf8Chr,
               typename TraitsT = std::char_traits<ChrT>>
     string::StrView<ChrT, TraitsT> toTextView(
-        size_t offset = 0, Opt<size_t> length = {}) const noexcept {
+        size_t offset = 0, std::optional<size_t> length = {}) const noexcept {
         static_assert(
             sizeof(value_type) == sizeof(ChrT),
             "Cannot cast to TextView with fundamentally different type size");

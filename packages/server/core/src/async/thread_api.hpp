@@ -35,7 +35,7 @@ public:
     // Sets the name of a thread at a given id, this will appear in debuggers.
     // Each platform typically limits the length of a thread name.
     static auto setName(SystemTid id,
-                        Variant<ThreadName, TextView> newName) noexcept {
+                        std::variant<ThreadName, TextView> newName) noexcept {
 #if defined(ROCKETRIDE_PLAT_WIN)
         // Setup for thread name setting, pulled from MSDN example
 #pragma pack(push, 8)
@@ -90,7 +90,7 @@ public:
 private:
     // Sets the this context ptr, called internally in Thread startup
     static ROCKETRIDE_CORE_SHARED void setThisCtx(
-        Variant<std::monostate, ThreadCtx *> ctx) noexcept;
+        std::variant<std::monostate, ThreadCtx *> ctx) noexcept;
 
     // Internal method, called when a thread entry completes
     static auto threadExit() noexcept {

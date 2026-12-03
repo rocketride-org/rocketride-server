@@ -110,7 +110,7 @@ inline file::Path createCrashDumpPath(TextView extension) noexcept {
     return directory / createCrashDumpName(extension);
 }
 
-using CrashDumpCreatedCallback = Function<void(const file::Path &)>;
+using CrashDumpCreatedCallback = std::function<void(const file::Path &)>;
 
 inline CrashDumpCreatedCallback &crashDumpCreatedCallback() noexcept {
     static CrashDumpCreatedCallback callback;

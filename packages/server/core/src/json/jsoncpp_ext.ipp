@@ -227,7 +227,7 @@ void Value::output(TextView message) const noexcept {
 // Merge the given key
 Value &Value::merge(TextView path, const Value &src) noexcept {
     // Function to merge two subtrees
-    Function<void(Value &, const Value &)> mergeSubtree;
+    std::function<void(Value &, const Value &)> mergeSubtree;
     mergeSubtree = [&mergeSubtree](Value &dst, const Value &src) noexcept {
         // If src is not an object, just set the value and done
         if (!src.isObject()) {

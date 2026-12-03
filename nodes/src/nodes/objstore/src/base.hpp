@@ -243,7 +243,7 @@ public:
                               const ScanAddObject &callback) noexcept override;
     virtual Error processEntry(const S3Object &s3Object, Entry &object,
                                const ScanAddObject &addObject) noexcept;
-    virtual Error processBuckets(const SharedPtr<Aws::S3::S3Client> &client,
+    virtual Error processBuckets(const std::shared_ptr<Aws::S3::S3Client> &client,
                                  const ScanAddObject &callback) noexcept;
 
     void extractBucketAndKeyFromPath(TextView path, Text &bucket,
@@ -266,7 +266,7 @@ public:
     Text m_type;
 
 protected:
-    ErrorOr<SharedPtr<Aws::S3::S3Client>> getScanClient() noexcept;
+    ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getScanClient() noexcept;
     void resetScanClient() noexcept;
 
 private:
@@ -275,7 +275,7 @@ private:
     ///    Cached client shared by the scanner threads, reset on error
     ///    so the next scan re-connects
     //-----------------------------------------------------------------
-    SharedPtr<Aws::S3::S3Client> m_scanClient;
+    std::shared_ptr<Aws::S3::S3Client> m_scanClient;
     mutable async::MutexLock m_scanClientLock;
 };
 
@@ -382,17 +382,17 @@ public:
     ///  @details
     ///    Allocate and get a new AWS client
     //-----------------------------------------------------------------
-    static ErrorOr<SharedPtr<Aws::S3::S3Client>> newClient(
+    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> newClient(
         const Aws::Client::ClientConfiguration &conf,
         const Aws::Auth::AWSCredentials &creds);
-    static ErrorOr<SharedPtr<Aws::S3::S3Client>> getClient(AWSConfig &config);
+    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getClient(AWSConfig &config);
 
     //-----------------------------------------------------------------
     ///  @details
     ///    Get bucket names from an AWS client
     //-----------------------------------------------------------------
     static ErrorOr<std::vector<Text>> getBuckets(
-        const SharedPtr<Aws::S3::S3Client> &client) noexcept;
+        const std::shared_ptr<Aws::S3::S3Client> &client) noexcept;
 
 protected:
     //-----------------------------------------------------------------

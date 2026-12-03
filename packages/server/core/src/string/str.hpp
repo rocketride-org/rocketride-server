@@ -518,7 +518,7 @@ public:
     }
 
     auto &replace(ViewType token, ViewType replacement,
-                  Opt<bool> caseAware = {}) noexcept {
+                  std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return *this = CaseApi::replace(*this, token, replacement,
@@ -542,7 +542,7 @@ public:
 
     // Checks if this string is equal to another
     template <typename EqualsT>
-    bool equals(EqualsT &&other, Opt<bool> caseAware = {}) const noexcept {
+    bool equals(EqualsT &&other, std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::equals(*this, std::forward<EqualsT>(other));
@@ -769,7 +769,7 @@ public:
     // will be modified as a result.
     decltype(auto) extractEnclosed(CharacterType leadingDelim,
                                    CharacterType trailingDelim = '\0',
-                                   Opt<bool> caseAware = {}) noexcept {
+                                   std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return *this = CaseApi::extractEnclosed(
@@ -788,7 +788,7 @@ public:
     // of this string. This string instance will be modified.
     decltype(auto) trim(std::initializer_list<CharacterType> charSet =
                             {'\t', '\n', '\r', ' ', '\0'},
-                        Opt<bool> caseAware = {}) noexcept {
+                        std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return *this = CaseApi::trim(*this, charSet,
@@ -804,7 +804,7 @@ public:
     // of this string. This string instance will be modified.
     decltype(auto) trimLeading(std::initializer_list<CharacterType> charSet =
                                    {'\t', '\n', '\r', ' ', '\0'},
-                               Opt<bool> caseAware = {}) noexcept {
+                               std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return *this = NoCaseApi::trimLeading(*this, charSet,
@@ -819,7 +819,7 @@ public:
     }
 
     decltype(auto) trimLeading(ViewType leading,
-                               Opt<bool> caseAware = {}) noexcept {
+                               std::optional<bool> caseAware = {}) noexcept {
         if (startsWith(leading, caseAware)) *this = substr(leading.size());
         return *this;
     }
@@ -828,7 +828,7 @@ public:
     // of this string. This string instance will be modified.
     decltype(auto) trimTrailing(std::initializer_list<CharacterType> charSet =
                                     {'\t', '\n', '\r', ' ', '\0'},
-                                Opt<bool> caseAware = {}) noexcept {
+                                std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return *this = CaseApi::trimTrailing(*this, charSet,
@@ -842,7 +842,7 @@ public:
     }
 
     decltype(auto) trimTrailing(ViewType trailing,
-                                Opt<bool> caseAware = {}) noexcept {
+                                std::optional<bool> caseAware = {}) noexcept {
         if (endsWith(trailing, caseAware))
             *this = substr(0, size() - trailing.size());
         return *this;
@@ -850,7 +850,7 @@ public:
 
     // Count occurrence of a char/string in this string
     template <typename TokenT>
-    auto count(TokenT &&token, Opt<bool> caseAware = {}) const noexcept {
+    auto count(TokenT &&token, std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::count(*this, std::forward<TokenT>(token));
@@ -863,7 +863,7 @@ public:
     // Slice this string up into two parts, optionally include slice character
     // in first
     template <typename DelimT>
-    auto slice(DelimT &&delim, Opt<bool> caseAware = {},
+    auto slice(DelimT &&delim, std::optional<bool> caseAware = {},
                bool retainDelimInFirst = false) const noexcept {
         if (caseAware) {
             if (caseAware.value())
@@ -876,8 +876,8 @@ public:
 
     // Split this string up into components based on a delimiter
     template <typename DelimT>
-    auto split(DelimT &&delim, bool includeEmpty = false, Opt<size_t> max = {},
-               Opt<bool> caseAware = {}) const noexcept {
+    auto split(DelimT &&delim, bool includeEmpty = false, std::optional<size_t> max = {},
+               std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::template split<std::vector<ThisType>>(
@@ -893,7 +893,7 @@ public:
     // Check if this string ends with another string/char
     template <typename TrailingT>
     auto endsWith(TrailingT &&trailing,
-                  Opt<bool> caseAware = {}) const noexcept {
+                  std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::endsWith(*this,
@@ -907,7 +907,7 @@ public:
 
     // Check if this string contains another
     template <typename InnerT>
-    auto contains(InnerT &&inner, Opt<bool> caseAware = {}) const noexcept {
+    auto contains(InnerT &&inner, std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::contains(*this, std::forward<InnerT>(inner));
@@ -920,7 +920,7 @@ public:
     // Check if this string starts with another string
     template <typename LeadingT>
     auto startsWith(LeadingT &&leading,
-                    Opt<bool> caseAware = {}) const noexcept {
+                    std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::startsWith(*this,
@@ -934,7 +934,7 @@ public:
 
     // Remove one or more tokens from this string.
     template <typename... Tokens>
-    decltype(auto) remove(Opt<bool> caseAware, Tokens &&...tokens) noexcept {
+    decltype(auto) remove(std::optional<bool> caseAware, Tokens &&...tokens) noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return *this = CaseApi::template remove<ThisType>(

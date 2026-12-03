@@ -122,13 +122,13 @@ public:
 
         // Alternate compare between a FACTORY and a pair, supports prefix
         // checks against wildcard factory names e.g. access.*
-        bool operator()(const Pair<iTextView, iTextView> &lhs,
+        bool operator()(const std::pair<iTextView, iTextView> &lhs,
                         const FACTORY &rhs) const noexcept {
             return operator()(FACTORY{lhs.first, lhs.second}, rhs);
         }
 
         bool operator()(const FACTORY &lhs,
-                        const Pair<iTextView, iTextView> &rhs) const noexcept {
+                        const std::pair<iTextView, iTextView> &rhs) const noexcept {
             return operator()(FACTORY{rhs.first, rhs.second}, lhs);
         }
     };
@@ -238,7 +238,7 @@ private:
         // this allows the type to report additional state information
         // about itself. Note this is only used for debug logging
         // as generally it may not be thread safe to call this.
-        Function<Text()> render;
+        std::function<Text()> render;
 
         // Render this instance as a string
         template <typename Buffer>
@@ -265,7 +265,7 @@ private:
         auto key = _reCast<uintptr_t>(instance);
         auto [guard, instances] = lockInstanceMap();
 
-        Function<Text()> render;
+        std::function<Text()> render;
         if constexpr (traits::IsDetected<DetectFactory, T>())
             render = []() noexcept {
                 return _ts(util::typeName<T>(), " ", T::Factory);

@@ -67,7 +67,7 @@ ErrorOr<KeyStorePtr> open(const Url &url) noexcept {
  * @return Pointer to the opened key store, or error
  */
 ErrorOr<KeyStorePtr> open(const Url &url, TextView serviceKey) noexcept {
-    static WeakPtr<KeyStore> _keystore;
+    static std::weak_ptr<KeyStore> _keystore;
 
     // if
     //	- already opened

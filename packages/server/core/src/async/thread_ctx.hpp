@@ -39,7 +39,7 @@ public:
     // Thread log level
     _const auto LogLevel = Lvl::Thread;
 
-    ThreadCtx(Location location, Variant<Name, TextView, Text> name,
+    ThreadCtx(Location location, std::variant<Name, TextView, Text> name,
               bool markReady = false) noexcept
         : RunCtx(location, _mv(name)), m_readyFlag(markReady) {}
 
@@ -69,7 +69,7 @@ public:
     // Register tls data with this context to be freed when the thread
     // exits
     template <typename T, typename... Args>
-    Ref<T> allocateTlsData(Location location, Args &&...args) noexcept(false) {
+    std::reference_wrapper<T> allocateTlsData(Location location, Args &&...args) noexcept(false) {
         // Add a slot, it will live in our vector member
         auto &slot = m_tlsData.emplace_back();
 
@@ -86,7 +86,7 @@ private:
     void clearTlsData() noexcept { m_tlsData.clear(); }
 
     // This atomic flag is used during thread start as we setup
-    Atomic<bool> m_readyFlag = {};
+    std::atomic<bool> m_readyFlag = {};
 
     // Our thread id, this is established when the context is
     // set after a thread starts, by ThreadApi itself, or when the
@@ -96,7 +96,7 @@ private:
 
     // Optional holder for the std::thread, it is instantiated on a
     // call to start
-    Opt<std::thread> m_thread;
+    std::optional<std::thread> m_thread;
 
     // Collection of opaque thread locally managed data types
     std::vector<TlsData> m_tlsData;

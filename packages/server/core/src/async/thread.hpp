@@ -194,7 +194,7 @@ private:
 
     // Our thread context, its a ptr so we can move the thread
     // without losing our this reference.
-    UniquePtr<ThreadCtx> m_ctx;
+    std::unique_ptr<ThreadCtx> m_ctx;
 
     // Bound callback for execution
     Callback m_callback;

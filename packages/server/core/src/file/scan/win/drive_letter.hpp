@@ -35,7 +35,7 @@ public:
 
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
-    using ArrayName = Array<WCHAR, MAX_PATH + 1>;
+    using ArrayName = std::array<WCHAR, MAX_PATH + 1>;
 
     _const auto LogLevel = LevelT;
 

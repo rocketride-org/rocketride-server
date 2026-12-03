@@ -167,7 +167,7 @@ template <typename ChrT, typename TraitsT, typename AllocT>
 inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(
     const Path &path, size_t defaultReadSize,
     const AllocT &allocator) noexcept {
-    Opt<FileStream> stream{std::in_place_t{}};
+    std::optional<FileStream> stream{std::in_place_t{}};
     if (auto ccode = stream->open(path, Mode::READ)) return ccode;
 
     auto fileLength = stream->size();

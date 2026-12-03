@@ -123,7 +123,7 @@ done:
 // checking additional, non escaped characters to include them
 // in the count
 size_t Glob::countEscaped(TextView str,
-                          Opt<TextChr> additional) const noexcept {
+                          std::optional<TextChr> additional) const noexcept {
     bool escaped = false;
     size_t count = {};
 

@@ -320,7 +320,7 @@ bool IFilterInstance::cancelled() const noexcept { return capped(); }
 ///	@param[in] words
 ///		Words to add
 //-----------------------------------------------------------------
-Opt<WordId> IFilterInstance::addWord(TextView word) noexcept {
+std::optional<WordId> IFilterInstance::addWord(TextView word) noexcept {
     return addWordImpl(word);
 }
 

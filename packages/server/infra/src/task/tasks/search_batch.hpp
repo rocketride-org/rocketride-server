@@ -64,7 +64,7 @@ private:
     ///		Atomic counter incremented by each spawned search batch
     ///		task to limit the result count
     //-----------------------------------------------------------------
-    Atomic<size_t> m_objectCount = {};
+    std::atomic<size_t> m_objectCount = {};
 
     //-----------------------------------------------------------------
     ///	@details

@@ -193,7 +193,7 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
     } else if constexpr (traits::IsSameTypeV<T, time::SystemStamp>) {
         buff << time::formatDateTime(arg);
         return {};
-    } else if constexpr (traits::IsSameTypeV<T, InitList<TextView>>) {
+    } else if constexpr (traits::IsSameTypeV<T, std::initializer_list<TextView>>) {
         bool delim = false;
         for (auto &entry : arg) {
             if (_exch(delim, true) && opts.delimiter())

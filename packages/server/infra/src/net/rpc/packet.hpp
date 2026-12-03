@@ -30,7 +30,7 @@ _const Size PacketHdrSize = 36;
 
 // Simple global counter for handing out command ids
 inline uint32_t nextId() noexcept {
-    static Atomic<uint32_t> nextId = {1};
+    static std::atomic<uint32_t> nextId = {1};
     return nextId++;
 }
 
@@ -187,8 +187,8 @@ public:
     }
 
     // Marshal prepares a header, a payload, and moves the caller data view out
-    using ParseResult = Tuple<HeaderType, Text, DataViewType>;
-    ErrorOr<ParseResult> marshal(Opt<uint32_t> id = {}) const noexcept {
+    using ParseResult = std::tuple<HeaderType, Text, DataViewType>;
+    ErrorOr<ParseResult> marshal(std::optional<uint32_t> id = {}) const noexcept {
         auto payloadVal = _tjc(m_cmd);
         if (!payloadVal) return payloadVal.ccode();
         auto payload = payloadVal->stringify(false);

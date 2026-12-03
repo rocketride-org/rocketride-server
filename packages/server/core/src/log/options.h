@@ -76,7 +76,7 @@ struct Options {
     bool isAtty = false;
 
     // Callback for custom prefix
-    Function<void(StackText &)> customPrefixCb;
+    std::function<void(StackText &)> customPrefixCb;
 
     // Returns true if any flags set above are true
     explicit operator bool() const noexcept {

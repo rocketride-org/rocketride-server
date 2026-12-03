@@ -36,7 +36,7 @@ public:
     using value_type = typename Traits::ValueType;
     static_assert(sizeof(value_type) == sizeof(uint8_t));
 
-    Input(const BackingT &backing, Opt<file::Path> path = {}) noexcept
+    Input(const BackingT &backing, std::optional<file::Path> path = {}) noexcept
         : m_backing(backing), m_path(_mv(path)) {}
 
     uint64_t offset() const noexcept(false) { return m_offset; }
@@ -47,7 +47,7 @@ public:
         m_offset = offset;
     }
 
-    size_t read(OutputData data, Opt<size_t> min = {}) const noexcept(false) {
+    size_t read(OutputData data, std::optional<size_t> min = {}) const noexcept(false) {
         auto avail = size() - offset();
         auto requested = min.value_or(data.size());
         if (avail < requested)
@@ -79,9 +79,9 @@ public:
     decltype(auto) operator*() const noexcept { return m_backing.get(); }
 
 private:
-    CRef<BackingT> m_backing;
+    std::reference_wrapper<const BackingT> m_backing;
     mutable uint64_t m_offset = {};
-    Opt<file::Path> m_path;
+    std::optional<file::Path> m_path;
 };
 
 }  // namespace rocketride::memory::adapter

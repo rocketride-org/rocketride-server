@@ -1218,6 +1218,6 @@ public:
     Text m_outputSet;
     uint32_t m_serviceId = 0;
 
-    Opt<bool> m_syncEndpoint;
+    std::optional<bool> m_syncEndpoint;
 };
 }  // namespace rocketride::task::transform

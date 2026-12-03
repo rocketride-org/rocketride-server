@@ -75,7 +75,7 @@ private:
 
     VSS_SNAPSHOT_CONTEXT m_type = {};
     CComPtr<IVssBackupComponents> m_backup;
-    Opt<VSS_ID> m_setId;
+    std::optional<VSS_ID> m_setId;
 };
 
 }  // namespace rocketride::file::snap

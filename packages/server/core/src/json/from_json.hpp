@@ -60,7 +60,7 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
     }
     // Optional
     else if constexpr (traits::IsOptionalV<T>) {
-        if (!j) return NullOpt;
+        if (!j) return std::nullopt;
         return fromJsonEx<traits::ValueT<T>>(j, std::forward<Args>(args)...);
     }
     // Check for the throwing form of the __fromJson method

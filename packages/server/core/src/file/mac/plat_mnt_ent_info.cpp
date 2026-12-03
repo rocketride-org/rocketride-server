@@ -38,7 +38,7 @@ _const auto MntSysBlockRemovablePostfix = "/removable"_tv;
 namespace rocketride::file {
 
 // Obtain refreshed information about the mounted file systems
-SharedPtr<MntEntInfoCache> refreshMounting() noexcept {
+std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept {
     auto result = makeShared<MntEntInfoCache>();
     // TBD remove the related functions, not used anywhere
     return result;
