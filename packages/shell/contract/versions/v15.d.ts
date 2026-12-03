@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-03T18:05:05.710Z
-// Source commit: 178ad593b6e9a22327ac01656ff9738203b4578c
+// Generated:     2026-12-03T21:02:17.776Z
+// Source commit: 221e6af112acb74329b7d59d1581867b408c6848
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -12827,6 +12827,24 @@ export interface ShellPrefsMap {
     sidebarMode?: string;
     /** DataGrid layout blobs: tableId -> { persistence type -> blob }. */
     tableLayouts?: Record<string, Record<string, unknown>>;
+    /** What this workspace remembers about first use (see {@link FirstUseRecord}). */
+    firstUse?: FirstUseRecord;
+}
+/**
+ * The first-use record of one workspace: how its owner said they use
+ * RocketRide, plus one flag per app whose first-run introduction is done.
+ *
+ * It lives in the workspace file and not in a database, so it follows the
+ * account to every device and needs no schema. An app id always contains a
+ * dot, so it can never collide with `mode`.
+ *
+ * @example { mode: 'builder', 'rocketride.home': true, 'rocketride.pipeBuilder': true }
+ */
+export interface FirstUseRecord {
+    /** The answer to the desktop's first-use question; absent until it is answered. */
+    mode?: "builder" | "user";
+    /** True once the named app's first-run introduction has been finished or skipped. */
+    [appId: string]: boolean | "builder" | "user" | undefined;
 }
 /** A strict-typed view over a store: keys and value types from one map. */
 export interface TypedPrefsStore<M> {
@@ -15029,6 +15047,125 @@ export interface SettingsSectionSource {
  *   nothing once a later registration of the same id replaced this one.
  */
 export declare function registerSettingsSections(source: SettingsSectionSource): () => void;
+/** How the workspace's owner said they use RocketRide. */
+export type FirstUseMode = NonNullable<FirstUseRecord["mode"]>;
+/** What {@link useFirstUse} returns. */
+export interface IFirstUse {
+    /**
+     * True once the workspace file has been read. Until then every answer
+     * below is unknown, and a first-run introduction must not be shown: a
+     * returning user would see it flash before their record arrives.
+     */
+    ready: boolean;
+    /** The first-use answer, or undefined while it has not been given. */
+    mode: FirstUseMode | undefined;
+    /** Records the first-use answer. */
+    setMode: (mode: FirstUseMode) => void;
+    /** True when the app's first-run introduction has not been shown yet. */
+    isFirstUse: (appId: string) => boolean;
+    /** Records that the app's first-run introduction was finished or skipped. */
+    markUsed: (appId: string) => void;
+    /** Forgets that the app's introduction was seen, so it shows again. */
+    resetUsed: (appId: string) => void;
+}
+/** What {@link useAppTour} returns. */
+export interface IAppTour {
+    /** True while the app's tour should be on screen. */
+    open: boolean;
+    /** Call when the tour ends, finished or skipped. */
+    close: () => void;
+}
+/** What {@link useTourMenu} returns. */
+export interface ITourMenu {
+    /** True when the app on screen has a tour to show. */
+    available: boolean;
+    /** Shows that tour again. */
+    replay: () => void;
+}
+/**
+ * The workspace's first-use record, live.
+ *
+ * Outside a workspace (a host with no `WorkspaceProvider`, or before sign-in)
+ * `ready` stays false, so callers show no introduction there.
+ *
+ * @returns The record's readers and writers.
+ */
+export declare function useFirstUse(): IFirstUse;
+/**
+ * An app's guided tour: when to show it, and how to end it.
+ *
+ * Mounting this is also what puts "Tour" in the account menus for the app,
+ * so it is called wherever the tour itself is rendered.
+ *
+ * @param appId - The app the tour belongs to; '' while it is not known yet.
+ * @param hold - True while something must come before the tour (a question
+ *   still to be answered): the tour stays closed, but the app still has one.
+ * @returns Whether the tour is open, and the function that closes it.
+ */
+export declare function useAppTour(appId: string, hold?: boolean): IAppTour;
+/**
+ * The "Tour" entry of an account menu, for the app on screen.
+ *
+ * @returns Whether that app has a tour, and the function that shows it again.
+ */
+export declare function useTourMenu(): ITourMenu;
+/** One stop of a tour: an element of the screen and what to say about it. */
+export interface IGuidedTourStop {
+    /** Stable id, reported through `onStop` while this stop is shown. */
+    id: string;
+    /** CSS selector of the element; when several match, one spotlight frames them all. */
+    selector: string;
+    /** The card's heading. */
+    title: string;
+    /** One or two sentences about the element. */
+    text: string;
+    /** A small icon beside the heading. */
+    icon?: React$1.ReactNode;
+}
+/** The card that opens or closes a tour. */
+export interface IGuidedTourCard {
+    /** The card's heading. */
+    title: string;
+    /** One or two sentences under it. */
+    text: string;
+    /** A large icon above the heading. */
+    icon?: React$1.ReactNode;
+    /** Short labels naming what the tour covers. */
+    chips?: readonly string[];
+    /** Label of the card's one button. */
+    action: string;
+    /** Label of the quiet "not now" link; omitted, the card has none. */
+    dismiss?: string;
+}
+/** Props for {@link GuidedTour}. */
+export interface IGuidedTourProps {
+    /** The stops, in order. */
+    stops: readonly IGuidedTourStop[];
+    /** Opening card; omitted, the tour starts on its first stop. */
+    welcome?: IGuidedTourCard;
+    /** Closing card; omitted, the last stop's button ends the tour. */
+    finish?: IGuidedTourCard;
+    /**
+     * Called with the id of the stop being shown, and with null on the
+     * welcome and finish cards. A host uses it to prepare the screen for a
+     * stop, such as opening the hover card the stop points at.
+     */
+    onStop?: (stopId: string | null) => void;
+    /**
+     * Called once when the tour ends.
+     *
+     * @param completed - True when the user went through to the end, false when they skipped.
+     */
+    onClose: (completed: boolean) => void;
+}
+/**
+ * A guided tour over the current screen. Mount it to start the tour; it calls
+ * `onClose` when the user finishes or skips, and the host unmounts it.
+ *
+ * @param props - {@link IGuidedTourProps}.
+ * @returns The tour, drawn over the whole page.
+ */
+export declare function GuidedTour({ stops, welcome, finish, onStop, onClose }: IGuidedTourProps): React$1.ReactElement | null;
 /** The bus surface the client needs (realm or root ConnectionManager). */
 export interface IWorkspaceFsBus {
     request(op: string, params: unknown): Promise<unknown>;
@@ -18336,12 +18473,29 @@ export interface DesktopAdapter {
      * 'reload-required' when only a fresh boot can register the change.
      */
     applyVersionOverride?(appId: string, moduleId: string, override: DesktopVersionOverride | null): string | void;
+    /** Add a reachable app to the user's desktop (the first-use answer starts a desktop with this). */
+    addApp?(appId: string): void;
     /** Remove an app from the user's desktop (keeps any subscription). */
     removeApp?(appId: string): void;
     /** Cancel a paid app's subscription (also removes it from the desktop). */
     unsubscribeApp?(appId: string): void;
     /** Subscription status for an app ('past_due' blocks launch). */
     getStatus?(appId: string): string | undefined;
+}
+/**
+ * What a host turns on for a user's first visit to the desktop. The guided
+ * tour always runs, once; what the workspace remembers about it is the
+ * shell's first-use record (components/workspace/firstUse).
+ */
+export interface DesktopFirstUse {
+    /**
+     * Ask "How will you use RocketRide?" before the tour and start the
+     * desktop from the answer (firstUseApps.ts). A host whose server already
+     * fills a new desktop with everything it has leaves this off.
+     */
+    askMode?: boolean;
+    /** Tour stops for the HOST's own chrome (its nav, its account menu), shown after the desktop's own. */
+    tourStops?: readonly IGuidedTourStop[];
 }
 /** Props for the shared DesktopView component. */
 export interface DesktopViewProps {
@@ -18380,8 +18534,18 @@ export interface DesktopViewProps {
      * placing the version drop list (absent → the viewport top).
      */
     popoverBoundarySelector?: string;
+    /** The line under the greeting while the desktop has tiles (default: "What do you want to do today?"). */
+    subtitle?: string;
     /** Message for the zero-apps state. */
     emptyMessage?: string;
+    /**
+     * Opens the host's Catalog. Given, the grid ends with an "Add apps and
+     * agents" tile that calls it, so an empty desktop still shows the way to
+     * fill it.
+     */
+    onAddApps?: () => void;
+    /** The first-run experience; omitted, the desktop shows none. */
+    firstUse?: DesktopFirstUse;
     /**
      * Extra attributes spread onto the greeting heading — the one element
      * that carries the user's real first name. Hosts whose telemetry uses
@@ -18732,6 +18896,10 @@ export declare const shellApi: {
     readonly createPrefsHub: typeof createPrefsHub;
     readonly realmPrefsHub: typeof realmPrefsHub;
     readonly usePref: typeof usePref;
+    readonly useFirstUse: typeof useFirstUse;
+    readonly useAppTour: typeof useAppTour;
+    readonly useTourMenu: typeof useTourMenu;
+    readonly GuidedTour: typeof GuidedTour;
     readonly applyContainerOrder: typeof applyContainerOrder;
     readonly containerIdOf: typeof containerIdOf;
     readonly readDevToolPins: typeof readDevToolPins;
