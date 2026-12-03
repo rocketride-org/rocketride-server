@@ -431,6 +431,28 @@ export async function saveAgentGroup(group: AgentSessionGroup): Promise<void> {
 }
 
 /**
+ * Deletes one group only when it holds no session, as the catalog lists it
+ * inside the rewrite: a conversation whose row committed while the caller
+ * decided stays, and so does its group. Nothing else changes, and no session
+ * file is touched.
+ *
+ * @param groupId - The group's id.
+ * @returns True when the group's row was removed; false when it held a
+ *          session (or had no row).
+ */
+export async function deleteAgentGroupIfEmpty(groupId: string): Promise<boolean> {
+	let removed = false;
+	await updateCatalogLists((lists) => {
+		// step: a session under it, read inside the queue: the group stays as it is
+		if (lists.sessions.some((r) => r.group === groupId)) return lists;
+		// step: an empty group's row goes
+		removed = lists.groups.some((g) => g.id === groupId);
+		return { ...lists, groups: lists.groups.filter((g) => g.id !== groupId) };
+	});
+	return removed;
+}
+
+/**
  * Deletes one group: every session file in it, their rows, and the group row.
  *
  * @param groupId - The group's id.

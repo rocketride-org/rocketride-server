@@ -8,6 +8,9 @@ needs both MySQL query tools and an `answers`-lane destination for rows.
 
 MySQL is the database product this node connects to. This implementation uses
 SQLAlchemy with the PyMySQL driver to connect and reflect MySQL table schemas.
+The same implementation also ships as a MariaDB entry (`services.mariadb.json`,
+protocol `db_mariadb://`; see Notes), so it is a node of its own, not separate
+code.
 
 ## What it does
 
@@ -157,8 +160,8 @@ rollback.)
 
 ## Configuration
 
-Start with the default connection values, then set the database endpoint and
-target table. The generated schema below is the complete field reference;
+Choose a connection for the node (see Authentication), then set the database
+and target table. The generated schema below is the complete field reference;
 describe the data well and leave direct execution disabled unless a trusted
 caller truly needs it.
 
@@ -172,12 +175,12 @@ replace the actual table and column information collected at startup.
 
 ### Connection and target table
 
-Set the host, user, password, database, and table to the MySQL server and
-target table. User, password, and database are URL-encoded before the PyMySQL
-DSN is built, so reserved characters in those values are safe. The node
-reflects the complete database for query context at startup, then separately
-checks the target table: if it is absent, it warns and waits to create it from
-the first incoming `answers` data.
+Set the database and table. Where the server is and who logs in belong to the
+node's connection, which must allow the database; the database is the node's
+scope, so it is configuration, never a per-call parameter. The node reflects
+the complete database for query context at startup, then separately checks the
+target table: if it is absent, it warns and waits to create it from the first
+incoming `answers` data.
 
 ### Max validation attempts
 
@@ -198,11 +201,51 @@ success; send `begin`, the `execute` calls and `commit` on one open pipe when
 several statements must share a transaction. Enable it only for trusted callers that need writes
 or dialect-specific SQL; use `get_data` for ordinary read-only retrieval.
 
+## Authentication
+
+The node has no host, user or password field. Its service declares a `mysql`
+credential (`db_mariadb` a `mariadb` one), so the password lives in an
+**Agent Connections** connection of that type, kept encrypted in the server's
+keyring: add one in Settings → Agent Connections with the server's host, port,
+user and password and the databases it may open, then choose it for the node
+(for yourself, your team or the workspace). The node logs in through the egress
+proxy: it opens its connections to the proxy's MySQL (or MariaDB) listener with
+a login naming the run and the node and no password of its own, and the proxy
+logs in to the server with the connection's user and password, so the node
+never holds the database password.
+
+The connection must allow the node's database, and the proxy checks it at
+login only. After the login, `USE other_db` (or a statement naming
+`other_db.table`) is SQL the proxy does not parse, so it is not stopped there:
+the database user's own grants are the real boundary. Give the connection's
+user privileges on the databases the node may reach and no others. The node
+asks for the connection's write tier (it inserts rows); a connection with a
+separate read-only user gives that user only to a node that asks for reads.
+
+A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
+whose connection does not allow the node's database. A pipe saved before
+connections existed still opens: the `host`, `port`, `user` and `password` it
+stored are dropped when it is converted, and the node asks for a connection
+instead.
+
 ## Limitations
 
 This node declares the `noremote` capability, so it cannot run in a remote
-execution environment. It requires network reachability to the MySQL server
-from the environment where the pipeline runs.
+execution environment. The server that runs the egress proxy needs network
+reachability to the MySQL server the connection names; the node itself reaches
+only the proxy.
+
+The login lane serves spawn engines only for now: the node logs in with its
+engine's per-launch token, which only a spawn engine sends. A Docker or
+Kubernetes engine cannot log in, whatever connection is chosen, until its
+egress-proxy wiring lands.
+
+The login lane speaks UTF-8 only, on both hops: a handshake whose character set
+and collation are not a utf8mb3 or utf8mb4 one is refused with error 1115
+(`The login lane speaks UTF-8 only: connect with charset utf8mb4`). The node's
+driver connects with utf8mb4, PyMySQL's default; a driver connecting through the
+lane any other way must use charset utf8mb4.
 
 ## Notes
 
@@ -274,16 +317,30 @@ explained.
 
 ### Connection checks and transactions
 
-Saving configuration probes the server with `SELECT 1` using a five-second
-connect timeout and reports the driver error when it cannot connect. At run
-time there is no connection pool: each pipe opens one connection when it
-first needs the database and closes it when it ends, which rolls back a
-transaction still open on it. The schema is reflected at start-up on a
-connection opened for that alone and closed after it.
+Saving configuration checks it against the schema and opens no connection: the
+node's connection is the keyring's, which a save does not open, and it is
+tested from the Agent Connections screens. At run time there is no connection
+pool: each pipe opens one connection when it first needs the database and
+closes it when it ends, which rolls back a transaction still open on it. The
+schema is reflected at start-up on a connection opened for that alone and
+closed after it.
+
+### MariaDB
+
+`services.mariadb.json` registers the same node as MariaDB (`db_mariadb://`);
+its tools carry the same bare names and its fields are MySQL's. It takes a
+`mariadb` connection instead of a `mysql` one. The proxy's MariaDB listener
+greets the node as MariaDB, so SQLAlchemy uses its `mariadb` dialect
+(`mariadb+pymysql`) and the MariaDB names of the session variables
+(`max_statement_time` for the generated-query time limit). The `dialect` tool
+answers `mysql` on both entries, since the SQL is MySQL's. Everything above
+holds for it, the login-only database check included. `COM_CHANGE_USER` is
+not supported through the proxy on either entry.
 
 ## Upstream docs
 
 - [MySQL documentation](https://dev.mysql.com/doc/)
+- [MariaDB documentation](https://mariadb.com/kb/en/documentation/)
 
 ---
 
@@ -292,17 +349,26 @@ connection opened for that alone and closed after it.
 
 ## Schema
 
+### MySQL (`services.json`)
+
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `mysql.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `mysql.database` | `string` | **Database name**<br/>Name of database | `"database"` |
+| `mysql.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"database"` |
 | `mysql.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `mysql.host` | `string` | **MySQL host**<br/>Host name or IP address of the MySQL server | `"localhost"` |
 | `mysql.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `mysql.password` | `string` | **Password**<br/>Password to connect to the MySQL server |  |
 | `mysql.profile` | `string` |  | `"default"` |
 | `mysql.table` | `string` | **Table name**<br/>Name of table | `"table"` |
-| `mysql.user` | `string` | **User**<br/>User to connect to the MySQL server | `"root"` |
+
+### MariaDB (`services.mariadb.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `mysql.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
+| `mysql.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"database"` |
+| `mysql.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
+| `mysql.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
+| `mysql.table` | `string` | **Table name**<br/>Name of table | `"table"` |
 
 ## Dependencies
 

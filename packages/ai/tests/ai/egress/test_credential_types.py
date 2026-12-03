@@ -1,0 +1,2003 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""Unit tests for ai.egress.credential_types: reading a resolved type, its values, and the table."""
+
+from __future__ import annotations
+
+import base64
+
+import pytest
+
+from ai.egress import credential_types as module
+from ai.egress.credential_types import (
+    LOGIN_PROTOCOLS,
+    UNBUILT_PROTOCOLS,
+    ConnectionFieldError,
+    CredentialType,
+    CredentialTypeError,
+    CredentialTypes,
+    FieldMissing,
+    LoginAuth,
+    LoginOrigin,
+    HostTemplate,
+    Region,
+    Template,
+    allowed_scopes,
+    check_connection_origin,
+    credential_types,
+    forget_credential_types,
+    host_labels,
+    load_credential_types,
+    normalize_connection_fields,
+    parse_type,
+)
+
+from .types_fixture import (
+    BEARER,
+    LOGIN,
+    LOGIN_FIELDS,
+    REGIONS,
+    bearer,
+    field,
+    fixture_schemas,
+    fixture_types,
+    kind,
+    login,
+    scopes_field,
+    region_field,
+    regional,
+    templated,
+)
+
+
+def _refused(schema, name='acme', match=None):
+    """Parse a type that must be refused; the error, for its message."""
+    with pytest.raises(CredentialTypeError, match=match) as refused:
+        parse_type(name, schema)
+    return refused.value
+
+
+# ==== The 22 providers, ported ==========================================================
+
+PORTED = {
+    'openai',
+    'anthropic',
+    'gemini',
+    'mistral',
+    'xai',
+    'perplexity',
+    'deepseek',
+    'zai',
+    'moonshot',
+    'gmi',
+    'minimax',
+    'qianfan',
+    'dashscope',
+    'nebius',
+    'openai_compatible',
+    'cohere',
+    'rime',
+    'elevenlabs',
+    'discord',
+    'discord_gateway',
+    'qdrant',
+    'pipedrive',
+}
+
+#: The database login types (plan §18 R75): one per protocol the login lane serves.
+LOGIN_TYPES = {'postgres', 'mysql', 'mariadb'}
+
+#: The types added since: object stores signed at the proxy, Microsoft Graph through a token trade,
+#: and Milvus over the gRPC relay.
+ADDED = {'s3', 'azure_blob', 'microsoft', 'milvus'}
+
+#: The API-key types added for the egress proxy's tools (R290): search, scraping, data, documents, video, calls, apps.
+API_KEY_TOOLS = {'exa', 'tavily', 'crustdata', 'firecrawl', 'apify', 'reducto', 'twelvelabs', 'bland', 'v0'}
+
+
+def test_the_engines_types_are_the_22_providers_those_added_since_the_login_types_and_the_tools_and_all_parse():
+    types = fixture_types()
+    assert {t.name for t in types} == PORTED | ADDED | LOGIN_TYPES | API_KEY_TOOLS
+    assert {t.name for t in types if t.protocol} == LOGIN_TYPES
+
+
+def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
+    types = fixture_types()
+    openai = types.get('openai')
+    assert (openai.origin, openai.client_base, openai.usage, openai.include_usage) == (
+        'https://api.openai.com',
+        '/v1',
+        'openai',
+        True,
+    )
+    (header,) = openai.auth
+    assert (header.kind, header.name, header.value.literals, header.value.names) == (
+        'header',
+        'authorization',
+        ('Bearer ', ''),
+        ('apikey',),
+    )
+    assert openai.fields == ('apikey',)
+    assert types.get('zai').client_base == '/api/paas/v4'
+    assert types.get('anthropic').auth[0].name == 'x-api-key' and types.get('anthropic').usage == 'anthropic'
+    assert types.get('gemini').auth[0].name == 'x-goog-api-key' and types.get('gemini').usage == 'gemini'
+    # Pipedrive's token goes in a header now, never the URL (R269)
+    assert types.get('pipedrive').auth[0].kind == 'header' and types.get('pipedrive').auth[0].name == 'x-api-token'
+    assert types.get('discord').auth[0].value.literals == ('Bot ', '')
+    # a connection names the origin: a Qdrant cluster, a DashScope region, any OpenAI-compatible server
+    for name in ('dashscope', 'openai_compatible', 'qdrant'):
+        assert (types.get(name).origin, types.get(name).origin_field) == ('', 'url')
+    # an OpenAI-compatible server may take no key: its one placement is optional, and every other type's is not
+    compatible = types.get('openai_compatible')
+    assert [(p.kind, p.name, p.value.text, p.optional) for p in compatible.auth] == [
+        ('header', 'authorization', 'Bearer $apikey', True)
+    ]
+    assert compatible.fields == ('url', 'apikey')
+    # ... and a Milvus may take none either
+    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == ['milvus', 'openai_compatible']
+    # Milvus is served over gRPC: its key base64 in the authorization metadata,
+    # the one service it lists, its allow list held to the calls store_milvus makes
+    milvus = types.get('milvus')
+    assert (milvus.transport, milvus.grpc_services, milvus.origin_field) == (
+        'grpc',
+        ('milvus.proto.milvus.MilvusService',),
+        'url',
+    )
+    assert [(p.kind, p.name, p.value.text, p.encoding, p.optional) for p in milvus.auth] == [
+        ('header', 'authorization', '$apikey', 'base64', True)
+    ]
+    assert types.for_grpc_service('milvus.proto.milvus.MilvusService') is milvus
+    assert milvus.rules.allow is not None and milvus.rules.deny == ()
+    # bytes only, as before, and the types added since (a login type reads no request)
+    assert {t.name for t in types if not t.usage and not t.protocol} == {
+        'cohere',
+        'rime',
+        'elevenlabs',
+        'discord',
+        'discord_gateway',
+        'qdrant',
+        'pipedrive',
+        *ADDED,
+        *API_KEY_TOOLS,
+    }
+
+
+def test_the_object_stores_are_signed_at_the_proxy_and_microsoft_trades_its_secret_for_a_token():
+    types = fixture_types()
+    for name, signer in (('s3', 'aws-sigv4'), ('azure_blob', 'azure-shared-key')):
+        kind = types.get(name)
+        assert kind.signing.signer.name == signer and kind.origin_field == 'endpoint' and kind.scoped
+        assert kind.token_flow is None
+    microsoft = types.get('microsoft')
+    assert microsoft.token_flow.name == 'microsoft-client-credentials' and microsoft.signing is None
+    assert microsoft.origin == 'https://graph.microsoft.com' and microsoft.client_base == '/v1.0'
+    assert microsoft.auth[0].value.names == ('accessToken',)
+
+
+#: Each API-key tool type as the engine resolves it: origin, key header and value, clientBase, and its allow rules.
+API_KEY_TOOL_TYPES = {
+    'exa': ('https://api.exa.ai', 'x-api-key', '$apikey', '', [('^/search$', {'POST'})]),
+    'tavily': ('https://api.tavily.com', 'authorization', 'Bearer $apikey', '', [('^/search$', {'POST'})]),
+    'crustdata': (
+        'https://api.crustdata.com',
+        'authorization',
+        'Bearer $apikey',
+        '',
+        [('^/(company|person)/search$', {'POST'})],
+    ),
+    'firecrawl': (
+        'https://api.firecrawl.dev',
+        'authorization',
+        'Bearer $apikey',
+        '',
+        [('^/v2/(scrape|map)$', {'POST'})],
+    ),
+    'apify': (
+        'https://api.apify.com',
+        'authorization',
+        'Bearer $apikey',
+        '/v2',
+        [
+            ('^/v2/actors/[^/]+/runs$', {'POST'}),
+            ('^/v2/actors/[^/]+$', {'GET'}),
+            ('^/v2/actor-runs/[^/]+(/log)?$', {'GET'}),
+            ('^/v2/datasets/[^/]+/items$', {'GET'}),
+        ],
+    ),
+    'reducto': (
+        'https://platform.reducto.ai',
+        'authorization',
+        'Bearer $apikey',
+        '',
+        [('^/(upload|parse)$', {'POST'})],
+    ),
+    'twelvelabs': (
+        'https://api.twelvelabs.io',
+        'x-api-key',
+        '$apikey',
+        '/v1.3',
+        [
+            ('^/v1\\.3/(indexes|tasks|analyze)$', {'POST'}),
+            ('^/v1\\.3/tasks/[^/]+$', {'GET'}),
+            ('^/v1\\.3/indexes/[^/]+$', {'DELETE'}),
+        ],
+    ),
+    # the raw key, with no Bearer: what Bland's API takes
+    'bland': (
+        'https://api.bland.ai',
+        'authorization',
+        '$apikey',
+        '/v1',
+        [('^/v1/calls$', {'POST'}), ('^/v1/calls/[^/]+$', {'GET'}), ('^/v1/calls/[^/]+/analyze$', {'POST'})],
+    ),
+    'v0': (
+        'https://api.v0.dev',
+        'authorization',
+        'Bearer $apikey',
+        '/v1',
+        [('^/v1/chats$', {'POST'}), ('^/v1/chats/[^/]+/messages$', {'POST'})],
+    ),
+}
+
+
+@pytest.mark.parametrize('name', sorted(API_KEY_TOOL_TYPES))
+def test_each_api_key_tool_type_loads_with_its_origin_header_base_and_rules(name):
+    origin, header, value, base, allow = API_KEY_TOOL_TYPES[name]
+    ctype = fixture_types().get(name)
+    assert (ctype.origin, ctype.origin_field, ctype.client_base) == (origin, '', base)
+    (placement,) = ctype.auth
+    assert (placement.kind, placement.name, placement.value.text, placement.optional) == (
+        'header',
+        header,
+        value,
+        False,
+    )
+    assert ctype.fields == ('apikey',)
+    # a key, no scopes, no usage parser, no body targets, no signer or token trade
+    assert not ctype.scoped and not ctype.usage and not ctype.include_usage and not ctype.body_targets
+    assert ctype.signing is None and ctype.token_flow is None
+    # only the calls its node makes: an allow list, each rule a path and its method, and no deny list
+    assert ctype.rules.enforced and ctype.rules.deny == ()
+    assert [
+        (rule.url, set(rule.methods), rule.headers, rule.query, rule.query_names) for rule in ctype.rules.allow
+    ] == [(url, methods, (), (), None) for url, methods in allow]
+
+
+def test_only_openai_has_stream_usage_asked_for():
+    assert [t.name for t in fixture_types() if t.include_usage] == ['openai']
+
+
+def test_the_discord_gateway_takes_its_token_in_identify_and_resume_only():
+    gateway = fixture_types().get('discord_gateway')
+    (frame,) = gateway.frames
+    assert (frame.pointer, frame.when, gateway.origin) == ('/d/token', (('/op', (2, 6)),), 'https://gateway.discord.gg')
+
+
+def test_qdrant_has_scopes_and_an_allow_list_naming_them():
+    qdrant = fixture_types().get('qdrant')
+    assert qdrant.scoped and qdrant.rules.enforced
+    assert qdrant.fields == ('url', 'apikey', 'scopes')
+    assert qdrant.rules.allow[0].url == '^/collections/($scopes)(/|$)'
+    assert not fixture_types().get('openai').rules.enforced
+
+
+def test_qdrant_checks_the_collections_a_query_or_a_new_collection_names_in_its_body():
+    query, init = fixture_types().get('qdrant').body_targets
+    assert query.matches('POST', '/collections/docs/points/query')
+    # with a trailing "/" too, which the allow rule takes
+    assert query.matches('POST', '/collections/docs/points/query/') and init.matches('PUT', '/collections/docs/')
+    assert [p.text for p in query.paths] == ['/lookup_from/collection', '/prefetch*/lookup_from/collection']
+    assert init.matches('PUT', '/collections/docs') and [p.text for p in init.paths] == ['/init_from/collection']
+    assert not query.matches('POST', '/collections/docs/points/search') and not init.matches(
+        'POST', '/collections/docs'
+    )
+    # no other type names a target in a body
+    assert [t.name for t in fixture_types() if t.body_targets] == ['qdrant']
+
+
+# ==== A type the proxy refuses ==========================================================
+
+
+@pytest.mark.parametrize('name', ['', 'Open', 'open-ai', 'open ai', 'a.b', 'x' * 65, 7])
+def test_a_type_name_is_a_short_name(name):
+    _refused(bearer(), name=name, match='lowercase')
+
+
+def test_a_type_is_an_object_that_names_itself():
+    _refused(['auth'], match='is an object')
+    _refused({**bearer(), 'type': 'other'}, match='names itself')
+    assert parse_type('acme', {**bearer(), 'type': 'acme'}).name == 'acme'
+
+
+def test_a_key_a_type_does_not_take_is_refused_so_a_misspelt_allow_is_never_ignored():
+    _refused({**bearer(), 'allows': [{'url': '^/'}]}, match='allows')
+    # a node's scopes ride on its schema's block, never on the type
+    _refused({**bearer(), 'scopes': []}, match='scopes')
+
+
+@pytest.mark.parametrize('auth', [None, [], 'header'])
+def test_a_type_says_where_its_credential_goes(auth):
+    _refused(kind(auth), match='auth lists')
+
+
+@pytest.mark.parametrize('properties', [None, [], ['credential.apikey'], {'apikey': {}}, [{'path': 'apikey'}]])
+def test_properties_are_the_expanded_fields(properties):
+    _refused({**bearer(), 'properties': properties}, match='properties|field')
+
+
+@pytest.mark.parametrize(
+    'entry, match',
+    [
+        ('header', 'is an object'),
+        ({'type': 'cookie', 'name': 'x', 'value': '$apikey'}, 'cookie'),
+        ({'type': ['header'], 'name': 'x', 'value': '$apikey'}, 'is of type'),  # never a dict lookup's TypeError
+        ({'name': 'x', 'value': '$apikey'}, 'is of type'),
+        ({'type': 'sign', 'sign': ['aws-sigv4']}, 'no signer'),
+        ({'type': 'header', 'name': 'x', 'value': '$apikey', 'prefix': 'Bearer '}, 'prefix'),
+        ({'type': 'header', 'value': '$apikey'}, 'names its header'),
+        ({'type': 'header', 'name': 'bad header', 'value': '$apikey'}, 'not a header name'),
+        ({'type': 'header', 'name': 'Host', 'value': '$apikey'}, 'writes itself'),
+        ({'type': 'header', 'name': 'x-rr-engine', 'value': '$apikey'}, 'writes itself'),
+        ({'type': 'query', 'value': '$apikey'}, 'names its query'),
+        ({'type': 'header', 'name': 'x', 'value': 'cost $5'}, 'names no field'),
+        ({'type': 'header', 'name': 'x', 'value': '$'}, 'names no field'),
+        ({'type': 'header', 'name': 'x', 'value': '$$apikey'}, 'names no field'),  # there is no escape
+        ({'type': 'header', 'name': 'x', 'value': 'Bearer $password'}, 'no field of the type'),
+        ({'type': 'header', 'name': 'x', 'value': ''}, 'is text'),
+        ({'type': 'header', 'name': 'x', 'value': 42}, 'is text'),
+        ({'type': 'url', 'value': 'bot$apikey'}, 'path prefix'),
+        ({'type': 'url', 'value': '/bot$apikey?x=1'}, 'path prefix'),
+        ({'type': 'url', 'value': '/bot$apikey', 'name': 'x'}, 'does not take'),
+        ({'type': 'frame', 'pointer': 'd.token', 'when': {'/op': [2]}, 'value': '$apikey'}, 'JSON pointer'),
+        ({'type': 'frame', 'pointer': '/d/token', 'value': '$apikey'}, 'names the frames'),
+        ({'type': 'frame', 'pointer': '/d/token', 'when': {}, 'value': '$apikey'}, 'names the frames'),
+        ({'type': 'frame', 'pointer': '/d/token', 'when': {'op': [2]}, 'value': '$apikey'}, 'by JSON pointer'),
+        ({'type': 'frame', 'pointer': '/d/token', 'when': {'/op': []}, 'value': '$apikey'}, 'lists the values'),
+        ({'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [{}]}, 'value': '$apikey'}, 'lists the values'),
+        # optional: a flag, on a header or a query parameter only
+        ({'type': 'header', 'name': 'x', 'value': '$apikey', 'optional': 'yes'}, 'optional is true or false'),
+        ({'type': 'query', 'name': 'k', 'value': '$apikey', 'optional': 1}, 'optional is true or false'),
+        ({'type': 'header', 'name': 'x', 'value': '$apikey', 'optional': None}, 'optional is true or false'),
+        ({'type': 'url', 'value': '/bot$apikey', 'optional': True}, 'optional, which a url placement does not take'),
+        (
+            {'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey', 'optional': True},
+            'optional, which a frame placement does not take',
+        ),
+        (
+            {'type': 'sign', 'sign': 'aws-sigv4', 'values': {'secretAccessKey': '$apikey'}, 'optional': True},
+            'optional, which a sign placement does not take',
+        ),
+    ],
+)
+def test_a_placement_the_proxy_cannot_apply_is_refused(entry, match):
+    _refused(kind([entry], 'https://gw.example', ('apikey',)), match=match)
+
+
+def test_a_constant_value_is_written_as_it_is():
+    entry = {'type': 'header', 'name': 'anthropic-version', 'value': '2023-06-01'}
+    ctype = parse_type('acme', kind([*BEARER, entry]))
+    assert ctype.auth[1].value.render({}.get) == '2023-06-01'
+
+
+# ==== Optional placements ===============================================================
+
+
+def _required(name):
+    """One expanded field the type requires (``required: true``), as the engine resolves it."""
+    return {**field(name), 'required': True}
+
+
+def test_an_optional_header_or_query_reading_fields_the_type_does_not_require_loads():
+    ctype = parse_type(
+        'acme',
+        kind(
+            [
+                {**BEARER[0], 'optional': True},
+                {'type': 'query', 'name': 'key', 'value': '$apikey', 'optional': True},
+                {'type': 'header', 'name': 'x-server', 'value': '$url', 'optional': False},
+                {'type': 'header', 'name': 'x-plain', 'value': '$url'},
+            ]
+        ),
+    )
+    assert [(p.kind, p.name, p.optional) for p in ctype.auth] == [
+        ('header', 'authorization', True),
+        ('query', 'key', True),
+        ('header', 'x-server', False),
+        ('header', 'x-plain', False),
+    ]
+
+
+def test_an_optional_placement_is_left_out_when_a_field_it_reads_is_missing_or_empty():
+    ctype = parse_type(
+        'acme',
+        kind(
+            [{'type': 'header', 'name': 'x-pair', 'value': '$apikey:$signing', 'optional': True}, *BEARER],
+            names=('url', 'apikey', 'signing'),
+        ),
+    )
+    pair, bearer_placement = ctype.auth
+
+    # Left out whole when any field it reads is missing or empty, never written half
+    for held in ({}, {'apikey': ''}, {'apikey': 'k'}, {'apikey': 'k', 'signing': ''}):
+        assert pair.left_out(held.get), held
+    assert not pair.left_out({'apikey': 'k', 'signing': 's'}.get)
+
+    # One that is not optional is never left out: it is written, or refused for a missing field
+    assert not bearer_placement.left_out({}.get)
+    with pytest.raises(FieldMissing):
+        bearer_placement.value.render({}.get)
+
+
+@pytest.mark.parametrize(
+    'properties, value',
+    [
+        ([field('url'), _required('apikey')], 'Bearer $apikey'),
+        # In a group, where a type's fields may be too
+        (
+            [
+                field('url'),
+                {
+                    'name': 'keys',
+                    'title': 'Keys',
+                    'properties': [{**_required('apikey'), 'path': 'keys.apikey'}],
+                },
+            ],
+            'Bearer $apikey',
+        ),
+        # Beside a field it may read
+        ([field('url'), _required('apikey')], '$url:$apikey'),
+    ],
+    ids=['at the top', 'in a group', 'beside one it may read'],
+)
+@pytest.mark.parametrize('placement', ['header', 'query'])
+def test_an_optional_placement_reading_a_field_the_type_requires_is_refused(properties, value, placement):
+    """Optional is said outright, never inferred from required: a required field is never left out."""
+    schema = {
+        'label': 'Test',
+        'properties': properties,
+        'origin': 'https://gw.example',
+        'auth': [{'type': placement, 'name': 'key', 'value': value, 'optional': True}],
+    }
+    _refused(schema, match='auth entry 1 is optional, but its value reads apikey, which the type requires$')
+
+    # The same placement, not optional, loads: it is refused at a request without the field instead
+    schema['auth'][0]['optional'] = False
+    assert parse_type('acme', schema).auth[0].optional is False
+
+
+#: An S3 connection's fields, as a type that signs with aws-sigv4 reads them.
+S3_FIELDS = ('url', 'accessKeyId', 'secretAccessKey', 'region', 'sessionToken')
+
+#: Its sign placement's values: every one the signer needs, and the one it may take.
+S3_VALUES = {
+    'accessKeyId': '$accessKeyId',
+    'secretAccessKey': '$secretAccessKey',
+    'region': '$region',
+    'service': 's3',
+    'sessionToken': '$sessionToken',
+}
+
+
+def test_a_type_that_signs_holds_its_signer_and_the_values_it_signs_with():
+    ctype = parse_type('s3', kind([{'type': 'sign', 'sign': 'aws-sigv4', 'values': S3_VALUES}], names=S3_FIELDS))
+    (placement,) = ctype.auth
+    assert ctype.signing is placement and placement.signer.name == 'aws-sigv4' and placement.value is None
+    assert {name: template.text for name, template in placement.values} == S3_VALUES
+    # A type whose credential is placed has no signer
+    assert parse_type('acme', bearer()).signing is None
+
+
+@pytest.mark.parametrize(
+    'values, match',
+    [
+        ({'accessKeyId': '$accessKeyId'}, 'gives the aws-sigv4 signer no region, secretAccessKey, service'),
+        ({**S3_VALUES, 'key': '$apikey'}, 'gives the aws-sigv4 signer key, which it does not take'),
+        ({**S3_VALUES, 'region': '$zone'}, 'value region reads zone, which is no field of the type'),
+        ({**S3_VALUES, 'service': ''}, 'is text'),
+        (['$accessKeyId'], 'values are an object of templates'),
+    ],
+    ids=['missing', 'extra', 'unknown-field', 'empty', 'not-an-object'],
+)
+def test_a_sign_placement_gives_its_signer_every_value_it_needs_and_none_else(values, match):
+    _refused(kind([{'type': 'sign', 'sign': 'aws-sigv4', 'values': values}], names=S3_FIELDS), match=match)
+
+
+def test_a_type_that_signs_takes_its_credential_nowhere_else():
+    sign = {'type': 'sign', 'sign': 'aws-sigv4', 'values': S3_VALUES}
+    _refused(kind([sign, *BEARER], names=(*S3_FIELDS, 'apikey')), match='signed takes its credential nowhere else')
+
+
+def test_an_unknown_signer_is_refused():
+    _refused(kind([{'type': 'sign', 'sign': 'my-hmac'}]), match='no signer')
+
+
+@pytest.mark.parametrize(
+    'rules',
+    [
+        {'deny': [{'header': {'authorization': '^AWS4-HMAC-SHA256 '}}]},
+        {'allow': [{'url': '^/', 'header': {'Authorization': '^AWS4-HMAC-SHA256 '}}]},
+        {'deny': [{'header': {'x-amz-date': '^'}}]},
+        {'deny': [{'header': {'x-amz-security-token': '^'}}]},
+    ],
+)
+def test_a_rule_on_a_header_the_signer_writes_is_refused(rules):
+    # The rules judge a request before it is signed: the signer's own headers are not there yet
+    sign = {'type': 'sign', 'sign': 'aws-sigv4', 'values': S3_VALUES}
+    _refused(kind([sign], names=S3_FIELDS, **rules), match='which the aws-sigv4 signer writes after the rules')
+
+
+def test_a_rule_on_a_header_azures_signer_writes_is_refused_and_one_it_forwards_is_taken():
+    sign = {'type': 'sign', 'sign': 'azure-shared-key', 'values': {'account': '$account', 'accountKey': '$key'}}
+    names = ('url', 'account', 'key')
+    _refused(kind([sign], names=names, deny=[{'header': {'x-ms-date': '^'}}]), match='azure-shared-key signer writes')
+    # a header the engine sends and the signer forwards as it is: judged as sent
+    assert parse_type('acme', kind([sign], names=names, deny=[{'header': {'x-ms-copy-source': '^'}}])).signing
+
+
+MINTED = {'type': 'header', 'name': 'authorization', 'value': 'Bearer $accessToken'}
+FLOW_FIELDS = ('tenantId', 'clientId', 'clientSecret', 'accessToken')
+
+
+@pytest.mark.parametrize(
+    'auth, rules',
+    [
+        ([MINTED], {'allow': [{'url': '^/', 'header': {'authorization': '^Bearer ey'}}]}),
+        ([MINTED], {'deny': [{'header': {'Authorization': '^Bearer x'}}]}),
+        (
+            [{'type': 'query', 'name': 'access_token', 'value': '$accessToken'}],
+            {'deny': [{'query': {'access_token': '^x'}}]},
+        ),
+    ],
+)
+def test_a_rule_on_what_a_placement_writes_from_a_minted_field_is_refused(auth, rules):
+    # The relay judges a request with a stand-in where the minted token goes, so a refused one mints nothing
+    schema = kind(auth, 'https://graph.microsoft.com', names=FLOW_FIELDS, token='microsoft-client-credentials', **rules)
+    _refused(schema, match='microsoft-client-credentials token flow mints')
+
+
+def test_a_token_flow_types_rules_on_other_headers_and_names_are_taken():
+    rules = {
+        'allow': [{'url': '^/', 'header': {'content-type': '^application/json'}, 'queryNames': '^[$]top$'}],
+        'deny': [{'header': {'x-other': '^'}}],
+    }
+    schema = kind(
+        [MINTED], 'https://graph.microsoft.com', names=FLOW_FIELDS, token='microsoft-client-credentials', **rules
+    )
+    assert parse_type('acme', schema).token_flow.name == 'microsoft-client-credentials'
+
+
+@pytest.mark.parametrize('key', ['authorize', 'token', 'refresh'])
+def test_a_type_that_needs_an_oauth_flow_is_refused_since_the_proxy_runs_none_yet(key):
+    _refused({**bearer(), key: 'google'}, match=f'{key} names .google., which is no OAuth flow')
+
+
+def test_a_frame_type_takes_its_credential_nowhere_else_and_has_a_fixed_origin():
+    frame = {'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}
+    _refused(kind([frame, *BEARER], 'https://gw.example'), match='nowhere else')
+    _refused(kind([frame]), match='fixed origin')
+
+
+def test_a_type_holds_one_url_placement_at_most():
+    url = {'type': 'url', 'value': '/bot$apikey'}
+    _refused(kind([url, url], 'https://api.example'), match='one url placement')
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        None,
+        'http://api.example.com',
+        'https://api.example.com/v1',
+        'api.example.com',
+        'http://127.0.0.1:80@api.example.com',  # the host is api.example.com; the rest is user information
+        'http://localhost@api.example.com',
+        'https://user:secret@api.example.com',
+        'https://api.example.com:99999',
+        'https://api.example.com:0',
+        'https://api.example.com:https',
+        'https://api.example.com?x=1',
+        'https://api.example.com#top',
+        'https://[::1',
+        '$',
+        '$url/v1',
+        '$1url',
+    ],
+)
+def test_an_origin_is_a_fixed_https_origin_or_one_field(origin):
+    _refused(bearer(origin=origin, names=('url', 'apikey')), match='origin')
+
+
+def test_a_field_origin_reads_a_field_of_the_type():
+    _refused(bearer(origin='$endpoint'), match='endpoint, which is no field')
+    ctype = parse_type('acme', bearer(origin='$endpoint', names=('endpoint', 'apikey')))
+    assert (ctype.origin, ctype.origin_field) == ('', 'endpoint')
+
+
+@pytest.mark.parametrize('origin', ['http://127.0.0.1:11434', 'http://localhost:8000', 'http://[::1]:9000'])
+def test_a_fixed_origin_may_be_plain_http_on_loopback_only(origin):
+    assert parse_type('local', bearer(origin=origin)).origin == origin
+
+
+def test_a_fixed_origin_may_name_a_port():
+    assert parse_type('acme', bearer(origin='https://api.example.com:8443')).origin == 'https://api.example.com:8443'
+
+
+@pytest.mark.parametrize('base', ['v1', '/v1?x=1', '/v 1', 3])
+def test_a_client_base_is_a_path(base):
+    _refused(bearer(clientBase=base), match='clientBase')
+
+
+@pytest.mark.parametrize('usage', ['cohere', 'tokens', 'openai_include_usage', ['openai'], [], {}, 7])
+def test_an_unknown_usage_parser_is_refused(usage):
+    # an empty list is not "none named": only the empty string is
+    _refused(bearer(usage=usage), match='no usage parser')
+
+
+@pytest.mark.parametrize('key', ['usage', 'authorize', 'token', 'refresh'])
+def test_an_empty_name_for_a_built_in_is_none_named(key):
+    # parsed, not refused, and no usage parser named
+    assert parse_type('acme', bearer(**{key: ''})).usage == ''
+
+
+@pytest.mark.parametrize('key', ['authorize', 'token', 'refresh'])
+@pytest.mark.parametrize('value', [['google'], [], {}, 7])
+def test_an_oauth_flow_named_by_anything_but_text_is_refused(key, value):
+    _refused({**bearer(), key: value}, match=f'{key} names .*, which is no OAuth flow')
+
+
+def test_include_usage_is_a_flag_for_the_openai_parser_only():
+    _refused(bearer(usage='anthropic', includeUsage=True), match='includeUsage')
+    _refused(bearer(includeUsage=True), match='includeUsage')
+    _refused(bearer(usage='openai', includeUsage='yes'), match='true or false')
+    assert parse_type('acme', bearer(usage='openai', includeUsage=True)).include_usage
+
+
+@pytest.mark.parametrize('key', ['label', 'description'])
+def test_label_and_description_are_text(key):
+    _refused(bearer(**{key: {'x': 1}}), match=f'{key} is text')
+
+
+def test_a_description_of_several_lines_is_joined():
+    assert parse_type('acme', bearer(description=['One line.', 'Two.'])).description == 'One line. Two.'
+
+
+def test_a_field_at_scopes_makes_a_type_one_with_scopes():
+    assert parse_type('qdrant', bearer(scoped=True)).scoped
+    # a field inside a group is not the type's scopes
+    group = {'name': 'more', 'properties': [field('scopes', 'array')]}
+    assert not parse_type('qdrant', {**bearer(), 'properties': [field('url'), field('apikey'), group]}).scoped
+
+
+def test_fields_in_groups_and_selector_branches_are_the_types_fields_too():
+    branches = {'enum': {'cloud': {'properties': [field('region')]}}, 'name': 'where', 'path': 'where'}
+    group = {'name': 'more', 'properties': [field('project')]}
+    ctype = parse_type('acme', {**bearer(), 'properties': [field('url'), field('apikey'), group, branches]})
+    assert ctype.fields == ('url', 'apikey', 'project', 'where', 'region')
+
+
+@pytest.mark.parametrize(
+    'rules, match',
+    [
+        ({'allow': []}, 'names no rule'),
+        ({'allow': 'x'}, 'list of rules'),
+        ({'deny': {}}, 'list of rules'),
+        ({'allow': [{}]}, 'no condition'),
+        ({'allow': ['^/x']}, 'is an object'),
+        ({'allow': [{'path': '^/x'}]}, 'holds path'),
+        ({'allow': [{'url': '/x'}]}, 'anchored'),
+        ({'allow': [{'url': ''}]}, 'regular expression'),
+        ({'allow': [{'url': '^/(a)\\1'}]}, 'linear time'),
+        ({'allow': [{'url': '^/(?=a)'}]}, 'linear time'),
+        ({'allow': [{'url': '^/(unclosed'}]}, 'linear time'),
+        ({'deny': [{'method': 'GE T'}]}, 'method'),
+        ({'deny': [{'method': []}]}, 'method'),
+        ({'deny': [{'method': 7}]}, 'method'),
+        ({'deny': [{'header': {}}]}, 'header'),
+        ({'deny': [{'header': {'bad name': '^x'}}]}, 'not a header name'),
+        ({'deny': [{'header': {'x-mode': 'admin'}}]}, 'anchored'),
+        ({'deny': [{'header': {'x-mode': '^$scopes'}}]}, 'only in a url'),
+    ],
+)
+def test_a_rule_the_proxy_cannot_apply_is_refused(rules, match):
+    _refused(bearer(scoped=True, **rules), match=match)
+
+
+def test_scopes_in_a_rule_of_a_type_without_scopes_is_refused():
+    _refused(bearer(allow=[{'url': '^/c/($scopes)'}]), match='no acme.scopes')
+
+
+#: Qdrant's body targets, as a type declares them: a query's lookups, and a collection's init_from.
+BODY_TARGETS = [
+    {
+        'url': '^/collections/[^/]+/points/query/?$',
+        'method': 'POST',
+        'paths': ['/lookup_from/collection', '/prefetch*/lookup_from/collection'],
+    },
+    {'url': '^/collections/[^/]+/?$', 'method': 'PUT', 'paths': ['/init_from/collection']},
+]
+
+
+def test_a_type_with_scopes_reads_where_its_bodies_name_targets():
+    ctype = parse_type('qdrant', bearer(scoped=True, bodyTargets=BODY_TARGETS))
+    query, init = ctype.body_targets
+    assert query.methods == {'POST'} and [p.text for p in query.paths] == BODY_TARGETS[0]['paths']
+    assert query.matches('POST', '/collections/docs/points/query')
+    assert init.matches('PUT', '/collections/docs') and not init.matches('PUT', '/collections/docs/points')
+    # a type that names none has none
+    assert parse_type('qdrant', bearer(scoped=True)).body_targets == ()
+
+
+@pytest.mark.parametrize(
+    'body_targets, match',
+    [
+        ([], 'list of entries'),
+        ({}, 'list of entries'),
+        (['^/q'], 'entry 1 is an object'),
+        ([{'url': '^/q', 'paths': ['/a'], 'kind': 'x'}], 'holds kind'),
+        ([{'url': '/q', 'paths': ['/a']}], 'anchored'),
+        ([{'url': '^/c/($scopes)', 'paths': ['/a']}], 'only in a rule'),
+        ([{'url': '^/q', 'method': 'GE T', 'paths': ['/a']}], 'method'),
+        ([{'url': '^/q', 'paths': []}], 'paths list'),
+        ([{'url': '^/q', 'paths': ['lookup_from']}], 'JSON pointer'),
+        ([{'url': '^/q', 'paths': ['/a/**']}], 'uses "\\*\\*"'),
+        ([{'url': '^/q', 'paths': ['/a~2']}], '"~0" or "~1"'),
+    ],
+)
+def test_body_targets_the_proxy_cannot_apply_are_refused(body_targets, match):
+    _refused(bearer(scoped=True, bodyTargets=body_targets), match=match)
+
+
+def test_body_targets_of_a_type_without_scopes_are_refused():
+    # with no scopes there is no target a body could name
+    _refused(bearer(bodyTargets=BODY_TARGETS), match='bodyTargets .* no acme.scopes')
+
+
+def test_a_login_types_members_on_an_http_type_are_refused():
+    # its tiers, its login placement, its origin object: a type with no protocol is an HTTP one
+    _refused(
+        bearer(tiers={'read': {'user': '$url', 'password': '$apikey'}}), match='holds tiers, which only a login type'
+    )
+    _refused(kind(LOGIN, names=('url', 'user', 'password')), match="is of type .*, not 'login'")
+    _refused(bearer(origin={'host': '$url', 'port': 443}), match='origin is https')
+
+
+# ==== A login type ========================================================================
+
+
+@pytest.mark.parametrize('name', sorted(LOGIN_PROTOCOLS))
+def test_the_shared_login_types_log_in_as_their_user_or_their_read_only_one(name):
+    ctype = fixture_types().get(name)
+    assert ctype.protocol == name
+    # no HTTP placement and no HTTP origin: the login lane serves it
+    assert (ctype.auth, ctype.origin, ctype.origin_field, ctype.client_base, ctype.usage) == ((), '', '', '', '')
+    assert ctype.fields == (*LOGIN_FIELDS, 'scopes') and ctype.scoped
+    assert (ctype.login_origin.host.names, ctype.login_origin.port.names) == (('host',), ('port',))
+    assert (ctype.login.user.names, ctype.login.password.names) == (('user',), ('password',))
+    assert (ctype.read_tier.user.names, ctype.read_tier.password.names) == (('readUser',), ('readPassword',))
+    fields = {'host': 'db.example.com', 'port': '5432', 'readUser': 'reader'}
+    assert ctype.login_origin.host.render(fields.get) == 'db.example.com'
+    assert ctype.read_tier.user.render(fields.get) == 'reader'
+
+
+def test_the_shared_login_types_are_named_for_people():
+    types = fixture_types()
+    assert [types.get(name).label for name in ('postgres', 'mysql', 'mariadb')] == ['PostgreSQL', 'MySQL', 'MariaDB']
+    assert all(types.get(name).description for name in ('postgres', 'mysql', 'mariadb'))
+
+
+def test_an_http_type_has_no_login():
+    openai = fixture_types().get('openai')
+    assert (openai.protocol, openai.login_origin, openai.login, openai.read_tier) == (None, None, None, None)
+
+
+def test_a_login_type_is_read_whole():
+    ctype = parse_type('acme_db', login())
+    assert isinstance(ctype.login_origin, LoginOrigin) and isinstance(ctype.login, LoginAuth)
+    assert isinstance(ctype.read_tier, LoginAuth)
+    assert (ctype.protocol, ctype.label, ctype.fields[-1]) == ('postgres', 'Database', 'scopes')
+    with pytest.raises(AttributeError):
+        ctype.login_origin.host = Template.parse('elsewhere', 'host')
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        'db.example.com',
+        '10.0.0.5',
+        '::1',
+        '[::1]',
+        'db_1.internal',
+        'xn--bcher-kva.example',  # an internationalised name, in punycode
+        '::',
+        '2001:db8::5',
+        '[2001:DB8:0:0:0:0:0:5]',
+        '1:2:3:4:5:6:7::',
+        '::ffff:10.0.0.5',
+    ],
+)
+def test_a_login_types_host_port_and_user_may_be_literals(host):
+    ctype = parse_type('acme_db', login(origin={'host': host, 'port': 5432}, auth=[{**LOGIN[0], 'user': 'app'}]))
+    assert (ctype.login_origin.host.literals, ctype.login_origin.host.names) == ((host,), ())
+    assert ctype.login_origin.port.render({}.get) == '5432'
+    assert ctype.login.user.render({}.get) == 'app' and ctype.login.password.names == ('password',)
+
+
+@pytest.mark.parametrize('port', [1, 65535])
+def test_a_literal_port_is_a_number_from_1_to_65535(port):
+    assert parse_type('acme_db', login(origin={'host': '$host', 'port': port})).login_origin.port.text == str(port)
+
+
+def test_a_login_type_may_have_no_read_tier():
+    properties = [field(name) for name in ('host', 'port', 'user', 'password')] + [scopes_field()]
+    untiered = parse_type('acme_db', login(tiers=None, properties=properties))
+    assert untiered.read_tier is None and untiered.scoped
+
+
+@pytest.mark.parametrize(
+    'scopes',
+    [
+        scopes_field(),
+        field('scopes', 'array'),  # as Qdrant's collections
+        {**scopes_field(), 'item': {**scopes_field()['item'], 'enum': [['read', 'Read'], ['admin', 'Admin']]}},
+    ],
+)
+def test_a_login_types_scopes_field_is_not_restricted_since_it_lists_the_databases_too(scopes):
+    properties = [field(name) for name in LOGIN_FIELDS] + [scopes]
+    assert parse_type('acme_db', login(properties=properties)).scoped
+
+
+@pytest.mark.parametrize(
+    'scopes',
+    [
+        field('scopes'),  # text: a connection could list nothing
+        field('scopes', 'integer'),
+        {**scopes_field(), 'item': {**scopes_field()['item'], 'type': 'integer'}},
+        {**scopes_field(), 'item': 'scope'},
+        {**scopes_field(), 'item': {key: value for key, value in scopes_field()['item'].items() if key != 'type'}},
+    ],
+)
+def test_a_scopes_field_that_is_not_a_list_of_names_is_refused(scopes):
+    # the server saves a connection's scopes only as a list of names
+    properties = [field(name) for name in LOGIN_FIELDS] + [scopes]
+    _refused(login(properties=properties), name='acme_db', match='scopes field is a list of names')
+    _refused({**bearer(), 'properties': [field('url'), field('apikey'), scopes]}, match='scopes field is a list')
+
+
+@pytest.mark.parametrize('protocol', sorted(LOGIN_PROTOCOLS))
+def test_each_protocol_the_login_lane_serves_is_read(protocol):
+    assert parse_type('acme_db', login(protocol)).protocol == protocol
+
+
+@pytest.mark.parametrize('protocol', sorted(UNBUILT_PROTOCOLS))
+def test_a_protocol_the_engine_knows_and_the_proxy_has_no_terminator_for_is_refused_saying_which(protocol):
+    error = _refused(login(protocol), name='acme_db')
+    assert protocol in str(error) and 'does not have yet' in str(error)
+
+
+@pytest.mark.parametrize('protocol', ['oracle', 'Postgres', 5, None, ['postgres']])
+def test_a_protocol_no_one_knows_is_refused(protocol):
+    _refused({**login(), 'protocol': protocol}, name='acme_db', match='no login protocol')
+
+
+def test_without_a_protocol_its_tiers_are_an_http_types_which_takes_none():
+    _refused(login(protocol=None), name='acme_db', match='holds tiers, which only a login type')
+
+
+def test_what_every_type_shares_holds_for_a_login_type_too():
+    _refused({**login(), 'bogus': 1}, name='acme_db', match='holds bogus')
+    _refused(login(properties=[]), name='acme_db', match='properties')
+    _refused(login(label={'x': 1}), name='acme_db', match='label is text')
+    _refused({**login(), 'type': 'other'}, name='acme_db', match='names itself')
+
+
+@pytest.mark.parametrize(
+    'key, value',
+    [
+        ('allow', [{'url': '^/'}]),
+        ('deny', []),
+        ('bodyTargets', []),
+        ('clientBase', '/v1'),
+        ('usage', ''),
+        ('includeUsage', False),
+        ('authorize', 'google'),
+        ('token', 'google'),
+        ('refresh', 'google'),
+        # nor any member that picks the relay serving a type (E4): the login
+        # lane serves it whatever they say, so they are refused, not ignored
+        ('transport', 'grpc'),
+        ('transport', 'http'),
+        ('grpcServices', ['pkg.Service']),
+        ('unprefixed', True),
+        ('grpcMetadata', ['x-custom']),
+    ],
+)
+def test_a_login_type_takes_none_of_the_http_lanes_members(key, value):
+    _refused(login(**{key: value}), name='acme_db', match=f'holds {key}, which a login type does not take')
+
+
+@pytest.mark.parametrize(
+    'origin, match',
+    [
+        ('$host', 'origin is'),
+        ('postgres://db.example.com:5432', 'origin is'),
+        ({'host': '$host'}, 'names no port'),
+        ({'port': '$port'}, 'names no host'),
+        ({'host': '$host', 'port': '$port', 'database': 'x'}, 'holds database, which a login origin'),
+        ({'host': 'postgres://db.example.com', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db.example.com/x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'user@db.example.com', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db.example.com?x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db#x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db\\x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db x', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db\tx', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db\x7fx', 'port': '$port'}, "origin's host is one"),
+        ({'host': 'db-$host', 'port': '$port'}, "origin's host is one"),
+        ({'host': '$', 'port': '$port'}, "origin's host is one"),
+        ({'host': '', 'port': '$port'}, "origin's host is one"),
+        ({'host': 5, 'port': '$port'}, "origin's host is one"),
+        ({'host': '$nope', 'port': '$port'}, 'reads nope, which is no field'),
+        ({'host': '$host', 'port': 0}, "origin's port is one"),
+        ({'host': '$host', 'port': 65536}, "origin's port is one"),
+        ({'host': '$host', 'port': -1}, "origin's port is one"),
+        ({'host': '$host', 'port': '5432'}, "origin's port is one"),
+        ({'host': '$host', 'port': 5432.5}, "origin's port is one"),
+        ({'host': '$host', 'port': 5432.0}, "origin's port is one"),
+        ({'host': '$host', 'port': True}, "origin's port is one"),
+        ({'host': '$host', 'port': '$nope'}, 'reads nope, which is no field'),
+    ],
+)
+def test_a_login_origin_is_a_host_and_a_port_each_a_field_or_a_literal(origin, match):
+    _refused(login(origin=origin), name='acme_db', match=match)
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        # a host with a colon is read as an IPv6 address when the proxy logs in
+        'db.example.com:5432',
+        '10.0.0.5:5432',
+        '[::1]:5432',
+        ':1',
+        '1:2',
+        ':::',
+        '1::2::3',
+        '1:2:3:4:5:6:7:8:9',
+        '1:2:3:4:5:6:7',
+        '12345::1',
+        '::g',
+        '::ffff:10.0.0.256',
+        '::ffff:10.0.0.05',
+        '::ffff:10.0.0',
+        'fe80::1%eth0',
+        # brackets stand only around a whole IPv6 address
+        '[db.example.com]',
+        '[]',
+        '[',
+        '[::1',
+        '::1]',
+        'db[1]',
+        # ASCII only: an internationalised name is written in punycode, and
+        # a Unicode space or look-alike would load and never log in
+        'db name.example',
+        'db　name.example',
+        'db name.example',
+        'bücher.example',
+        'db．example.com',
+        '[::１]',
+        'аpple.example',
+    ],
+)
+def test_a_literal_host_is_a_host_name_or_an_ipv6_address(host):
+    _refused(login(origin={'host': host, 'port': 5432}), name='acme_db', match="origin's host is one")
+
+
+def test_a_login_type_has_an_origin():
+    _refused(login(origin=None), name='acme_db', match='origin is')
+
+
+#: A login placement with one member changed; None leaves it out.
+def _login_entry(**change):
+    entry = {**LOGIN[0], **change}
+    return [{key: value for key, value in entry.items() if value is not None}]
+
+
+@pytest.mark.parametrize(
+    'auth, match',
+    [
+        ([], 'auth is one login placement'),
+        ([LOGIN[0], LOGIN[0]], 'auth is one login placement'),
+        ('login', 'auth is one login placement'),
+        (['login'], 'auth entry 1 is an object'),
+        (
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $password'}],
+            "is of type login, .* not 'header'",
+        ),
+        ([{'type': ['login'], 'user': '$user', 'password': '$password'}], 'is of type login'),
+        (_login_entry(database='x'), 'holds database, which a login placement'),
+        (_login_entry(user=None), 'user is one'),
+        (_login_entry(user=''), 'user is one'),
+        (_login_entry(user='app_$user'), 'user is one'),
+        (_login_entry(user='$nope'), 'reads nope, which is no field'),
+        (_login_entry(password=None), 'password is one'),
+        (_login_entry(password='x$password'), 'password is one'),
+        (_login_entry(password='$nope'), 'reads nope, which is no field'),
+    ],
+)
+def test_a_login_types_auth_is_one_login_placement(auth, match):
+    _refused(login(auth=auth), name='acme_db', match=match)
+
+
+def test_a_login_type_has_its_auth():
+    _refused(login(auth=None), name='acme_db', match='auth is one login placement')
+
+
+def test_a_password_written_in_a_type_is_refused_and_never_repeated():
+    error = _refused(login(auth=_login_entry(password='hunter2')), name='acme_db', match='password is one')
+    assert 'hunter2' not in str(error)
+
+
+@pytest.mark.parametrize(
+    'tiers, match',
+    [
+        ({}, 'tiers is'),
+        ([], 'tiers is'),
+        ({'write': {'user': '$user', 'password': '$password'}}, 'tiers holds write; a login type has a read tier only'),
+        ({'read': '$readUser'}, 'the read tier is'),
+        ({'read': {'user': '$readUser', 'password': '$readPassword', 'database': 'x'}}, 'holds database, which a tier'),
+        ({'read': {'user': 'reader', 'password': '$readPassword'}}, 'each one'),
+        ({'read': {'user': '$readUser'}}, 'each one'),
+        ({'read': {'user': '$readUser', 'password': '$nope'}}, 'reads nope, which is no field'),
+    ],
+)
+def test_a_login_types_tiers_are_a_read_tier_of_two_fields(tiers, match):
+    _refused(login(tiers=tiers), name='acme_db', match=match)
+
+
+def _without_secret(name):
+    """The login type's fields, with ``name`` (None: none) saved in plain text, no ``secret: true``."""
+    properties = [field(each) for each in LOGIN_FIELDS] + [scopes_field()]
+    for prop in properties:
+        if prop['name'] == name:
+            del prop['secret']
+    return properties
+
+
+@pytest.mark.parametrize(
+    'plain, change, match',
+    [
+        ('password', {}, 'auth entry 1\'s password reads password, a field without "secret": true'),
+        ('readPassword', {}, 'the read tier\'s password reads readPassword, a field without "secret": true'),
+        # a field that is no password may be read as one only when it is secret
+        (None, {'auth': _login_entry(password='$user')}, 'password reads user, a field without'),
+        (None, {'tiers': {'read': {'user': '$readUser', 'password': '$host'}}}, 'password reads host, a field without'),
+    ],
+)
+def test_a_login_password_is_read_from_a_secret_field_only(plain, change, match):
+    # a field without secret: true is saved in plain text and listed with the connection
+    _refused(login(properties=_without_secret(plain), **change), name='acme_db', match=match)
+
+
+def test_a_login_password_in_a_secret_field_inside_a_group_is_read():
+    # the secret flag is found where the field is, as the engine expands it
+    group = {'name': 'login', 'properties': [{**field('password'), 'path': 'login.password'}]}
+    properties = [field(name) for name in LOGIN_FIELDS if name != 'password'] + [group, scopes_field()]
+    assert parse_type('acme_db', login(properties=properties)).login.password.names == ('password',)
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        [],
+        # in a group it is not the type's scopes: the engine and the proxy read it at the top only
+        [{'name': 'limits', 'properties': [{**scopes_field(), 'path': 'limits.scopes'}]}],
+    ],
+)
+def test_a_login_type_without_a_scopes_field_at_its_top_could_never_log_in_and_is_refused(extra):
+    properties = [field(name) for name in LOGIN_FIELDS] + extra
+    error = _refused(login(properties=properties), name='acme_db', match='has no acme_db.scopes')
+    assert 'could never log in' in str(error)
+
+
+def test_a_login_type_the_proxy_cannot_serve_is_left_out_with_its_reason_and_the_rest_load():
+    schemas = fixture_schemas()
+    schemas['redis_db'] = login('redis')
+    schemas['bad_db'] = login(auth=_login_entry(password='hunter2'))
+    table = CredentialTypes.from_mapping(schemas)
+    assert 'redis_db' not in table and 'does not have yet' in table.refusal('redis_db')
+    assert 'bad_db' not in table and 'password' in table.refusal('bad_db')
+    assert all(name in table for name in fixture_schemas())
+
+
+def test_a_login_connection_allows_its_tiers_and_its_databases():
+    assert allowed_scopes(fixture_types().get('postgres'), ['read', 'sales']) == {'read', 'sales'}
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        {'regions': REGIONS},
+        {'hostLabels': 1},
+        {'origin': 'https://$host.example.com'},
+        {'origin': 'https://$host.example.com', 'hostLabels': 2},
+    ],
+    ids=['regions', 'hostLabels', 'a host template', 'a host template with hostLabels'],
+)
+def test_a_login_type_takes_no_regions_or_host_template_since_its_lane_resolves_its_origin(extra):
+    # R269: the login lane resolves a login type's origin itself, from its {host, port}
+    _refused(login(**extra), match='is a login type, whose login lane resolves its origin itself')
+    # The shared login types have neither
+    assert all(not fixture_types().get(name).regions for name in ('postgres', 'mysql', 'mariadb'))
+
+
+# ==== Regions (R269) ======================================================================
+
+
+def test_a_type_with_regions_holds_them_in_order_the_first_its_default():
+    ctype = parse_type('acme', regional())
+    assert ctype.regions == (
+        Region('china', 'China (mainland)', 'https://cn.example.com/v2'),
+        Region('global', 'International', 'https://api.example.com/v1'),
+    )
+    assert (ctype.origin, ctype.origin_field, ctype.host_template) == ('', '', None)
+    # no region, an empty one or a blank one is the first; an id it offers is that one; another is none
+    assert [ctype.region(value).id for value in (None, '', '  ', 'global')] == ['china', 'china', 'china', 'global']
+    assert ctype.region('mars') is None and ctype.region(['global']) is None
+    # its fields are its own and the region field the engine adds
+    assert ctype.fields == ('apikey', 'region')
+    # a type without regions has none to pick
+    assert parse_type('acme', bearer()).region(None) is None
+
+
+def test_the_ported_providers_with_two_regions_default_to_their_former_origin():
+    types = fixture_types()
+    qianfan = types.get('qianfan')
+    assert [(r.id, r.origin) for r in qianfan.regions] == [
+        ('china', 'https://qianfan.baidubce.com/v2'),
+        ('global', 'https://api.baiduqianfan.ai/v1'),
+    ]
+    # each region's API version is its own base path, so qianfan has no clientBase
+    assert qianfan.client_base == '' and qianfan.origin == ''
+    for name, default, china in (
+        ('zai', 'https://api.z.ai', 'https://open.bigmodel.cn'),
+        ('moonshot', 'https://api.moonshot.ai', 'https://api.moonshot.cn'),
+        ('minimax', 'https://api.minimax.io', 'https://api.minimaxi.com'),
+    ):
+        ctype = types.get(name)
+        assert [(r.id, r.origin) for r in ctype.regions] == [('global', default), ('china', china)], name
+    assert (types.get('zai').client_base, types.get('moonshot').client_base) == ('/api/paas/v4', '/v1')
+    # every other type keeps its one origin
+    assert {t.name for t in types if t.regions} == {'qianfan', 'zai', 'moonshot', 'minimax'}
+
+
+def test_the_region_field_the_engine_adds_is_a_plain_enum_of_the_ids_by_label():
+    (region,) = [prop for prop in fixture_schemas()['qianfan']['properties'] if prop['name'] == 'region']
+    assert region == {
+        'name': 'region',
+        'path': 'region',
+        'type': 'string',
+        'title': 'Region',
+        'enum': [['china', 'China (mainland)'], ['global', 'International']],
+        'default': 'china',
+    }
+
+
+def test_s3_keeps_its_own_region_field_which_is_no_regions_types():
+    # "region" is the engine's only on a type with regions: S3's signing region is S3's own field
+    s3 = fixture_types().get('s3')
+    assert s3.regions == () and 'region' in s3.fields and s3.origin_field == 'endpoint'
+    (region,) = [prop for prop in fixture_schemas()['s3']['properties'] if prop['name'] == 'region']
+    assert region['default'] == 'us-east-1' and 'enum' not in region
+    # and a connection's value there is kept as it is
+    assert normalize_connection_fields(s3, {'region': 'eu-west-1'}) == {'region': 'eu-west-1'}
+
+
+#: Seventeen regions: one more than a type may offer.
+SEVENTEEN = [{'id': f'r{n}', 'label': f'R{n}', 'origin': f'https://r{n}.example.com'} for n in range(17)]
+
+
+@pytest.mark.parametrize(
+    'schema, match',
+    [
+        ({**regional(), 'origin': 'https://api.example.com'}, 'has no origin'),
+        (regional([]), 'lists 1 to 16'),
+        (regional(SEVENTEEN), 'lists 1 to 16'),
+        (regional({'china': REGIONS[0]}), 'lists 1 to 16'),
+        (regional([REGIONS[0], {**REGIONS[1], 'id': 'china'}]), 'which another region has'),
+        (regional([{**REGIONS[0], 'id': 'China'}]), 'has an id of'),
+        (regional([{**REGIONS[0], 'id': 'cn east'}]), 'has an id of'),
+        (regional([{**REGIONS[0], 'id': ''}]), 'has an id of'),
+        (regional([{**REGIONS[0], 'id': 'x' * 65}]), 'has an id of'),
+        (regional([{**REGIONS[0], 'label': ''}]), 'has a label'),
+        (regional([{**REGIONS[0], 'label': 7}]), 'has a label'),
+        (regional([{'id': 'china', 'label': 'China'}]), r'is \{id, label, origin\}'),
+        (regional([{**REGIONS[0], 'name': 'x'}]), r'is \{id, label, origin\}'),
+        (regional(['china']), r'is \{id, label, origin\}'),
+        (regional([{**REGIONS[0], 'origin': '$url'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://$host.example.com'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com/v2/$path'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com/v2?x=1'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com/v2#top'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com/v 2'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://user@cn.example.com/v2'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 'https://user:pw@cn.example.com'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 'http://cn.example.com/v2'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 'cn.example.com/v2'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com:0/v2'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 7}]), 'holding no'),
+    ],
+    ids=[
+        'beside an origin',
+        'none',
+        'seventeen',
+        'not a list',
+        'an id twice',
+        'an id in upper case',
+        'an id with a space',
+        'an empty id',
+        'an id too long',
+        'an empty label',
+        'a label that is no text',
+        'no origin',
+        'an unknown member',
+        'not an object',
+        'a field origin',
+        'a field in the host',
+        'a field in the path',
+        'a query',
+        'a fragment',
+        'a space',
+        'user information',
+        'user information and a password',
+        'plain http elsewhere than loopback',
+        'no scheme',
+        'port 0',
+        'an origin that is no text',
+    ],
+)
+def test_regions_the_engine_refuses_are_refused(schema, match):
+    _refused(schema, match=match)
+
+
+def test_a_region_origin_may_be_plain_http_on_loopback_and_carry_a_base_path():
+    local = [{'id': 'local', 'label': 'Here', 'origin': 'http://127.0.0.1:8080/api/v1/'}]
+    assert parse_type('acme', regional(local)).regions[0].origin == 'http://127.0.0.1:8080/api/v1/'
+
+
+def test_a_type_with_regions_holds_only_the_region_field_the_engine_adds():
+    # one it declares besides (the engine refuses it at load), or one not of the engine's shape
+    declared = regional()
+    declared['properties'].insert(0, field('region'))
+    _refused(declared, match='declares none of its own')
+    for change in ({'secret': True}, {'default': 'global'}, {'enum': [['china', 'China']]}, {'type': 'number'}):
+        schema = regional()
+        schema['properties'][-1] = {**schema['properties'][-1], **change}
+        _refused(schema, match='declares none of its own')
+    missing = regional()
+    missing['properties'].pop()
+    _refused(missing, match='declares none of its own')
+    # in a group, it is not the region field
+    grouped = regional()
+    grouped['properties'][-1] = {'name': 'more', 'properties': [region_field(REGIONS)]}
+    _refused(grouped, match='declares none of its own')
+    # nor a group named region at its top level beside it (a group has no path, but shares the name)
+    named = regional()
+    named['properties'].insert(0, {'name': 'region', 'properties': [field('apikey2')]})
+    _refused(named, match='declares none of its own')
+
+
+def test_a_placement_may_read_the_region_the_engine_adds():
+    # The region field is the type's like any other: a header may carry it
+    schema = regional()
+    schema['auth'] = [*BEARER, {'type': 'header', 'name': 'x-region', 'value': '$region'}]
+    ctype = parse_type('acme', schema)
+    assert ctype.auth[1].value.names == ('region',)
+    # ... but one the type declares itself is still refused
+    declared = regional()
+    declared['auth'] = schema['auth']
+    declared['properties'].insert(0, field('region'))
+    _refused(declared, match='declares none of its own')
+
+
+def test_a_type_with_regions_takes_no_frame_placement_since_a_frame_socket_opens_at_a_fixed_origin():
+    frame = {'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}
+    schema = regional()
+    schema['auth'] = [frame]
+    _refused(schema, match='frame has a fixed origin, not regions')
+
+
+#: Two regions at a service's root: one bare, one with a trailing "/" (no base path either way).
+ROOTS = [
+    {'id': 'eu', 'label': 'Europe', 'origin': 'https://s3.eu.example.com'},
+    {'id': 'us', 'label': 'United States', 'origin': 'https://s3.us.example.com/'},
+]
+
+
+def _signing(regions):
+    """A type with those regions whose requests are signed with aws-sigv4 (its signing region a literal)."""
+    values = {
+        'accessKeyId': '$accessKeyId',
+        'secretAccessKey': '$secretAccessKey',
+        'region': 'us-east-1',
+        'service': 's3',
+    }
+    schema = {**regional(regions), 'auth': [{'type': 'sign', 'sign': 'aws-sigv4', 'values': values}]}
+    schema['properties'] = [field('accessKeyId'), field('secretAccessKey'), region_field(regions)]
+    return schema
+
+
+def test_a_signing_type_with_regions_reaches_a_services_root_in_every_region():
+    ctype = parse_type('acme', _signing(ROOTS))
+    assert ctype.signing is not None and [region.id for region in ctype.regions] == ['eu', 'us']
+    # Its signer refuses a pathed endpoint at every request, so a base path in any region is refused at load
+    pathed = [ROOTS[0], {**ROOTS[1], 'origin': 'https://s3.us.example.com/v1'}]
+    _refused(
+        _signing(pathed),
+        match="region us's origin has a base path, which a signing type's requests cannot carry "
+        r'\(the signer refuses a pathed endpoint\)',
+    )
+
+
+# ==== Host templates (R269) ===============================================================
+
+
+def test_a_host_template_reads_one_plain_field_as_the_hosts_leftmost_labels():
+    ctype = parse_type('acme', templated())
+    assert ctype.host_template == HostTemplate('company', 'example.com', 1, 'api')
+    assert (ctype.origin, ctype.origin_field, ctype.regions) == ('', '', ())
+    assert parse_type('acme', templated(hostLabels=4)).host_template.labels == 4
+    deep = parse_type('acme', templated('https://$company.eu.api.example.co.uk'))
+    assert deep.host_template.suffix == 'eu.api.example.co.uk'
+    # a field with no default has none
+    schema = templated()
+    del schema['properties'][0]['default']
+    assert parse_type('acme', schema).host_template.default == ''
+
+
+def test_pipedrive_and_gmi_name_their_host_by_a_field_on_their_own_domain():
+    types = fixture_types()
+    pipedrive, gmi = types.get('pipedrive'), types.get('gmi')
+    assert pipedrive.host_template == HostTemplate('company', 'pipedrive.com', 1, 'api')
+    assert pipedrive.client_base == '/api' and pipedrive.fields == ('company', 'apikey')
+    (token,) = pipedrive.auth
+    assert (token.kind, token.name, token.value.text) == ('header', 'x-api-token', '$apikey')
+    assert gmi.host_template == HostTemplate('deployment', 'gmi-serving.com', 3, 'api')
+    assert gmi.client_base == '/v1' and gmi.usage == 'openai'
+    assert {t.name for t in types if t.host_template} == {'pipedrive', 'gmi'}
+
+
+S3_SIGN = {
+    'type': 'sign',
+    'sign': 'aws-sigv4',
+    'values': {'accessKeyId': '$apikey', 'secretAccessKey': '$apikey', 'region': '$apikey', 'service': 's3'},
+}
+
+
+@pytest.mark.parametrize(
+    'schema, match',
+    [
+        (templated('http://$company.example.com'), 'host template'),
+        (templated('https://$company.example.com:8443'), 'host template'),
+        (templated('https://$company.example.com/v1'), 'host template'),
+        (templated('https://$company.example.com?x=1'), 'host template'),
+        (templated('https://$company.example.com#top'), 'host template'),
+        (templated('https://user@$company.example.com'), 'host template'),
+        (templated('https://$company@example.com'), 'host template'),
+        (templated('https://$company.$company.example.com'), 'host template'),
+        (templated('https://api.$company.example.com'), 'host template'),
+        (templated('https://x$company.example.com'), 'host template'),
+        (templated('https://$company-eu.example.com'), 'host template'),
+        (templated('https://$company.com'), 'host template'),
+        (templated('https://$company.Example.com'), 'host template'),
+        (templated('https://$company.example..com'), 'host template'),
+        (templated('https://$company.-x.example.com'), 'host template'),
+        (templated('https://$nope.example.com'), 'reads nope, which is no field'),
+        (templated('https://$apikey.example.com'), 'not a plain string field'),
+        (bearer(origin='https://api.example.com', hostLabels=1), 'hostLabels is for a host template'),
+        (bearer(hostLabels=1), 'hostLabels is for a host template'),
+        (templated(hostLabels=0), 'hostLabels is 1 to 4'),
+        (templated(hostLabels=5), 'hostLabels is 1 to 4'),
+        (templated(hostLabels='2'), 'hostLabels is 1 to 4'),
+        (templated(hostLabels=True), 'hostLabels is 1 to 4'),
+        (templated(hostLabels=2.0), 'hostLabels is 1 to 4'),
+        ({**regional(), 'origin': 'https://$region.example.com'}, 'has no origin'),
+        ({**templated(), 'auth': [S3_SIGN]}, 'takes no sign or frame'),
+        (
+            {
+                **templated(),
+                'auth': [{'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}],
+            },
+            'takes no sign or frame',
+        ),
+    ],
+    ids=[
+        'http',
+        'a port',
+        'a path',
+        'a query',
+        'a fragment',
+        'user information before it',
+        'user information as it',
+        'two fields',
+        'not leftmost',
+        'not a whole label',
+        'a label longer than the field',
+        'a one-label suffix',
+        'an upper-case suffix',
+        'an empty suffix label',
+        'a suffix label starting with -',
+        'an undeclared field',
+        'a secret field',
+        'hostLabels beside a fixed origin',
+        'hostLabels beside a field origin',
+        'hostLabels 0',
+        'hostLabels 5',
+        'hostLabels as text',
+        'hostLabels as a flag',
+        'hostLabels as a fraction',
+        'with regions',
+        'with a signer',
+        'with a frame',
+    ],
+)
+def test_host_templates_the_engine_refuses_are_refused(schema, match):
+    _refused(schema, match=match)
+
+
+def test_a_host_templates_field_is_a_plain_string():
+    numeric = templated()
+    numeric['properties'][0]['type'] = 'number'
+    _refused(numeric, match='not a plain string field')
+
+
+def test_a_host_templates_field_is_one_field_at_the_types_top_level():
+    # A connection's fields are kept by path: in a group, the field's value would never be read
+    grouped = templated()
+    company = grouped['properties'].pop(0)
+    grouped['properties'].append({'name': 'more', 'properties': [{**company, 'path': 'more.company'}]})
+    _refused(grouped, match='origin reads company, which is not one top-level field of the type')
+    # ... nor once at the top and again in a group, nor at the top under another path
+    twice = templated()
+    twice['properties'].append({'name': 'more', 'properties': [{**twice['properties'][0], 'path': 'more.company'}]})
+    _refused(twice, match='not one top-level field of the type')
+    moved = templated()
+    moved['properties'][0] = {**moved['properties'][0], 'path': 'host'}
+    _refused(moved, match='not one top-level field of the type')
+    # the shared types' fields are
+    types = fixture_types()
+    assert (
+        types.get('pipedrive').host_template.field == 'company' and types.get('gmi').host_template.field == 'deployment'
+    )
+
+
+# ==== A connection's fields, as kept (R269) =============================================
+
+
+@pytest.mark.parametrize(
+    'pasted, kept',
+    [
+        ('acme', 'acme'),
+        ('ACME', 'acme'),
+        (' acme ', 'acme'),
+        ('acme.', 'acme'),
+        ('acme.pipedrive.com', 'acme'),
+        ('acme.pipedrive.com.', 'acme'),
+        ('https://acme.pipedrive.com/', 'acme'),
+        ('HTTPS://Acme.PipeDrive.COM', 'acme'),
+        ('http://acme.pipedrive.com', 'acme'),
+        ('https://acme.pipedrive.com/api', 'acme'),
+        ('https://acme.pipedrive.com/api/', 'acme'),
+        ('xn--bcher-kva', 'xn--bcher-kva'),
+    ],
+)
+def test_a_pasted_pipedrive_domain_is_kept_as_its_label(pasted, kept):
+    pipedrive = fixture_types().get('pipedrive')
+    assert normalize_connection_fields(pipedrive, {'company': pasted}) == {'company': kept}
+
+
+@pytest.mark.parametrize(
+    'pasted, kept',
+    [
+        ('https://x.gmi-serving.com/v1', 'x'),
+        ('https://x.gmi-serving.com/v1/', 'x'),
+        ('x.gmi-serving.com', 'x'),
+        ('a.b.c', 'a.b.c'),
+        ('https://A.b.gmi-serving.com', 'a.b'),
+    ],
+)
+def test_a_pasted_gmi_endpoint_is_kept_as_its_labels(pasted, kept):
+    gmi = fixture_types().get('gmi')
+    assert normalize_connection_fields(gmi, {'deployment': pasted, 'other': 1}) == {'deployment': kept, 'other': 1}
+
+
+@pytest.mark.parametrize(
+    'pasted',
+    [
+        'https://outside.example/v1',
+        'http://outside.example',
+        'https://a.b.outside.example',
+        'https://gmi-serving.com/v1',
+    ],
+)
+def test_a_pasted_url_off_the_templates_suffix_is_a_field_error_not_labels_under_it(pasted):
+    # A URL names a host: one off the suffix is refused, never read as labels the suffix is appended to
+    gmi = fixture_types().get('gmi')
+    with pytest.raises(ConnectionFieldError) as refused:
+        normalize_connection_fields(gmi, {'deployment': pasted})
+    assert refused.value.field == 'deployment' and pasted not in str(refused.value)
+    # Labels pasted with no scheme are labels: PINNED, evil.com stays under gmi-serving.com
+    assert normalize_connection_fields(gmi, {'deployment': 'outside.example'}) == {'deployment': 'outside.example'}
+    assert normalize_connection_fields(gmi, {'deployment': 'evil.com'}) == {'deployment': 'evil.com'}
+
+
+@pytest.mark.parametrize(
+    'pasted',
+    [
+        # Two labels where Pipedrive takes one. PINNED: refused, never sent to evil.com.pipedrive.com
+        'evil.com',
+        'https://acme.pipedrive.com/api/v1',
+        'https://acme.pipedrive.com/v1',
+        'https://acme.example.com',
+        'ftp://acme.pipedrive.com',
+        'https://acme.pipedrive.com?x=1',
+        'https://user@acme.pipedrive.com',
+        'acme:443',
+        'a b',
+        'a_b',
+        '-acme',
+        'acme-',
+        'a..b',
+        '%61cme',
+        'acmé',
+        'https://',
+        'x' * 64,
+        7,
+        ['acme'],
+    ],
+)
+def test_a_pipedrive_domain_that_is_no_one_label_is_a_field_error_naming_the_field(pasted):
+    pipedrive = fixture_types().get('pipedrive')
+    with pytest.raises(ConnectionFieldError) as refused:
+        normalize_connection_fields(pipedrive, {'company': pasted})
+    assert refused.value.field == 'company' and 'company' in str(refused.value)
+    assert str(pasted) not in str(refused.value)
+
+
+def test_an_empty_template_field_is_kept_for_its_default():
+    pipedrive = fixture_types().get('pipedrive')
+    for empty in ('', '  ', None):
+        assert normalize_connection_fields(pipedrive, {'company': empty}) == {'company': empty}
+    assert normalize_connection_fields(pipedrive, {}) == {}
+
+
+def test_a_region_the_type_does_not_offer_is_a_field_error_and_one_it_offers_or_none_is_kept():
+    qianfan = fixture_types().get('qianfan')
+    for kept in ({'region': 'global'}, {'region': 'china'}, {'region': ''}, {'region': None}, {}):
+        assert normalize_connection_fields(qianfan, kept) == kept
+    for unknown in ('mars', 'Global', ' china', 7):
+        with pytest.raises(
+            ConnectionFieldError, match='region is no region a qianfan connection offers: china, global'
+        ) as refused:
+            normalize_connection_fields(qianfan, {'region': unknown})
+        assert refused.value.field == 'region' and repr(unknown) not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    'value, labels',
+    [
+        ('acme', 'acme'),
+        ('ACME.', 'acme'),
+        ('a.b.c', 'a.b.c'),
+        ('xn--bcher-kva', 'xn--bcher-kva'),
+        ('a' * 63, 'a' * 63),
+        ('a.b.c.d', None),
+        ('a..b', None),
+        ('-a', None),
+        ('a-', None),
+        ('a#b', None),
+        ('a@b', None),
+        ('a:1', None),
+        ('a/b', None),
+        ('%2e', None),
+        ('a' * 64, None),
+        ('', None),
+        ('.', None),
+        ('ａ', None),
+        (None, None),
+    ],
+)
+def test_the_strict_half_holds_a_host_to_its_labels(value, labels):
+    assert host_labels(HostTemplate('company', 'example.com', 3), value) == labels
+
+
+def test_the_strict_half_holds_a_host_to_253_characters_with_its_suffix():
+    template = HostTemplate('company', 'example.com', 4)
+    longest = '.'.join(['a' * 63] * 3 + ['a' * (253 - 12 - 3 * 64)])
+    assert len(longest) + len('.example.com') == 253 and host_labels(template, longest) == longest
+    assert host_labels(template, longest + 'a') is None
+
+
+# ==== Values ==============================================================================
+
+
+def test_a_value_renders_every_field_it_names():
+    template = Template.parse('Key $id:$secret', 'value')
+    assert template.names == ('id', 'secret')
+    assert template.render({'id': 'a', 'secret': 'b'}.get) == 'Key a:b'
+
+
+def test_a_value_naming_a_field_the_connection_lacks_names_the_field():
+    with pytest.raises(FieldMissing) as missing:
+        Template.parse('Bearer $apikey', 'value').render({}.get)
+    assert missing.value.name == 'apikey'
+
+
+@pytest.mark.parametrize(
+    'text, label',
+    [
+        ('Bearer LBL', 'LBL'),
+        ('bearer LBL', 'LBL'),  # the literal text is compared without case
+        ('LBL', 'LBL'),  # a client that sent the label alone
+        ('Bearer  ', None),
+        (None, None),
+    ],
+)
+def test_the_label_in_a_slot_is_what_the_value_puts_its_field(text, label):
+    assert Template.parse('Bearer $apikey', 'value').label_in(text) == label
+
+
+def test_a_value_with_two_fields_or_none_carries_no_label():
+    assert Template.parse('$user:$password', 'value').label_in('LBL') is None
+    assert Template.parse('2023-06-01', 'value').label_in('LBL') is None
+
+
+def test_a_url_slot_is_split_from_the_path_only_when_a_label_sits_in_it():
+    ctype = parse_type(
+        'telegram', kind([{'type': 'url', 'value': '/bot$token'}], 'https://api.telegram.org', ('token',))
+    )
+    (url,) = ctype.placements('url')
+    label = '0123456789abcdef0123456789abcdef~bot_1~'
+    assert url.split_path(f'/bot{label}/sendMessage') == (label, '/sendMessage')
+    assert url.split_path(f'/bot{label}') == (label, '/')
+    # a raw token where the label belongs is not a label: nothing is split
+    assert url.split_path('/bot123:ABC/sendMessage') is None
+    assert url.split_path('/sendMessage') is None
+
+
+# ==== Origins and scopes ================================================================
+
+
+@pytest.mark.parametrize(
+    'origin, expected',
+    [
+        ('https://q.example.com', 'https://q.example.com'),
+        ('https://q.example.com:6333/', 'https://q.example.com:6333'),
+        ('http://localhost:11434/v1', 'http://localhost:11434/v1'),
+        ('ftp://q.example.com', None),
+        ('https://user:pw@q.example.com', None),
+        ('https://q.example.com?x=1', None),
+        ('https://q.example.com#x', None),
+        ('https://q.example.com:0', None),
+        ('https://q.example.com:99999', None),
+        ('https://q.example .com', None),
+        ('https://q.example.com\n', None),
+        ('//q.example.com', None),
+        ('', None),
+        (7, None),
+    ],
+)
+def test_a_connections_own_origin_is_an_http_url_with_no_user_query_or_fragment(origin, expected):
+    assert check_connection_origin(origin) == expected
+
+
+def test_a_connection_of_a_type_without_scopes_allows_nothing_whatever_its_row_holds():
+    assert allowed_scopes(parse_type('acme', bearer()), ['read']) == frozenset()
+    assert allowed_scopes(parse_type('acme', bearer(scoped=True)), ['read', 'docs']) == {'read', 'docs'}
+
+
+# ==== The table ===========================================================================
+
+
+def test_a_type_that_cannot_be_served_is_left_out_with_its_reason():
+    schemas = fixture_schemas()
+    schemas['s3'] = kind([{'type': 'sign', 'sign': 'aws-sigv4'}], 'https://s3.example')
+    table = CredentialTypes.from_mapping(schemas)
+    assert 's3' not in table and table.get('s3') is None
+    assert 'gives the aws-sigv4 signer no' in table.refusal('s3')
+    assert table.refusal('openai') is None and table.refusal('nobody') is None
+    assert 'openai' in table
+    with pytest.raises(CredentialTypeError, match='aws-sigv4'):
+        CredentialTypes.from_mapping(schemas, strict=True)
+
+
+def test_a_type_naming_a_kind_signer_or_built_in_by_a_list_is_left_out_and_the_rest_still_load():
+    schemas = fixture_schemas()
+    schemas['bad_kind'] = kind([{'type': ['header'], 'name': 'x', 'value': '$apikey'}])
+    schemas['bad_signer'] = kind([{'type': 'sign', 'sign': ['aws-sigv4']}])
+    schemas['bad_usage'] = bearer(usage=['openai'])
+    schemas['bad_flow'] = bearer(authorize=['google'])
+    table = CredentialTypes.from_mapping(schemas)
+    for name in ('bad_kind', 'bad_signer', 'bad_usage', 'bad_flow'):
+        assert name not in table and table.refusal(name)
+    assert all(name in table for name in fixture_schemas())
+
+
+def test_a_table_names_each_type_once_and_is_built_from_an_object():
+    ctype = parse_type('acme', bearer())
+    with pytest.raises(CredentialTypeError, match='twice'):
+        CredentialTypes([ctype, ctype])
+    with pytest.raises(CredentialTypeError, match='object'):
+        CredentialTypes.from_mapping(['acme'])
+
+
+def test_a_parsed_type_is_frozen():
+    ctype = parse_type('acme', bearer())
+    assert isinstance(ctype, CredentialType)
+    with pytest.raises(AttributeError):
+        ctype.origin = 'https://elsewhere.example'
+
+
+def test_without_the_engine_there_is_no_type_so_every_credential_fails_closed(monkeypatch):
+    # the egress package on its own: no rocketlib binding to ask
+    monkeypatch.setitem(__import__('sys').modules, 'rocketlib', None)
+    monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_built', None)
+    assert load_credential_types() == {}
+    assert 'openai' not in credential_types() and credential_types().get('qdrant') is None
+
+
+def test_the_engine_is_asked_once_it_declares_types_and_its_answer_is_kept_beside_the_table(monkeypatch):
+    # The engine reads its services once, as it starts: nothing is asked or compared again on a request
+    monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_built', None)
+    asked = []
+    schemas = fixture_schemas()
+
+    def ask():
+        asked.append(1)
+        return schemas
+
+    monkeypatch.setattr(module, '_ask_engine', ask)
+    table = credential_types()
+    answer = load_credential_types()
+    assert 'qdrant' in table
+    schemas['acme'] = bearer()
+    assert credential_types() is table and load_credential_types() is answer
+    assert 'acme' not in table and 'acme' not in answer
+    assert len(asked) == 1
+    # Shared by every caller, so none can change it for the others
+    with pytest.raises(TypeError):
+        answer['acme'] = bearer()
+
+    # Forgotten, both are built again from what the engine declares then, in the object every holder keeps
+    forget_credential_types()
+    assert 'acme' in table and 'acme' in load_credential_types() and credential_types() is table
+    assert len(asked) == 2
+
+
+def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fills_serves_it(monkeypatch):
+    # The proxy is built as the server starts and keeps the table it is handed: had the engine
+    # answered none by then, the same object must serve the engine's types once it declares them
+    monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_built', None)
+    registry = {}
+    asked = []
+
+    def ask():
+        asked.append(1)
+        return registry
+
+    monkeypatch.setattr(module, '_ask_engine', ask)
+    held = credential_types()
+    assert held.get('qdrant') is None and 'qdrant' not in held and load_credential_types() == {}
+    # Each empty answer is asked again
+    assert len(asked) == 3
+
+    # The registry fills: the object held all along serves it, and it is kept from then on
+    registry.update(fixture_schemas())
+    assert held.get('qdrant').scoped and 'qdrant' in load_credential_types()
+    kept = len(asked)
+    assert 'openai' in held and held.refusal('openai') is None and len(list(held)) == len(registry)
+    assert len(asked) == kept
+
+
+# ==== gRPC types and base64 placements ===================================================
+
+
+def _grpc(**extra):
+    """A gRPC type: its key in metadata, its services listed."""
+    schema = kind([{'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64'}])
+    schema.update({'transport': 'grpc', 'grpcServices': ['milvus.proto.milvus.MilvusService'], **extra})
+    return schema
+
+
+def test_a_grpc_type_lists_its_services_and_writes_its_key_in_base64():
+    ctype = parse_type('milvusish', _grpc())
+    assert ctype.transport == 'grpc'
+    assert ctype.grpc_services == ('milvus.proto.milvus.MilvusService',)
+    placement = ctype.auth[0]
+    assert placement.encoding == 'base64'
+    assert placement.encode(placement.value.render({'apikey': 'key-1'}.get)) == 'a2V5LTE='
+
+
+def test_an_http_type_is_the_default_and_may_base64_a_header():
+    basic = kind([{'type': 'header', 'name': 'authorization', 'value': 'user:$apikey', 'encoding': 'base64'}])
+    ctype = parse_type('basic', basic)
+    assert (ctype.transport, ctype.grpc_services) == ('http', ())
+    assert parse_type('plain', bearer()).auth[0].encoding == ''
+
+
+@pytest.mark.parametrize(
+    'value, slot, found',
+    [
+        ('$apikey', base64.b64encode(b'lbl:tok').decode(), 'lbl:tok'),
+        ('$apikey', ' ' + base64.b64encode(b'lbl').decode() + ' ', 'lbl'),
+        ('$apikey', 'not base64!', None),
+        ('$apikey', base64.b64encode(b'\xff\xfe').decode(), None),  # not UTF-8
+        ('$apikey', None, None),
+        ('Bearer $apikey', base64.b64encode(b'Bearer lbl').decode(), 'lbl'),
+    ],
+)
+def test_a_base64_slot_is_read_decoded_and_strictly(value, slot, found):
+    entry = {'type': 'header', 'name': 'authorization', 'value': value, 'encoding': 'base64'}
+    ctype = parse_type('b64', kind([entry]))
+    assert ctype.auth[0].slot_text(slot) == found
+
+
+def test_a_plain_slot_is_read_as_before():
+    ctype = parse_type('plain', bearer())
+    assert ctype.auth[0].slot_text('Bearer lbl') == 'lbl'
+
+
+@pytest.mark.parametrize(
+    'change, match',
+    [
+        ({'transport': 'websocket'}, 'transport is http or grpc'),
+        ({'transport': 1}, 'transport is http or grpc'),
+        ({'transport': 'http'}, 'grpcServices is for a type whose transport is grpc'),
+        ({'grpcServices': None}, 'lists the gRPC services it serves'),
+        ({'grpcServices': []}, 'lists the gRPC services it serves'),
+        ({'grpcServices': 'pkg.Service'}, 'lists the gRPC services it serves'),
+        ({'grpcServices': ['pkg..Service']}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg.1Service']}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg/Service']}, 'not a gRPC service name'),
+        ({'grpcServices': [1]}, 'not a gRPC service name'),
+        ({'grpcServices': ['pkg.S', 'pkg.S']}, 'names a service twice'),
+        ({'auth': [{'type': 'query', 'name': 'k', 'value': '$apikey'}]}, 'headers only, not query'),
+        ({'auth': [{'type': 'url', 'value': '/k$apikey'}]}, 'headers only, not url'),
+        ({'clientBase': '/v1'}, 'has no clientBase'),
+        ({'usage': 'openai'}, 'has no usage parser'),
+        ({'deny': [{'url': r'^/pkg\.S/Drop$', 'query': {'a': '^b$'}}]}, 'judge no query'),
+        ({'deny': [{'url': r'^/pkg\.S/Drop$', 'queryNames': '^a$'}]}, 'judge no query'),
+        # never served unprefixed too: that route is HTTP's
+        ({'unprefixed': True}, 'not served unprefixed'),
+        # an empty bodyTargets list too (the list check meets it first): a gRPC type has none at all
+        ({'bodyTargets': []}, 'bodyTargets'),
+        ({'grpcServices': ['a' * 257]}, 'not a gRPC service name'),
+        # the engine metadata it lets through: lower-case header names, never a credential or slot
+        ({'grpcMetadata': 'dbname'}, 'grpcMetadata lists the metadata names'),
+        ({'grpcMetadata': ['DbName']}, 'not a lower-case header name'),
+        ({'grpcMetadata': ['bad name']}, 'not a lower-case header name'),
+        ({'grpcMetadata': [1]}, 'not a lower-case header name'),
+        ({'grpcMetadata': ['authorization']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['x-rr-engine']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['cookie']}, 'a credential, one of its slots or a header the proxy writes'),
+        ({'grpcMetadata': ['x-a', 'x-a']}, 'names a header twice'),
+    ],
+)
+def test_a_grpc_type_the_relay_cannot_serve_is_refused(change, match):
+    schema = _grpc()
+    for key, value in change.items():
+        if value is None:
+            schema.pop(key, None)
+        else:
+            schema[key] = value
+    _refused(schema, match=match)
+
+
+def test_a_grpc_type_lists_the_engine_metadata_it_lets_through_and_an_http_type_none():
+    ctype = parse_type('milvusish', _grpc(grpcMetadata=['dbname', 'x-trace']))
+    assert ctype.grpc_metadata == ('dbname', 'x-trace')
+    assert parse_type('milvusish', _grpc()).grpc_metadata == ()
+    _refused(bearer(grpcMetadata=['x-trace']), match='grpcMetadata is for a type whose transport is grpc')
+    # a gRPC type's own slot is never let through as the engine sent it
+    # ... in whatever case the slot is written (the engine compares the same way)
+    for written in ('x-key', 'X-Key'):
+        slot = kind([{'type': 'header', 'name': written, 'value': '$apikey'}])
+        slot.update({'transport': 'grpc', 'grpcServices': ['pkg.S'], 'grpcMetadata': ['x-key']})
+        _refused(slot, match='one of its slots')
+
+
+def test_an_encoding_given_empty_is_refused_as_the_engine_refuses_it():
+    _refused(
+        kind([{'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': ''}], 'https://gw.example', ('apikey',)),
+        match="encoding '', not base64",
+    )
+
+
+def test_a_grpc_type_with_body_targets_is_refused():
+    schema = _grpc(bodyTargets=[{'url': '^/c/', 'method': 'POST', 'paths': ['/a']}])
+    schema['properties'].append(field('scopes', 'array'))
+    _refused(schema, match='has no bodyTargets')
+
+
+@pytest.mark.parametrize(
+    'entry, match',
+    [
+        ({'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': 'hex'}, "encoding 'hex', not base64"),
+        ({'type': 'header', 'name': 'a', 'value': '$apikey', 'encoding': True}, 'encoding True, not base64'),
+        ({'type': 'query', 'name': 'k', 'value': '$apikey', 'encoding': 'base64'}, 'encoding, which a query placement'),
+        ({'type': 'url', 'value': '/bot$apikey', 'encoding': 'base64'}, 'encoding, which a url placement'),
+    ],
+)
+def test_an_encoding_off_a_header_or_not_base64_is_refused(entry, match):
+    _refused(kind([entry], 'https://gw.example', ('apikey',)), match=match)
+
+
+def test_a_left_out_optional_placement_is_never_encoded():
+    from ai.egress.http_relay import render_auth
+    from ai.egress.identity import Grant
+
+    entry = {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64', 'optional': True}
+    ctype = parse_type('opt64', kind([entry]))
+    control = '=control/' + '0' * 32
+    assert render_auth(ctype, Grant(control, 'n', 'opt64', 'https://o.example', {'apikey': ''})).headers == ()
+    held = Grant(control, 'n', 'opt64', 'https://o.example', {'apikey': 'k'})
+    assert render_auth(ctype, held).headers == (('authorization', 'aw=='),)
+
+
+def test_a_service_two_types_claim_leaves_both_out_naming_the_other():
+    table = CredentialTypes.from_mapping(
+        {'a': _grpc(), 'b': _grpc(), 'c': _grpc(grpcServices=['other.Service']), 'plain': bearer()}
+    )
+    assert 'a' not in table and 'b' not in table
+    assert "'b' also does" in table.refusal('a') and "'a' also does" in table.refusal('b')
+    assert table.for_grpc_service('milvus.proto.milvus.MilvusService') is None
+    assert table.for_grpc_service('other.Service').name == 'c'
+    assert table.for_grpc_service('plain') is None and 'plain' in table
+
+
+def test_the_engines_table_answers_for_a_grpc_service(monkeypatch):
+    # a service of its own: the shipped milvus type claims MilvusService, and a
+    # second claim would leave both out (test_a_service_two_types_claim_...)
+    schemas = {**fixture_schemas(), 'echoish': _grpc(grpcServices=['test.echo.EchoService'])}
+    monkeypatch.setattr(module, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(module, '_built', None)
+    held = module.credential_types()
+    assert held.for_grpc_service('test.echo.EchoService').name == 'echoish'
+    assert held.for_grpc_service('milvus.proto.milvus.MilvusService').name == 'milvus'
+    assert held.for_grpc_service('grpc.health.v1.Health') is None
+
+
+@pytest.mark.parametrize('make', [regional, templated], ids=['regions', 'a host template'])
+def test_a_grpc_type_takes_no_regions_or_host_template_yet(make):
+    # R269 beside E4: the relay's origin rules were built for one fixed or field
+    # origin, so the combination is refused at load, as the engine refuses it
+    schema = make()
+    schema['auth'] = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+    schema.update({'transport': 'grpc', 'grpcServices': ['pkg.S']})
+    _refused(schema, match='a grpc type takes no regions or host template')
+    # the same type on HTTP loads
+    schema.pop('transport'), schema.pop('grpcServices')
+    parse_type('acme', schema)

@@ -23,6 +23,11 @@
 
 # ------------------------------------------------------------------------------
 # Interface implementation for the Milvus store
+#
+# The store holds no address and no key: its service declares a "milvus"
+# credential, so the server resolves the connection its caller's levels chose,
+# and the client reaches Milvus or Zilliz Cloud through the egress proxy's gRPC
+# listener, which writes the connection's key into each call's metadata.
 # ------------------------------------------------------------------------------
 # We now have real requirements, so load them before we start
 # loading our driver
@@ -45,12 +50,15 @@ import engLib
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from nodes.store_milvus.mode import is_local
+from ai.egress.client import Credential
+from ai.egress.grpc_sdk import grpc_address, grpc_channel_options, grpc_slot_value
 
 # Default batch size for bulk upsert operations
 DEFAULT_BULK_INSERT_BATCH_SIZE = 50
 
-# Default connection timeout in seconds
+# The client's timeout in seconds. pymilvus bounds the connection with it (the
+# Connect call, and a reconnect after the channel fails); a call that names no
+# timeout of its own (all but remove's delete) has no deadline.
 DEFAULT_TIMEOUT = 60
 
 # Plain reads (search, get, paths, count, render) see every write of this process at once, and
@@ -99,7 +107,6 @@ def _like_contains(text: str) -> str:
 
 
 class Store(DocumentStoreBase):
-    apikey: str = ''
     collection: str = ''
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
@@ -112,29 +119,23 @@ class Store(DocumentStoreBase):
     readConsistency: str = READ_CONSISTENCY
     levelChecked: bool = False
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], credential: Credential):
         """
-        Initialize the milvus vector store.
+        Initialize the milvus vector store on the node's connection at the egress proxy.
 
         Args:
             provider: The node's logical type.
-            config: The resolved node config (defaults applied, active branch flattened).
+            config: The resolved node config (defaults applied).
             bag: The endpoint's shared bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal). Its values go
+                straight into the client and are kept nowhere else.
         """
         # Init the base
         super().__init__(provider, config, bag)
 
         # Save our parameters
         self.collection = config['collection']
-
-        # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-        self.host = re.sub(r'^https?://', '', (config['host'] or '').strip()).rstrip('/')
-        self.port = config['port']
-
-        # The token exists on the cloud branch only
-        self.apikey = config.get('apikey')
-        if self.apikey is not None:
-            self.apikey = self.apikey.strip()
 
         self.threshold_search = config['score']
 
@@ -146,17 +147,26 @@ class Store(DocumentStoreBase):
         self.timeout = DEFAULT_TIMEOUT
         self.bulkInsertBatchSize = DEFAULT_BULK_INSERT_BATCH_SIZE
 
-        # Establish a connection to the Milvus instance with configurable timeout
+        # Connect through the proxy's gRPC listener: cleartext HTTP/2 on loopback
+        # (http://, so pymilvus opens no TLS channel). pymilvus takes no extra
+        # metadata, so the label and the engine's token ride where its token goes
+        # (it sends base64(token) as "authorization", which the proxy decodes,
+        # checks and replaces with the connection's key, or drops for a keyless
+        # one). The channel never follows the environment's HTTPS_PROXY, which
+        # names the proxy's CONNECT listener.
         try:
-            # Read the same way as the key check (IGlobal._credentials).
-            if not is_local(config):
-                # Init the store (host was stripped of protocol at line 87, so always add https://)
-                self.client = MilvusClient(uri=f'https://{self.host}', token=self.apikey, timeout=self.timeout)
-            else:
-                self.client = MilvusClient(uri=f'http://{self.host}:{self.port}', timeout=self.timeout)
+            self.client = MilvusClient(
+                uri=f'http://{grpc_address(credential)}',
+                token=grpc_slot_value(credential),
+                grpc_options=dict(grpc_channel_options()),
+                timeout=self.timeout,
+            )
         except Exception as e:
             self.client = None
-            raise Exception(f'Failed to connect to Milvus at {self.host}: {e}') from e
+            # By its kind only, never its text, and not chained: pymilvus's own
+            # error can quote its connection settings, the token among them,
+            # which here carries the label and the engine's token
+            raise Exception(f'Failed to connect to Milvus through the egress proxy ({type(e).__name__})') from None
 
         return
 
@@ -170,7 +180,6 @@ class Store(DocumentStoreBase):
         self.renderChunkSize = 0
         self.similarity = 'COSINE'
         self.client = None
-        self.apikey = None
 
     def _doesCollectionExist(self) -> bool:
         """

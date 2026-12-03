@@ -1110,16 +1110,20 @@ class FileStore:
             raise StorageError(f'Cannot delete file while it is open for writing: {path}')
         await self._store.delete_file(full_path)
 
-    async def list_dir(self, path: str = '') -> dict:
+    async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
         """
         List immediate children of a directory.
 
         Args:
             path: Relative directory path (default: account root).
+            with_info: False lists names and types only, without the one
+                stat per file that ``size`` and ``modified`` cost (a caller
+                that matches names in a directory of many files).
 
         Returns:
             Dict with keys: entries (list of {name, type, size?, modified?}), count.
-            File entries include size (bytes) and modified (epoch timestamp).
+            File entries include size (bytes) and modified (epoch timestamp)
+            unless ``with_info`` is False.
         """
         prefix = self._full_path(path)
         if not prefix.endswith('/'):
@@ -1153,7 +1157,7 @@ class FileStore:
         for name in sorted(entries_map):
             meta = entries_map[name]
             entry: dict = {'name': name, 'type': meta['type']}
-            if meta['type'] == 'file':
+            if meta['type'] == 'file' and with_info:
                 try:
                     file_info = await self._store.get_file_info(meta['full_path'])
                     entry['size'] = file_info['size']

@@ -80,6 +80,7 @@ from .client import (
 # Pipeline types: the structures that describe a pipeline's topology — its
 # components and the connections wired between them.
 from .pipeline import (
+    AppPipeRef,
     BillingPlan,
     PipeStoreBilling,
     PipeStoreBlock,
@@ -165,14 +166,21 @@ from .account import (
     TeamMemberParams,
 )
 
-# Credential types: the per-node credential picker's keyring (no secret in any).
+# Credential types: the keyring's connections and each level's choices (no secret in any).
 from .credentials import (
+    AgentConnections,
+    AgentNode,
+    ConnectionLevel,
+    ConnectionsContext,
+    ConnectionsTeam,
     CredentialRecord,
     CredentialScope,
     CredentialStatus,
     CredentialSummary,
     CredentialTestResult,
-    NodeCredentialState,
+    CredentialTypeInfo,
+    NodeChoiceChange,
+    NodeChoices,
 )
 
 # Deploy types: teams-as-environments deployment records.
@@ -222,6 +230,22 @@ from .billing import (
     PublicationUsage,
     TransactionsResult,
     UsageRollup,
+    BillingHistoryItem,
+    BillingHistoryPage,
+    CatalogCost,
+    EarningsResult,
+    EarningsRow,
+    EarningsTotals,
+    Payout,
+    PublicationShares,
+    SubscribeResult,
+    TokenLot,
+    UsageDayResult,
+    UsageDaysResult,
+    UsageDayTotal,
+    UsageGroupBy,
+    UsageRow,
+    UsageTotal,
 )
 
 # Service types: shapes for service discovery responses, slot/lane descriptors,
@@ -260,6 +284,7 @@ __all__ = [
     'AppManifestEntry',
     'DevEntry',
     # Pipeline types
+    'AppPipeRef',
     'BillingPlan',
     'PipeStoreBilling',
     'PipeStoreBlock',
@@ -336,12 +361,19 @@ __all__ = [
     'TeamAssignment',
     'TeamMemberParams',
     # Credential types
+    'AgentConnections',
+    'AgentNode',
+    'ConnectionLevel',
+    'ConnectionsContext',
+    'ConnectionsTeam',
     'CredentialRecord',
     'CredentialScope',
     'CredentialStatus',
     'CredentialSummary',
     'CredentialTestResult',
-    'NodeCredentialState',
+    'CredentialTypeInfo',
+    'NodeChoiceChange',
+    'NodeChoices',
     # Deploy types
     'AppVerifyCheck',
     'AppVerifyReport',
@@ -384,4 +416,20 @@ __all__ = [
     'PublicationUsage',
     'TransactionsResult',
     'UsageRollup',
+    'BillingHistoryItem',
+    'BillingHistoryPage',
+    'CatalogCost',
+    'EarningsResult',
+    'EarningsRow',
+    'EarningsTotals',
+    'Payout',
+    'PublicationShares',
+    'SubscribeResult',
+    'TokenLot',
+    'UsageDayResult',
+    'UsageDaysResult',
+    'UsageDayTotal',
+    'UsageGroupBy',
+    'UsageRow',
+    'UsageTotal',
 ]

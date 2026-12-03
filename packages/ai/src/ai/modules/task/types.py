@@ -44,10 +44,28 @@ All enumerations provide type-safe constants preventing invalid state transition
 and ensuring consistent event handling across the distributed system.
 """
 
+import os
 from enum import Enum
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import quote, urlencode
 
 from ai.constants import CONST_TASK_CANCELLED_CODE
+
+#: The cloud app the link opens, with Settings at the Agent Connections
+#: group (a built-in group of the shell's Settings, listed in every app).
+CONNECTIONS_APP_ID = 'rocketride.pipeBuilder'
+
+#: The query parameter the cloud shell opens Settings by, at the section it
+#: names (``packages/shell/src/util/settingsLink.ts``).
+SETTINGS_LINK_PARAM = 'settings'
+
+#: The Agent Connections group's Agents page, the link's section without an agent.
+CONNECTIONS_LANDING_SECTION = 'agent-connections:agents'
+
+#: An agent's section id is this prefix and its key, as ``encodeURIComponent``
+#: writes it (the client SDKs' ``agentConnectionsSection`` /
+#: ``agent_connections_section``, which the shell's Settings names it by).
+CONNECTIONS_AGENT_SECTION = 'agent-connections:agent:'
 
 
 class EngineState(Enum):
@@ -170,7 +188,9 @@ class TaskError(RuntimeError):
       no keyring row the caller picked, and none could be picked for them
       (egress proxy plan §4, credentials add-on spec §6); ``missing`` rides
       the error packet, one ``{node, type, reason}`` per node, so a client
-      asks for those nodes alone, all at once
+      asks for those nodes alone, all at once. ``pipelineKey`` names the
+      agent whose choices the run read, and ``authUrl`` the page where they
+      are made, on a host with a public origin only (:func:`connections_url`)
 
     Extra keyword fields (``field``, ``address``, ``sources``, …) become
     attributes so a caller can classify on more than the code. Only the ones
@@ -196,7 +216,7 @@ class TaskError(RuntimeError):
     #: the prose. A field not named here stays on the exception only.
     WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {
         ENV_CHANGED: ('names',),
-        AUTH_REQUIRED: ('missing',),
+        AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):
@@ -208,6 +228,14 @@ class TaskError(RuntimeError):
         # Step 2: every extra field, readable by name on the exception
         for name, value in fields.items():
             setattr(self, name, value)
+
+        # Step 3: a refusal for credentials points at the page where they are
+        # chosen, derived here so every raise carries it; a host with no
+        # public origin has no such page, and the field stays off
+        if code == self.AUTH_REQUIRED and 'authUrl' not in fields:
+            url = connections_url(fields.get('pipelineKey'))
+            if url:
+                self.authUrl = url
 
     def wire_fields(self) -> Dict[str, Any]:
         """
@@ -231,3 +259,70 @@ class TaskError(RuntimeError):
             value = getattr(self, name)
             fields[name] = list(value) if isinstance(value, (list, tuple)) else value
         return fields
+
+
+class SessionChanged(PermissionError):
+    """
+    A handler's session was replaced while it awaited, so what it began is refused (R314).
+
+    A second ``auth`` on a connection replaces ``_account_info`` and bumps
+    ``_session_epoch`` (``TaskConn._end_session``) while handlers dispatched
+    under the previous session may still be suspended at an await. A handler
+    that takes its identity from one snapshot and refuses with this before
+    it commits its effect never mixes two sessions: one session's team or
+    org beside another's user, credential or resolved target.
+
+    The message says the session changed and what to do again. It quotes no
+    identity and no value, so it is never redacted (``on_rrext_validate``
+    raises it as it is, even when its pipeline carried resolved values).
+    """
+
+
+def require_session(conn: Any, epoch: int, message: str) -> None:
+    """
+    Refuse unless the connection's session is still the one a handler snapshotted.
+
+    Args:
+        conn: The connection (a ``TaskConn``).
+        epoch: ``conn._session_epoch`` as the handler read it with its
+            snapshot of ``conn._account_info``, before its first await.
+        message: The refusal: that the session changed, and what to do again.
+
+    Raises:
+        SessionChanged: The epoch moved: the session was ended or replaced.
+    """
+    if getattr(conn, '_session_epoch', 0) != epoch:
+        raise SessionChanged(message)
+
+
+def connections_url(pipeline_key: Optional[str] = None) -> Optional[str]:
+    """
+    Where a person chooses the connections an agent's nodes use: the cloud's Settings, at Agent Connections.
+
+    Only a host with a public origin has that page to point at: ``RR_APP_URL``
+    pins it, on SaaS only. OSS and desktop engines get none; their clients
+    open their own Settings. The link opens the Rocket Builder app with
+    Settings at the agent's page (the shell's ``settings`` deep link; the
+    group is built into the shell's Settings).
+
+    Args:
+        pipeline_key: The agent's key (``task_credentials.pipeline_key``);
+            None or '' opens the group's Agents page instead.
+
+    Returns:
+        ``<RR_APP_URL>/?appid=rocketride.pipeBuilder&settings=<section>``, or
+        None when ``RR_APP_URL`` is not set.
+    """
+    # Step 1: no public origin, no page to point at
+    origin = os.environ.get('RR_APP_URL', '').rstrip('/')
+    if not origin:
+        return None
+
+    # Step 2: the agent's section, its key escaped as encodeURIComponent
+    # escapes it (the section id the UI builds), or the Agents page
+    if pipeline_key:
+        section = CONNECTIONS_AGENT_SECTION + quote(pipeline_key, safe="!~*'()")
+    else:
+        section = CONNECTIONS_LANDING_SECTION
+    query = urlencode({'appid': CONNECTIONS_APP_ID, SETTINGS_LINK_PARAM: section})
+    return f'{origin}/?{query}'

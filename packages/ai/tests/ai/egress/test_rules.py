@@ -1,0 +1,1047 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""Unit tests for ai.egress.rules: a type's allow and deny rules, the shared qdrant type's own, and the paths no rule is tried on."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from ai.egress.rules import (
+    ANY_MEMBER,
+    BodyShapeError,
+    Repeat,
+    RuleError,
+    RuleSet,
+    compile_pattern,
+    parse_body_path,
+    parse_body_target,
+    parse_body_targets,
+    parse_rules,
+    path_ambiguity,
+    query_pairs,
+    reversed_range,
+    scopes_alternation,
+    target_refusal,
+    usable_target,
+)
+
+GET, POST, PUT, DELETE, HEAD = 'GET', 'POST', 'PUT', 'DELETE', 'HEAD'
+
+#: The shared credential types, the file the engine parses: the qdrant rules tested here are its own.
+SHARED_TYPES = Path(__file__).resolve().parents[5] / 'nodes' / 'src' / 'nodes' / 'core' / 'services.credentials.json'
+
+
+def _headers(**values):
+    """Every value a request carries for a header, by lowercase name (``x_mode`` for ``x-mode``)."""
+    table = {
+        name.replace('_', '-'): list(found) if isinstance(found, list) else [found] for name, found in values.items()
+    }
+    return lambda name: table.get(name, [])
+
+
+def _rules(allow=None, deny=(), scoped=False):
+    """A type's rules from their declared form."""
+    return RuleSet(
+        parse_rules(allow, 'allow', allow=True) if allow is not None else None,
+        parse_rules(list(deny), 'deny', allow=False),
+        scoped,
+    )
+
+
+def _permits(rules, method, path, targets=(), headers=None, query=''):
+    return rules.matcher(targets).permits(method, path, headers or _headers(), query_pairs(query))
+
+
+def _shared_rules(name):
+    """
+    A shared type's rules, read from the file the engine parses.
+
+    The file's comments are whole lines starting with ``//``, which are
+    dropped; a comment anywhere else makes ``json.loads`` fail loudly rather
+    than be misread. A field at ``<type>.scopes`` makes the type one with scopes.
+    """
+    lines = SHARED_TYPES.read_text(encoding='utf-8').splitlines()
+    shared = json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
+    schema = shared['credentials'][name]
+    return _rules(schema.get('allow'), schema.get('deny', ()), scoped=f'{name}.scopes' in schema['properties'])
+
+
+QDRANT = _shared_rules('qdrant')
+
+
+# ==== Allow, deny, scopes ===============================================================
+
+
+def test_a_type_with_no_rules_and_no_scopes_lets_every_request_through():
+    rules = _rules()
+    assert not rules.enforced
+    assert _permits(rules, DELETE, '/anything/at/all')
+
+
+def test_a_type_with_scopes_and_no_allow_list_allows_nothing():
+    rules = _rules(scoped=True)
+    assert rules.enforced
+    assert not _permits(rules, GET, '/collections/docs', targets=('docs',))
+
+
+def test_with_an_allow_list_a_request_must_match_one_of_its_rules():
+    rules = _rules(allow=[{'url': '^/v1/chat/', 'method': 'POST'}, {'url': '^/v1/models$', 'method': ['GET', 'HEAD']}])
+    assert _permits(rules, POST, '/v1/chat/completions')
+    assert _permits(rules, 'HEAD', '/v1/models')
+    assert not _permits(rules, GET, '/v1/chat/completions')
+    assert not _permits(rules, GET, '/v1/files')
+
+
+def test_deny_wins_over_allow():
+    rules = _rules(
+        allow=[{'url': '^/collections/($scopes)(/|$)'}],
+        deny=[{'url': '^/collections/[^/]+/?$', 'method': 'DELETE'}],
+        scoped=True,
+    )
+    assert _permits(rules, GET, '/collections/docs', targets=('docs',))
+    assert not _permits(rules, DELETE, '/collections/docs', targets=('docs',))
+    assert _permits(rules, DELETE, '/collections/docs/points', targets=('docs',))
+
+
+def test_a_deny_list_alone_leaves_everything_else_allowed():
+    rules = _rules(deny=[{'url': '^/admin(/|$)'}])
+    assert _permits(rules, GET, '/v1/models')
+    assert not _permits(rules, GET, '/admin/keys')
+
+
+def test_scopes_stand_for_the_granted_targets_only():
+    assert _permits(QDRANT, GET, '/collections/docs/points', targets=('docs', 'notes'))
+    assert _permits(QDRANT, POST, '/collections/notes', targets=('docs', 'notes'))
+    assert not _permits(QDRANT, GET, '/collections/secret/points', targets=('docs',))
+    # a prefix of a target is not the target, nor is a target followed by more
+    assert not _permits(QDRANT, GET, '/collections/doc/points', targets=('docs',))
+    assert not _permits(QDRANT, GET, '/collections/docsx', targets=('docs',))
+    # the cluster's listing names every collection on it, so it is no granted target's
+    assert not _permits(QDRANT, GET, '/collections', targets=('docs',))
+
+
+def test_with_no_target_a_rule_naming_scopes_matches_nothing():
+    assert not _permits(QDRANT, GET, '/collections/docs')
+    assert not _permits(QDRANT, GET, '/collections')
+
+
+@pytest.mark.parametrize(
+    'target, path, permitted',
+    [
+        ('a.b', '/collections/a.b/points', True),
+        ('a.b', '/collections/aXb/points', False),  # "." is escaped, never "any character"
+        ('a|b', '/collections/a|b', True),
+        ('a|b', '/collections/a', False),  # "|" is escaped, never an alternation
+        ('a)(', '/collections/a)(', True),
+        ('my docs', '/collections/my%20docs/points', True),  # as a client escapes it
+        ('Docs-2', '/collections/Docs-2', True),
+        ('.*', '/collections/anything', False),
+    ],
+)
+def test_targets_are_escaped_into_the_rule(target, path, permitted):
+    assert _permits(QDRANT, GET, path, targets=(target,)) is permitted
+
+
+@pytest.mark.parametrize('target', ['a/b', 'a\\b', '.', '..', '', 'a\nb', 7])
+def test_a_target_that_could_span_segments_is_never_matched(target):
+    # a target "a/b" would grant collection "a" at /collections/a/b/...
+    assert scopes_alternation([target]) is None
+    assert not _permits(QDRANT, GET, '/collections/a/b/points', targets=(target,))
+
+
+@pytest.mark.parametrize(
+    'target, path',
+    [
+        ('a%62', '/collections/a%62/points'),  # a server routes this as "ab"
+        ('a%62', '/collections/a%2562/points'),  # the target escaped as a client would
+        ('a%62', '/collections/ab/points'),
+        ('100%', '/collections/100%25/points'),
+    ],
+)
+def test_a_target_holding_an_escape_is_never_matched(target, path):
+    # A server decodes "%" before it routes, so a target holding one could reach another collection
+    assert scopes_alternation([target]) is None
+    assert not _permits(QDRANT, GET, path, targets=(target,))
+    # Beside it, the connection's other targets are matched as ever
+    assert _permits(QDRANT, GET, '/collections/docs/points', targets=(target, 'docs'))
+    assert not _permits(QDRANT, GET, path, targets=(target, 'docs'))
+
+
+@pytest.mark.parametrize('name', ['docs', 'My Collection', 'gmail.send', 'a.b', '...', 'Ünïcode'])
+def test_a_name_that_is_one_path_segment_is_a_usable_target(name):
+    assert usable_target(name)
+
+
+def test_the_refusal_of_a_target_names_the_field_never_the_value():
+    for field in ('scopes', 'fields.scopes', '"collection"'):
+        refusal = target_refusal(field)
+        assert refusal.startswith(f'{field} holds a name the egress proxy cannot match in a path')
+    # Every kind of name usable_target refuses is named in it, so a person knows what to change
+    assert all(f'"{part}"' in target_refusal('scopes') for part in ('/', '\\', '%', '.', '..'))
+
+
+def test_scopes_become_one_group_whatever_the_author_wrote_around_them():
+    rules = _rules(allow=[{'url': '^/c/$scopes/x$'}], scoped=True)
+    # without the group, "a|b" would split the whole expression in two
+    assert _permits(rules, GET, '/c/b/x', targets=('a', 'b'))
+    assert not _permits(rules, GET, '/c/b', targets=('a', 'b'))
+
+
+def test_header_rules_match_every_value_to_allow_and_any_value_to_deny():
+    rules = _rules(
+        allow=[{'url': '^/', 'header': {'Content-Type': '^application/json(;|$)'}}],
+        deny=[{'header': {'x-mode': '^admin$'}}],
+    )
+    assert _permits(rules, POST, '/x', headers=_headers(content_type='application/json; charset=utf-8'))
+    # absent, or sent twice with one value that does not match: not allowed
+    assert not _permits(rules, POST, '/x', headers=_headers())
+    assert not _permits(rules, POST, '/x', headers=_headers(content_type=['application/json', 'text/html']))
+    # a deny value hidden behind another one still denies
+    assert not _permits(rules, POST, '/x', headers=_headers(content_type='application/json', x_mode=['user', 'admin']))
+
+
+def test_query_rules_match_every_value_to_allow_and_any_value_to_deny():
+    rules = _rules(allow=[{'url': '^/c', 'query': {'restype': '^container$'}}], deny=[{'query': {'comp': '^acl$'}}])
+    assert _permits(rules, GET, '/c', query='restype=container&comp=list')
+    # absent, a value that does not match, or sent twice with one that does not: not allowed
+    assert not _permits(rules, GET, '/c')
+    assert not _permits(rules, GET, '/c', query='restype=Container')
+    assert not _permits(rules, GET, '/c', query='restype=container&restype=blob')
+    # names are read in lower case and values decoded, so neither a spelling nor an escape slips past
+    assert _permits(rules, GET, '/c', query='RESTYPE=contain%65r')
+    # a deny value hidden behind another one still denies
+    assert not _permits(rules, GET, '/c', query='restype=container&comp=list&comp=acl')
+
+
+def test_query_names_must_all_match_to_allow_and_one_is_enough_to_deny():
+    rules = _rules(
+        allow=[{'url': '^/b/?$', 'queryNames': '^(list-type|prefix)$'}, {'url': '^/b/.'}],
+        deny=[{'url': '^/b/.', 'queryNames': '^acl$'}],
+        scoped=False,
+    )
+    # a bucket with no query, or only the parameters the rule names
+    assert _permits(rules, GET, '/b') and _permits(rules, GET, '/b/', query='list-type=2&prefix=a')
+    # any parameter it does not name, in any case, a name with no value included
+    assert not _permits(rules, GET, '/b', query='list-type=2&policy')
+    assert not _permits(rules, GET, '/b', query='Policy')
+    # an object, which an allow rule takes: the deny alone refuses ?acl, among other parameters or by itself
+    assert _permits(rules, GET, '/b/key', query='versionId=1')
+    assert not _permits(rules, GET, '/b/key', query='versionId=1&acl')
+    assert not _permits(rules, GET, '/b/key', query='ACL')
+
+
+@pytest.mark.parametrize(
+    'rule, match',
+    [
+        ({'url': '^/', 'query': []}, 'query is an object'),
+        ({'url': '^/', 'query': {}}, 'query is an object'),
+        ({'url': '^/', 'query': {'a b': '^x'}}, 'not a parameter name'),
+        ({'url': '^/', 'query': {'a': 'x'}}, 'anchored'),
+        ({'url': '^/', 'query': {'a': '^($scopes)'}}, 'stands only in a url'),
+        ({'url': '^/', 'queryNames': 'acl'}, 'anchored'),
+        ({'url': '^/', 'queryNames': '^($scopes)$'}, 'stands only in a url'),
+        ({'url': '^/', 'queryNames': ['^a$']}, 'regular expression'),
+        ({'url': '^/', 'queries': {'a': '^x'}}, 'url, method, header, query and queryNames'),
+    ],
+)
+def test_a_query_condition_that_is_not_well_formed_is_refused(rule, match):
+    with pytest.raises(RuleError, match=match):
+        parse_rules([rule], 'allow', allow=True)
+
+
+# ==== A reversed range, refused by both parsers =======================================
+
+#: Patterns with a reversed range in a class, and the range as the refusal names it. libc++'s
+#: std::regex accepts each (it matches nothing), so the engine's reversedRange finds them itself
+#: (services.cpp, its test "a reversed range is refused by the engine, not the library"), and this
+#: side refuses the same ones in the same words before RE2 is asked.
+REVERSED_RANGES = [
+    (r'^/c/[z-a]', 'z-a'),
+    (r'^/c/[^z-a]', 'z-a'),
+    (r'^/c/[0-9b-a]', 'b-a'),
+    (r'^/c/[a-z-0z-a]', 'z-a'),
+    (r'^/c/[\x5a-\x41]', r'\x5a-\x41'),
+    (r'^/c/[a-\]]', r'a-\]'),
+    (r'^/c/[\]-\-]', r'\]-\-'),
+    (r'^/c/[\n-\t]', r'\n-\t'),
+    ('^/c/[é-z]', 'é-z'),
+    (r'^/c/[a]/[z-a]', 'z-a'),
+    # A named element's "]" does not end the class
+    (r'^/c/[[:alpha:]z-a]', 'z-a'),
+    # ... and a member with no value starts no range
+    (r'^/c/[[:alpha:]-z-a]', 'z-a'),
+]
+
+#: Patterns that still load: an escaped "-" is no range, an escaped "]" starts one, "-" first or
+#: last is itself, a "-" after a range is itself, a negated class, an escaped "[" opens no class.
+CLASSES_THAT_LOAD = [
+    r'^/c/[a\-z]',
+    r'^/c/[\]-a]',
+    r'^/c/[\]a]',
+    r'^/c/[-a]',
+    r'^/c/[a-]',
+    r'^/c/[a-z-0]',
+    r'^/c/[^/]+$',
+    r'^/c/[\--/]',
+    r'^/c/[+--]',
+    r'^/c/[\x41-\x5a]',
+    r'^/c/[a-a]',
+    r'^/c/\[z-a\]',
+    r'^/c/[[:alpha:]a-z]',
+    r'^/c/[[:digit:]]',
+]
+
+
+@pytest.mark.parametrize('pattern, span', REVERSED_RANGES)
+def test_a_reversed_range_is_refused_in_the_engines_words_before_re2_is_asked(pattern, span):
+    message = f'"{pattern}" has a reversed range {span} in a class'
+    assert reversed_range(pattern) == message
+    with pytest.raises(RuleError) as refused:
+        parse_rules([{'url': pattern}], 'allow', allow=True)
+    assert str(refused.value) == f"allow rule 1's url {message}"
+
+
+def test_a_reversed_range_is_refused_in_a_header_a_query_parameter_and_query_names():
+    for rule, where in [
+        ({'header': {'x-mode': '^[9-0]'}}, 'deny rule 1\'s header "x-mode" "^[9-0]"'),
+        ({'query': {'comp': '^[9-0]'}}, 'deny rule 1\'s query "comp" "^[9-0]"'),
+        ({'queryNames': '^[9-0]'}, 'deny rule 1\'s queryNames "^[9-0]"'),
+    ]:
+        with pytest.raises(RuleError) as refused:
+            parse_rules([rule], 'deny', allow=False)
+        assert str(refused.value) == f'{where} has a reversed range 9-0 in a class'
+
+
+@pytest.mark.parametrize('pattern', CLASSES_THAT_LOAD)
+def test_a_class_with_no_reversed_range_loads(pattern):
+    assert reversed_range(pattern) is None
+    parse_rules([{'url': pattern}], 'allow', allow=True)
+
+
+def test_a_range_ending_in_a_class_escape_is_left_to_re2_which_refuses_it():
+    # MSVC's and libc++'s std::regex refuse it too: the engine says "is not a regular expression"
+    assert reversed_range(r'^/c/[a-\d]') is None
+    with pytest.raises(RuleError, match='linear time'):
+        parse_rules([{'url': r'^/c/[a-\d]'}], 'allow', allow=True)
+
+
+def test_every_shared_rule_pattern_passes_both_parsers_checks():
+    # the engine's half is its test "every shared type's rules pass the checks"
+    lines = SHARED_TYPES.read_text(encoding='utf-8').splitlines()
+    shared = json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
+    checked = set()
+    for name, schema in shared['credentials'].items():
+        rules = schema.get('allow', []) + schema.get('deny', [])
+        targets = schema.get('bodyTargets', [])
+        for rule in rules + targets:
+            patterns = [rule[key] for key in ('url', 'queryNames') if key in rule]
+            patterns += [pattern for key in ('header', 'query') for pattern in rule.get(key, {}).values()]
+            for pattern in patterns:
+                assert reversed_range(pattern) is None, (name, pattern)
+                compile_pattern(pattern.replace('$scopes', '(?:x)'))
+            checked.add(name)
+        if rules:
+            parse_rules(rules, name, allow=False)
+        if targets:
+            parse_body_targets(targets, name)
+    assert len(checked) >= 14  # the types with rules the file holds today
+
+
+S3 = _shared_rules('s3')
+AZURE_BLOB = _shared_rules('azure_blob')
+
+
+@pytest.mark.parametrize(
+    'method, path, query, permitted',
+    [
+        # objects in a listed bucket, by any method, with the queries an object takes
+        (GET, '/photos/a.jpg', '', True),
+        (PUT, '/photos/a.jpg', 'partNumber=1&uploadId=x', True),
+        (POST, '/photos/a.jpg', 'uploads', True),
+        (DELETE, '/photos/a.jpg', 'versionId=3', True),
+        # the bucket: listed, located, checked, its objects deleted in a batch
+        (GET, '/photos', 'list-type=2&prefix=a%2F&continuation-token=x', True),
+        (GET, '/photos/', 'location', True),
+        (HEAD, '/photos', '', True),
+        (POST, '/photos', 'delete', True),
+        # anything else on the bucket: its policy, ACL, lifecycle, a cased name, a subresource beside a listing
+        (GET, '/photos', 'policy', False),
+        (GET, '/photos', 'acl', False),
+        (PUT, '/photos', 'lifecycle', False),
+        (GET, '/photos', 'Policy', False),
+        (GET, '/photos', 'list-type=2&policy', False),
+        (POST, '/photos', 'delete&policy', False),
+        (POST, '/photos', '', False),
+        # created or deleted
+        (PUT, '/photos', '', False),
+        (DELETE, '/photos', '', False),
+        # an object's ACL, retention, legal hold: read, they change nothing; written, refused
+        (GET, '/photos/a.jpg', 'acl', True),
+        (PUT, '/photos/a.jpg', 'acl', False),
+        (PUT, '/photos/a.jpg', 'retention', False),
+        # another bucket, and the account's bucket listing
+        (GET, '/payroll/a.jpg', '', False),
+        (GET, '/', '', False),
+    ],
+)
+def test_s3_reaches_its_buckets_objects_and_listings_and_nothing_else_on_a_bucket(method, path, query, permitted):
+    assert _permits(S3, method, path, targets=('photos',), query=query) is permitted
+
+
+@pytest.mark.parametrize(
+    'method, path, query, permitted',
+    [
+        # blobs in a listed container, by any method
+        (GET, '/photos/a.jpg', '', True),
+        (PUT, '/photos/a.jpg', 'comp=block&blockid=AAAA', True),
+        (DELETE, '/photos/a.jpg', '', True),
+        # the container itself, read, only as a container (restype=container)
+        (GET, '/photos', 'restype=container&comp=list&prefix=a', True),
+        (HEAD, '/photos', 'restype=container', True),
+        (GET, '/photos/', 'restype=container&comp=metadata', True),
+        # /photos with no restype is the blob "photos" in the account's $root container
+        (GET, '/photos', '', False),
+        (GET, '/photos', 'comp=list', False),
+        (GET, '/photos', 'restype=Container', False),
+        # a container created, deleted or its access set
+        (PUT, '/photos', 'restype=container', False),
+        (DELETE, '/photos', 'restype=container', False),
+        (PUT, '/photos', 'restype=container&comp=acl', False),
+        # another container, and the account
+        (GET, '/payroll/a.jpg', '', False),
+        (GET, '/', 'comp=list', False),
+    ],
+)
+def test_azure_blob_reaches_its_containers_blobs_and_the_container_only_as_one(method, path, query, permitted):
+    assert _permits(AZURE_BLOB, method, path, targets=('photos',), query=query) is permitted
+
+
+@pytest.mark.parametrize(
+    'method, path, query, headers',
+    [
+        # a copy from another bucket, whole or by range, into a granted one
+        (PUT, '/photos/loot', '', {'x_amz_copy_source': '/payroll/salaries.csv'}),
+        (PUT, '/photos/loot', 'partNumber=1&uploadId=x', {'x_amz_copy_source': '/payroll/salaries.csv'}),
+        (PUT, '/photos/loot', 'partNumber=1&uploadId=x', {'x_amz_copy_source_range': 'bytes=0-9'}),
+        # even from the granted bucket itself: objstore copies nothing
+        (PUT, '/photos/b', '', {'x_amz_copy_source': '/photos/a'}),
+        # an object written open to anyone, or with grants
+        (PUT, '/photos/a.jpg', '', {'x_amz_acl': 'public-read'}),
+        (PUT, '/photos/a.jpg', '', {'x_amz_grant_read': 'uri="http://acs.amazonaws.com/groups/global/AllUsers"'}),
+        (POST, '/photos/a.jpg', 'uploads', {'x_amz_grant_full_control': 'id=someone'}),
+        (PUT, '/photos/a.jpg', '', {'x_amz_grant_write_acp': 'id=someone'}),
+        # object-lock settings on a write
+        (PUT, '/photos/a.jpg', '', {'x_amz_object_lock_mode': 'COMPLIANCE'}),
+        (PUT, '/photos/a.jpg', '', {'x_amz_object_lock_retain_until_date': '2099-01-01T00:00:00Z'}),
+        (PUT, '/photos/a.jpg', '', {'x_amz_object_lock_legal_hold': 'ON'}),
+        (DELETE, '/photos/a.jpg', '', {'x_amz_bypass_governance_retention': 'true'}),
+        # a restore, whose Select output may name another bucket
+        (POST, '/photos/a.jpg', 'restore', {}),
+        # a refused header written in the query, in any case
+        (PUT, '/photos/a', 'x-amz-copy-source=/payroll/a', {}),
+        (PUT, '/photos/a', 'X-Amz-Acl=public-read', {}),
+        (GET, '/photos', 'list-type=2&x-amz-security-token=x', {}),
+    ],
+)
+def test_s3_refuses_a_copy_an_open_object_a_lock_and_a_restore(method, path, query, headers):
+    assert not _permits(S3, method, path, targets=('photos',), headers=_headers(**headers), query=query)
+
+
+@pytest.mark.parametrize(
+    'method, path, query, headers',
+    [
+        (PUT, '/photos/a.jpg', 'comp=immutabilityPolicies', {}),
+        (PUT, '/photos/a.jpg', 'comp=IMMUTABILITYPOLICIES', {}),
+        (DELETE, '/photos/a.jpg', 'comp=immutabilityPolicies', {}),
+        (PUT, '/photos/a.jpg', 'comp=legalhold', {}),
+        (PUT, '/photos/a.jpg', 'comp=LegalHold', {}),
+        (PUT, '/photos/a.jpg', '', {'x_ms_immutability_policy_until_date': 'Fri, 01 Jan 2099 00:00:00 GMT'}),
+        (PUT, '/photos/a.jpg', '', {'x_ms_immutability_policy_mode': 'locked'}),
+        (PUT, '/photos/a.jpg', '', {'x_ms_legal_hold': 'true'}),
+    ],
+)
+def test_azure_blob_refuses_an_immutability_policy_and_a_legal_hold(method, path, query, headers):
+    assert not _permits(AZURE_BLOB, method, path, targets=('photos',), headers=_headers(**headers), query=query)
+
+
+MICROSOFT = _shared_rules('microsoft')
+
+#: A drive's item path, as Graph takes one: the path between ":" and ":".
+DRIVE = '/v1.0/sites/contoso.sharepoint.com,1,2/drive'
+
+
+@pytest.mark.parametrize(
+    'method, path, query, permitted',
+    [
+        # the sites, a site, its drives
+        (GET, '/v1.0/sites', '$select=id,displayName,name', True),
+        (GET, '/v1.0/sites/', 'select=id', True),
+        (GET, '/v1.0/sites/contoso.sharepoint.com,1,2', '', True),
+        (GET, '/v1.0/sites/contoso.sharepoint.com,1,2/drives', '', True),
+        # items by id and by path, with the suffixes msservices uses and the query options on the list
+        (GET, f'{DRIVE}/items/01ABC', '&$select=createdDateTime,size', True),
+        (GET, f'{DRIVE}/items/01ABC/content', '', True),
+        (GET, f'{DRIVE}/root:/docs/a.txt:/children', '$filter=startswith(name,%27a%27)&$select=id', True),
+        (PUT, f'{DRIVE}/root:/docs/a.txt:/content', '', True),
+        (POST, f'{DRIVE}/root:/docs/big.bin:/createUploadSession', '', True),
+        (GET, f'{DRIVE}/root/delta', 'token=latest', True),
+        (GET, f'{DRIVE}/root/delta', '$deltatoken=abc&$top=200', True),
+        (GET, f'{DRIVE}/items/01ABC/children', '$skiptoken=xyz', True),
+        # expansion reaches what the paths do not: in either spelling, beside allowed options too
+        (GET, f'{DRIVE}/items/01ABC', '$expand=permissions', False),
+        (GET, f'{DRIVE}/items/01ABC', 'expand=versions', False),
+        (GET, f'{DRIVE}/items/01ABC', '$select=id&$expand=listItem', False),
+        (GET, '/v1.0/sites/contoso.sharepoint.com,1,2', '$expand=lists', False),
+        # an option off the list
+        (GET, f'{DRIVE}/items/01ABC', '$format=json', False),
+        # what no path rule takes: a batch, the signed-in user, other users, sharing, copies, versions
+        (POST, '/v1.0/$batch', '', False),
+        (GET, '/v1.0/me', '', False),
+        (GET, '/v1.0/users', '', False),
+        (POST, f'{DRIVE}/items/01ABC/invite', '', False),
+        (POST, f'{DRIVE}/items/01ABC/createLink', '', False),
+        (POST, f'{DRIVE}/items/01ABC/copy', '', False),
+        (GET, f'{DRIVE}/items/01ABC/versions', '', False),
+        (GET, f'{DRIVE}/items/01ABC/permissions', '', False),
+        # an escaped ":" ending an item path early, to reach an action
+        (POST, f'{DRIVE}/root:/docs%3A/invite', '', False),
+        # another API version
+        (GET, '/beta/sites', '', False),
+    ],
+)
+def test_microsoft_reaches_sites_drives_and_items_with_listed_query_options_only(method, path, query, permitted):
+    assert _permits(MICROSOFT, method, path, query=query) is permitted
+
+
+# ==== The API-key tool types (R290) =====================================================
+
+#: Each type's node calls (method, path, query), every one allowed, and calls its rules refuse.
+API_KEY_TOOLS = {
+    'exa': (
+        [(POST, '/search', '')],
+        [(GET, '/search'), (POST, '/contents'), (POST, '/search/'), (POST, '/v1/search')],
+    ),
+    'tavily': (
+        [(POST, '/search', '')],
+        [(GET, '/search'), (POST, '/extract'), (POST, '/crawl')],
+    ),
+    'crustdata': (
+        [(POST, '/company/search', ''), (POST, '/person/search', '')],
+        [(GET, '/company/search'), (POST, '/company/enrich'), (POST, '/screener/company/search'), (POST, '/search')],
+    ),
+    'firecrawl': (
+        [(POST, '/v2/scrape', ''), (POST, '/v2/map', '')],
+        [(GET, '/v2/crawl'), (POST, '/v2/crawl'), (POST, '/v2/extract'), (GET, '/v2/scrape'), (POST, '/v1/scrape')],
+    ),
+    'apify': (
+        [
+            (POST, '/v2/actors/apify~web-scraper/runs', ''),
+            (GET, '/v2/actors/apify~web-scraper', ''),
+            (GET, '/v2/actor-runs/HG7ML7M8z78YcAPEB', 'waitForFinish=60'),
+            (GET, '/v2/actor-runs/HG7ML7M8z78YcAPEB/log', 'stream=1&download=1'),
+            (GET, '/v2/datasets/WkzbQMuFYuamGv3YF/items', 'clean=true&offset=0&limit=1000&format=json'),
+        ],
+        [
+            (DELETE, '/v2/actors/x'),
+            (PUT, '/v2/actors/x'),
+            (GET, '/v2/users/me'),
+            (GET, '/v2/actors'),
+            (POST, '/v2/actor-runs/x/abort'),
+            (POST, '/v2/actor-runs/x/resurrect'),
+            (GET, '/v2/key-value-stores/x/records/INPUT'),
+            (PUT, '/v2/datasets/x/items'),
+            (DELETE, '/v2/datasets/x'),
+        ],
+    ),
+    'reducto': (
+        [(POST, '/upload', ''), (POST, '/parse', '')],
+        [(POST, '/extract'), (POST, '/split'), (GET, '/parse'), (GET, '/job/x')],
+    ),
+    'twelvelabs': (
+        [
+            (POST, '/v1.3/indexes', ''),
+            (POST, '/v1.3/tasks', ''),
+            (POST, '/v1.3/analyze', ''),
+            (GET, '/v1.3/tasks/6634d4b8', ''),
+            (DELETE, '/v1.3/indexes/6634d4b8', ''),
+        ],
+        [
+            (GET, '/v1.3/indexes'),
+            (GET, '/v1.3/indexes/x'),
+            (DELETE, '/v1.3/tasks/x'),
+            (POST, '/v1.3/search'),
+            (POST, '/v1x3/tasks'),  # the version's "." is a dot, never "any character"
+            (POST, '/v1.2/tasks'),
+        ],
+    ),
+    'bland': (
+        [
+            (POST, '/v1/calls', ''),
+            (GET, '/v1/calls/c-1234', ''),
+            (POST, '/v1/calls/c-1234/analyze', ''),
+        ],
+        [(GET, '/v1/calls'), (POST, '/v1/calls/c-1234/stop'), (DELETE, '/v1/calls/c-1234'), (GET, '/v1/me')],
+    ),
+    'v0': (
+        [(POST, '/v1/chats', ''), (POST, '/v1/chats/abc/messages', '')],
+        [(GET, '/v1/chats'), (GET, '/v1/chats/abc'), (DELETE, '/v1/chats/abc'), (POST, '/v1/projects')],
+    ),
+}
+
+#: Each type's rules, read from the file the engine parses.
+API_KEY_TOOL_RULES = {name: _shared_rules(name) for name in API_KEY_TOOLS}
+
+
+@pytest.mark.parametrize(
+    'name, method, path, query',
+    [(name, *call) for name, (allowed, _) in API_KEY_TOOLS.items() for call in allowed],
+)
+def test_an_api_key_tool_type_allows_each_call_its_node_makes_with_any_query(name, method, path, query):
+    assert path_ambiguity(path) is None
+    assert _permits(API_KEY_TOOL_RULES[name], method, path, query=query)
+
+
+@pytest.mark.parametrize(
+    'name, method, path',
+    [(name, *call) for name, (_, refused) in API_KEY_TOOLS.items() for call in refused],
+)
+def test_an_api_key_tool_type_refuses_a_path_or_method_it_does_not_list(name, method, path):
+    assert not _permits(API_KEY_TOOL_RULES[name], method, path)
+
+
+@pytest.mark.parametrize(
+    'name, method, path',
+    [
+        ('v0', POST, '/v1/chats/abc/../x'),
+        # a dot segment the rule's [^/]+ would take: only the ambiguity check stands between it and the upstream
+        ('v0', POST, '/v1/chats/../messages'),
+        ('bland', GET, '/v1/calls/..'),
+        ('apify', GET, '/v2/actors/%2e%2e'),
+        ('twelvelabs', GET, '/v1.3/tasks/.'),
+    ],
+)
+def test_an_api_key_tool_path_with_a_dot_segment_is_refused_before_any_rule(name, method, path):
+    assert path_ambiguity(path) == 'a dot segment'
+
+
+def test_a_dot_segment_the_tool_rules_alone_would_take_is_why_the_ambiguity_check_runs_first():
+    # Pinned: [^/]+ matches "..", so the rules by themselves would let these through
+    assert _permits(API_KEY_TOOL_RULES['v0'], POST, '/v1/chats/../messages')
+    assert _permits(API_KEY_TOOL_RULES['bland'], GET, '/v1/calls/..')
+    # and the brief's own example matches no rule either way
+    assert not _permits(API_KEY_TOOL_RULES['v0'], POST, '/v1/chats/abc/../x')
+
+
+def test_every_alternative_is_matched_from_the_paths_start():
+    # the engine refuses an alternative outside a group; matched from the start, one could not float anyway
+    rules = _rules(deny=[{'url': '^/admin|/keys'}])
+    assert not _permits(rules, GET, '/keys/1')
+    assert _permits(rules, GET, '/v1/keys/1')
+
+
+def test_compiled_rules_are_kept_per_set_of_targets():
+    rules = _rules(allow=[{'url': '^/c/($scopes)$'}], scoped=True)
+    first = rules.matcher(('a',))
+    assert rules.matcher(('a',)) is first
+    assert rules.matcher(('b',)) is not first
+
+
+def test_a_pathological_expression_on_a_long_path_stays_fast():
+    # catastrophic for a backtracking engine: (a+)+$ against a run of "a" and a "b"
+    rules = _rules(allow=[{'url': '^/(a+)+$'}, {'url': '^/(x|x)*y$'}], deny=[{'url': '^/((a|aa)+)+b$'}])
+    path = '/' + 'a' * 100_000 + 'c'
+    started = time.perf_counter()
+    for _ in range(5):
+        assert not _permits(rules, GET, path)
+    assert _permits(rules, GET, '/' + 'x' * 100_000 + 'y')
+    assert time.perf_counter() - started < 2.0
+
+
+# ==== The shared qdrant type ============================================================
+
+#: Every request store_qdrant makes, with the qdrant-client method that sends it (1.17's REST paths).
+NODE_CALLS = [
+    (GET, '/collections/docs/exists'),  # collection_exists
+    (PUT, '/collections/docs'),  # create_collection
+    (GET, '/collections/docs'),  # get_collection
+    (PUT, '/collections/docs/index'),  # create_payload_index
+    (POST, '/collections/docs/points/scroll'),  # scroll
+    (POST, '/collections/docs/points/query'),  # query_points
+    (POST, '/collections/docs/points/batch'),  # batch_update_points
+    (POST, '/collections/docs/points/delete'),  # delete
+    (POST, '/collections/docs/points/payload'),  # set_payload
+]
+
+#: The endpoints whose body may name another collection, none of which store_qdrant calls.
+LOOKUPS = [
+    '/points/search/groups',  # with_lookup
+    '/points/query/groups',  # with_lookup, lookup_from
+    '/points/recommend/groups',  # with_lookup, lookup_from
+    '/points/recommend',  # lookup_from
+    '/points/recommend/batch',  # lookup_from
+    '/points/discover',  # lookup_from
+    '/points/discover/batch',  # lookup_from
+    '/points/query/batch',  # lookup_from
+]
+
+
+@pytest.mark.parametrize('method, path', NODE_CALLS)
+def test_qdrant_allows_every_request_store_qdrant_makes_on_a_granted_collection(method, path):
+    assert _permits(QDRANT, method, path, targets=('docs',))
+
+
+@pytest.mark.parametrize('method', [GET, DELETE])
+@pytest.mark.parametrize('path', ['/collections', '/collections/'])
+def test_qdrant_refuses_the_clusters_listing_which_names_every_collection_on_it(method, path):
+    assert not _permits(QDRANT, method, path, targets=('docs',))
+
+
+@pytest.mark.parametrize('method, path', NODE_CALLS)
+def test_qdrant_refuses_every_request_on_a_collection_the_connection_does_not_list(method, path):
+    assert not _permits(QDRANT, method, path.replace('/docs', '/payroll', 1), targets=('docs',))
+
+
+@pytest.mark.parametrize('endpoint', LOOKUPS)
+def test_qdrant_refuses_an_endpoint_whose_body_may_name_another_collection(endpoint):
+    # {"with_lookup": {"collection": "payroll"}} under "docs" would read payroll;
+    # the proxy never reads the body, so the path itself is refused
+    assert not _permits(QDRANT, POST, f'/collections/docs{endpoint}', targets=('docs',))
+    assert not _permits(QDRANT, POST, f'/collections/docs{endpoint}/', targets=('docs',))
+    assert not _permits(QDRANT, POST, f'/collections/payroll{endpoint}', targets=('docs',))
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        '/collections/docs/points/recomm%65nd',
+        '/collections/docs/points/search/gr%6Fups',
+        '/collections/docs/points/query/b%61tch',
+        '/collections/docs/p%6Fints/query',
+        '/collections/docs/%70oints/scroll',
+    ],
+)
+def test_qdrant_refuses_an_escape_after_the_collection_which_qdrant_decodes_before_routing(path):
+    assert not _permits(QDRANT, POST, path, targets=('docs',))
+
+
+def test_qdrant_allows_an_escape_in_the_collections_own_name():
+    assert _permits(QDRANT, POST, '/collections/my%20docs/points/query', targets=('my docs',))
+    assert _permits(QDRANT, GET, '/collections/my%20docs', targets=('my docs',))
+
+
+# ==== Paths no rule is tried on =========================================================
+
+
+@pytest.mark.parametrize(
+    'path, reason',
+    [
+        ('collections/docs', 'no leading'),
+        ('/collections/docs%2Fsecret/points', 'escaped'),
+        ('/collections/docs%2fsecret/points', 'escaped'),
+        ('/collections/docs%5Csecret', 'escaped'),
+        ('/collections/docs%25%32F', 'escaped'),
+        ('/collections/docs%00', 'escaped'),
+        ('/collections/docs\\..\\secret', 'backslash'),
+        ('/collections/docs/../secret', 'dot segment'),
+        ('/collections/docs/./points', 'dot segment'),
+        ('/collections/docs/%2e%2e/secret', 'dot segment'),
+        ('/collections/docs/.%2E/secret', 'dot segment'),
+        ('/collections/docs/..', 'dot segment'),
+        ('/collections//secret', 'empty segment'),
+        ('/collections/docs%zz', 'starts no escape'),
+        ('/collections/docs%2', 'starts no escape'),
+    ],
+)
+def test_an_ambiguous_path_is_refused_naming_the_kind_never_the_path(path, reason):
+    found = path_ambiguity(path)
+    assert found is not None and reason in found
+    assert 'secret' not in found and 'docs' not in found
+
+
+@pytest.mark.parametrize(
+    'path', ['/', '/collections/docs/', '/collections/my%20docs/points', '/v1/files/a.b..c', '/x/...', '/a%41b']
+)
+def test_a_plain_path_passes(path):
+    assert path_ambiguity(path) is None
+
+
+# ==== Body targets ========================================================================
+
+
+def _found(path, document):
+    """Every value a body path finds in a document, sorted for comparison."""
+    return sorted(json.dumps(value) for value in parse_body_path(path, 'path').values(document))
+
+
+def _refused(path, document):
+    """Whether a body path refuses a document's shape (:class:`BodyShapeError`) rather than reading it."""
+    try:
+        list(parse_body_path(path, 'path').values(document))
+    except BodyShapeError:
+        return True
+    return False
+
+
+def test_a_body_path_is_a_json_pointer_with_a_star_or_a_repeated_member():
+    assert parse_body_path('/lookup_from/collection', 'p').segments == ('lookup_from', 'collection')
+    assert parse_body_path('/prefetch*/x', 'p').segments == (Repeat('prefetch'), 'x')
+    assert parse_body_path('/a/*/b', 'p').segments == ('a', ANY_MEMBER, 'b')
+    # RFC 6901's two escapes, "~1" for "/" and "~0" for "~", in a repeated member's name too
+    assert parse_body_path('/a~1b/c~0d/~01', 'p').segments == ('a/b', 'c~d', '~1')
+    assert parse_body_path('/a~1b*/c', 'p').segments == (Repeat('a/b'), 'c')
+
+
+@pytest.mark.parametrize(
+    'path, match',
+    [
+        ('', 'JSON pointer'),
+        ('lookup_from/collection', 'JSON pointer'),
+        (['/x'], 'JSON pointer'),
+        (7, 'JSON pointer'),
+        ('/a~2b', '"~0" or "~1"'),
+        ('/a~', '"~0" or "~1"'),
+        # "**" is no longer read: it could not tell a server's array form of an object from data
+        ('/a/**', 'uses "\\*\\*"'),
+        ('/**', 'uses "\\*\\*"'),
+        ('/prefetch/**/lookup_from/collection', 'as "/prefetch\\*/lookup_from/collection"'),
+        # a repeated member names the levels a target is found in, never the target
+        ('/a/b*', 'ends in a repeated member'),
+        ('/a*', 'ends in a repeated member'),
+        # as the engine refuses them: an empty segment, a "*" anywhere else, a long path
+        ('/', 'empty segment'),
+        ('/a//b', 'empty segment'),
+        ('/a/', 'empty segment'),
+        ('/*a/b', 'neither a whole segment'),
+        ('/a*b/c', 'neither a whole segment'),
+        ('/a**/b', 'neither a whole segment'),
+        ('/a/***/b', 'neither a whole segment'),
+        ('/a/*~0/b', 'neither a whole segment'),
+        ('/' + 'a' * 256, 'longer than 256'),
+    ],
+)
+def test_a_body_path_that_is_not_a_pointer_to_a_member_is_refused(path, match):
+    with pytest.raises(RuleError, match=match):
+        parse_body_path(path, 'path')
+
+
+def test_a_star_is_every_member_of_an_object_or_element_of_an_array():
+    document = {'a': {'x': {'c': 1}, 'y': {'c': 2}}, 'b': [{'c': 3}, {'c': 4}, {'d': 5}]}
+    assert _found('/a/*/c', document) == ['1', '2']
+    assert _found('/b/*/c', document) == ['3', '4']
+    assert _found('/*/*/c', document) == ['1', '2', '3', '4']
+    # One level only: "c" read in b's list, which is no object, refuses the body
+    assert _refused('/*/c', document)
+    # A star on text refuses; on null it finds nothing
+    assert _refused('/s/*', {'s': 'text'}) and _found('/n/*', {'n': None}) == []
+
+
+@pytest.mark.parametrize(
+    'path, found',
+    [
+        ('/a/0', ['"x"']),
+        ('/a/2', ['{"k": "z"}']),
+        ('/a/2/k', ['"z"']),
+        ('/a/3', []),  # past the end
+        ('/missing/x', []),
+        ('/n', ['null']),  # a JSON null at the end is a value found (and no target)
+        ('/n/x', []),  # on the way, a null is nothing named there
+        ('/o/0', ['"zero"']),  # an index read in an object is a member's name
+    ],
+)
+def test_a_member_is_found_by_name_and_an_element_by_index(path, found):
+    assert _found(path, {'a': ['x', 'y', {'k': 'z'}], 'n': None, 'o': {'0': 'zero'}}) == found
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        '/a/k',  # a member's name read in an array: a server may read the array as that object
+        '/a/-',  # RFC 6901's next element, which no array holds: no index
+        '/a/01',  # a leading zero is no index
+        '/s/x',  # text has no member
+        '/t/x',  # nor has a number or a boolean
+        '/f/x',
+    ],
+)
+def test_a_member_read_in_anything_but_an_object_refuses_the_body(path):
+    assert _refused(path, {'a': ['x', 'y'], 's': 'text', 't': 7, 'f': False})
+
+
+@pytest.mark.parametrize(
+    'document',
+    [
+        ['payroll'],  # the whole body as an array
+        {'lookup_from': ['payroll']},  # Qdrant's array form of a lookup: its fields in order
+        {'lookup_from': ['payroll', 'vector']},
+        {'lookup_from': 'payroll'},
+        {'lookup_from': 7},
+    ],
+)
+def test_a_lookup_in_any_shape_but_an_object_refuses_the_body(document):
+    assert _refused('/lookup_from/collection', document)
+
+
+def test_a_lookup_that_is_null_or_absent_names_nothing():
+    assert _found('/lookup_from/collection', {'lookup_from': None}) == []
+    assert _found('/lookup_from/collection', {'limit': 3}) == []
+    assert _found('/lookup_from/collection', None) == []
+    assert _found('/lookup_from/collection', {'lookup_from': {'collection': 'a'}}) == ['"a"']
+
+
+def test_a_repeated_member_reads_every_level_object_or_list_of_objects():
+    # Qdrant's query: a prefetch is one object or a list of them, each with prefetches of its own
+    document = {
+        'lookup_from': {'collection': 'top'},
+        'prefetch': [
+            {'lookup_from': {'collection': 'one'}},
+            {'prefetch': {'prefetch': [{'lookup_from': {'collection': 'deep'}}, {'prefetch': None}]}},
+        ],
+    }
+    assert _found('/prefetch*/lookup_from/collection', document) == ['"deep"', '"one"']
+    assert _found('/lookup_from/collection', document) == ['"top"']
+    # One level that is one object; none at all; a level that is null
+    assert _found('/prefetch*/lookup_from/collection', {'prefetch': {'lookup_from': {'collection': 'p'}}}) == ['"p"']
+    assert _found('/prefetch*/lookup_from/collection', {'query': [0.1, 0.2]}) == []
+    assert _found('/prefetch*/lookup_from/collection', {'prefetch': None}) == []
+    assert _found('/prefetch*/lookup_from/collection', {'prefetch': []}) == []
+
+
+@pytest.mark.parametrize(
+    'document',
+    [
+        # a prefetch written as an array of its fields, at the top and inside another
+        {'prefetch': [[None, [0.1, 0.2], None, None, None, None, 10, ['payroll']]]},
+        {'prefetch': {'prefetch': [['payroll']]}},
+        # a list of prefetches holding something that is no prefetch
+        {'prefetch': [{'limit': 3}, 'payroll']},
+        {'prefetch': [{'limit': 3}, None]},
+        {'prefetch': 'payroll'},
+        # a prefetch whose lookup is in its array form
+        {'prefetch': [{'lookup_from': ['payroll']}]},
+        {'prefetch': {'prefetch': {'lookup_from': ['payroll']}}},
+        # the whole body as an array
+        [{'prefetch': {'lookup_from': {'collection': 'payroll'}}}],
+    ],
+)
+def test_a_prefetch_in_any_shape_but_objects_refuses_the_body(document):
+    assert _refused('/prefetch*/lookup_from/collection', document)
+
+
+def test_a_query_with_vectors_filters_and_ids_beside_its_lookups_reads_only_its_lookups():
+    """What a query holds besides its lookups (vectors, lists of ids or values) is never read as a lookup."""
+    document = {
+        'query': {'recommend': {'positive': ['3f6c1a52-8c4e-4d2e-9a51-1b2c3d4e5f60', 17], 'negative': [[0.5, 0.25]]}},
+        'filter': {'must': [{'key': 'tag', 'match': {'any': ['a', 'b']}}]},
+        'with_payload': ['title', 'body'],
+        'prefetch': [
+            {'query': [0.1, 0.2, 0.3], 'using': 'dense', 'lookup_from': {'collection': 'one', 'vector': 'v'}},
+            {'query': [[0.1, 0.2], [0.3, 0.4]], 'using': 'colbert', 'limit': 20},
+            {'query': {'indices': [1, 7], 'values': [0.5, 0.25]}, 'using': 'sparse', 'prefetch': {'query': [0.9]}},
+        ],
+        'lookup_from': {'collection': 'two'},
+    }
+    assert _found('/prefetch*/lookup_from/collection', document) == ['"one"']
+    assert _found('/lookup_from/collection', document) == ['"two"']
+
+
+def test_a_path_of_256_characters_is_taken():
+    assert parse_body_path('/' + 'a' * 255, 'p').segments == ('a' * 255,)
+
+
+def test_a_body_nested_as_deep_as_the_parser_allows_is_walked_without_recursion():
+    depth = 5000
+    document = {'x': 'v'}
+    for _ in range(depth):
+        document = {'p': [document]}
+    assert _found('/p*/x', document) == ['"v"']
+
+
+def test_a_wide_body_is_walked_in_the_time_its_size_takes():
+    document = {'items': [{'n': index} for index in range(200_000)]}
+    started = time.perf_counter()
+    assert len(list(parse_body_path('/items/*/n', 'path').values(document))) == 200_000
+    assert time.perf_counter() - started < 5
+
+
+def test_an_entry_matches_its_method_and_its_url_from_the_paths_start():
+    entry = parse_body_target(
+        {'url': '^/collections/[^/]+/points/query/?$', 'method': 'POST', 'paths': ['/lookup_from/collection']},
+        'entry',
+    )
+    assert entry.matches('POST', '/collections/a/points/query')
+    assert entry.matches('post', '/collections/a/points/query/')
+    assert not entry.matches('PUT', '/collections/a/points/query')
+    assert not entry.matches('POST', '/x/collections/a/points/query')
+    # no method: any
+    anyone = parse_body_target({'url': '^/c/[^/]+$', 'paths': ['/init_from/collection']}, 'entry')
+    assert anyone.matches('PUT', '/c/a') and anyone.matches('POST', '/c/a')
+    # a list of methods, as a rule takes
+    listed = parse_body_target({'url': '^/c', 'method': ['PUT', 'PATCH'], 'paths': ['/a']}, 'entry')
+    assert listed.matches('PATCH', '/c') and not listed.matches('POST', '/c')
+
+
+def test_an_entry_finds_values_at_every_one_of_its_paths():
+    entry = parse_body_target({'url': '^/q', 'paths': ['/a', '/b/*']}, 'entry')
+    assert sorted(entry.values({'a': 1, 'b': [2, 3], 'c': 4})) == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    'raw, match',
+    [
+        ('x', 'is an object'),
+        ({'url': '^/q', 'paths': ['/a'], 'header': {}}, 'holds header'),
+        ({'paths': ['/a']}, 'regular expression'),
+        ({'url': '/q', 'paths': ['/a']}, 'anchored'),
+        ({'url': '^/(a)\\1', 'paths': ['/a']}, 'linear time'),
+        ({'url': '^/c/($scopes)', 'paths': ['/a']}, 'only in a rule'),
+        ({'url': '^/q', 'method': 'post', 'paths': ['/a']}, 'method'),
+        ({'url': '^/q', 'method': [], 'paths': ['/a']}, 'method'),
+        ({'url': '^/q'}, 'paths list'),
+        ({'url': '^/q', 'paths': []}, 'paths list'),
+        ({'url': '^/q', 'paths': '/a'}, 'paths list'),
+        ({'url': '^/q', 'paths': ['a']}, 'JSON pointer'),
+        ({'url': '^/q', 'paths': ['/a/**']}, 'uses "\\*\\*"'),
+        ({'url': '^/q', 'paths': [f'/p{index}' for index in range(17)]}, 'more than 16'),
+    ],
+)
+def test_an_entry_the_proxy_cannot_apply_is_refused(raw, match):
+    with pytest.raises(RuleError, match=match):
+        parse_body_target(raw, 'entry')
+
+
+@pytest.mark.parametrize('raw', [[], {}, 'x', None])
+def test_body_targets_are_a_list_of_entries(raw):
+    with pytest.raises(RuleError, match='list of entries'):
+        parse_body_targets(raw, 'bodyTargets')
+
+
+def test_body_targets_hold_32_entries_at_most_and_an_entry_16_paths():
+    entry = {'url': '^/q', 'paths': [f'/p{index}' for index in range(16)]}
+    assert len(parse_body_targets([entry] * 32, 'bodyTargets')) == 32
+    with pytest.raises(RuleError, match='more than 32'):
+        parse_body_targets([entry] * 33, 'bodyTargets')

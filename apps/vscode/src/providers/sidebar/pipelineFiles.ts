@@ -37,6 +37,7 @@ import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import type { ParsedPipelineFile, ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
 import { checkMissingEnvVars } from '../../shared/util/envVarCheck';
 import { offerRestartOnEnvChanged } from '../../shared/util/envChangedRestart';
+import { offerConnectionsOnAuthRequired } from '../../shared/util/authRequiredOffer';
 import { playedSource, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { PipelineConfig } from 'rocketride';
 import { getLogger } from '../../shared/util/output';
@@ -466,6 +467,8 @@ export class PipelineFiles {
 				const projectId = typeof pipelineJson.project_id === 'string' ? pipelineJson.project_id : '';
 				if (await offerRestartOnEnvChanged(client, error, { projectId, source, pipeline: pipelineJson, name: pipeName })) return;
 			}
+			// Nodes with no connection to use offer Settings where the connections are chosen
+			if (offerConnectionsOnAuthRequired(error, pipeName)) return;
 			// Any other failure is reported as it always was
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${error}`);
 		}

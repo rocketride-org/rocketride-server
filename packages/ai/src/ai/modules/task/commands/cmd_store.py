@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Dict, Any
 from ai.account.file_store import SYSTEM_TREES, normalize_path, parse_scope
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, RootError, format_root
 from ai.common.dap import DAPConn, TransportBase
+from ..types import require_session
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -505,7 +506,14 @@ class StoreCommands(DAPConn):
         if path == '@':
             return self.build_response(request, body=self._list_scope_mount())
 
+        # The store and the filter's permissions are one session's, read
+        # before the listing awaits, and the listing goes back only to that
+        # session (R314): a second `auth` meanwhile never filters this tree by
+        # the next session's sys.admin, nor receives it
+        epoch = getattr(self, '_session_epoch', 0)
+        sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
         result = await self._get_file_store().list_dir(path)
+        require_session(self, epoch, 'The session changed while the folder was listed: list it again')
 
         if self._is_scope_root(path):
             entries = result['entries']
@@ -513,7 +521,6 @@ class StoreCommands(DAPConn):
             # roots for everyone except sys.admin: they are engine-written,
             # served by their own domain APIs, and may hold data the user
             # must not see raw.
-            sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
             if 'sys.admin' not in sys_perms:
                 entries = [e for e in entries if e['name'] not in SYSTEM_TREES]
             # Reserved sigils: physical '@*' / '=*' names at a scope root

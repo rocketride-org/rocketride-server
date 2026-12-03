@@ -29,12 +29,12 @@ has been sent on: a tap never holds the bytes back. When the response ends the
 tap reports a :class:`Usage` (tokens in and out, cache reads and writes, and
 the model), or None when the response carried none it could read.
 
-What a tap reads, per catalog ``usage`` kind:
+What a tap reads, per ``usage`` kind (a credential type's named parser):
 
 - ``openai``: a JSON body's ``usage`` (chat, completions, embeddings, and the
   Responses API's shape), or an SSE stream's final chunk with ``usage``
   (present when the request asked for ``stream_options.include_usage``, which
-  the relay adds where the catalog allows) and the Responses API's
+  the relay adds where the type's parser says to) and the Responses API's
   ``response.completed`` event.
 - ``anthropic``: a JSON body's ``usage``, or an SSE stream's ``message_start``
   (input and cache counts) and ``message_delta`` (the final output count).
@@ -56,7 +56,7 @@ import zlib
 from dataclasses import dataclass
 from typing import Dict, Iterator, List, Optional, Tuple
 
-#: The ``usage`` kinds a catalog entry may name.
+#: The taps a credential type's ``usage`` parser reads with.
 USAGE_KINDS = ('openai', 'anthropic', 'gemini')
 
 #: The largest JSON body a tap keeps a copy of, in bytes; over it, bytes only.
@@ -72,7 +72,7 @@ class Usage:
     One response's token counts, as the provider reported them.
 
     Attributes:
-        provider: The provider's catalog name.
+        provider: The credential type's name.
         model: The model the provider says answered, or ``''``.
         input: Input tokens, cached ones excluded.
         output: Output tokens, reasoning ones included.
@@ -222,8 +222,8 @@ class Tap:
     def __init__(self, kind: str, provider: str, encoding: str) -> None:
         """
         Args:
-            kind: The catalog's ``usage`` kind.
-            provider: The provider's catalog name.
+            kind: The type's ``usage`` tap.
+            provider: The credential type's name.
             encoding: The response's ``Content-Encoding``.
         """
         self.kind = kind
@@ -378,8 +378,8 @@ def make_tap(kind: str, provider: str, content_type: str, content_encoding: str)
     The tap for one response, or None when there is nothing to read.
 
     Args:
-        kind: The catalog's ``usage`` kind (``''`` for none).
-        provider: The provider's catalog name.
+        kind: The type's ``usage`` tap (``''`` for none).
+        provider: The credential type's name.
         content_type: The response's ``Content-Type``.
         content_encoding: The response's ``Content-Encoding``.
 

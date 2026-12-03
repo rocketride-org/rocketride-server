@@ -29,12 +29,14 @@
 // with automatic re-renders on connection state changes.
 //
 // No provider wrapper is needed — the hook reads directly from the module-level
-// ConnectionManager singleton and subscribes to its events.
+// ConnectionManager singleton and subscribes to its events. Inside an app the
+// shell's app scope (appClient.tsx) hands back the app's view of the client.
 // =============================================================================
 
 import { useState, useEffect, useRef } from 'react';
 import type { RocketRideClient } from 'rocketride';
 import { ConnectionManager } from './connection';
+import { useAppClient } from './appClient';
 
 // =============================================================================
 // HOOK RETURN TYPE
@@ -57,6 +59,12 @@ export interface ShellConnectionState {
 	 * bus-mirrored realm until the first identity mirror lands (a client
 	 * seeded from nothing would confidently report "logged out" over a live
 	 * session).
+	 *
+	 * Inside an app it is the app's view of that client: `use()` and a spec
+	 * `submit()` that set no `appId` carry the app's registry name
+	 * (`developerId.slug`), so the run is the app's (see appClient.tsx).
+	 * First-party apps, a `local.*` dev preview and the shell's own screens
+	 * get the client unchanged.
 	 */
 	client: RocketRideClient | null;
 	/** `true` when the WebSocket is authenticated and connected. */
@@ -134,8 +142,11 @@ export function useShellConnection(): ShellConnectionState {
 		};
 	}, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+	// Inside an app, the app's view of the client: its spec runs carry its id
+	const client = useAppClient(ConnectionManager.getInstance().getClient());
+
 	return {
-		client: ConnectionManager.getInstance().getClient(),
+		client,
 		isConnected,
 		statusMessage,
 	};

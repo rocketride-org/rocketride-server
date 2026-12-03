@@ -65,21 +65,10 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. One Reducto account, stored flat; the key
-	//		is required because the node cannot run without it, and arrives
-	//		through the node config (a ${ROCKETRIDE_REDUCTO_APIKEY} reference
-	//		resolved per call). Advanced mode reads the three option dictionaries
-	//		and ignores the simple-mode switches.
+	//		Local property definitions. Advanced mode reads the three option
+	//		dictionaries and ignores the simple-mode switches.
 	//
 	"propertyDefinitions": {
-		"reducto.api_key": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Your Reducto API key",
-			"secret": true,
-			"env": "ROCKETRIDE_REDUCTO_APIKEY",
-			"required": true
-		},
 		"reducto.parse_mode": {
 			"param": true,
 			"type": "boolean",
@@ -138,7 +127,6 @@
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
 	"properties": [
-		"reducto.api_key",
 		"reducto.parse_mode",
 		"reducto.Contains_Handwritten_Text",
 		"reducto.Contains_Non_English_Text",
@@ -147,6 +135,15 @@
 		"reducto.advanced_options",
 		"reducto.experimental_options"
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Reducto with: a keyring connection
+	//		of the shared "reducto" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "reducto" },
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -156,7 +153,8 @@
 			}
 		},
 		"dropped": [
-			"advanced_documentation"
+			"advanced_documentation",
+			"api_key"
 		]
 	}
 }

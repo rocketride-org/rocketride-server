@@ -43,6 +43,7 @@ import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { handleMissingEnvVars } from '../shared/util/envVarCheck';
 import { offerRestartOnEnvChanged } from '../shared/util/envChangedRestart';
+import { offerConnectionsOnAuthRequired } from '../shared/util/authRequiredOffer';
 import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartClient } from 'shared/tools/pipelines/envChanged';
 import { isCloudConnectionConfigured as hasCloudConnectionConfigured } from '../shared/util/connectionModeAuth';
@@ -1121,7 +1122,11 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			const target = { projectId: project.project_id ?? '', source: project.source ?? '', pipeline: project as unknown as Record<string, unknown>, name: name ?? '' };
 			if (await offerRestartOnEnvChanged(client, error, target)) return false;
 
-			// Step 5: any other refusal is reported as it always was
+			// Step 5: nodes with no connection to use offer Settings where the
+			// connections are chosen; the run did not start
+			if (offerConnectionsOnAuthRequired(error, target.name)) return false;
+
+			// Step 6: any other refusal is reported as it always was
 			const message = error instanceof Error ? error.message : String(error);
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
 			return false;

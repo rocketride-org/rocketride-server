@@ -43,7 +43,6 @@ import threading
 import pytest
 from fastapi import FastAPI, Request
 
-from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.client import PLACEHOLDER_KEY, NodeGateway
 from ai.egress.core import ProxyCore
 from ai.egress.identity import Grant, IdentityError
@@ -51,23 +50,37 @@ from ai.egress.keyring import AccountRef, keyring_backend, secret_fields, set_ke
 from ai.egress.service import EgressService
 from ai.egress.task_identity import KeyringAccountStore
 
+from .types_fixture import bearer, kind, types_of
+
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
 SECRET = 'sk-REAL-keyring-secret'
 
 #: How the keyring keeps it: every secret field of the credential, sealed as one JSON object.
 SEALED = json.dumps({'apikey': SECRET})
-CATALOG = Catalog(
-    [
-        Provider('qdrant', Placement('header', 'api-key'), client_base='/v1'),
-        Provider('openai', Placement('header', 'authorization', 'Bearer '), origin='https://api.openai.com'),
-    ]
+
+#: A store whose connection names its origin (its url field) and allows
+#: collections, under a client base; a fixed-origin type; another type whose
+#: origin is its connection's url.
+TYPES = types_of(
+    qdrant=kind(
+        [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}],
+        scoped=True,
+        clientBase='/v1',
+        allow=[{'url': '^/v1/collections/($scopes)(/|$)'}, {'url': '^/v1/collections/?$', 'method': 'GET'}],
+    ),
+    openai=bearer(origin='https://api.openai.com'),
+    lan=bearer(),
 )
 
 
-def _row(row_id='row-1', provider='qdrant', origin='https://q.example.com', scopes=('read',)) -> AccountRef:
-    """A keyring row as a backend returns it."""
-    return AccountRef(row_id, 'user', provider, 'work', origin, {'region': 'eu'}, scopes)
+def _row(
+    row_id='row-1', provider='qdrant', origin='https://q.example.com', scopes=('read',), fields=None
+) -> AccountRef:
+    """A keyring row as a backend returns it: its origin in its url field (and its origin column, which the proxy does not read)."""
+    if fields is None:
+        fields = {'region': 'eu', 'url': origin} if origin else {'region': 'eu'}
+    return AccountRef(row_id, 'user', provider, 'work', origin, fields, scopes)
 
 
 class _Backend:
@@ -93,11 +106,20 @@ class _Backend:
             raise RuntimeError(f'the database is down while opening {SECRET}')
         return self.secrets[row_id]
 
-    def pick(self, *, org_id, user_id, pipeline_key, node_id):
+    def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
         return None
 
-    def set_pick(self, *, org_id, user_id, pipeline_key, node_id, row_id):
+    def set_choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id, row_id):
         pass
+
+    def choices_of(self, *, org_id, row_id):
+        return 0
+
+    def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
+        pass
+
+    def requirements(self, *, org_id, pipeline_key=None):
+        return []
 
 
 @pytest.fixture
@@ -110,8 +132,8 @@ def backend():
 
 
 def _store(entries):
-    """A store over ``{(control_id, node_id): (row, scopes)}``, as the server's live controls answer."""
-    return KeyringAccountStore(lambda control_id, node_id: entries.get((control_id, node_id)), catalog=CATALOG)
+    """A store over ``{(control_id, node_id): (row, names, targets)}``, as the server's live controls answer."""
+    return KeyringAccountStore(lambda control_id, node_id: entries.get((control_id, node_id)), types=TYPES)
 
 
 # ==== The seam ========================================================================
@@ -151,12 +173,26 @@ def test_an_account_ref_is_frozen_and_holds_no_secret():
 # ==== The account store ===============================================================
 
 
-async def test_a_grant_carries_the_rows_secret_and_origin_and_the_nodes_scopes(backend):
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ('read', 'docs'))})
+async def test_a_grant_carries_the_rows_fields_and_origin_and_what_the_node_may_use_and_its_row_id(backend):
+    backend.rows['row-1'] = _row(scopes=('read', 'docs'))
+    store = _store({(CONTROL_ID, 'store_1'): (_row(scopes=('read', 'docs')), ('read',), ('docs', 'other'))})
 
     grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
 
-    assert grant == Grant(CONTROL_ID, 'store_1', 'qdrant', 'https://q.example.com', SECRET, ('read', 'docs'))
+    fields = {'region': 'eu', 'url': 'https://q.example.com'}
+    assert grant == Grant(
+        CONTROL_ID,
+        'store_1',
+        'qdrant',
+        'https://q.example.com',
+        {'apikey': SECRET},
+        ('read',),
+        fields,
+        ('docs',),
+        row_id='row-1',
+    )
+    # The row's id rides with the grant, so the row's deletion or change finds it (forget_row)
+    assert grant.row_id == 'row-1'
     # The row is read again at the lookup, not trusted from the control's
     # start: before its secret, and after it to prove the two are one revision
     assert backend.got == ['row-1', 'row-1']
@@ -170,8 +206,8 @@ def test_the_secret_is_read_on_the_loops_worker_pool_never_on_the_loop(backend):
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix='egress-worker')
     loop.set_default_executor(pool)
     try:
-        store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
-        assert loop.run_until_complete(store.lookup(CONTROL_ID, 'store_1', 'qdrant')).secret == SECRET
+        store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
+        assert loop.run_until_complete(store.lookup(CONTROL_ID, 'store_1', 'qdrant')).secrets == {'apikey': SECRET}
     finally:
         loop.close()
         pool.shutdown(wait=True)
@@ -187,14 +223,14 @@ def test_the_secret_is_read_on_the_loops_worker_pool_never_on_the_loop(backend):
     ids=['a control that is gone', 'a node with no credential'],
 )
 async def test_what_no_live_control_resolved_is_refused_and_the_keyring_is_never_asked(backend, control_id, node_id):
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
     assert await store.lookup(control_id, node_id, 'qdrant') is None
     assert backend.got == [] and backend.read_on == []
 
 
 async def test_another_type_is_refused_before_anything_is_decrypted(backend):
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
     assert await store.lookup(CONTROL_ID, 'store_1', 'openai') is None
     assert backend.got == [] and backend.read_on == []
@@ -207,7 +243,7 @@ async def test_another_type_is_refused_before_anything_is_decrypted(backend):
 )
 async def test_a_row_changed_since_the_control_started_is_refused_without_its_secret(backend, now):
     backend.rows['row-1'] = now
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
     assert await store.lookup(CONTROL_ID, 'store_1', 'qdrant') is None
     assert backend.read_on == []
@@ -215,7 +251,7 @@ async def test_a_row_changed_since_the_control_started_is_refused_without_its_se
 
 async def test_a_row_deleted_between_its_two_reads_is_refused(backend):
     del backend.secrets['row-1']
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
     assert await store.lookup(CONTROL_ID, 'store_1', 'qdrant') is None
 
@@ -248,18 +284,18 @@ async def test_an_update_between_the_rows_reads_never_pairs_one_revisions_origin
     _update_during_the_secret_read(
         backend, _row(origin='https://q2.example.com'), json.dumps({'apikey': new_key}), commits_first=commits_first
     )
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
     grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
 
     # The mixed pair was dropped and the row read again: the new origin with the new key
-    assert (grant.origin, grant.secret) == ('https://q2.example.com', new_key)
+    assert (grant.origin, grant.secrets) == ('https://q2.example.com', {'apikey': new_key})
     assert len(backend.read_on) == 2
 
 
 async def test_a_row_deactivated_after_its_secret_was_read_is_refused(backend):
     _update_during_the_secret_read(backend, None, SEALED, commits_first=False)
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
     assert await store.lookup(CONTROL_ID, 'store_1', 'qdrant') is None
 
@@ -269,7 +305,7 @@ async def test_a_row_that_changes_during_every_read_is_a_503_to_try_again(backen
     # after a bounded number of reads instead of trying for ever
     revisions = iter(range(1000))
     backend.get = lambda row_id: _row(origin=f'https://q{next(revisions)}.example.com')
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
     with caplog.at_level(logging.DEBUG):
         with pytest.raises(IdentityError) as refused:
@@ -281,34 +317,171 @@ async def test_a_row_that_changes_during_every_read_is_a_503_to_try_again(backen
 
 
 async def test_with_no_keyring_every_lookup_is_refused_and_one_registered_later_is_used():
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
     assert await store.lookup(CONTROL_ID, 'store_1', 'qdrant') is None
 
     # The SaaS extension may register its keyring after the server started
     set_keyring_backend(_Backend(_row()))
     try:
-        assert (await store.lookup(CONTROL_ID, 'store_1', 'qdrant')).secret == SECRET
+        assert (await store.lookup(CONTROL_ID, 'store_1', 'qdrant')).secrets == {'apikey': SECRET}
     finally:
         set_keyring_backend(None)
 
 
-async def test_a_row_naming_no_origin_goes_to_the_catalogs_and_with_neither_nowhere(backend):
-    backend.rows['row-2'] = _row('row-2', provider='openai', origin='')
-    backend.secrets['row-2'] = SEALED
-    backend.rows['row-3'] = _row('row-3', origin='')
-    backend.secrets['row-3'] = SEALED
-    store = _store(
-        {(CONTROL_ID, 'llm_1'): (backend.rows['row-2'], ()), (CONTROL_ID, 'store_1'): (backend.rows['row-3'], ())}
-    )
+def _add(backend, row, sealed=SEALED):
+    """Put a row and its secret in the backend; the row."""
+    backend.rows[row.row_id], backend.secrets[row.row_id] = row, sealed
+    return row
+
+
+@pytest.mark.parametrize('saved', ['', 'https://api.openai.com', 'HTTPS://API.openai.com:443/v1'])
+async def test_a_fixed_origin_serves_a_row_saved_with_none_or_its_own(backend, saved):
+    # Compared as scheme://host[:port]: a row saved with the type's own address, written another way, is served
+    row = _add(backend, _row('row-2', provider='openai', origin=saved, fields={}))
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
 
     assert (await store.lookup(CONTROL_ID, 'llm_1', 'openai')).origin == 'https://api.openai.com'
-    # qdrant has no fixed origin: a row that names none has nowhere to go
-    assert await store.lookup(CONTROL_ID, 'store_1', 'qdrant') is None
+
+
+@pytest.mark.parametrize(
+    'saved', ['https://x.example', 'http://api.openai.com', 'https://api.openai.com:8443', 'nonsense']
+)
+async def test_a_row_saved_with_another_address_than_its_types_fixed_origin_is_refused(backend, saved):
+    # R198: its key was given for that address, so it is never sent to the type's instead
+    row = _add(backend, _row('row-2', provider='openai', origin=saved, fields={}))
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
+
+    with pytest.raises(IdentityError) as refused:
+        await store.lookup(CONTROL_ID, 'llm_1', 'openai')
+
+    assert (refused.value.status, refused.value.code) == (403, 'saved_origin')
+    assert 'create it again' in str(refused.value) and saved not in str(refused.value)
+
+
+async def test_a_connections_own_origin_is_read_from_the_field_its_type_names(backend):
+    row = _add(backend, _row('row-2', provider='lan', origin='', fields={'url': 'http://10.0.0.7:8000/v1/'}))
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
+
+    assert (await store.lookup(CONTROL_ID, 'llm_1', 'lan')).origin == 'http://10.0.0.7:8000/v1'
+
+
+@pytest.mark.parametrize('held', [None, '', '   '], ids=['missing', 'empty', 'blank'])
+async def test_a_row_saved_with_its_own_origin_before_the_types_is_served_from_it(backend, held):
+    # R198: its origin column is read into the field its type names, when that holds nothing; no row is migrated
+    fields = {'region': 'eu'} if held is None else {'region': 'eu', 'url': held}
+    row = _add(backend, _row('row-2', provider='lan', origin=' http://10.0.0.7:8000/v1 ', fields=fields))
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
+
+    grant = await store.lookup(CONTROL_ID, 'llm_1', 'lan')
+
+    assert grant.origin == 'http://10.0.0.7:8000/v1'
+    # Placements that name the field read it too, and the rest of the fields are kept
+    assert grant.fields == {'region': 'eu', 'url': 'http://10.0.0.7:8000/v1'}
+    assert grant.secrets == {'apikey': SECRET}
+    # The row itself is not changed
+    assert backend.rows['row-2'].fields == fields
+
+
+async def test_a_value_in_the_field_wins_over_the_origin_a_row_was_saved_with(backend):
+    row = _add(
+        backend, _row('row-2', provider='lan', origin='https://old.example', fields={'url': 'https://new.example'})
+    )
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
+
+    assert (await store.lookup(CONTROL_ID, 'llm_1', 'lan')).origin == 'https://new.example'
+
+
+@pytest.mark.parametrize(
+    'provider, origin, fields, code',
+    [
+        ('qdrant', '', {}, 'no_origin'),  # qdrant has no fixed origin: a row that names none has nowhere to go
+        ('lan', '', {'url': 'ftp://files.example'}, 'bad_origin'),
+        # A row saved with its own origin before the types: read into the url field, and checked there
+        ('lan', 'ftp://files.example', {}, 'bad_origin'),
+        ('lan', '', {'url': 'https://user:pw@lan.example'}, 'bad_origin'),
+        ('lan', '', {'url': 'https://lan.example/?q=1'}, 'bad_origin'),
+    ],
+)
+async def test_a_connection_whose_own_origin_cannot_be_used_is_refused_naming_the_field(
+    backend, provider, origin, fields, code
+):
+    row = _add(backend, _row('row-2', provider=provider, origin=origin, fields=fields))
+    store = _store({(CONTROL_ID, 'n_1'): (row, (), ())})
+
+    with pytest.raises(IdentityError) as refused:
+        await store.lookup(CONTROL_ID, 'n_1', provider)
+
+    assert (refused.value.status, refused.value.code) == (403, code)
+    assert 'pw' not in str(refused.value) and 'ftp' not in str(refused.value)
+
+
+async def test_a_type_the_proxy_does_not_serve_is_refused_before_anything_is_decrypted(backend):
+    row = _add(backend, _row('row-2', provider='s3'))
+    store = _store({(CONTROL_ID, 'n_1'): (row, (), ())})
+
+    assert await store.lookup(CONTROL_ID, 'n_1', 's3') is None
+    assert backend.read_on == []
+
+
+# ==== The grant: what the node asked for, within what its connection allows =========
+
+
+async def test_a_label_asking_beyond_its_node_is_refused_before_anything_is_decrypted(backend):
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), ('read',), ())})
+
+    with pytest.raises(IdentityError) as refused:
+        await store.lookup(CONTROL_ID, 'store_1', 'qdrant', ('write',))
+
+    assert (refused.value.status, refused.value.code) == (403, 'scope_not_granted')
+    assert backend.read_on == []
+
+
+async def test_the_connection_as_it_is_now_decides_what_is_allowed(backend):
+    # the control started when the row allowed write; the row allows read only now
+    started = _row(scopes=('read', 'write', 'docs'))
+    backend.rows['row-1'] = _row(scopes=('read',))
+    store = _store({(CONTROL_ID, 'store_1'): (started, ('read', 'write'), ('docs',))})
+
+    with pytest.raises(IdentityError) as refused:
+        await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
+    assert refused.value.code == 'scope_not_granted' and 'write' in str(refused.value)
+
+    # the label asks for read alone: granted, and the collection it no longer allows is not a target
+    grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant', ('read',))
+    assert (grant.scopes, grant.targets) == (('read',), ())
+
+
+async def test_a_connection_of_a_type_without_scopes_grants_no_name_and_no_target(backend):
+    row = _add(backend, _row('row-2', provider='openai', origin='', scopes=('read',)))
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ('docs',))})
+
+    grant = await store.lookup(CONTROL_ID, 'llm_1', 'openai')
+
+    assert (grant.scopes, grant.targets) == ((), ())
+
+
+async def test_a_credential_with_several_secret_fields_holds_them_all(backend):
+    backend.secrets['row-1'] = json.dumps({'apikey': SECRET, 'signing': 'sig-REAL'})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
+
+    grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
+
+    assert grant.secrets == {'apikey': SECRET, 'signing': 'sig-REAL'}
+
+
+async def test_a_connection_holding_no_secret_is_granted_with_none(backend):
+    # A keyless connection's row: placed or refused per placement at the request (http_relay.render_auth)
+    backend.secrets['row-1'] = '{}'
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
+
+    grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
+
+    assert grant is not None and dict(grant.secrets) == {}
 
 
 async def test_a_keyring_that_fails_is_a_503_that_never_quotes_it(caplog):
     set_keyring_backend(_Backend(_row(), fail=True))
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
     try:
         with caplog.at_level(logging.DEBUG):
             with pytest.raises(IdentityError) as refused:
@@ -325,17 +498,13 @@ async def test_a_keyring_that_fails_is_a_503_that_never_quotes_it(caplog):
 @pytest.mark.parametrize(
     'sealed, error',
     [
-        (json.dumps({'apikey': SECRET, 'signing': SECRET}), 'multi-secret credential types are not supported'),
         (SECRET, 'not stored as the proxy reads it'),
-        (json.dumps({}), 'not stored as the proxy reads it'),
         (json.dumps([SECRET]), 'not stored as the proxy reads it'),
         (json.dumps({'apikey': {'nested': SECRET}}), 'not stored as the proxy reads it'),
         ('{"apikey": "' + SECRET + '\\ud800"}', 'not stored as the proxy reads it'),  # gitleaks:allow (a fixture)
     ],
     ids=[
-        'several secret fields',
         'not JSON',
-        'no member',
         'not an object',
         'a member that is not text',
         'a member no request can carry',
@@ -343,7 +512,7 @@ async def test_a_keyring_that_fails_is_a_503_that_never_quotes_it(caplog):
 )
 async def test_a_secret_the_proxy_cannot_place_is_refused_naming_the_type_and_never_the_secret(backend, sealed, error):
     backend.secrets['row-1'] = sealed
-    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), (), ())})
 
     with pytest.raises(IdentityError, match=error) as refused:
         await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
@@ -367,6 +536,13 @@ def test_the_sealed_form_is_one_json_object_of_non_empty_text():
     assert secret_fields(json.dumps({'serviceKey': key_file})) == {'serviceKey': key_file}
 
 
+def test_no_member_is_the_sealed_form_of_a_connection_holding_no_secret():
+    # A keyless local server's connection: whether its type may go without a key is the type's, checked at save
+    assert secret_fields('{}') == {}
+    assert secret_fields(json.dumps({})) == {}
+    assert secret_fields(' { } ') == {}
+
+
 @pytest.mark.parametrize(
     'sealed',
     [
@@ -374,7 +550,8 @@ def test_the_sealed_form_is_one_json_object_of_non_empty_text():
         '12345',
         json.dumps(SECRET),
         json.dumps([SECRET]),
-        json.dumps({}),
+        json.dumps([]),
+        '',
         json.dumps({'apikey': ''}),
         json.dumps({'': SECRET}),
         json.dumps({'apikey': 12345}),
@@ -391,7 +568,8 @@ def test_the_sealed_form_is_one_json_object_of_non_empty_text():
         'a bare key that parses as a number',
         'a JSON string',
         'a JSON array',
-        'no member',
+        'an empty JSON array',
+        'no text',
         'an empty member',
         'an unnamed member',
         'a member that is a number',
@@ -443,17 +621,20 @@ def test_a_node_client_built_from_its_resolved_value_reaches_the_provider_with_t
     engine's gateway comes from the task file's block. The request reaches
     the provider with the row's secret, and nothing of the engine's proof.
     """
-    # Step 1: the keyring, the live control's entries and the engines holding it
-    row = _row(origin=provider['origin'])
+    # Step 1: the keyring, the live control's entries and the engines holding
+    # it: the connection allows read and the docs collection, the node asks
+    # for both. The stand-in provider is on loopback, so private addresses are allowed
+    row = _row(origin=provider['origin'], scopes=('read', 'docs'))
     registered = _Backend(row)
-    entries = {(CONTROL_ID, 'store_1'): (row, ('read',))}
+    entries = {(CONTROL_ID, 'store_1'): (row, ('read',), ('docs',))}
     held = set()
     set_keyring_backend(registered)
     service = EgressService(
         holds=lambda engine, control: (engine, control) in held,
-        accounts=KeyringAccountStore(lambda control_id, node_id: entries.get((control_id, node_id)), catalog=CATALOG),
-        catalog=CATALOG,
+        accounts=KeyringAccountStore(lambda control_id, node_id: entries.get((control_id, node_id)), types=TYPES),
+        types=TYPES,
         workers=2,
+        allow_private=True,
     )
     service.start()
     try:
@@ -481,6 +662,12 @@ def test_a_node_client_built_from_its_resolved_value_reaches_the_provider_with_t
         assert gateway.credential(value, ['write']).key == f'{CONTROL}~store_1~write'
         with gateway.http(value, timeout=10) as client:
             response = client.get('/collections', headers={'api-key': PLACEHOLDER_KEY})
+            # Its own collection, and one its connection does not allow
+            points = client.get('/collections/docs/points')
+            elsewhere = client.get('/collections/payroll/points')
+            # A label asking for a name the node does not declare
+            with gateway.http(value, ['write'], timeout=10) as greedy:
+                beyond = greedy.get('/collections')
 
             # A node of the control that has no credential gets none
             other = dict(value, node='store_2')
@@ -488,13 +675,16 @@ def test_a_node_client_built_from_its_resolved_value_reaches_the_provider_with_t
                 refused = stranger.get('/collections')
 
         # Step 4: the real key reached the provider, under its client base, and nothing else did
-        assert response.status_code == 200
+        assert response.status_code == 200 and points.status_code == 200
         seen = response.json()
         assert seen['api-key'] == SECRET
         assert 'x-rr-engine' not in seen and 'x-rr-credential' not in seen
-        assert provider['state']['paths'] == ['/v1/collections']
+        assert provider['state']['paths'] == ['/v1/collections', '/v1/collections/docs/points']
+        assert elsewhere.status_code == 403 and elsewhere.json()['error'] == 'request_not_allowed'
+        assert beyond.status_code == 403 and beyond.json()['error'] == 'scope_not_granted'
         assert refused.status_code == 403 and refused.json()['error'] == 'no_account'
-        assert SECRET not in refused.text
+        for answer in (refused, elsewhere, beyond):
+            assert SECRET not in answer.text
     finally:
         service.stop()
         set_keyring_backend(None)

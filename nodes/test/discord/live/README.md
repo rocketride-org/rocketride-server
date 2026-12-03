@@ -43,13 +43,17 @@ is off unless `DISCORD_LIVE=1` is set; a normal run collects and skips them.
   | F46 | one realistic AI run on a saved pipe (needs `DISCORD_E2E_AI_PIPE`) |
 
   F32..F34 cover event capture into a disposable PostgreSQL database and run
-  only when the `DISCORD_E2E_PG_*` variables are set:
+  only when the `DISCORD_E2E_PG_*` variables and `ROCKETRIDE_DISCORD_PG_PASSWORD`
+  are set in the harness's environment. The capture node holds no login of its
+  own: each case adds a `postgres` connection with those values to the keyring,
+  chooses it for the node at the person's own level, and deletes it after:
   - F32: with no capture table yet, the check before the first insert creates
     `discord_events`, and the question and answer land with the configured
     `captureSource`.
   - F32b: a database user granted only `INSERT` on the existing table still
-    gets the question and answer rows (it needs `ROCKETRIDE_DISCORD_PG_PASSWORD`
-    in the test environment as well, for the role it creates).
+    gets the question and answer rows (the role it creates gets
+    `ROCKETRIDE_DISCORD_PG_PASSWORD` as its password, and its connection logs
+    in as the role).
   - F33: text plus a `.md` attachment keeps two `message` rows (`text`,
     `text:1`), and inserting the same rows again adds nothing.
   - F34: the database container is stopped mid-run; the bot still answers,
@@ -102,10 +106,11 @@ path, id or token is stored in the repo.
 | `DISCORD_E2E_AI_PIPE` | L4, optional | a saved AI pipe with a discord source, for F46; Slack tool and database components are removed before it runs |
 | `DISCORD_E2E_RESULTS_DIR` | L4, optional | where result rows are written (default: system temp directory) |
 | `DISCORD_E2E_PG_CONTAINER` | L4, optional | Docker container running a disposable PostgreSQL for F32..F34; F34 stops and starts it |
-| `DISCORD_E2E_PG_HOST` | L4, optional | `host:port` the engine's `db_postgres` node connects to |
-| `DISCORD_E2E_PG_USER` | L4, optional | database user, for the engine and for `psql` inside the container |
-| `DISCORD_E2E_PG_DATABASE` | L4, optional | database the capture cases drop and create `discord_events` in |
+| `DISCORD_E2E_PG_HOST` | L4, optional | `host[:port]` (port 5432 when none) of the capture node's keyring connection |
+| `DISCORD_E2E_PG_USER` | L4, optional | database user, for the capture connection and for `psql` inside the container |
+| `DISCORD_E2E_PG_DATABASE` | L4, optional | database the capture cases drop and create `discord_events` in; the capture connection allows it |
 | `DISCORD_E2E_PG_DISPOSABLE` | L4, required with the PG variables | Must be exactly `<container>/<database>` to confirm F32 may drop `discord_events` and F34 may stop the container; the cases also refuse a database holding any other table |
+| `ROCKETRIDE_DISCORD_PG_PASSWORD` | L4, required with the PG variables | password of `DISCORD_E2E_PG_USER`, put in the capture connection's secret field |
 | `DISCORD_LIVE_RESULTS_DIR` | L2, optional | where replay verdicts are written (default: system temp directory) |
 
 Id map (empty strings mean "not provided"; the harness discovers what it can and
@@ -149,7 +154,10 @@ environment):
 | `ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID` | L3, L4 | the channel the driver posts in (the id map's `engine.supportChannelId`) |
 | `ROCKETRIDE_DISCORD_TEAM_ROLE_ID` | L3 | a role the answers may mention (`allowedMentionRoleIds` in `engine_min.pipe`) |
 | `ROCKETRIDE_OPENAI_KEY` | L3 | OpenAI key for the model in `engine_min.pipe` |
-| `ROCKETRIDE_DISCORD_PG_PASSWORD` | L4, F32..F34 only | password of `DISCORD_E2E_PG_USER`, for the capture pipe's `db_postgres` node |
+
+`ROCKETRIDE_DISCORD_PG_PASSWORD` (the password of `DISCORD_E2E_PG_USER`) is not
+an engine variable: F32..F34 read it from the harness's environment and put it
+in the capture node's keyring connection.
 
 `ROCKETRIDE_DISCORD_E2E_NO_SUCH_TOKEN` must stay unset: L4 uses it to check
 that an unset variable in the token fails the start with a message naming it.

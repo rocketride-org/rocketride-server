@@ -88,11 +88,8 @@ MIN_RELEVANCE_SCORE = 0.20
 
 
 class Store(DocumentStoreBase):
-    apikey: str | None = None
     node: str = 'qdrant'
     collection: str = ''
-    host: str = ''
-    port: int = 0
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
     payload_limit: int = 32 * 1024 * 1024
@@ -100,48 +97,34 @@ class Store(DocumentStoreBase):
     threshold_search: float = 0.0
     client: QdrantClient | None = None
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: QdrantClient):
         """
         Initialize the qdrant vector store.
 
+        The store holds no address and no key: the client is the control's,
+        built by ``IGlobal.beginGlobal`` from the node's connection and aimed
+        at the egress proxy, and shared by every store the control opens.
+
         Args:
             provider: The node's logical type.
-            config: The resolved node config (defaults applied, active branch flattened).
+            config: The resolved node config (defaults applied).
             bag: The endpoint's shared bag.
+            client: The control's Qdrant client; closed by the IGlobal, never here.
         """
         # Init the base
         super().__init__(provider, config, bag)
 
         # Save our parameters
         self.collection = config['collection']
-
-        self.host = (config['host'] or '').strip().rstrip('/')
-        self.port = config['port']
-
-        # The api key exists on the cloud branch only
-        self.apikey = config.get('apikey')
-        if self.apikey is not None:
-            self.apikey = self.apikey.strip()
-
         self.threshold_search = config['score']
-
-        # If the host already includes a scheme, use it as-is.
-        # Otherwise, infer from the profile: cloud -> https://, local -> http://.
-        if '://' in self.host:
-            url = f'{self.host}:{self.port}'
-        else:
-            scheme = 'https' if config['profile'] == 'cloud' else 'http'
-            url = f'{scheme}://{self.host}:{self.port}'
-
-        self.client = QdrantClient(url=url, api_key=self.apikey, prefer_grpc=False, timeout=60)
+        self.client = client
         return
 
     def __del__(self):
         """
-        Deinitializes the qdrant client.
+        Let go of the control's client; the IGlobal closes it.
         """
         # Deinit everything we did
-        self.apikey = None
         self.collection = ''
         self.renderChunkSize = 0
         self.similarity = 'Cosine'

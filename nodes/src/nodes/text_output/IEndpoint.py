@@ -59,7 +59,7 @@ class IEndpoint:
             IP_REGEX = r'^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$'
             HOSTNAME_REGEX = r'^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]*[a-zA-Z0-9])\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\-]*[A-Za-z0-9])$'
             SERVER_REGEX = f'{IP_REGEX}|{HOSTNAME_REGEX}'
-            IEndpoint.validate_param('Server Name', self.server, pattern=SERVER_REGEX)
+            IEndpoint.validate_param('Server Name', self.smb_server, pattern=SERVER_REGEX)
 
             IEndpoint.validate_param(
                 'User Name', self.username, is_required=bool(self.password), validator=IEndpoint.validate_smb_username
@@ -92,7 +92,7 @@ class IEndpoint:
         if self.endpoint.serviceMode == 1:  # source mode
             raise Exception('Source mode not supported')
         else:  # target mode
-            return f'{self.server}/{self.store_path}'.lower()
+            return f'{self.smb_server}/{self.store_path}'.lower()
 
     def getPipeFilters(self):
         """Call from engLib, list of pipe filters."""
@@ -175,12 +175,12 @@ class IEndpoint:
         # validation overwrite the credential another endpoint is already
         # connected with, in any process that runs both.
         if self.username and self.password:
-            smbclient.register_session(self.server, username=self.username, password=self.password)
+            smbclient.register_session(self.smb_server, username=self.username, password=self.password)
 
         # Build paths to check
         share = next(iter(re.split(r'[\\/]', self.store_path)), None)
-        server_path = f'//{self.server}/{share}'
-        server_store_path = f'//{self.server}/{self.store_path}'
+        server_path = f'//{self.smb_server}/{share}'
+        server_store_path = f'//{self.smb_server}/{self.store_path}'
 
         # Server path should be available
         smbclient.stat(server_path)
@@ -296,7 +296,7 @@ class IEndpoint:
     # Configuration parameters
     #
     task_type = property(lambda self: self.endpoint.jobConfig.get('type'))
-    server = property(lambda self: self.endpoint.parameters.get('server'))
+    smb_server = property(lambda self: self.endpoint.parameters.get('server'))
     username = property(lambda self: self.endpoint.parameters.get('username'))
     password = property(lambda self: self.endpoint.parameters.get('password'))
     anonymize = property(lambda self: self.endpoint.parameters.get('anonymize', False))

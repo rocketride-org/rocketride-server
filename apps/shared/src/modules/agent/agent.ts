@@ -37,7 +37,7 @@
  */
 
 import type { ChatMessage, TextResult } from 'shell';
-import { configureSessions, deleteAgentGroup, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, isNotFound, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
+import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, isNotFound, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
@@ -161,6 +161,17 @@ export class AgentSession {
 	 */
 	static deleteGroup(groupId: string): Promise<void> {
 		return deleteAgentGroup(groupId);
+	}
+
+	/**
+	 * Deletes one group only when it holds no session, decided inside the
+	 * catalog's queue (a conversation committed meanwhile keeps it).
+	 *
+	 * @param groupId - The group's id.
+	 * @returns True when the group was removed.
+	 */
+	static deleteGroupIfEmpty(groupId: string): Promise<boolean> {
+		return deleteAgentGroupIfEmpty(groupId);
 	}
 
 	/**

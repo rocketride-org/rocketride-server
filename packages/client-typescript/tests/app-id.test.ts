@@ -1,0 +1,142 @@
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+/**
+ * `use()` and `submit()` name the app a spec is run for (`appId`) — no server required.
+ *
+ * The option rides the request as `appId` on `execute` and on `rrext_submit`,
+ * and is absent from the request when the caller passes none, so a call that
+ * names no app sends exactly what it sent before. The id is attribution only:
+ * the client does not check it, the server's refusal of a malformed one keeps
+ * its code, and the stamp the server answers with (`appId`) reaches the caller.
+ */
+
+import { RocketRideClient } from '../src/client/client';
+import { CommandException, PipeException } from '../src/client/exceptions';
+import { describe, it, expect } from '@jest/globals';
+
+const CONTROL_ID = '=control/00000000000000000000000000000000';
+const PIPELINE = { project_id: 'docBrain', source: 'webhook_1', components: [] };
+const APP = 'store.viewer';
+
+/** A recorded request: the command and the arguments it carried. */
+interface Sent {
+	command: string;
+	arguments: Record<string, unknown>;
+}
+
+/**
+ * A client over a recorded request path.
+ *
+ * @param reply - What the server answers every command with: a body, or a refusal.
+ * @returns The client and the list its requests are recorded in.
+ */
+function recordingClient(reply?: Record<string, unknown>): { client: RocketRideClient; sent: Sent[] } {
+	// The environment is passed explicitly so the test never reads process.env
+	const client = new RocketRideClient({ env: {} });
+
+	// Each request is recorded instead of sent, and answered as the server would
+	const sent: Sent[] = [];
+	(client as unknown as Record<string, unknown>).request = async (message: Record<string, unknown>) => {
+		const args = (message.arguments ?? {}) as Record<string, unknown>;
+		sent.push({ command: String(message.command), arguments: args });
+		if (reply) return reply;
+		const body: Record<string, unknown> = { token: CONTROL_ID, address: 'store.docBrain.webhook_1', resolved: '@spec', converged: 'started', ignored: [] };
+		if (args.appId !== undefined && args.pipeline !== undefined) body.appId = args.appId;
+		return { success: true, body };
+	};
+	return { client, sent };
+}
+
+describe('use() names the app a spec is run for', () => {
+	it('sends appId on execute and answers with the stamp', async () => {
+		const { client, sent } = recordingClient();
+
+		const result = await client.use({ pipeline: PIPELINE, appId: APP });
+
+		expect(sent[0].command).toBe('execute');
+		expect(sent[0].arguments.appId).toBe(APP);
+		expect(result.appId).toBe(APP);
+		expect(result.address).toBe('store.docBrain.webhook_1');
+	});
+
+	it('sends no appId when none is passed', async () => {
+		const { client, sent } = recordingClient();
+
+		const result = await client.use({ pipeline: PIPELINE, useExisting: true });
+
+		expect(sent[0].arguments).not.toHaveProperty('appId');
+		expect(result).not.toHaveProperty('appId');
+	});
+
+	it('keeps the code of a malformed app id', async () => {
+		const { client, sent } = recordingClient({ success: false, message: "appId 'viewer' is not an app id: expected developerId.appSlug", code: 'TASK_INVALID_ARGUMENT' });
+
+		const refused = await client.use({ pipeline: PIPELINE, appId: 'viewer' }).catch((err: unknown) => err);
+
+		// The client sends the id as given: the grammar is the server's to check
+		expect(sent[0].arguments.appId).toBe('viewer');
+		expect(refused).toBeInstanceOf(CommandException);
+		expect((refused as CommandException).code).toBe('TASK_INVALID_ARGUMENT');
+	});
+});
+
+describe('submit() names the app a spec is run for', () => {
+	it('sends appId on rrext_submit for a spec call', async () => {
+		const { client, sent } = recordingClient();
+
+		const result = await client.submit({ pipeline: PIPELINE, data: 'x', appId: APP });
+
+		expect(sent[0].command).toBe('rrext_submit');
+		expect(sent[0].arguments.appId).toBe(APP);
+		expect(result.appId).toBe(APP);
+	});
+
+	it('sends no appId when none is passed', async () => {
+		const { client, sent } = recordingClient();
+
+		await client.submit({ pipeline: PIPELINE, data: 'x' });
+
+		expect(sent[0].arguments).not.toHaveProperty('appId');
+	});
+
+	it('sends an explicit appId on a name call as given, for the server to list in ignored', async () => {
+		const { client, sent } = recordingClient({ success: true, body: { token: CONTROL_ID, address: 'acme.docBrain.webhook_1', resolved: '@team', converged: 'none', ignored: ['appId'] } });
+
+		const result = await client.submit({ name: 'acme.docBrain', data: 'x', appId: APP });
+
+		expect(sent[0].arguments.appId).toBe(APP);
+		expect(result.ignored).toEqual(['appId']);
+		expect(result).not.toHaveProperty('appId');
+	});
+
+	it('keeps the code of a malformed app id', async () => {
+		const { client } = recordingClient({ success: false, message: "appId 'viewer' is not an app id: expected developerId.appSlug", code: 'TASK_INVALID_ARGUMENT' });
+
+		const refused = await client.submit({ pipeline: PIPELINE, data: 'x', appId: 'viewer' }).catch((err: unknown) => err);
+
+		expect(refused).toBeInstanceOf(PipeException);
+		expect((refused as PipeException).code).toBe('TASK_INVALID_ARGUMENT');
+	});
+});

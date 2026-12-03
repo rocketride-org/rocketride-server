@@ -1,1 +1,3 @@
-requests
+# v0 by Vercel tool: HTTPS calls to the v0 Platform API through the egress proxy.
+# Declares the dependency only; uses the httpx already present in the engine (ai.egress builds the client).
+httpx

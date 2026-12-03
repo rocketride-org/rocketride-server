@@ -144,6 +144,32 @@ def test_an_undeclared_icon_and_readme_are_omitted_from_the_row():
     assert 'icon' not in row and 'readme' not in row
 
 
+def test_a_picker_entry_carries_the_about_of_its_version():
+    """The Playground's About reads ``readme`` and ``icon`` off the entry: both are the version's immutable URLs (R155)."""
+    row = {
+        'appId': 'acme.docBrain',
+        'version': 3,
+        'snapshot': {
+            'name': 'Doc Brain',
+            'tagline': 'Reads documents',
+            'iconPath': 'icon.svg',
+            'readmePath': 'docs/README.md',
+        },
+    }
+
+    entry = pipe_deploy_mod._picker_entry(row, 'public')
+
+    assert (entry['readme'], entry['icon'], entry['tagline']) == (
+        '/pipelines/acme.docBrain/v3/docs/README.md',
+        '/pipelines/acme.docBrain/v3/icon.svg',
+        'Reads documents',
+    )
+
+    # A version that declares neither shows the tagline: the entry carries no URL for them
+    bare = pipe_deploy_mod._picker_entry({**row, 'snapshot': {'name': 'Doc Brain'}}, 'public')
+    assert 'readme' not in bare and 'icon' not in bare
+
+
 def test_an_unlisted_version_has_no_catalog_row():
     """A dict deploy without a store block: the backends' synthesized name-only manifest lists nothing."""
     assert pipe_catalog_row('acme.docBrain', {'version': 3, 'metadata': {'manifest': {'name': 'Doc Brain'}}}) is None
@@ -507,7 +533,10 @@ async def test_an_unreachable_pipe_is_nothing_and_a_failing_store_raises(monkeyp
 
 
 def _catalog_account(own_rows, public_rows, versions):
-    """An account whose publish table answers the own slots and the store, and whose registry holds ``versions``."""
+    """An account whose publish table answers the own slots and the store, and whose registry holds ``versions``.
+
+    ``versions`` maps ``(org_id, name)`` to that pipe's entries, or to an exception the registry raises on any read.
+    """
     account = AsyncMock()
 
     async def publish_list(org_id, kind, audiences):
@@ -519,8 +548,20 @@ def _catalog_account(own_rows, public_rows, versions):
             raise found
         return list(found or [])
 
+    async def deployments_version_entries(wanted):
+        found = {}
+        for org_id, name, version in wanted:
+            entries = versions.get((org_id, name))
+            if isinstance(entries, Exception):
+                raise entries
+            for entry in entries or []:
+                if entry.get('version') == version:
+                    found[(org_id, name, version)] = entry
+        return found
+
     account.publish_list = AsyncMock(side_effect=publish_list)
     account.deployments_versions = AsyncMock(side_effect=deployments_versions)
+    account.deployments_version_entries = AsyncMock(side_effect=deployments_version_entries)
     return account
 
 
@@ -555,17 +596,17 @@ async def test_the_catalog_lists_own_rungs_then_the_store_each_pipe_once_at_its_
 
 
 @pytest.mark.asyncio
-async def test_the_catalog_never_shows_an_unlisted_version_and_skips_an_unreadable_one():
-    """A plain dict deploy is no listing; one registry read that fails drops that pipe alone."""
+async def test_the_catalog_never_shows_an_unlisted_version_or_one_the_registry_does_not_hold():
+    """A plain dict deploy is no listing, and a published version missing from the registry is left off."""
     account = _catalog_account(
         own_rows=[_pub('acme.plain', TEAM_A)],
         public_rows=[
-            _pub('zeta.broken', PUBLIC, org='org-9', artifact_state='ready'),
+            _pub('zeta.gone', PUBLIC, org='org-9', version=4, artifact_state='ready'),
             _pub('zeta.fine', PUBLIC, org='org-9', artifact_state='ready'),
         ],
         versions={
             ('org-1', 'acme.plain'): [_unlisted(1)],
-            ('org-9', 'zeta.broken'): RuntimeError('registry down'),
+            ('org-9', 'zeta.gone'): [_listed(3, name='An older version')],
             ('org-9', 'zeta.fine'): [_listed(1, name='Fine')],
         },
     )
@@ -573,6 +614,41 @@ async def test_the_catalog_never_shows_an_unlisted_version_and_skips_an_unreadab
     entries = await pipe_deploy_mod.catalog_pipe_entries(account, _caller())
 
     assert [e['id'] for e in entries] == ['zeta.fine']
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_reads_the_registry_once_for_the_whole_listing():
+    """R16: one batched registry read however many pipes are listed, never one read per pipe."""
+    account = _catalog_account(
+        own_rows=[_pub('acme.mine', ME, version=3), _pub('acme.teamPipe', TEAM_A, version=2)],
+        public_rows=[_pub(f'zeta.store{n}', PUBLIC, org='org-9', artifact_state='ready') for n in range(5)],
+        versions={
+            ('org-1', 'acme.mine'): [_listed(3, name='Mine')],
+            ('org-1', 'acme.teamPipe'): [_listed(2, name='Team pipe')],
+            **{('org-9', f'zeta.store{n}'): [_listed(1, name=f'Store {n}')] for n in range(5)},
+        },
+    )
+
+    entries = await pipe_deploy_mod.catalog_pipe_entries(account, _caller())
+
+    # Seven pipes listed through one read of the registry
+    assert len(entries) == 7
+    account.deployments_version_entries.assert_awaited_once()
+    account.deployments_versions.assert_not_awaited()
+    (wanted,) = account.deployments_version_entries.await_args.args
+    assert ('org-1', 'acme.mine', 3) in wanted and ('org-9', 'zeta.store4', 1) in wanted
+
+
+@pytest.mark.asyncio
+async def test_a_registry_that_cannot_be_read_leaves_the_agents_off():
+    """The one read fails: no agent is listed (logged), and the Catalog does not fail."""
+    account = _catalog_account(
+        own_rows=[],
+        public_rows=[_pub('zeta.fine', PUBLIC, org='org-9', artifact_state='ready')],
+        versions={('org-9', 'zeta.fine'): RuntimeError('registry down')},
+    )
+
+    assert await pipe_deploy_mod.catalog_pipe_entries(account, _caller()) == []
 
 
 @pytest.mark.asyncio

@@ -50,12 +50,13 @@ import itertools
 import asyncio
 import copy
 import time
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
+from rocketlib.config import ENV_PLACEHOLDER
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
@@ -69,11 +70,13 @@ from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
 from ai.modules.task.engine_key import (
     engine_content,
+    key_control,
     key_owner,
     pipeline_stack,
     properties_digest,
     qualified_key,
     stack_order,
+    written_config_digest,
 )
 from ai.modules.task.task_engine import TaskEngine, component_facts
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer
@@ -119,14 +122,25 @@ PARAMS = {'prompt': ('instructions',)}
 TYPES = {bool: 'boolean', int: 'integer', float: 'number', str: 'string', list: 'array'}
 
 
+def _from_env(value: Any) -> bool:
+    """Whether a value holds a ``${ROCKETRIDE_*}`` placeholder, as ``ConfigView.env_keys`` counts one."""
+    if isinstance(value, str):
+        return ENV_PLACEHOLDER.search(value) is not None
+    if isinstance(value, (list, tuple)):
+        return any(_from_env(item) for item in value)
+    return False
+
+
 class _View:
     """The slice of a resolved ConfigView the server reads: values, param keys, paths, descriptors, overlay."""
 
     def __init__(self, provider, config):
+        """Defaults with the stored config on top; the keys set from the environment found as the resolver finds them."""
         self._defaults = DEFAULTS[provider]
         self._values = {**self._defaults, **(config or {})}
         self.param_keys = frozenset(PARAMS.get(provider, ()))
         self.param_paths = self.param_keys
+        self.env_keys = frozenset(key for key, value in self._values.items() if _from_env(value))
 
     def to_dict(self):
         return dict(self._values)
@@ -682,8 +696,40 @@ async def test_a_self_driven_source_keeps_its_owner_on_every_rung(catalog, engin
 
     content = engine_content(_pipeline(), 'prompt_1', component_facts).key_hash
     assert a.task is not b.task
-    assert (a.task.engine_key, b.task.engine_key) == (f'{content}:user-a', f'{content}:user-b')
+    # The owner, and the one control the engine serves (its 32 hex), qualify the key
+    assert a.task.engine_key == f'{content}~{a.control_id.rpartition("/")[2]}:user-a'
+    assert b.task.engine_key == f'{content}~{b.control_id.rpartition("/")[2]}:user-b'
+    assert (key_owner(a.task.engine_key), key_owner(b.task.engine_key)) == ('user-a', 'user-b')
     assert not a.task.shared and a.task.client_id == 'user-a'
+
+
+@pytest.mark.asyncio
+async def test_one_owners_two_self_driven_controls_of_one_shape_get_two_engines(catalog, engines):
+    """Two scans (or listeners) of one owner with the same shape never share an engine (R199).
+
+    A self-driven source's engine serves exactly one control: engine-level work (a scan's file
+    store, a listener's own loop) is answered only on an engine one control holds, so two of one
+    owner's controls of the same shape (another project id, another config) must not meet on one.
+    """
+    ts = _server()
+    a = await _publish(ts, _pipeline(project_id='scanOne'), user='user-a', source='prompt_1')
+    b = await _publish(ts, _pipeline(project_id='scanTwo'), user='user-a', source='prompt_1')
+
+    assert a is not b and a.task is not b.task
+    assert a.task.engine_key != b.task.engine_key
+    assert key_owner(a.task.engine_key) == key_owner(b.task.engine_key) == 'user-a'
+
+
+def test_a_request_source_shares_by_shape_whatever_the_control():
+    """Only a self-driven source's key carries its control; a request source's controls share one engine."""
+    door = engine_content(_pipeline(), 'webhook_1', component_facts)
+    first = door.key(rung='public', owner_id='user-a', control_id='=control/' + 'a' * 32)
+    second = door.key(rung='public', owner_id='user-a', control_id='=control/' + 'b' * 32)
+    assert first == second == door.key_hash
+
+    listener = engine_content(_pipeline(), 'prompt_1', component_facts)
+    keyed = listener.key(rung='public', owner_id='user-a', control_id='=control/' + 'a' * 32)
+    assert keyed == f'{listener.key_hash}~{"a" * 32}:user-a' and key_owner(keyed) == 'user-a'
 
 
 def _db_pipeline(scope='org', target='', project_id='docDb'):
@@ -1703,14 +1749,16 @@ async def _crash(engine, exit_code=139) -> None:
 
 
 def _lister(ts, user):
-    """A TaskCommands stand-in listing as ``user``."""
-    return SimpleNamespace(
+    """A TaskCommands stand-in listing as ``user``, with the real rule of whose pipeline source it may read."""
+    lister = SimpleNamespace(
         _server=ts,
         _account_info=_account(user),
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
         verify_team_permission=lambda team_id, perm: None,
     )
+    lister._reads_source = MethodType(TaskCommands._reads_source, lister)
+    return lister
 
 
 def _listed(response) -> List[tuple]:
@@ -2517,6 +2565,139 @@ def test_no_engine_names_a_user(monkeypatch, tmp_path):
     assert shared['config']['pipelineTraceLevel'] == 'none'
     for task_file in (shared, private):
         assert 'identity' not in task_file and 'storage' not in task_file
+
+
+def _written(engine, pipeline=None, env=None):
+    """Each component's config as ``engine``'s task file writes it, by id."""
+    task = engine._build_task(pipeline or engine._pipeline, env)
+    return {component['id']: component['config'] for component in task['config']['pipeline']['components']}
+
+
+@pytest.mark.asyncio
+async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engines, monkeypatch, tmp_path):
+    """R57: a scan or a listener gets no open for its own work, so its engine's file carries its one control's config.
+
+    Every other engine keeps C.22: a private engine of a request source, and a
+    shared engine, write the shape with empty configs; each binding's open
+    carries its control's.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+    ts = _server()
+    private = await _start(ts, _pipeline(instructions=['dry']), user='user-a')
+    shared = await _publish(ts, _pipeline(instructions=['dry']), user='user-b')
+    scan = await _start(ts, _pipeline(project_id='scanOne', instructions=['dry']), user='user-a', source='prompt_1')
+    assert not private.task.self_driven and not private.task.shared
+    assert shared.task.shared and not shared.task.self_driven
+    assert scan.task.self_driven and scan.task.holds == {scan.key}
+
+    for control in (private, shared):
+        assert all(config == {} for config in _written(control.task).values())
+    assert _written(scan.task) == {'prompt_1': {'instructions': ['dry']}, 'webhook_1': {}}
+    assert _written(scan.task) == scan.caller_config_by_id({})
+
+    # The digest of what it wrote is kept for a restart or a join to compare with (R284); no other engine keeps one
+    assert scan.task.started_config == written_config_digest(scan.caller_config_by_id({}))
+    assert private.task.started_config is None and shared.task.started_config is None
+
+
+@pytest.mark.asyncio
+async def test_a_self_driven_engines_config_is_filled_with_the_values_its_start_loaded(
+    catalog, engines, deployments, monkeypatch, tmp_path
+):
+    """The placeholders take the values this start loaded (the file's own env), not the control's earlier snapshot."""
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+    monkeypatch.setattr(deployments, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'}))
+    ts = _server()
+    scan = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']), user='user-a', source='prompt_1')
+    assert scan.env == {'ROCKETRIDE_TONE': 'dry'}
+
+    # The owner's stored value changed between the control's resolve and the engine's start
+    task = scan.task._build_task(scan.task._pipeline, {'ROCKETRIDE_TONE': 'warm'})
+    written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
+    assert written['prompt_1'] == {'instructions': ['warm']}
+    assert task['config']['env'] == {'ROCKETRIDE_TONE': 'warm'}
+
+    # The spec the engine keeps, and the control's own config, still hold the placeholder
+    stored = {component['id']: component['config'] for component in scan.task._pipeline['components']}
+    assert stored['prompt_1'] == {'instructions': ['${ROCKETRIDE_TONE}']}
+    assert scan.config[scan.index_map.to_index('prompt_1')] == {'instructions': ['${ROCKETRIDE_TONE}']}
+
+
+@pytest.mark.asyncio
+async def test_a_self_driven_engine_that_cannot_name_its_one_control_refuses_to_write(
+    catalog, engines, monkeypatch, tmp_path
+):
+    """MUST 1 (R57): the writer proves the engine is ONE control's, from its key, its holds and the registry, or refuses.
+
+    It never writes a control's config into an engine that control is not
+    alone on (another control's work would run on it), and never falls back
+    to an empty config (a scan would find nothing, a listener run unconfigured).
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+    ts = _server()
+    scan = await _start(ts, _pipeline(instructions=['dry']), user='user-a', source='prompt_1')
+    engine = scan.task
+    other = '=control/' + 'f' * 32
+
+    # The key names its one control, and that control alone holds it: written
+    assert key_control(engine.engine_key) == scan.control_id.rpartition('/')[2]
+    assert _written(engine)['prompt_1'] == {'instructions': ['dry']}
+
+    # Two holds
+    engine._holds[other] = True
+    with pytest.raises(RuntimeError, match='held by 2 controls, not one'):
+        engine._build_task(engine._pipeline)
+
+    # One hold, but not the control the key names
+    engine._holds = {other: True}
+    with pytest.raises(RuntimeError, match='held by a control its key does not name'):
+        engine._build_task(engine._pipeline)
+
+    # No hold at all
+    engine._holds = {}
+    with pytest.raises(RuntimeError, match='held by 0 controls, not one'):
+        engine._build_task(engine._pipeline)
+
+    # The named control holds it, but is not registered
+    engine._holds = {scan.key: True}
+    del ts._task_control[scan.key]
+    with pytest.raises(RuntimeError, match='held by a control that is not registered'):
+        engine._build_task(engine._pipeline)
+    ts._task_control[scan.key] = scan
+
+    # The engine runs a component the control's spec does not have
+    extra = copy.deepcopy(engine._pipeline)
+    extra['components'].append({'id': 'zz_extra', 'provider': 'prompt', 'config': {}})
+    with pytest.raises(RuntimeError, match=r"components its control's spec does not have as they are \(zz_extra\)"):
+        engine._build_task(extra)
+
+    # The engine runs a component of the control's id but another provider
+    swapped = copy.deepcopy(engine._pipeline)
+    next(c for c in swapped['components'] if c['id'] == 'webhook_1')['provider'] = 'local_tool'
+    with pytest.raises(RuntimeError, match=r'does not have as they are \(webhook_1\)'):
+        engine._build_task(swapped)
+
+    # A key that names no control (a self-driven engine keyed by its owner alone, or a bare shared key)
+    for key in ('hash-1:user-a', 'hash-1'):
+        engine.engine_key = key
+        with pytest.raises(RuntimeError, match='names no control in its key'):
+            engine._build_task(engine._pipeline)
+
+    # Every refusal says what the start refused and why, and is logged with the engine
+    with pytest.raises(RuntimeError, match=r"^Refusing to run: the source's engine .* no configuration to run on$"):
+        engine._build_task(engine._pipeline)
+
+
+def test_an_engine_key_names_its_control_only_when_its_source_drives_itself():
+    """``key_control`` reads the 32 hex a self-driven source's key carries; every other key names none."""
+    listener = engine_content(_pipeline(), 'prompt_1', component_facts)
+    keyed = listener.key(rung='spec', owner_id='user-a', control_id='=control/' + 'a' * 32)
+    assert key_control(keyed) == 'a' * 32
+
+    door = engine_content(_pipeline(), 'webhook_1', component_facts)
+    assert key_control(door.key(rung='spec', owner_id='user-a', control_id='=control/' + 'a' * 32)) == ''
+    assert key_control(door.key(rung='public', owner_id='user-a')) == ''
+    assert key_control('') == key_control('hash~' + 'a' * 32) == ''
 
 
 @pytest.mark.asyncio

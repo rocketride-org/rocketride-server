@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { commitConversation, deleteConversation as deleteStored, loadTree, removeConnection, saveConnection } from './history';
+import { commitConversation, deleteConversation as deleteStored, loadTree, removeConnection, removeEmptyConnection, saveConnection } from './history';
 import type { AgentSessionMeta, ConnectionNode } from './history';
 import { failureOf } from './send';
 
@@ -48,6 +48,8 @@ export interface ConnectionsApi {
 	openAgent: (address: string, label: ConnectionLabel) => Promise<void>;
 	/** Removes a connection with every conversation in it. */
 	removeConnection: (id: string) => Promise<void>;
+	/** Removes a connection's row only when the store's queue finds no conversation under it (nothing else is deleted). */
+	removeEmptyConnection: (id: string) => Promise<void>;
 	/** Deletes one conversation. */
 	deleteConversation: (sessionId: string) => Promise<void>;
 	/** Commits a conversation's row after its file was saved (skipped once a delete of it, or a removal of its connection begun after it, succeeds here). */
@@ -186,6 +188,9 @@ export function useConnections(connected: boolean): ConnectionsApi {
 			),
 		[write]
 	);
+	// Deletes nothing but an empty row, decided inside the store's queue, so it
+	// needs none of the removal tracking above: a conversation it finds keeps the row
+	const removeEmpty = useCallback((id: string) => write(async () => void (await removeEmptyConnection(id))), [write]);
 	const deleteConversation = useCallback(
 		(sessionId: string) =>
 			write(() =>
@@ -214,5 +219,5 @@ export function useConnections(connected: boolean): ConnectionsApi {
 		[write]
 	);
 
-	return { tree, loaded, loading, error, refresh, openAgent, removeConnection: remove, deleteConversation, commit };
+	return { tree, loaded, loading, error, refresh, openAgent, removeConnection: remove, removeEmptyConnection: removeEmpty, deleteConversation, commit };
 }

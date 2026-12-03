@@ -153,13 +153,14 @@ class LogApi:
 
     async def streams(self, project_id: str, source: str) -> LogStreamsResult:
         """
-        List the published-version continuum of one source in each scope you may read, each with its chapters.
+        List the continua of one source in each scope you may read, each with its chapters.
 
         Covers your own dev stream, your own @me deploy stream, the deploy
         stream of each team you can monitor, and the organization's for an org
         admin. A pinned version's run (``:<version>``) logs into a continuum of
-        its own, which this does not list: open it with ``version``. Never-logged
-        scopes are absent.
+        its own: each scope lists its published version's continuum first, then
+        each pinned version's, ascending, carrying ``version`` (pass it back to
+        open that one). Never-logged streams are absent.
 
         Args:
             project_id: Pipeline project id.
@@ -167,7 +168,8 @@ class LogApi:
 
         Returns:
             ``{'streams': [...]}``: one ``chapters()`` body per readable stream,
-            tagged with ``teamId``, ``teamName``, ``runKind`` and ``ownerKind``.
+            tagged with ``teamId``, ``teamName``, ``runKind``, ``ownerKind`` and
+            ``owner``, and ``version`` on a pinned version's.
         """
         return await self._client.call('rrext_log', subcommand='streams', projectId=project_id, source=source)
 

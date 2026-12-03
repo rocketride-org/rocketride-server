@@ -178,6 +178,18 @@ Error Binder::callMethods(
     // Get the trace level of this binding
     auto traceLevel = pipe->traceLevel;
 
+    // The close lane runs on every node, whatever an earlier node's close
+    // answered, so each releases what it holds (R223): its first error is
+    // kept and answered once every node has closed. A real error is kept
+    // over a skip (PreventDefault) that came before it
+    Error firstError;
+    auto keepFirst = [&firstError](const Error &code) {
+        if (!firstError
+            || (firstError.code() == Ec::PreventDefault
+                && code.code() != Ec::PreventDefault))
+            firstError = code;
+    };
+
     // Iterate over bound instances and invoke the callback
     for (auto *pInstance : *(it->second)) {
         // A cancel that arrived while the previous node ran stops the chain
@@ -192,7 +204,10 @@ Error Binder::callMethods(
             if (pInstance->currentEntry
                 && !pInstance->currentEntry->objectFailed())
                 pInstance->currentEntry->completionCode(ccode);
-            return ccode;
+            if (!releasing) return ccode;
+            // The close lane goes on to the next node
+            keepFirst(ccode);
+            continue;
         }
 
         // Build enter trace
@@ -234,8 +249,10 @@ Error Binder::callMethods(
             // Trace that we are leaving a level
             pipe->emitTrace("LEAVE", pInstance, leaveTrace);
 
-            // Stop on the first error
-            break;
+            // Stop on the first error, except on the close lane, which
+            // closes every node and answers the first error after
+            if (!releasing) break;
+            keepFirst(ccode);
         } else {
             // Build leave trace with continue result
             json::Value leaveTrace;
@@ -249,7 +266,7 @@ Error Binder::callMethods(
             pipe->emitTrace("LEAVE", pInstance, leaveTrace);
         }
     }
-    return ccode;
+    return releasing ? firstError : ccode;
 }
 
 /**

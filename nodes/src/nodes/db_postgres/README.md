@@ -6,7 +6,7 @@ A RocketRide database node that answers natural-language questions against a Pos
 
 Plays two roles in a pipeline. As a pipeline node, it receives natural-language questions on the `questions` lane, asks a connected LLM to translate them into SQL, executes the query, and emits the results; it also accepts structured data on the `answers` lane and inserts it into the configured table. As a tool node, agents call it directly through nine functions: five that are always available (`get_data`, `get_schema`, `refresh_schema`, `get_sql`, `dialect`) and four raw-SQL ones gated behind `allow_execute` (`execute`, `begin`, `commit`, `rollback`).
 
-Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The connection string is built as `postgresql+psycopg2://user:password@host/database`; user, password, and database are URL-encoded so reserved characters (`@`, `/`, `#`, `:`) are safe, and the host may carry an explicit port (e.g. `localhost:5433`).
+Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The node holds no host, user or password: it reaches PostgreSQL through the connection chosen for it in Agent Connections, logging in at the egress proxy (see Authentication).
 
 Safety defaults: generated SQL must be shaped like a `SELECT` (see Notes), is validated with `EXPLAIN` against the live database, and runs in a read-only transaction with a 60-second statement timeout; raw SQL execution is disabled by default via `allow_execute`.
 
@@ -108,9 +108,11 @@ From the SDK, `client.database.transaction(...)` opens a pipe, sends `begin` on 
 
 ## Configuration
 
-Connection settings (host, user, password, database, table) plus three fields
-that shape query behavior, detailed below. The single `default` profile presets
-`database` to `postgres`.
+The database and the table, plus three fields that shape query behavior,
+detailed below. The database defaults to `postgres`; it is the node's scope, so
+its connection must allow it, and it is configuration, never a per-call
+parameter. Where the server is and who logs in belong to the connection (see
+Authentication).
 
 ### Database description
 
@@ -135,11 +137,45 @@ Off by default — leave it off unless a trusted application explicitly needs to
 issue SQL directly, because enabled callers bypass the LLM translation, the
 SELECT-only check and the read-only transaction.
 
+## Authentication
+
+The node has no host, user or password field. Its service declares a
+`postgres` credential, so the password lives in an **Agent Connections**
+connection of the PostgreSQL type, kept encrypted in the server's keyring: add
+one in Settings → Agent Connections with the server's host, port, user and
+password and the databases it may open, then choose it for the node (for
+yourself, your team or the workspace). The node logs in through the egress
+proxy: it opens its connections to the proxy's PostgreSQL listener with a login
+naming the run and the node and no password of its own, and the proxy logs in
+to PostgreSQL with the connection's user and password, so the node never holds
+the database password. The proxy's PostgreSQL listener takes logins from the
+engine's own machine only: until it speaks TLS toward the node, a login from any
+other address is refused before anything is sent.
+
+The connection must allow the node's database, and the proxy checks it when the
+node logs in. The node asks for the connection's write tier (it inserts rows);
+a connection with a separate read-only user gives that user only to a node
+that asks for reads. Grant the database user what the node should be able to
+do and no more: its grants are what PostgreSQL enforces.
+
+A pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
+whose connection does not allow the node's database. A pipe saved before
+connections existed still opens: the `host`, `port`, `user` and `password` it
+stored are dropped when it is converted, and the node asks for a connection
+instead.
+
 ## Limitations
 
 Declared `noremote`: this node runs on the local engine host only and is not
-available for remote execution. It needs a direct network path to the
-PostgreSQL server it queries.
+available for remote execution. The server that runs the egress proxy needs a
+network path to the PostgreSQL server the connection names; the node itself
+reaches only the proxy.
+
+The login lane serves spawn engines only for now: the node logs in with its
+engine's per-launch token, which only a spawn engine sends. A Docker or
+Kubernetes engine, a local Docker engine included, cannot log in, whatever
+connection is chosen, until its egress-proxy wiring lands.
 
 ## Notes
 
@@ -169,12 +205,12 @@ Rows arriving on the `answers` lane are inserted into the configured `table`:
 
 ### Supabase preset
 
-`services.supabase.json` registers the same node as Supabase (`db_supabase://`); its tools carry the same bare names. The connection is encrypted over TLS. Operational notes:
+`services.supabase.json` registers the same node as Supabase (`db_supabase://`); its tools carry the same bare names. It takes a PostgreSQL connection like the PostgreSQL entry, and the proxy reaches Supabase over TLS. Operational notes for the connection:
 
-- **Use the Supavisor pooler** from the Supabase dashboard (Connect button): `aws-0-<region>.pooler.supabase.com:6543` (transaction) or `:5432` (session). It works over IPv4.
+- **Give it the Supavisor pooler** from the Supabase dashboard (Connect button) as its host and port: `aws-0-<region>.pooler.supabase.com` with `6543` (transaction) or `5432` (session). It works over IPv4.
 - The **direct connection** (`db.<project-ref>.supabase.co:5432`) is IPv6-only and will fail to resolve on networks without IPv6.
-- For the pooler, the user must include your project ref: `postgres.<project-ref>`. Without the suffix the pooler returns `no tenant identifier`. For the direct connection it is just `postgres`.
-- The database password comes from your Supabase project (Project Settings -> Database); the database name defaults to `postgres`.
+- For the pooler, the connection's user must include your project ref: `postgres.<project-ref>`. Without the suffix the pooler returns `no tenant identifier`. For the direct connection it is just `postgres`.
+- The connection's password comes from your Supabase project (Project Settings -> Database); the node's database defaults to `postgres`, which the connection must allow.
 
 ---
 
@@ -188,28 +224,22 @@ Rows arriving on the `answers` lane are inserted into the configured `table`:
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `postgresdb.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `postgresdb.database` | `string` | **Database name**<br/>Name of database | `"postgres"` |
+| `postgresdb.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"postgres"` |
 | `postgresdb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `postgresdb.host` | `string` | **PostgreSQL host**<br/>Host name or IP address of the PostgreSQL server, optionally including a port (e.g. localhost:5433) | `"localhost"` |
 | `postgresdb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `postgresdb.password` | `string` | **Password**<br/>Password to connect to the PostgreSQL server |  |
 | `postgresdb.profile` | `string` |  | `"default"` |
 | `postgresdb.table` | `string` | **Table name**<br/>Name of table | `"table"` |
-| `postgresdb.user` | `string` | **User**<br/>User to connect to the PostgreSQL server | `"postgres"` |
 
 ### Supabase (`services.supabase.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `postgresdb.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `postgresdb.database` | `string` | **Database name**<br/>Name of database (Supabase default is 'postgres') | `"postgres"` |
+| `postgresdb.database` | `string` | **Database name**<br/>Name of database (Supabase default is 'postgres'). The node's connection must allow it. | `"postgres"` |
 | `postgresdb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `postgresdb.host` | `string` | **Supabase host**<br/>From the Supabase dashboard (Connect button), including the port. Recommended: the Supavisor pooler (works over IPv4) -> aws-0-<region>.pooler.supabase.com:6543 (transaction) or :5432 (session). The Direct connection (db.<project-ref>.supabase.co:5432) is IPv6-only and will fail to resolve on networks without IPv6. |  |
 | `postgresdb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `postgresdb.password` | `string` | **Password**<br/>Database password from your Supabase project (Project Settings -> Database) |  |
 | `postgresdb.profile` | `string` |  | `"default"` |
 | `postgresdb.table` | `string` | **Table name**<br/>Name of table | `"table"` |
-| `postgresdb.user` | `string` | **User**<br/>Database user. For the pooler (recommended) it MUST include your project ref: postgres.<project-ref>, without the .<project-ref> suffix the pooler returns 'no tenant identifier'. For the direct connection it is just: postgres | `"postgres"` |
 
 ## Dependencies
 

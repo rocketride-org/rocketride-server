@@ -23,16 +23,18 @@
 
 /**
  * node:test suite for the IDE convert-on-open decision (plan §5.6.8, B20):
- * which nodes trigger, once per document revision, no retry after errors or
- * on the editor's own output, the disconnected gear, and the banner model.
- * The fixture is the old-shape `simple-chat-rag.pipe` as it stood on
- * `develop` before the format switch, against a catalog that mirrors the
- * server converter's chunker-style fixture (`test_task_convert.py`). Run via
+ * which nodes trigger (a value left under a credential's field among them),
+ * once per document revision, no retry after errors or on the editor's own
+ * output, the disconnected gear, and the banner model. The fixture is the
+ * old-shape `simple-chat-rag.pipe` as it stood on `develop` before the
+ * format switch, against a catalog that mirrors the server converter's
+ * chunker-style fixture (`test_task_convert.py`). Run via
  * `./builder shared:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { ServiceProperty } from 'rocketride';
 
 import { CONNECT_TO_CONVERT, INITIAL_CONVERT_STATE, applyConvertResult, conversionBanner, currentBanner, documentSig, gearMessages, markAttempted, shouldConvert, unknownConfigKeyNodes } from './convertOnOpen';
 import type { IConvertOutcome } from './convertOnOpen';
@@ -144,6 +146,42 @@ const PARTIAL_REPLY: IConvertOutcome = {
 	touched: true,
 };
 
+/** A Qdrant credential's fields, resolved as the engine resolves `properties`. */
+const QDRANT_FIELDS: ServiceProperty[] = [
+	{ name: 'url', type: 'string', title: 'Server', required: true, path: 'url' },
+	{ name: 'apikey', type: 'string', title: 'API key', secret: true, path: 'apikey' },
+];
+
+/**
+ * A node schema that still lists the credential's fields (spec §2 rule 2
+ * forbids it; the form keeps them out regardless): `url` in a nameless
+ * group, `apikey` hoisted into both branches of the node's own selector.
+ */
+const NODE_PROPERTIES: ServiceProperty[] = [
+	{ name: 'type', type: 'constant', default: 'store_qdrant', path: 'type' },
+	{ name: 'collection', type: 'string', required: true, path: 'collection' },
+	{ title: 'Connection', properties: [{ name: 'url', type: 'string', required: true, path: 'url' }] } as unknown as ServiceProperty,
+	{
+		name: 'profile',
+		type: 'string',
+		default: 'cloud',
+		path: 'profile',
+		enum: {
+			cloud: {
+				title: 'Cloud',
+				properties: [
+					{ name: 'apikey', type: 'string', secret: true, required: true, path: 'apikey' },
+					{ name: 'region', type: 'string', path: 'cloud.region' },
+				],
+			},
+			local: { title: 'Local', properties: [{ name: 'apikey', type: 'string', secret: true, required: true, path: 'apikey' }] },
+		},
+	},
+];
+
+/** The Qdrant node's `credentials` block. */
+const QDRANT = { type: 'qdrant', properties: QDRANT_FIELDS };
+
 // =============================================================================
 // Which nodes trigger
 // =============================================================================
@@ -164,6 +202,15 @@ test('a node whose full definition has not landed is not counted', () => {
 test('a reachable-leaf problem alone (a missing secret) is not a trigger', () => {
 	const nodes = [{ id: 'llm_1', provider: 'llm_openai', config: {} }];
 	assert.deepEqual(unknownConfigKeyNodes(nodes, CATALOG), []);
+});
+
+test("a value left under a credential's field still starts the conversion", () => {
+	const schema = { properties: NODE_PROPERTIES, credentials: QDRANT };
+	const nodes = [
+		{ id: 'stale_1', provider: 'store_qdrant', config: { collection: 'renamed', url: 'http://qdrant:6333' } },
+		{ id: 'clean_1', provider: 'store_qdrant', config: { collection: 'renamed' } },
+	];
+	assert.deepEqual(unknownConfigKeyNodes(nodes, { store_qdrant: schema }), ['stale_1']);
 });
 
 // =============================================================================

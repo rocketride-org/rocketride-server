@@ -115,9 +115,9 @@ class TestEngineCpuReader:
         monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 5.0)
         monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: next(busy))
         moments = iter([0.0, 0.5])
-        reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments))
-        assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 10.0}
-        assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 25.0}
+        reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments), pipes=cpu.RequestPipes())
+        assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 10.0, 'unheld_busy_ms': 0.0}
+        assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 25.0, 'unheld_busy_ms': 0.0}
 
     def test_each_walk_is_followed_by_the_booking(self, monkeypatch):
         """The walk first, then the linked children's booking; a reused read within the gap does neither."""
@@ -167,4 +167,79 @@ class TestEngineCpuReader:
     def test_busy_cpu_joins_the_block_when_provided(self, monkeypatch):
         monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 5.0)
         monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: 7.0)
-        assert cpu.EngineCpuReader()() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 7.0}
+        block = cpu.EngineCpuReader(pipes=cpu.RequestPipes())()
+        assert block == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 7.0, 'unheld_busy_ms': 0.0}
+
+    def test_the_busy_cpu_counted_while_no_request_held_a_pipe_joins_the_block(self, monkeypatch):
+        """R106: the block carries the requests' pipes' figure beside the busy counter."""
+        busy = {'ms': 100.0}
+        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 0.0)
+        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: busy['ms'])
+        pipes = cpu.RequestPipes()
+        pipes.taking()
+        pipes.returned()  # the last request pipe went back with the counter at 100
+        busy['ms'] = 160.0  # yet the counter kept going: a pipe nobody put back
+        assert cpu.EngineCpuReader(pipes=pipes)()['unheld_busy_ms'] == pytest.approx(60.0)
+
+
+class TestRequestPipes:
+    """RequestPipes: the busy CPU counted while the engine held no pipe for a request (R106)."""
+
+    @staticmethod
+    def _counter(start=0.0):
+        """A busy counter the test moves by hand, and the pipes it is read for."""
+        busy = {'ms': start}
+        return busy, cpu.RequestPipes(busy=lambda: busy['ms'])
+
+    def test_a_counter_that_stands_still_between_requests_counts_nothing(self):
+        busy, pipes = self._counter()
+        pipes.taking()
+        busy['ms'] = 500.0  # the request's own work: busy, and held
+        pipes.returned()
+        pipes.taking()  # the next request, the counter as the last one left it
+        busy['ms'] = 800.0
+        pipes.returned()
+        assert pipes.unheld_busy_ms() == 0.0
+
+    def test_busy_cpu_while_no_request_held_a_pipe_is_counted_gap_by_gap(self):
+        busy, pipes = self._counter()
+        pipes.taking()
+        busy['ms'] = 100.0
+        pipes.returned()
+        busy['ms'] = 130.0  # 30 ms counted busy with no request holding a pipe
+        assert pipes.unheld_busy_ms() == pytest.approx(30.0)  # the gap still open
+        pipes.taking()  # the gap closes at 130
+        busy['ms'] = 400.0
+        assert pipes.unheld_busy_ms() == pytest.approx(30.0)
+        pipes.returned()
+        busy['ms'] = 420.0
+        assert pipes.unheld_busy_ms() == pytest.approx(50.0)
+
+    def test_overlapping_requests_leave_no_gap(self):
+        busy, pipes = self._counter()
+        pipes.taking()
+        pipes.taking()
+        busy['ms'] = 100.0
+        pipes.returned()  # one still held: no gap opens
+        busy['ms'] = 200.0
+        pipes.returned()
+        assert pipes.unheld_busy_ms() == 0.0
+
+    def test_nothing_is_counted_before_the_first_request_pipe_went_back(self):
+        busy, pipes = self._counter(start=50.0)
+        busy['ms'] = 90.0  # a listener's or a scan's own pipe, before any request
+        assert pipes.unheld_busy_ms() == 0.0
+
+    def test_a_return_with_nothing_held_is_ignored(self):
+        busy, pipes = self._counter()
+        pipes.returned()
+        pipes.taking()
+        busy['ms'] = 10.0
+        assert pipes.unheld_busy_ms() == 0.0  # still held: the stray return did not let it go
+
+    def test_an_engine_without_the_busy_counter_counts_nothing(self):
+        pipes = cpu.RequestPipes(busy=lambda: None)
+        pipes.taking()
+        pipes.returned()
+        pipes.taking()
+        assert pipes.unheld_busy_ms() == 0.0

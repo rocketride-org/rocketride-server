@@ -47,7 +47,8 @@ import asyncio
 import hashlib
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Optional, Protocol, Tuple
+from types import MappingProxyType
+from typing import Callable, Dict, Mapping, Optional, Protocol, Tuple
 
 from .label import Label
 
@@ -88,23 +89,57 @@ class EngineRef:
 @dataclass(frozen=True)
 class Grant:
     """
-    What one label may reach: the upstream and the real key.
+    What one label may reach: the upstream, the connection's fields and the scopes granted.
 
     Attributes:
         control_id: The control the label names (``=control/<hex>``).
-        account: The account's name.
-        provider: The provider the account belongs to.
-        origin: The upstream origin the request goes to (``https://host[:port]``).
-        secret: The real key. It exists only inside the proxy's process.
-        scopes: The scopes granted.
+        account: The label's account part: the node whose credential it names.
+        provider: The connection's credential type.
+        origin: The upstream origin the request goes to (``https://host[:port]``,
+            a connection's own origin with its base path).
+        secrets: The connection's secret fields by short name (``{"apikey": ...}``).
+            They exist only inside the proxy's process and never print.
+        scopes: The scope names granted: what the label asked for, within
+            what the node declares and the connection allows.
+        fields: The connection's plain fields by short name, which a
+            placement's value may name as it names a secret one.
+        targets: The node's targets the connection allows (its collections):
+            what a rule's ``$scopes`` stands for. Never in the label.
+        row_id: The keyring row the grant was read from, or empty when it
+            came from none: what a deleted or changed row's withdrawal
+            (:meth:`CachedIdentity.forget_row`) finds its grants by.
     """
 
     control_id: str
     account: str
     provider: str
     origin: str
-    secret: str = field(repr=False)
+    # Not hashed: a mapping is not hashable, and the other parts tell two grants apart
+    secrets: Mapping[str, str] = field(repr=False, hash=False)
     scopes: Tuple[str, ...] = ()
+    fields: Mapping[str, str] = field(default_factory=dict, hash=False)
+    targets: Tuple[str, ...] = ()
+    row_id: str = field(default='', hash=False)
+
+    def __post_init__(self) -> None:
+        """Freeze the fields and secrets, so a grant the cache shares cannot change under a request."""
+        object.__setattr__(self, 'secrets', MappingProxyType(dict(self.secrets)))
+        object.__setattr__(self, 'fields', MappingProxyType(dict(self.fields)))
+        object.__setattr__(self, 'scopes', tuple(self.scopes))
+        object.__setattr__(self, 'targets', tuple(self.targets))
+
+    def value(self, name: str) -> Optional[str]:
+        """
+        A field's value for a placement: the secret field of that name, else the plain one.
+
+        Args:
+            name: The field's short name.
+
+        Returns:
+            The value, or None when the connection holds no such field.
+        """
+        found = self.secrets.get(name)
+        return found if found is not None else self.fields.get(name)
 
 
 class Identity(Protocol):
@@ -163,6 +198,28 @@ class Identity(Protocol):
         """
         ...
 
+    async def engine_matching(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
+        """
+        Recognise the calling engine by a check of its stored token digest (the login lane's MySQL proof).
+
+        A ``caching_sha2_password`` scramble is made from SHA-256 of the
+        password, the digest the identity keeps, so the token itself is
+        never needed.
+
+        Args:
+            peer: The address the connection comes from.
+            check: Takes an engine's SHA-256 of its token; True when the login
+                was made from it. It compares in constant time.
+
+        Returns:
+            The one engine whose digest passes.
+
+        Raises:
+            IdentityError: 401 when the connection is not from this machine, or
+                no engine's digest passes, or more than one does.
+        """
+        ...
+
 
 class CachedIdentity:
     """
@@ -170,8 +227,9 @@ class CachedIdentity:
 
     Grants are kept for at most ``ttl`` seconds (60 by default, the plan's bound
     on how long a decrypted key may sit in memory) and dropped at once by
-    :meth:`forget_control` and :meth:`forget_engine`, which the server calls
-    when a control releases its engine, its accounts change, or an engine ends.
+    :meth:`forget_control`, :meth:`forget_engine` and :meth:`forget_row`, which
+    the server calls when a control releases its engine, its accounts change,
+    an engine ends, or a keyring row is deleted or changed.
     Refusals are never cached, so a control that has just been granted an
     account is served on the next request.
 
@@ -295,7 +353,17 @@ class CachedIdentity:
         # Step 2: a first request already asking: wait for its answer
         pending = self._pending.get(key)
         if pending is not None:
-            return await asyncio.shield(pending)
+            try:
+                return await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                # The request that asked was cancelled (its stream cut, its
+                # client gone), not this one: this request asks afresh. One
+                # asked to cancel itself too (a control release cuts both in one
+                # tick) stays cancelled, whatever became of the shared lookup
+                task = asyncio.current_task()
+                if not pending.cancelled() or (task is not None and task.cancelling()):
+                    raise
+                return await self.grant(engine, label, provider)
 
         # Step 3: ask once; share the answer (or the refusal) with the waiters,
         # and keep only a grant
@@ -304,6 +372,11 @@ class CachedIdentity:
         epoch = self._epoch
         try:
             granted = await self._inner.grant(engine, label, provider)
+        except asyncio.CancelledError:
+            # This request was cancelled, not the lookup's answer: the waiters
+            # see a cancelled lookup and ask afresh (Step 2), never this error
+            future.cancel()
+            raise
         except BaseException as error:
             future.set_exception(error)
             future.exception()  # retrieved here, so an unwaited refusal is not logged as lost
@@ -337,6 +410,24 @@ class CachedIdentity:
         """
         await self._inner.admits(engine, label)
 
+    async def engine_matching(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
+        """
+        Recognise an engine by a check of its stored digest, every time: never cached.
+
+        Each login brings its own nonce, so no answer could be reused.
+
+        Args:
+            peer: The connection's address.
+            check: Takes an engine's digest; True when the login was made from it.
+
+        Returns:
+            The engine.
+
+        Raises:
+            IdentityError: As the inner identity raises it.
+        """
+        return await self._inner.engine_matching(peer, check)
+
     def forget_control(self, control_id: str) -> None:
         """
         Drop every grant of one control.
@@ -349,6 +440,23 @@ class CachedIdentity:
         self._epoch += 1
         self._pending.clear()
         for key in [k for k, (_, g) in self._grants.items() if g.control_id == control_id]:
+            del self._grants[key]
+
+    def forget_row(self, row_id: str) -> None:
+        """
+        Drop every grant read from one keyring row: the row was deleted, or its secret, fields, scopes or status changed.
+
+        As :meth:`forget_control`, a lookup in flight across it serves the
+        requests already waiting on it and keeps nothing.
+
+        Args:
+            row_id: The row's id; an empty one drops nothing (a grant from no row carries an empty one).
+        """
+        if not row_id:
+            return
+        self._epoch += 1
+        self._pending.clear()
+        for key in [k for k, (_, g) in self._grants.items() if g.row_id == row_id]:
             del self._grants[key]
 
     def forget_engine(self, engine_id: str) -> None:

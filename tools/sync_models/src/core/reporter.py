@@ -22,11 +22,20 @@ class ProviderReport:
     """
     Collects the results of syncing a single provider.
 
+    Every key is a model id: the branch of the node's ``model`` selector it names.
+
     Attributes:
         provider: Display name (e.g. "openai", "anthropic")
-        added: list of (profile_key, model_id) tuples for new models
-        updated: list of (profile_key, field_name, old_val, new_val)
-        deprecated: list of profile_key strings
+        added: list of (model_id, profile) tuples for new branches
+        updated: list of (model_id, field_name, old_val, new_val) for changed branch constants
+        deprecated: list of model ids whose branch title is now marked `` (deprecated)``
+        held: list of (model_id, reason) for new models the sync found but holds for a human
+              (a leaf the branches need that it does not write, or a possible alias of a branch)
+        limits_held: list of (model_id, field, old_val, new_val, reason) for limit changes the
+              sync holds for a human instead of writing (see patcher.held_limits); old_val
+              is None for a new branch, which is not added
+        constants: the constants a branch of the node records (patcher.ModelSelector.constants);
+              None when unknown, and then every limit and reasoning are described
         skipped: list of (model_id, reason) tuples (smoke test failures)
         unchanged_count: number of profiles with no changes
         retired: list of (profile_key, provider_message) for profiles a direct call
@@ -46,6 +55,9 @@ class ProviderReport:
     added: List[tuple] = field(default_factory=list)
     updated: List[tuple] = field(default_factory=list)
     deprecated: List[str] = field(default_factory=list)
+    held: List[tuple] = field(default_factory=list)
+    limits_held: List[tuple] = field(default_factory=list)
+    constants: Optional[tuple] = None
     skipped: List[tuple] = field(default_factory=list)
     estimated_tokens: List[str] = field(default_factory=list)
     reappeared_deprecated: List[str] = field(default_factory=list)
@@ -63,11 +75,19 @@ class ProviderReport:
         """
         Return True if there is anything to show for this provider.
 
-        Includes reappeared_deprecated: those need a human decision, and a
-        provider whose only finding is one of them must not be rendered as a
+        Includes reappeared_deprecated, held and limits_held: those need a human decision, and
+        a provider whose only finding is one of them must not be rendered as a
         pure skip — the early return above would drop the finding entirely.
         """
-        return bool(self.added or self.updated or self.deprecated or self.reappeared_deprecated or self.unverified)
+        return bool(
+            self.added
+            or self.updated
+            or self.deprecated
+            or self.held
+            or self.limits_held
+            or self.reappeared_deprecated
+            or self.unverified
+        )
 
 
 @dataclass
@@ -86,6 +106,32 @@ class SyncReport:
     def has_any_changes(self) -> bool:
         """Return True if any provider had changes."""
         return any(p.has_changes() for p in self.providers)
+
+
+def _describe(profile, constants: Optional[tuple] = None) -> str:
+    """
+    Describe a new branch: its title and the limits it pins.
+
+    Only what the branch is written with is named: a limit or reasoning the
+    node's branches do not carry is never written, so it is not described.
+
+    Args:
+        profile: The new profile, in the merger's shape
+        constants: The constants the node's branches record, or None to describe all
+
+    Returns:
+        e.g. ``GPT-9 (400,000 / 128,000 tokens, reasoning)``
+    """
+    if not isinstance(profile, dict):
+        return str(profile)
+    written = constants if constants is not None else ('modelTotalTokens', 'modelOutputTokens', 'reasoning')
+    names = [name for name in ('modelTotalTokens', 'modelOutputTokens') if name in written]
+    limits = [f'{profile[name]:,}' for name in names if profile.get(name)]
+    notes = [' / '.join(limits) + ' tokens'] if limits else []
+    if 'reasoning' in written and (profile.get('capabilities') or {}).get('reasoning'):
+        notes.append('reasoning')
+    title = str(profile.get('title') or profile.get('model') or '')
+    return f'{title} ({", ".join(notes)})' if notes else title
 
 
 def _use_colour() -> bool:
@@ -145,14 +191,20 @@ def format_console(report: SyncReport) -> str:
                 )
             )
 
-        for key, model_id in pr.added:
-            lines.append(_c(f'  + {key:<30} {model_id}', '32'))
+        for key, profile in pr.added:
+            lines.append(_c(f'  + {key:<30} {_describe(profile, pr.constants)}', '32'))
 
         for key, field_name, old_val, new_val in pr.updated:
             lines.append(_c(f'  ~ {key:<30} {field_name}: {old_val} → {new_val}', '33'))
 
         for key in pr.deprecated:
             lines.append(_c(f'  - {key}', '90'))
+
+        for key, reason in pr.held:
+            lines.append(_c(f'  ! {key:<30} not added: {reason}', '33'))
+
+        for key, field_name, old_val, new_val, reason in pr.limits_held:
+            lines.append(_c(f'  ! {key:<30} {field_name}: {old_val} → {new_val} held: {reason}', '33'))
 
         for model_id, reason in pr.skipped:
             lines.append(_c(f'  ! {model_id:<30} {reason}', '31'))
@@ -192,7 +244,10 @@ def format_pr_body(report: SyncReport) -> str:
     mode = ' *(dry run — no files changed)*' if report.dry_run else ''
     lines.append(f'## LLM Model Sync{mode}')
     lines.append('')
-    lines.append('Automated sync of provider model lists against `services.json` profiles.')
+    lines.append(
+        'Automated sync of provider model lists against the `model` selector of each node: one branch per model, '
+        'keyed by model id. Old pipes keep converting from `legacy.profiles`, which the sync never changes.'
+    )
     lines.append('')
 
     if (
@@ -236,24 +291,42 @@ def format_pr_body(report: SyncReport) -> str:
             lines.append('')
 
         if pr.added:
-            lines.append('**Added** (smoke test passed):')
+            lines.append('**Added** (smoke test passed) — a new branch with its token limits:')
             lines.append('')
-            for key, model_id in pr.added:
-                lines.append(f'- `{key}` — `{model_id}`')
+            for key, profile in pr.added:
+                lines.append(f'- `{key}` — {_describe(profile, pr.constants)}')
             lines.append('')
 
         if pr.updated:
-            lines.append('**Updated** (token limits):')
+            lines.append('**Updated** (branch constants):')
             lines.append('')
             for key, field_name, old_val, new_val in pr.updated:
                 lines.append(f'- `{key}` — `{field_name}`: {old_val} → {new_val}')
             lines.append('')
 
         if pr.deprecated:
-            lines.append('**Deprecated** (no longer in API):')
+            lines.append('**Deprecated** (no longer in API) — the branch title now ends ` (deprecated)`:')
             lines.append('')
             for key in pr.deprecated:
                 lines.append(f'- `{key}`')
+            lines.append('')
+
+        if pr.held:
+            lines.append('**Not added** (new models held for a human, each with its reason):')
+            lines.append('')
+            for key, reason in pr.held:
+                lines.append(f'- `{key}` — {reason}')
+            lines.append('')
+
+        if pr.limits_held:
+            lines.append(
+                '**Held for a human** (limit changes that look implausible, each with the rule that held it; '
+                'the sync does not write them: set one by hand if it is right):'
+            )
+            lines.append('')
+            for key, field_name, old_val, new_val, reason in pr.limits_held:
+                was = 'none' if old_val is None else f'{old_val}'
+                lines.append(f'- `{key}` — `{field_name}`: {was} → {new_val} ({reason})')
             lines.append('')
 
         if pr.skipped:
@@ -285,7 +358,10 @@ def format_pr_body(report: SyncReport) -> str:
             lines.append('')
 
         if pr.reappeared_deprecated:
-            lines.append('**Listed again but still deprecated** (marked by hand, or this source cannot lift it):')
+            lines.append(
+                '**Listed again but still deprecated** (a branch records no author for its mark, so the sync '
+                'never lifts one: clear ` (deprecated)` from the title by hand if the model is back):'
+            )
             lines.append('')
             for key in pr.reappeared_deprecated:
                 lines.append(f'- `{key}`')

@@ -110,7 +110,7 @@ class IInstance(IInstanceBase):
             debug(f'TwelveLabs: submitting {self._tmp_path}')
 
             text = twelvelabs_driver.process_video(
-                self.IGlobal.api_key,
+                self.IGlobal.client,
                 self._tmp_path,
                 [str(instruction) for instruction in (self.settings.instructions or [])],  # this call's
             )

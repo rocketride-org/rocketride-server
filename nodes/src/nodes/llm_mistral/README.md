@@ -7,8 +7,9 @@ A RocketRide LLM node that connects Mistral AI's chat models to a pipeline.
 Connects Mistral AI models to your pipeline. Used primarily as an `llm` invoke connection
 by agents and other nodes that need an LLM. Can also be used directly via lanes.
 
-Uses the official **`mistralai`** Python SDK (both the 1.x and 2.x import layouts are
-supported) and calls the `chat.complete` endpoint. Requests are sent with
+Uses the official **`mistralai`** Python SDK (3.x, built on httpx2), reaching Mistral AI
+through the egress proxy, and calls the `chat.complete` endpoint. Each request carries
+the SDK's own timeout (300 s). Requests are sent with
 `temperature: 0.0` for deterministic responses and no `max_tokens` cap, so the model
 decides output length.
 
@@ -22,9 +23,9 @@ Failed API calls are retried automatically with exponential backoff (see
 [Retries and error handling](#retries-and-error-handling)), and raw provider errors are
 rewritten into user-friendly messages.
 
-When you save the node configuration, a minimal validation probe (a one-token `"Hi"`
-completion) is sent to verify the API key and model before the pipeline ever runs.
-Validation failures surface as warnings with the provider's error detail.
+When you save the node configuration, it is checked against the node's schema and a
+custom model's context limit must be greater than 0. No probe request is sent to
+Mistral AI: a connection's key is tested in Agent Connections.
 
 ## Lanes
 
@@ -35,10 +36,10 @@ Validation failures surface as warnings with the provider's error detail.
 ## Configuration
 
 Choose a model from the **Model** selector to pin the Mistral model id and its declared
-context and output limits. Most users only need to select a model and supply an API
-key. The default is **Mistral Large 3** (`mistral-large-2512`).
+context and output limits. Most users only need to select a model and choose a
+connection (see Authentication). The default is **Mistral Large 3** (`mistral-large-2512`).
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and sends each request on the call's model. The call's output limit is not sent: requests carry no `max_tokens` cap, as under [Custom model](#custom-model). A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and sends each request on the call's model. The call's output limit is not sent: requests carry no `max_tokens` cap, as under [Custom model](#custom-model). A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -99,14 +100,16 @@ and reports it to nodes that ask for the model's output length.
 
 ## Authentication
 
-Provide a Mistral AI API key in the `apikey` field (created in the
-[Mistral AI console](https://console.mistral.ai/)). The key is read at startup and never
-persisted by the node.
-
-The node detects common key mix-ups at initialization and fails with a specific message:
-
-- Keys starting with `sk-` are rejected as OpenAI keys.
-- Keys starting with `AI` are rejected as Google AI / Gemini keys.
+The node has no `apikey` field and holds no key. Its service declares a `mistral`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Mistral AI type: add one in Settings → Agent Connections with your Mistral AI API key
+(created in the [Mistral AI console](https://console.mistral.ai/)), then choose it for
+the node (for yourself, your team or the workspace). The node reaches Mistral AI through
+the egress proxy, which writes the connection's key into each request; the node's client
+carries only a placeholder key. A pipeline started with no connection chosen for the
+node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
+pipe saved before connections existed still opens: the `apikey` it stored is dropped
+when it is converted.
 
 ## Notes
 

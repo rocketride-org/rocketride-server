@@ -750,6 +750,7 @@ async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
             audience=f'=team/{team_id}' if run_kind == 'deploy' else '',
             source='src',
             pipeline={'name': 'my-pipeline', 'description': 'desc'},
+            deployment=None,
             task=task,
             engine_state='running' if status is running_status else 'stopped',
             status_view=lambda: vars(status),
@@ -809,6 +810,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
         audience='',
         source='my-source',
         pipeline=None,
+        deployment=None,
         task=task,
         engine_state='running',
         status_view=lambda: vars(status),
@@ -827,6 +829,76 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
     response = await TaskCommands.on_rrext_get_tasks(conn, {})
     assert response['body']['tasks'][0]['name'] == 'my-source'
     assert response['body']['tasks'][0]['description'] == 'RocketRide DTC MCP Tool'
+
+
+# ---------------------------------------------------------------------------
+# A published pipeline's source is its publisher's (R176)
+# ---------------------------------------------------------------------------
+
+#: The caller's organization in the tests below
+_ORG = {'id': 'org-1', 'permissions': [], 'teams': [{'id': 'team-1', 'permissions': ['task.monitor']}]}
+
+
+def _published_control(publisher_org):
+    """A running control of the caller's, serving through a publication of ``publisher_org`` (None: the caller's spec)."""
+    from rocketride import TASK_STATE
+
+    from ai.modules.task.task_control import DeploymentRef
+
+    status = SimpleNamespace(state=TASK_STATE.RUNNING.value, status='running')
+    deployment = (
+        None if publisher_org is None else DeploymentRef(org_id=publisher_org, team_id='@public', project_id='docBrain')
+    )
+    return SimpleNamespace(
+        address='acme.docBrain.webhook_1',
+        control_id=CONTROL_ID,
+        userId='user-1',
+        teamId='team-1',
+        run_kind='deploy' if deployment else 'dev',
+        owner_kind='user',
+        owner_id='user-1',
+        owner='=user/user-1',
+        pinned_version=None,
+        audience='@public' if deployment else '',
+        source='webhook_1',
+        pipeline={'name': 'Doc brain', 'components': [{'id': 'webhook_1', 'provider': 'webhook'}]},
+        deployment=deployment,
+        task=MagicMock(),
+        engine_state='running',
+        status_view=lambda: vars(status),
+        dormant=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('publisher_org', 'reads'), [(None, True), ('org-1', True), ('org-2', False)], ids=['spec', 'own-org', 'other-org']
+)
+async def test_a_pipeline_is_read_by_its_spec_owner_or_its_publishers_org_only(publisher_org, reads):
+    """rrext_get_pipeline answers the caller's own spec and their own org's publication; another org's is refused."""
+    control = _published_control(publisher_org)
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG))
+    conn.get_control = MagicMock(return_value=control)
+
+    if reads:
+        response = await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+        assert response['body']['pipeline'] is control.pipeline
+    else:
+        with pytest.raises(PermissionError, match='published by another organization'):
+            await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+
+
+@pytest.mark.asyncio
+async def test_the_task_list_withholds_the_source_of_another_orgs_published_pipeline():
+    """The row of a run of another org's agent lists the run, with no pipeline; the caller's own rows keep theirs."""
+    server = MagicMock()
+    server._task_control = {'mine': _published_control('org-1'), 'theirs': _published_control('org-2')}
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+
+    rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
+
+    assert [row['pipeline'] is not None for row in rows] == [True, False]
+    assert rows[1]['name'] == 'Doc brain' and rows[1]['address'] == 'acme.docBrain.webhook_1'
 
 
 # ---------------------------------------------------------------------------
@@ -1181,3 +1253,171 @@ async def test_on_execute_never_exposes_server_settings_to_sys_admin(monkeypatch
     env = await TaskServer._env_chain(kwargs['org_id'], kwargs['env_team'], kwargs['user_id'], kwargs['caller_env'])()
     assert env == {'ROCKETRIDE_SAVED': 'ok'}
     assert 'must-not-leak' not in env.values()
+
+
+# ---------------------------------------------------------------------------
+# R314: a session replaced while a handler awaits
+# ---------------------------------------------------------------------------
+
+
+def _replace_session(conn) -> None:
+    """What a second `auth` on the connection does: TaskConn._end_session bumps the epoch, on_auth installs the next identity."""
+    conn._session_epoch += 1
+    conn._account_info = _account_info(
+        user_id='user-2',
+        dev_team='team-9',
+        organization={'id': 'org-2', 'teams': [{'id': 'team-9'}], 'developerId': 'other'},
+    )
+
+
+def _foreign_team_conn(server):
+    """A session whose dev team is outside its own team list, so the org lookup awaits the account backend."""
+    organization = {'id': 'org-1', 'teams': [{'id': 'team-other'}], 'developerId': 'acme'}
+    return _make_conn(account_info=_account_info(dev_team='team-1', organization=organization), server=server)
+
+
+@pytest.mark.asyncio
+async def test_on_execute_starts_nothing_when_the_session_is_replaced_while_the_org_resolves(monkeypatch):
+    """The plain (non-app) path: a second auth during the org lookup is refused, no run mixing two sessions."""
+    from ai.account import account as account_mod
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
+    conn = _foreign_team_conn(server)
+
+    async def get_team(team_id):
+        _replace_session(conn)
+        return {'orgId': 'org-1'}
+
+    monkeypatch.setattr(account_mod, 'get_team', get_team)
+    with pytest.raises(SessionChanged, match='session changed.*run it again'):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    server.start_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_execute_starts_with_one_sessions_identity_when_the_org_resolves_from_the_backend(monkeypatch):
+    """The same lookup without a replacement starts the run with the snapshot's user, team, org and owner."""
+    from ai.account import account as account_mod
+
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
+    conn = _foreign_team_conn(server)
+    info = conn._account_info
+    monkeypatch.setattr(account_mod, 'get_team', AsyncMock(return_value={'orgId': 'org-1'}))
+
+    await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    kwargs = server.start_task.await_args.kwargs
+    assert (kwargs['user_id'], kwargs['team_id'], kwargs['org_id'], kwargs['developer_id']) == (
+        'user-1',
+        'team-1',
+        'org-1',
+        'acme',
+    )
+    assert kwargs['owner_account'] is info
+
+
+@pytest.mark.asyncio
+async def test_on_launch_starts_nothing_when_the_session_is_replaced_while_the_org_resolves(monkeypatch):
+    """on_launch has the same shape: a second auth during the org lookup is refused, nothing started or replied."""
+    from ai.account import account as account_mod
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
+    conn = _foreign_team_conn(server)
+
+    async def get_team(team_id):
+        _replace_session(conn)
+        return {'orgId': 'org-1'}
+
+    monkeypatch.setattr(account_mod, 'get_team', get_team)
+    with pytest.raises(SessionChanged, match='session changed.*launch it again'):
+        await TaskCommands.on_launch(conn, {'arguments': {}})
+    server.start_task.assert_not_called()
+    conn.send_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_execute_answers_no_one_when_the_session_is_replaced_while_the_run_starts():
+    """The start awaits (the wait for running can take seconds): the run is the first session's, and the next
+    session never receives its control id and address.
+    """
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    async def started_then_replaced(*args, **kwargs):
+        _replace_session(conn)
+        return {'token': CONTROL_ID, 'address': 'acme.pipe.src'}
+
+    server.start_task = AsyncMock(side_effect=started_then_replaced)
+    with pytest.raises(SessionChanged, match="session changed.*previous session's"):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    # The run started for the first session, and nothing carrying it was built for the next
+    assert server.start_task.await_args.kwargs['user_id'] == 'user-1'
+    conn.build_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_launch_answers_no_one_when_the_session_is_replaced_while_the_run_starts():
+    """on_launch has the same shape: no reply carrying the run's control id to the next session."""
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    async def started_then_replaced(*args, **kwargs):
+        _replace_session(conn)
+        return {'token': CONTROL_ID, 'address': 'acme.pipe.src'}
+
+    server.start_task = AsyncMock(side_effect=started_then_replaced)
+    with pytest.raises(SessionChanged, match="session changed.*previous session's"):
+        await TaskCommands.on_launch(conn, {'arguments': {}})
+    conn.send_response.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_get_token_issues_nothing_when_the_session_is_replaced_while_it_resolves():
+    """The control was resolved for the session that asked: one replaced during the resolver's await gets no token."""
+    from ai.modules.task.types import SessionChanged
+
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    info = conn._account_info
+    asked = []
+
+    async def resolve_target(account_info, target, perm, mode=None):
+        asked.append(account_info)
+        _replace_session(conn)
+        return SimpleNamespace(control=SimpleNamespace(address='acme.proj-1.src-1', control_id=CONTROL_ID))
+
+    server.resolve_target = resolve_target
+    with pytest.raises(SessionChanged, match='session changed.*token again'):
+        await TaskCommands.on_rrext_get_token(conn, {'arguments': {'projectId': 'proj-1', 'source': 'src-1'}})
+    conn.build_response.assert_not_called()
+    # The resolution was asked for the snapshot's session
+    assert asked == [info]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_whose_session_is_replaced_while_it_reads_goes_to_no_one(monkeypatch):
+    """The tree was the first session's, filtered by its permissions: a second auth meanwhile (here a sys.admin) gets nothing."""
+    from ai.modules.task.types import SessionChanged
+
+    fs = _fs_with_system_entries()
+    listed = fs.list_dir.return_value
+    _patch_store_file_store(monkeypatch, fs)
+    conn = _make_conn(account_info=_org_account(), server=MagicMock())
+
+    async def listed_then_replaced(path):
+        _replace_session(conn)
+        conn._account_info.sysPermissions = ['sys.admin']
+        return listed
+
+    fs.list_dir = AsyncMock(side_effect=listed_then_replaced)
+    with pytest.raises(SessionChanged, match='session changed.*list it again'):
+        await StoreCommands._store_fs_list_dir(conn, {}, {'path': '@me'})
+    conn.build_response.assert_not_called()

@@ -143,8 +143,6 @@ ENGINE_RR_NAMES = frozenset({'RR_CORS_ORIGINS', 'RR_OAUTH_BROKER_URL', 'RR_PROC_
 #: The database plumbing the server removes from an engine's environment by name.
 STRIPPED_DB_NAMES = frozenset(
     {
-        'ROCKETRIDE_DB_BROKER_URL',
-        'ROCKETRIDE_DB_BROKER_TOKEN',
         'ROCKETRIDE_DB_DSNS',
         'ROCKETRIDE_DB_DSN',
         'ROCKETRIDE_DB_RESOLVE_ERROR',
