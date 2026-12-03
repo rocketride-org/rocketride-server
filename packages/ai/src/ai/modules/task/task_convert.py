@@ -355,6 +355,10 @@ _MALFORMED_SCOPE_RULE = (
 )
 
 #: What a scope field set to something other than names gives instead of a list.
+_UNREADABLE_PATH = (
+    '{source} holds an entry that is not a path (a path string or an object with a path string), so it '
+    'cannot be checked against {field}: write every {source} entry as a path'
+)
 _UNCHECKABLE_SCOPE = (
     '{field} is set to a value that is not a list of names (a ${{...}} placeholder or another value that '
     'cannot be read here), so the {source} paths cannot be checked against it: write {field} as a list of names'
@@ -786,7 +790,11 @@ class _Component:
         segments: List[Tuple[str, str]] = []
         for item in items if isinstance(items, list) else []:
             path = item.get('path') if isinstance(item, dict) else item
-            if not isinstance(path, str) or not path.strip():
+            if not isinstance(path, str):
+                # An entry that is no path cannot be checked, and skipping it would let whatever the
+                # node makes of it run unscoped: refuse rather than read the rest
+                return None, [], [_UNREADABLE_PATH.format(field=field_name, source=source)]
+            if not path.strip():
                 continue
             first = re.split(r'[/\\]', path.lstrip('/\\'), maxsplit=1)[0]
             if first:

@@ -1483,6 +1483,21 @@ def test_an_older_pipes_path_objects_are_read_as_their_paths():
     assert kept['containers'] == ['docs', 'reports']
 
 
+@pytest.mark.parametrize('scope', [None, ['alpha']])
+@pytest.mark.parametrize('entry', [{'path': 7}, {'index': True}, {'path': None}, 7, None, ['alpha/y']])
+def test_an_include_entry_that_is_no_path_refuses_and_the_pipe_is_left_as_saved(scope, entry):
+    # Skipping it would leave whatever the node makes of it unchecked against the scope
+    config = {'include': ['alpha/x', entry]}
+    if scope is not None:
+        config['containers'] = scope
+    result, kept = _store(config)
+    assert [e['message'] for e in result.errors] == [
+        'include holds an entry that is not a path (a path string or an object with a path string), so it '
+        'cannot be checked against containers: write every include entry as a path'
+    ]
+    assert kept == config and not result.touched
+
+
 def test_paths_inside_a_listed_scope_are_left_alone():
     config = {'containers': ['alpha', 'beta'], 'include': ['alpha/x', 'beta/y/*']}
     result, kept = _store(config)
