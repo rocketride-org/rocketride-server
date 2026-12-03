@@ -587,6 +587,38 @@ def test_a_token_flow_types_rules_on_other_headers_and_names_are_taken():
     assert parse_type('acme', schema).token_flow.name == 'microsoft-client-credentials'
 
 
+#: A Google service account type's fields, as a type naming that flow declares them.
+GOOGLE_FIELDS = ('serviceAccountKey', 'accessToken')
+
+
+@pytest.mark.parametrize(
+    'flow, origin, names, secret',
+    [
+        ('microsoft-client-credentials', 'https://graph.microsoft.com', FLOW_FIELDS, 'clientSecret'),
+        ('google-service-account-storage', 'https://storage.googleapis.com', GOOGLE_FIELDS, 'serviceAccountKey'),
+    ],
+)
+def test_a_token_flows_secret_field_declared_plain_is_refused_and_declared_secret_is_taken(flow, origin, names, secret):
+    # A plain field is stored unsealed and listed: the flow names the fields it
+    # reads as secrets, and a type declaring one of them plain is refused (R318)
+    schema = kind([MINTED], origin, names=names, token=flow)
+    assert parse_type('acme', schema).token_flow.name == flow
+    for prop in schema['properties']:
+        if prop['name'] == secret:
+            del prop['secret']
+    _refused(
+        schema, match=f'its {flow} token flow reads {secret} as a secret, which the type declares as a plain field'
+    )
+
+
+def test_a_token_flows_other_required_fields_may_be_plain():
+    # Microsoft's tenantId and clientId are required and plain, as the shipped type declares them
+    schema = kind([MINTED], 'https://graph.microsoft.com', names=FLOW_FIELDS, token='microsoft-client-credentials')
+    plain = {prop['name'] for prop in schema['properties'] if not prop.get('secret')}
+    assert {'tenantId', 'clientId'} <= plain
+    assert parse_type('acme', schema).token_flow.name == 'microsoft-client-credentials'
+
+
 @pytest.mark.parametrize('key', ['authorize', 'token', 'refresh'])
 def test_a_type_that_needs_an_oauth_flow_is_refused_since_the_proxy_runs_none_yet(key):
     _refused({**bearer(), key: 'google'}, match=f'{key} names .google., which is no OAuth flow')

@@ -268,6 +268,26 @@ async def test_a_missing_field_is_named_never_a_value(flow, endpoint, missing):
     assert endpoint.requests == []
 
 
+async def test_a_client_secret_held_as_a_plain_field_mints_nothing_and_says_to_save_again(flow, endpoint):
+    # The type declares clientSecret secret (the loader refuses one that does
+    # not, R318), so no save through the server keeps it among the plain
+    # fields; a row that holds it there is read as holding none, fail closed
+    plain = Grant(
+        f'=control/{HEX}',
+        'work',
+        'microsoft',
+        'https://graph.microsoft.com',
+        {},
+        fields={'tenantId': TENANT, 'clientId': CLIENT, 'clientSecret': SECRET},
+    )
+    with pytest.raises(FlowError) as raised:
+        await flow.fields(plain, endpoint.client)
+    check_refusal(raised.value, 403, 'credential_incomplete')
+    assert 'no secret clientSecret field' in str(raised.value)
+    assert 'save the connection again' in str(raised.value)
+    assert endpoint.requests == []
+
+
 # ==== Kept tokens ======================================================================
 
 

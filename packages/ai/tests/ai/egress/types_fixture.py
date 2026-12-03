@@ -53,8 +53,11 @@ FIXTURE = Path(__file__).with_name('credential_types.json')
 #: The placement most types use.
 BEARER = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
 
-#: The fields the tests' types hold that are secret.
-SECRET_FIELDS = frozenset({'apikey', 'token', 'signing', 'password', 'readPassword'})
+#: The fields the tests' types hold that are secret; a token flow's secret
+#: fields among them, as the shipped types declare them (R318).
+SECRET_FIELDS = frozenset(
+    {'apikey', 'token', 'signing', 'password', 'readPassword', 'clientSecret', 'serviceAccountKey'}
+)
 
 #: A login type's fields, as the shared database fields name them (its scopes field aside).
 LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
