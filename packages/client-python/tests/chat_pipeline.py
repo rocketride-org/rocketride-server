@@ -39,6 +39,7 @@ Usage:
 """
 
 import os
+import sys
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
@@ -171,8 +172,18 @@ async def connect_chat_llm(client: Any, project_id: str) -> Optional[str]:
             [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
         )
     except BaseException:
-        # The connection was made but never chosen: it goes, so a failed setup leaves nothing behind
-        await disconnect_chat_llm(client, created['id'])
+        # The connection was made but never chosen: it goes, so a failed setup
+        # leaves nothing behind. The choose failure stays the one raised; a
+        # removal that fails too is reported by the connection's id (never
+        # the key), so it can be removed by hand
+        try:
+            await disconnect_chat_llm(client, created['id'])
+        except Exception as exc:
+            print(
+                f'[chat_pipeline] connection {created["id"]} was made but could not be removed '
+                f'({type(exc).__name__}): delete it by hand',
+                file=sys.stderr,
+            )
         raise
     return created['id']
 
@@ -181,13 +192,16 @@ async def disconnect_chat_llm(client: Any, connection_id: Optional[str]) -> None
     """
     Remove the connection :func:`connect_chat_llm` made (and with it the choice); a no-op for none.
 
+    A removal that fails is raised: a test's teardown must not leave a
+    connection behind in the developer's keyring without saying so.
+
     Args:
         client: The client that made it, still connected.
         connection_id: The connection's id, or None.
+
+    Raises:
+        Exception: The keyring refused the removal.
     """
     if connection_id is None:
         return
-    try:
-        await client.credentials.delete(connection_id)
-    except Exception:
-        pass  # Ignore cleanup errors
+    await client.credentials.delete(connection_id)

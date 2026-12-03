@@ -40,7 +40,7 @@ import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { PrefsProvider } from '../contexts/PrefsContext';
 import { ConnectionManager } from '../../connection/connection';
-import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS } from '../../util/appLoader';
+import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS, loadedRegistryVersion } from '../../util/appLoader';
 import { ShellApiConfigProvider } from '../../connection/ShellApiConfigContext';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import { OverlayManager, useOverlay } from './OverlayManager';
@@ -848,11 +848,15 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 							// (its registry name for a deployed app): the descriptor
 							// carries only the slug. Inside it the shell client stamps
 							// that id on the app's spec runs, and the id and the
-							// registry version it was loaded from on a run of the
-							// app's own pipe by reference (appClient.tsx).
+							// registry version its LOADED descriptor came from on a
+							// run of the app's own pipe by reference (appClient.tsx):
+							// not the manifest entry's, which an override of an
+							// unloaded app or a refused repoint can move ahead of
+							// the code running. None (a local or dev build) stamps
+							// none, and the client refuses such a call.
 							<AppErrorBoundary key={activeAppId} appName={appName}>
 								<TelemetryProvider reporter={appReporter(activeAppId, activeApp, registeredAppIds)}>
-									<AppClientScope appId={activeAppId} version={activeManifest?.registryVersion}>
+									<AppClientScope appId={activeAppId} version={loadedRegistryVersion(activeAppId)}>
 										<AppFrame
 											app={activeApp}
 											isConnected={isConnected}

@@ -45,9 +45,10 @@ DUMMY = 'sk-test-dummy'  # gitleaks:allow
 class _Credentials:
     """Records what ``client.credentials`` was asked."""
 
-    def __init__(self, refuse_choose: bool = False) -> None:
+    def __init__(self, refuse_choose: bool = False, refuse_delete: bool = False) -> None:
         self.calls = []
         self.refuse_choose = refuse_choose
+        self.refuse_delete = refuse_delete
 
     async def create(self, **params):
         self.calls.append(('create', params))
@@ -61,11 +62,13 @@ class _Credentials:
 
     async def delete(self, credential_id):
         self.calls.append(('delete', credential_id))
+        if self.refuse_delete:
+            raise RuntimeError('keyring unavailable')
 
 
 class _Client:
-    def __init__(self, refuse_choose: bool = False) -> None:
-        self.credentials = _Credentials(refuse_choose)
+    def __init__(self, refuse_choose: bool = False, refuse_delete: bool = False) -> None:
+        self.credentials = _Credentials(refuse_choose, refuse_delete)
 
 
 @pytest.fixture
@@ -130,3 +133,22 @@ def test_a_connection_that_could_not_be_chosen_is_removed(only):
         asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
     assert [call[0] for call in client.credentials.calls] == ['create', 'choose', 'delete']
     assert client.credentials.calls[-1] == ('delete', 'cred-1')
+
+
+def test_a_failed_removal_in_teardown_is_raised(only):
+    """Normal teardown never hides a connection left behind."""
+    only('ROCKETRIDE_OPENAI_KEY')
+    client = _Client(refuse_delete=True)
+    connection = asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
+    with pytest.raises(RuntimeError, match='keyring unavailable'):
+        asyncio.run(disconnect_chat_llm(client, connection))
+
+
+def test_a_failed_rollback_keeps_the_choose_error_and_names_the_connection_left(only, capsys):
+    """Setup rollback: the choose failure is the one raised; the connection left is reported by id, never the key."""
+    only('ROCKETRIDE_OPENAI_KEY')
+    client = _Client(refuse_choose=True, refuse_delete=True)
+    with pytest.raises(RuntimeError, match='not yours to choose'):
+        asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
+    reported = capsys.readouterr().err
+    assert 'cred-1' in reported and 'delete it by hand' in reported and DUMMY not in reported

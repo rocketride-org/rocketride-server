@@ -143,7 +143,7 @@ export function getChatPipeline() {
  *
  * @param client - A connected client
  * @param projectId - The run's project id: its `token` override, else the pipeline's `project_id`
- * @returns Removes the connection (and with it the choice); a no-op when none was made
+ * @returns Removes the connection (and with it the choice), rejecting when the removal fails; a no-op when none was made
  */
 export async function connectChatLLM(client: RocketRideClient, projectId: string): Promise<() => Promise<void>> {
 	const { component, connection } = chooseLLM();
@@ -154,18 +154,21 @@ export async function connectChatLLM(client: RocketRideClient, projectId: string
 		name: `chat-test-${randomUUID().slice(0, 12)}`,
 		secretFields: { apikey: connection.apikey },
 	});
+	// Teardown raises a removal that fails: a connection left in the developer's keyring is never hidden
 	const remove = async () => {
-		try {
-			await client.credentials.delete(created.id);
-		} catch {
-			// Ignore cleanup errors
-		}
+		await client.credentials.delete(created.id);
 	};
 	try {
 		await client.credentials.choose(`dev:${projectId}`, component.id, [{ level: { kind: 'user' }, connectionId: created.id }]);
 	} catch (err) {
-		// The connection was made but never chosen: it goes, so a failed setup leaves nothing behind
-		await remove();
+		// The connection was made but never chosen: it goes, so a failed setup
+		// leaves nothing behind. The choose failure stays the one thrown; a
+		// removal that fails too is reported by the connection's id (never the key)
+		try {
+			await remove();
+		} catch (removal) {
+			console.log(`[chat.pipeline] connection ${created.id} was made but could not be removed (${removal instanceof Error ? removal.name : 'error'}): delete it by hand`);
+		}
 		throw err;
 	}
 	return remove;

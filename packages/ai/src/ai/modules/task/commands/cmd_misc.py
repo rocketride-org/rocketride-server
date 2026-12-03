@@ -418,12 +418,26 @@ class MiscCommands(DAPConn):
 
             args = request.get('arguments', {})
             pipeline = args.get('pipeline', {})
+
+            # Whose session this validation is, read before the first await:
+            # the credential checks and the requirements below are that
+            # identity's or not made at all. The ladder's team is the one a
+            # run of theirs reads (cmd_task: their home team, else the dev team)
+            info = getattr(self, '_account_info', None)
+            identity = _session_identity(info)
+            ladder_team = _ladder_team(info)
+
             # An app's own pipe, named by reference (R252): loaded exactly as
             # a run loads it, from a version the server serves the caller,
-            # and its requirements kept under the app's key, the org's
+            # and its requirements kept under the app's key, the org's. The
+            # load awaits the registry and the store, and was entitled to the
+            # session above: one replaced meanwhile is refused, the pipe
+            # neither returned nor its requirements recorded
             app_key = ''
             if args.get(APP_ARGUMENT) is not None:
                 pipeline, ref = await resolve_app_pipe(self, args)
+                if not self._validating_still(identity, ladder_team):
+                    raise PermissionError("The session changed while the app's pipe was loaded: validate it again")
                 app_key = app_key_for(ref.app_id, ref.project_id)
             # Accept the wrapped .pipe file form too — the config is
             # whatever sits under its 'pipeline' key; everything below
@@ -454,15 +468,9 @@ class MiscCommands(DAPConn):
                 elif not conversion.errors:
                     conversion = None
 
-            # Build merged environment for variable resolution (same as execute),
-            # and keep whose session built it: the credential checks and the
-            # requirements below are that identity's or not made at all. The
-            # ladder's team is the one a run of theirs reads (cmd_task: their
-            # home team, else the dev team)
+            # Build merged environment for variable resolution (same as
+            # execute), for the session read above
             merged_env: Dict[str, str] = {}
-            info = getattr(self, '_account_info', None)
-            identity = _session_identity(info)
-            ladder_team = _ladder_team(info)
             if info:
                 # The dev team's environment layer — one of devTeam's two
                 # legitimate jobs (billing being the other).

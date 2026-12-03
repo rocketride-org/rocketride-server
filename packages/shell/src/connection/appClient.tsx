@@ -140,6 +140,25 @@ function stamped<T extends ISpecOptions>(options: T | undefined, app: StampedApp
 	return { ...options, appId: app.appId };
 }
 
+/**
+ * Why a call naming the app's own pipe cannot be sent: neither the call nor the
+ * scope names a version. The scope has none when the app's running code came
+ * from no registry version (a local or dev build), and a by-reference run
+ * loads exactly one version's pipe, so the call is refused here, before any
+ * request, and never sent with a guessed version nor as a pipeline body.
+ *
+ * @param options - The call's options.
+ * @param app - The app the scope stamps.
+ * @returns The refusal, or null when the call may go.
+ */
+function unversionedAppPipe(options: ISpecOptions | undefined, app: StampedApp): Error | null {
+	if (options?.app === undefined || options.app.version !== undefined || app.version !== undefined) return null;
+	return new Error(
+		`${app.appId} is running code that came from no registry version (a local or dev build), so it cannot run its own pipe ` +
+			`${options.app.pipe} by reference: deploy the app and open a deployed version, or pass app.version explicitly`,
+	);
+}
+
 /** One view per (client, app id and version), so an app's client keeps its identity across renders. */
 const views = new WeakMap<RocketRideClient, Map<string, RocketRideClient>>();
 
@@ -178,10 +197,19 @@ export function appClientView(client: RocketRideClient, appId: string, version?:
  * @returns The view.
  */
 function createView(client: RocketRideClient, app: StampedApp): RocketRideClient {
-	const use: RocketRideClient['use'] = (options) => client.use(stamped(options, app));
-	const submit: RocketRideClient['submit'] = (options) => client.submit(stamped(options, app));
+	const use: RocketRideClient['use'] = (options) => {
+		const refusal = unversionedAppPipe(options, app);
+		return refusal ? Promise.reject(refusal) : client.use(stamped(options, app));
+	};
+	const submit: RocketRideClient['submit'] = (options) => {
+		const refusal = unversionedAppPipe(options, app);
+		return refusal ? Promise.reject(refusal) : client.submit(stamped(options, app));
+	};
 	// validate() takes no appId: only an app pipe it names is stamped
-	const validate: RocketRideClient['validate'] = (options) => client.validate(options.app !== undefined ? stamped(options, app)! : options);
+	const validate: RocketRideClient['validate'] = (options) => {
+		const refusal = unversionedAppPipe(options, app);
+		return refusal ? Promise.reject(refusal) : client.validate(options.app !== undefined ? stamped(options, app)! : options);
+	};
 
 	// Each method bound once, so `view.on === view.on` holds as it does on the client
 	const bound = new WeakMap<object, unknown>();

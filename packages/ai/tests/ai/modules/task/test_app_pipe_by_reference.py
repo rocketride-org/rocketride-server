@@ -423,6 +423,27 @@ async def test_a_by_reference_control_is_not_restarted_with_a_body(catalog, engi
 
 
 @pytest.mark.asyncio
+async def test_a_session_replaced_while_the_pipe_loads_starts_nothing(
+    catalog, engines, deployments, app_version, monkeypatch
+):
+    """A second auth on the connection while the pipe loads: refused, never a run mixing two sessions' identities."""
+    ts = _server()
+    conn = _conn(ts, _caller('user-a', org='org-1'))
+    served = app_version.served_dirs
+
+    async def replaced_meanwhile(c, app_id, version):
+        # What TaskConn._end_session and on_auth do to the connection
+        c._account_info = _caller('user-b', dev_team='team-9', teams=('team-9',), org='org-2')
+        c._session_epoch = getattr(c, '_session_epoch', 0) + 1
+        return await served(c, app_id, version)
+
+    monkeypatch.setattr(app_pipe, 'served_dirs', replaced_meanwhile)
+    with pytest.raises(PermissionError, match='session changed'):
+        await _execute(conn, app=_app())
+    assert len(ts._task_control) == 0 and len(ts._engines) == 0
+
+
+@pytest.mark.asyncio
 async def test_a_deployment_run_never_names_an_app_pipe(catalog, engines, deployments, app_version):
     """The trusted dispatch runs its artifact: an app argument there is refused, nothing read."""
     ts = _server()

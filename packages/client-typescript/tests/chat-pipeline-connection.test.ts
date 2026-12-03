@@ -31,7 +31,7 @@
  * side is `tests/test_chat_pipeline_connection.py`.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import type { RocketRideClient } from '../src/client';
 import { connectChatLLM, getChatPipeline } from './chat.pipeline';
 
@@ -42,7 +42,7 @@ const DUMMY = 'sk-test-dummy'; // gitleaks:allow
 const VARIABLES = ['ROCKETRIDE_OPENAI_KEY', 'ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_GEMINI_KEY', 'ROCKETRIDE_OLLAMA_HOST'];
 
 /** A client whose `credentials` records what it was asked. */
-function makeClient(refuseChoose = false): { client: RocketRideClient; calls: unknown[][] } {
+function makeClient(refuseChoose = false, refuseDelete = false): { client: RocketRideClient; calls: unknown[][] } {
 	const calls: unknown[][] = [];
 	const credentials = {
 		create: async (params: Record<string, unknown>) => {
@@ -56,6 +56,7 @@ function makeClient(refuseChoose = false): { client: RocketRideClient; calls: un
 		},
 		delete: async (credentialId: string) => {
 			calls.push(['delete', credentialId]);
+			if (refuseDelete) throw new Error('keyring unavailable');
 		},
 	};
 	return { client: { credentials } as unknown as RocketRideClient, calls };
@@ -101,6 +102,29 @@ describe('the chat pipeline LLM connection', () => {
 		await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to choose');
 		expect(calls.map((call) => call[0])).toEqual(['create', 'choose', 'delete']);
 		expect(calls[2]).toEqual(['delete', 'cred-1']);
+	});
+
+	it('raises a removal that fails in teardown', async () => {
+		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
+		const { client } = makeClient(false, true);
+		const disconnect = await connectChatLLM(client, 'ts-chat-1234');
+		await expect(disconnect()).rejects.toThrow('keyring unavailable');
+	});
+
+	it('keeps the choose error when the rollback removal fails too, and names the connection left, never the key', async () => {
+		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
+		const { client } = makeClient(true, true);
+		const logged: string[] = [];
+		const log = jest.spyOn(console, 'log').mockImplementation((message: unknown) => {
+			logged.push(String(message));
+		});
+		try {
+			await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to choose');
+		} finally {
+			log.mockRestore();
+		}
+		expect(logged.some((line) => line.includes('cred-1') && line.includes('delete it by hand'))).toBe(true);
+		expect(logged.some((line) => line.includes(DUMMY))).toBe(false);
 	});
 
 	it('makes no connection for Ollama', async () => {

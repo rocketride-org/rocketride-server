@@ -207,14 +207,38 @@ test("validate() of the app's own pipe is stamped too; a body validation is left
 	assert.deepEqual(seen, [{ app: { pipe: 'pipelines/doc.pipe', appId: 'acme.brandy', version: 4 } }, { pipeline: PIPELINE }]);
 });
 
-test("an app pipe's own members win, and a dev preview with no version fills only the id", async () => {
+test("an app pipe's own members win", async () => {
 	const client = new RecordingClient({});
 
 	await appClientView(client, 'acme.brandy', 4).use({ app: { pipe: 'p.pipe', appId: 'acme.other', version: 2 } });
-	await appClientView(client, 'acme.brandy').use({ app: { pipe: 'p.pipe' } });
+	// No version in the scope, but the call names one: it goes as named
+	await appClientView(client, 'acme.brandy').use({ app: { pipe: 'p.pipe', version: 6 } });
 
 	assert.deepEqual(client.calls[0].options, { app: { pipe: 'p.pipe', appId: 'acme.other', version: 2 } });
-	assert.deepEqual(client.calls[1].options, { app: { pipe: 'p.pipe', appId: 'acme.brandy', version: undefined } });
+	assert.deepEqual(client.calls[1].options, { app: { pipe: 'p.pipe', appId: 'acme.brandy', version: 6 } });
+});
+
+test('code loaded from no registry version refuses a by-reference call before any request, never sending a body', async () => {
+	const client = new RecordingClient({});
+	const validated: unknown[] = [];
+	client.validate = async (options) => {
+		validated.push(options);
+		return { errors: [], warnings: [] } as unknown as Awaited<ReturnType<RocketRideClient['validate']>>;
+	};
+	const view = appClientView(client, 'acme.brandy');
+
+	for (const call of [
+		() => view.use({ app: { pipe: 'p.pipe' } }),
+		() => view.submit({ app: { pipe: 'p.pipe' }, data: 'hi' }),
+		() => view.validate({ app: { pipe: 'p.pipe' } }),
+	]) {
+		await assert.rejects(call, /came from no registry version .* cannot run its own pipe p\.pipe by reference/);
+	}
+	assert.deepEqual(client.calls, []);
+	assert.deepEqual(validated, []);
+	// A body-sent spec run of the same unversioned app still goes, as before
+	await view.use({ pipeline: PIPELINE });
+	assert.deepEqual(client.calls, [{ method: 'use', options: { pipeline: PIPELINE, appId: 'acme.brandy' } }]);
 });
 
 test('the scope hands each app version its own view', () => {
