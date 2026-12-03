@@ -2164,6 +2164,109 @@ async def test_an_admin_of_another_team_tests_that_teams_credential(keyring):
     assert [arguments['team_id'] for name, arguments in keyring.calls if name == 'usable'] == [HOME, OTHER_TEAM]
 
 
+class _Tester:
+    """A server stand-in whose egress proxy runs a Test: each call recorded, its audit line said once."""
+
+    def __init__(self) -> None:
+        self.calls: List[Tuple[str, str, List[str], bool]] = []
+        self.release: Optional[Any] = None
+
+    @property
+    def _egress(self) -> '_Tester':
+        return self
+
+    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None):
+        self.calls.append((provider, row_id, list(targets), listing))
+        audit('connection test: HEAD /alpha 200')
+        if self.release is not None:
+            await self.release.wait()
+        return {'ok': True, 'available': True, 'message': 'passed', 'results': []}
+
+
+@pytest.fixture
+def testable(monkeypatch):
+    """The qdrant type declares a test and a listing test, as a type that has them is served."""
+    probe = SimpleNamespace(method='HEAD')
+    monkeypatch.setattr(
+        cmd_credentials,
+        'credential_types',
+        lambda: SimpleNamespace(get=lambda name: SimpleNamespace(test=probe, test_list=probe) if name else None),
+    )
+
+
+def _tester_conn(server: _Tester) -> Tuple[CredentialsCommands, List[str]]:
+    """A connection whose server is ``server``, and the debug lines it says."""
+    conn, said = _egress_conn(server), []
+    conn.debug_message = said.append
+    return conn, said
+
+
+@pytest.mark.asyncio
+async def test_a_test_runs_for_the_targets_named_else_the_connections_own_and_its_lines_are_egress_lines(
+    keyring, testable
+):
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=('alpha', 'beta'))
+    server = _Tester()
+    conn, said = _tester_conn(server)
+
+    named = await _call(conn, 'test', credentialId='own', scopes=['gamma'])
+    own = await _call(conn, 'test', credentialId='own')
+
+    assert named == own == {'ok': True, 'available': True, 'message': 'passed', 'results': []}
+    assert server.calls == [('qdrant', 'own', ['gamma'], False), ('qdrant', 'own', ['alpha', 'beta'], False)]
+    assert said == ['[egress] connection test: HEAD /alpha 200'] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_pattern_among_the_targets_runs_the_listing_test_with_none(keyring, testable):
+    server = _Tester()
+    conn, _ = _tester_conn(server)
+
+    await _call(conn, 'test', credentialId='own', scopes=['alpha', 'docs-*'])
+
+    assert server.calls == [('qdrant', 'own', [], True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scopes', ['alpha', [''], [3], {'a': 1}])
+async def test_scopes_that_are_not_a_list_of_names_are_refused(keyring, testable, scopes):
+    with pytest.raises(TaskError, match='scopes is a list of the target names to test'):
+        await _call(_tester_conn(_Tester())[0], 'test', credentialId='own', scopes=scopes)
+
+
+@pytest.mark.asyncio
+async def test_a_second_test_of_a_connection_while_one_runs_is_told_so(keyring, testable):
+    server = _Tester()
+    server.release = asyncio.Event()
+    conn, _ = _tester_conn(server)
+
+    first = asyncio.ensure_future(_call(conn, 'test', credentialId='own'))
+    while not server.calls:
+        await asyncio.sleep(0)
+    second = await _call(conn, 'test', credentialId='own')
+    other = asyncio.ensure_future(_call(conn, 'test', credentialId='home-team'))
+    while len(server.calls) < 2:
+        await asyncio.sleep(0)
+    server.release.set()
+
+    assert second == {'ok': False, 'available': True, 'message': 'A test of this connection is already running'}
+    assert (await first)['ok'] and (await other)['ok']
+    # Done, the connection is testable again
+    server.release = None
+    assert (await _call(conn, 'test', credentialId='own'))['ok']
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_no_egress_proxy_has_no_test(keyring, testable):
+    body = await _call(_egress_conn(SimpleNamespace(_egress=None)), 'test', credentialId='own')
+
+    assert body == {
+        'ok': False,
+        'available': False,
+        'message': 'This server runs no egress proxy, so a connection cannot be tested here',
+    }
+
+
 # =============================================================================
 # LIST
 # =============================================================================

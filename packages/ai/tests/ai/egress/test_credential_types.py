@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 
 import pytest
 
@@ -2072,3 +2073,127 @@ def test_a_grpc_type_takes_no_regions_or_host_template_yet(make):
     # the same type on HTTP loads
     schema.pop('transport'), schema.pop('grpcServices')
     parse_type('acme', schema)
+
+
+# ==== A type's test (R344 group 4b) ======================================================
+
+SCOPED_ALLOW = [{'url': '^/($scopes)/?$', 'method': ['HEAD', 'GET']}]
+
+
+def _scoped(**extra):
+    """A scoped store type: HEAD and GET on a target the connection allows."""
+    return kind(BEARER, scoped=True, allow=copy.deepcopy(SCOPED_ALLOW), **extra)
+
+
+def test_a_scoped_types_test_names_its_target_and_is_sent_with_it():
+    ctype = parse_type('store', _scoped(test={'method': 'HEAD', 'path': '/$scope', 'expect': [200]}))
+    assert (ctype.test.method, ctype.test.expect, ctype.test.scoped) == ('HEAD', (200,), True)
+    assert ctype.test.target('alpha') == '/alpha'
+    assert ctype.test_list is None
+
+
+def test_an_unscoped_types_test_is_one_fixed_request_with_its_headers_and_body():
+    schema = bearer(
+        allow=[{'url': '^/upload$', 'method': ['POST']}],
+        test={
+            'method': 'POST',
+            'path': '/upload',
+            'headers': {'X-Probe': 'yes'},
+            'body': {'contentType': 'text/plain', 'base64': base64.b64encode(b'probe').decode()},
+        },
+    )
+    test = parse_type('acme', schema).test
+    assert (test.scoped, test.target(), test.headers, test.body, test.content_type, test.expect) == (
+        False,
+        '/upload',
+        (('x-probe', 'yes'),),
+        b'probe',
+        'text/plain',
+        (),
+    )
+
+
+def test_a_grpc_types_test_names_its_method_and_a_fixed_message():
+    test = parse_type(
+        'milvusish', _grpc(test={'grpc': '/milvus.proto.milvus.MilvusService/Connect', 'statusField': True})
+    ).test
+    assert (test.grpc, test.request, test.status_field, test.method) == (
+        '/milvus.proto.milvus.MilvusService/Connect',
+        b'',
+        True,
+        '',
+    )
+
+
+def test_a_test_the_types_own_deny_covers_is_refused_at_load():
+    # Status's negative case: the rules that judge an engine's request judge the test
+    _refused(
+        _scoped(test={'method': 'HEAD', 'path': '/$scope'}, deny=[{'url': '^/', 'method': ['HEAD']}]),
+        name='store',
+        match="the type's own rules refuse its test",
+    )
+    _refused(
+        _grpc(
+            test={'grpc': '/milvus.proto.milvus.MilvusService/Connect'},
+            deny=[{'url': r'^/milvus\.proto\.milvus\.MilvusService/Connect$'}],
+        ),
+        match="the type's own rules refuse its test, POST /milvus",
+    )
+
+
+@pytest.mark.parametrize(
+    'test, match',
+    [
+        ('HEAD /', 'is an object'),
+        ({'method': 'DELETE', 'path': '/$scope'}, 'method is one of GET, HEAD, POST, PUT'),
+        ({'method': 'HEAD', 'path': 'alpha'}, 'path is a path starting with "/"'),
+        ({'method': 'HEAD', 'path': '/$scope#x'}, 'path is a path starting with "/"'),
+        ({'method': 'HEAD', 'path': '/'}, r"a scoped type's test names \$scope"),
+        ({'method': 'HEAD', 'path': '/x?k=$scope'}, 'at most once, as a whole segment'),
+        ({'method': 'HEAD', 'path': '/$scope/$scope'}, 'at most once, as a whole segment'),
+        ({'method': 'HEAD', 'path': '/a$scope'}, 'at most once, as a whole segment'),
+        ({'method': 'HEAD', 'path': '/$scope?k=$apikey'}, 'at most once, as a whole segment'),
+        ({'method': 'HEAD', 'path': '/$scope?k=$scope'}, 'at most once, as a whole segment'),
+        ({'method': 'HEAD', 'path': '/$scope', 'headers': {'x-k': '$apikey'}}, 'headers is an object of fixed text'),
+        ({'method': 'HEAD', 'path': '/$scope', 'body': {'text': 'x'}}, 'body names its contentType'),
+        (
+            {'method': 'HEAD', 'path': '/$scope', 'body': {'contentType': 'a/b', 'text': 'x', 'base64': 'eA=='}},
+            'body holds text or base64, one of them',
+        ),
+        ({'method': 'HEAD', 'path': '/$scope', 'expect': [700]}, 'expect is a list of HTTP statuses'),
+        ({'method': 'HEAD', 'path': '/$scope', 'expect': [True]}, 'expect is a list of HTTP statuses'),
+        ({'method': 'HEAD', 'path': '/$scope', 'grpc': '/p.S/M'}, 'which an HTTP test does not take'),
+        ({'method': 'PUT', 'path': '/$scope'}, "the type's own rules refuse its test"),
+    ],
+)
+def test_a_test_the_proxy_could_not_send_as_written_is_refused(test, match):
+    _refused(_scoped(test=test), name='store', match=match)
+
+
+def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
+    listing = {'method': 'GET', 'path': '/?comp=list'}
+    allow = copy.deepcopy(SCOPED_ALLOW) + [{'url': '^/$', 'method': ['GET'], 'query': {'comp': '^list$'}}]
+    ctype = parse_type('store', kind(BEARER, scoped=True, allow=allow, testList=listing))
+    assert (ctype.test_list.scoped, ctype.test_list.target()) == (False, '/?comp=list')
+    # a listing names no target ...
+    _refused(
+        kind(BEARER, scoped=True, allow=allow, testList={'method': 'GET', 'path': '/$scope'}),
+        name='store',
+        match='not a listing, may name',
+    )
+    # ... an unscoped type's test names none either, and an unscoped type has no listing
+    _refused(bearer(test={'method': 'GET', 'path': '/$scope'}), match='not a listing, may name')
+    _refused(bearer(testList=listing), match='testList lists what a scope names')
+
+
+@pytest.mark.parametrize(
+    'test, match',
+    [
+        ({'method': 'POST', 'path': '/x'}, 'which a gRPC test does not take'),
+        ({'grpc': 'Connect'}, 'names no gRPC method'),
+        ({'grpc': '/milvus.proto.milvus.MilvusService/Connect', 'statusField': 'yes'}, 'statusField is true or false'),
+        ({'grpc': '/milvus.proto.milvus.MilvusService/Connect', 'request': 'not base64!'}, 'request'),
+    ],
+)
+def test_a_grpc_test_that_is_not_one_unary_call_is_refused(test, match):
+    _refused(_grpc(test=test), match=match)

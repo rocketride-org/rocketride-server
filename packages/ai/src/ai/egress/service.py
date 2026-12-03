@@ -58,7 +58,7 @@ import ipaddress
 import logging
 import secrets
 import threading
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import httpx
 
@@ -66,7 +66,7 @@ from .connect import DefaultPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .grpc_relay import GrpcRelay
-from .http_relay import Meter, create_http_app, create_upstream_client
+from .http_relay import Meter, TlsClients, create_http_app, create_upstream_client
 from .identity import CachedIdentity
 from .label import Label
 from .login.lane import SERVED_PROTOCOLS, LoginLane
@@ -327,6 +327,7 @@ class EgressService:
         self._sweeper: Optional[asyncio.Task] = None
         self._lane: Optional[LoginLane] = None
         self._grpc: Optional[GrpcRelay] = None
+        self._tls_clients: Optional[TlsClients] = None
         # The WebSocket relay's sockets whose key went in the handshake, so a cut closes them (R328)
         self._sockets: Optional[SocketCuts] = None
 
@@ -387,12 +388,14 @@ class EgressService:
                         verify=verify,
                     )
 
+                # Kept, so a connection's Test uses the same clients (R344 group 4b)
+                tls_clients = self._tls_clients = TlsClients(http_client, tls_factory)
                 app = create_http_app(
                     identity=self._identity,
                     types=self._types,
                     client=http_client,
                     meter=self._meter,
-                    tls_factory=tls_factory,
+                    tls_clients=tls_clients,
                 )
                 sockets = self._sockets = SocketCuts()
                 install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client, cuts=sockets)
@@ -471,7 +474,7 @@ class EgressService:
         # Step 1: nothing running
         core, clients, sweeper = self._core, self._clients, self._sweeper
         self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
-        self._lane, self._grpc, self._sockets = None, None, None
+        self._lane, self._grpc, self._sockets, self._tls_clients = None, None, None, None
         if core is None:
             return
 
@@ -706,6 +709,75 @@ class EgressService:
 
         if failures:
             raise failures[0]
+
+    async def test_connection(
+        self,
+        provider: str,
+        row_id: str,
+        targets: Sequence[str] = (),
+        *,
+        listing: bool = False,
+        audit: Callable[[str], None] = lambda _line: None,
+    ) -> Dict[str, Any]:
+        """
+        Run a connection's Test on the proxy's loop, with its own upstream client (R344 group 4b).
+
+        Awaited from the server's loop. See :func:`~ai.egress.connection_test.run_connection_test`.
+
+        Args:
+            provider: The connection's credential type.
+            row_id: Its keyring row.
+            targets: The targets a scoped test is run for.
+            listing: Run the type's ``testList``.
+            audit: Where each request's audit line goes, marked as a test.
+
+        Returns:
+            The Test's answer.
+
+        Raises:
+            ProxyCoreError: The service is not running.
+            ValueError: The proxy serves no such type.
+        """
+        from .connection_test import row_grants, run_connection_test
+
+        core, clients = self._core, self._clients
+        if core is None or clients is None:
+            raise ProxyCoreError('The egress proxy is not running')
+        ctype = self._types.get(provider)
+        if ctype is None:
+            raise ValueError(f'The egress proxy knows no {provider!r} credential type')
+
+        # A gRPC test's relay is made as the listener's is: the same upstream TLS, destinations and token flow
+        served = self._grpc
+        grpc_relay = None
+        if served is not None:
+
+            def grpc_relay(identity: Any, types: CredentialTypes, meter: Meter) -> GrpcRelay:
+                return GrpcRelay(
+                    identity=identity,
+                    types=types,
+                    flow_client=served.flow_client,
+                    meter=meter,
+                    allow_private=served.allow_private,
+                    extra_refused=served.extra_refused,
+                    resolver=served.resolver,
+                    context=served.context,
+                )
+
+        pending = asyncio.run_coroutine_threadsafe(
+            run_connection_test(
+                ctype,
+                targets,
+                grant_for=row_grants(ctype, row_id),
+                client=clients[0],
+                tls_clients=self._tls_clients,
+                grpc_relay=grpc_relay,
+                listing=listing,
+                audit=audit,
+            ),
+            core.loop,
+        )
+        return await asyncio.wrap_future(pending)
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """

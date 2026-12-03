@@ -113,6 +113,7 @@ and ``list`` answers it both as ``scopes`` and under ``fields``.
 import asyncio
 import copy
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import (
@@ -172,6 +173,13 @@ STATUSES = ('active', 'disabled', 'auth_required')
 
 #: The statuses ``update`` sets.
 SETTABLE_STATUSES = ('active', 'disabled')
+
+#: The connections a Test is running for: one at a time each, since a Test spends a real request
+#: with the real key (R344 group 4b).
+_TESTING: Set[str] = set()
+
+#: A target no single name stands for (a pattern, or every target): its Test is the type's listing.
+_PATTERN = re.compile(r'[*?[]')
 
 #: The one refusal for a credential the caller may not use: gone, disabled,
 #: another org's, another person's or another team's are not told apart.
@@ -1601,14 +1609,52 @@ class CredentialsCommands(DAPConn):
         caller = self._credentials_caller()
         row_id = _credential_id(args.get('credentialId'))
         row = await _owned(_backend(), await self._credentials_reach(caller), row_id)
+        named = args.get('scopes')
+        if named is not None and (not isinstance(named, list) or not all(isinstance(s, str) and s for s in named)):
+            raise _refuse('scopes', 'scopes is a list of the target names to test, each non-empty text')
 
-        # A credential type (services.credentials.json) has no test request
-        # to declare yet, so the answer is that there is no test: not a
-        # failure, which a person would read as a bad credential
-        return self.build_response(
-            request,
-            body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},
-        )
+        # A type that declares no test has none: not a failure, which a person
+        # would read as a bad credential
+        ctype = credential_types().get(row.provider)
+        if ctype is None or (ctype.test is None and ctype.test_list is None):
+            return self.build_response(
+                request,
+                body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},
+            )
+        service = getattr(self._server, '_egress', None)
+        if service is None:
+            return self.build_response(
+                request,
+                body={
+                    'ok': False,
+                    'available': False,
+                    'message': 'This server runs no egress proxy, so a connection cannot be tested here',
+                },
+            )
+
+        # The targets: the ones named (a node's own), else the connection's own. A pattern
+        # or every target is no name a request can carry: the type's listing test then
+        targets = list(named) if named is not None else [scope for scope in row.scopes if isinstance(scope, str)]
+        listing = any(_PATTERN.search(target) for target in targets)
+
+        # A Test spends a real request with the real key: one at a time per connection
+        if row_id in _TESTING:
+            return self.build_response(
+                request,
+                body={'ok': False, 'available': True, 'message': 'A test of this connection is already running'},
+            )
+        _TESTING.add(row_id)
+        try:
+            answer = await service.test_connection(
+                row.provider,
+                row_id,
+                [] if listing else targets,
+                listing=listing,
+                audit=lambda line: self.debug_message(f'[egress] {line}'),
+            )
+        finally:
+            _TESTING.discard(row_id)
+        return self.build_response(request, body=answer)
 
     # =========================================================================
     # MANAGING: create, list, update, delete

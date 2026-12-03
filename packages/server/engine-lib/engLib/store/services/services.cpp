@@ -110,12 +110,13 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 24> TypeKeys{
+static constexpr std::array<const char *, 26> TypeKeys{
     "label",      "description",  "properties",  "origin",    "auth",
     "allow",      "deny",         "bodyTargets", "usage",     "includeUsage",
     "clientBase", "authorize",    "token",       "refresh",   "protocol",
     "tiers",      "regions",      "hostLabels",  "transport", "grpcServices",
-    "unprefixed", "grpcMetadata", "objectPaths", "tls"};
+    "unprefixed", "grpcMetadata", "objectPaths", "tls",       "test",
+    "testList"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1617,10 +1618,11 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 15> HttpOnlyKeys{
+static constexpr std::array<const char *, 17> HttpOnlyKeys{
     "allow",        "deny",       "bodyTargets",  "clientBase",  "usage",
     "includeUsage", "authorize",  "token",        "refresh",     "transport",
-    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls"};
+    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls",
+    "test",         "testList"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2105,6 +2107,166 @@ static Text checkTransport(const json::Value &decl) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Whether text is base64 (padded or not, no whitespace): a test's
+///		fixed body or gRPC request
+//-------------------------------------------------------------------------
+static bool isBase64Text(const Text &text) noexcept {
+    size_t padding = 0;
+    for (const auto chr : text) {
+        if (chr == '=') {
+            ++padding;
+            continue;
+        }
+        if (padding) return false;
+        if (!std::isalnum((unsigned char)chr) && chr != '+' && chr != '/')
+            return false;
+    }
+    return padding <= 2 && (text.size() % 4 == 0 || !padding);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether text is a gRPC method as ":path" carries it,
+///		"/package.Service/Method": dotted identifiers (at least one dot),
+///		then one identifier
+//-------------------------------------------------------------------------
+static bool isGrpcMethod(const std::string &text) noexcept {
+    const auto identifier = [](const std::string &part) {
+        if (part.empty() ||
+            !(std::isalpha((unsigned char)part[0]) || part[0] == '_'))
+            return false;
+        for (const auto chr : part)
+            if (!std::isalnum((unsigned char)chr) && chr != '_') return false;
+        return true;
+    };
+    if (text.size() < 2 || text[0] != '/') return false;
+    const auto slash = text.find('/', 1);
+    if (slash == std::string::npos) return false;
+    const auto service = text.substr(1, slash - 1);
+    if (service.find('.') == std::string::npos ||
+        !identifier(text.substr(slash + 1)))
+        return false;
+    size_t start = 0;
+    for (size_t dot; (dot = service.find('.', start)) != std::string::npos;
+         start = dot + 1)
+        if (!identifier(service.substr(start, dot - start))) return false;
+    return identifier(service.substr(start));
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "test" or "testList" (R344 group 4b): the one fixed
+///		request a connection's Test sends. An HTTP test names a method
+///		(GET, HEAD, POST, PUT), a path starting with "/" that holds $scope
+///		at most once, as a whole segment, and no other "$", fixed headers,
+///		a body of {contentType, text | base64} and the statuses that pass
+///		(100 to 599). A gRPC type's test names its method
+///		("/package.Service/Method"), a base64 request and whether its
+///		answer's status field is read. The proxy judges the rest
+///		(credential_types.py): that the type's own rules permit it, and
+///		where a scoped type must name $scope
+///	@param[in] test
+///		The member as authored
+///	@param[in] grpc
+///		The type's transport is grpc
+//-------------------------------------------------------------------------
+static Text checkTypeTest(const json::Value &test, bool grpc) {
+    if (!test.isObject()) return "is not an object";
+    if (grpc) {
+        for (const auto &member : test.getMemberNames())
+            if (member != "grpc" && member != "request" &&
+                member != "statusField")
+                return _ts("has the unknown member \"", member,
+                           "\" (a gRPC test takes grpc, request, statusField)");
+        const auto method =
+            test["grpc"].isString() ? test["grpc"].asString() : std::string{};
+        if (!isGrpcMethod(method))
+            return "names no gRPC method /package.Service/Method";
+        if (test.isMember("request") &&
+            (!test["request"].isString() ||
+             !isBase64Text(test["request"].asString())))
+            return "has a \"request\" that is not base64 text";
+        if (test.isMember("statusField") && !test["statusField"].isBool())
+            return "has a \"statusField\" that is not true or false";
+        return {};
+    }
+
+    for (const auto &member : test.getMemberNames())
+        if (member != "method" && member != "path" && member != "headers" &&
+            member != "body" && member != "expect")
+            return _ts("has the unknown member \"", member,
+                       "\" (an HTTP test takes method, path, headers, body, "
+                       "expect)");
+    const auto method =
+        test["method"].isString() ? test["method"].asString() : std::string{};
+    if (method != "GET" && method != "HEAD" && method != "POST" &&
+        method != "PUT")
+        return "has a \"method\" that is not GET, HEAD, POST or PUT";
+    const auto path =
+        test["path"].isString() ? test["path"].asString() : std::string{};
+    if (path.empty() || path[0] != '/' ||
+        path.find_first_of(" \t\r\n#") != std::string::npos)
+        return "has a \"path\" that is not a path starting with \"/\"";
+    const auto route = path.substr(0, path.find('?'));
+    size_t named = 0;
+    for (size_t at = 0; (at = route.find("$scope", at)) != std::string::npos;
+         at += 6) {
+        const bool whole = route[at - 1] == '/' &&
+                           (at + 6 == route.size() || route[at + 6] == '/');
+        if (!whole) return "names $scope as part of a segment, not a whole one";
+        ++named;
+    }
+    // Every $scope is one of the route's whole segments: none in the query
+    auto rest = path;
+    size_t written = 0;
+    for (size_t at; (at = rest.find("$scope")) != std::string::npos; ++written)
+        rest.erase(at, 6);
+    if (named > 1 || written != named || rest.find('$') != std::string::npos)
+        return "names $scope more than once, in its query, or another $";
+    if (test.isMember("headers")) {
+        const auto &headers = test["headers"];
+        if (!headers.isObject())
+            return "has \"headers\" that are not an object";
+        for (const auto &name : headers.getMemberNames())
+            if (name.empty() || !headers[name].isString() ||
+                headers[name].asString().find_first_of("$\r\n") !=
+                    std::string::npos)
+                return _ts("has a header \"", name,
+                           "\" that is not fixed text");
+    }
+    if (test.isMember("body")) {
+        const auto &body = test["body"];
+        if (!body.isObject() || !body["contentType"].isString() ||
+            body["contentType"].asString().empty())
+            return "has a \"body\" that names no contentType";
+        if (body.isMember("text") == body.isMember("base64"))
+            return "has a \"body\" that holds neither or both of text and "
+                   "base64";
+        for (const auto &member : body.getMemberNames())
+            if (member != "contentType" && member != "text" &&
+                member != "base64")
+                return _ts("has a \"body\" with the unknown member \"", member,
+                           "\"");
+        if (body.isMember("text") && !body["text"].isString())
+            return "has a \"body\" whose text is not text";
+        if (body.isMember("base64") &&
+            (!body["base64"].isString() ||
+             !isBase64Text(body["base64"].asString())))
+            return "has a \"body\" whose base64 is not base64 text";
+    }
+    if (test.isMember("expect")) {
+        const auto &expect = test["expect"];
+        if (!expect.isArray()) return "has an \"expect\" that is not a list";
+        for (const auto &status : expect)
+            if (!status.isInt() || status.asInt() < 100 || status.asInt() > 599)
+                return "has an \"expect\" holding a value that is no HTTP "
+                       "status";
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a credential type's schema as authored - everything but its
 ///		fields, which expand once every property definition is known -
 ///		collecting the "$name" references of its origin and auth
@@ -2138,6 +2300,16 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             continue;
         return _ts("has the unknown member \"", member, "\"");
     }
+
+    // Its Test (R344 group 4b): the shape here; whether the type's own
+    // rules permit the request is the proxy's to judge, as it judges every
+    // request (credential_types.py), the engine having no rule evaluator
+    const bool grpcType =
+        decl["transport"].isString() && decl["transport"].asString() == "grpc";
+    for (const auto *key : {"test", "testList"})
+        if (decl.isMember(key))
+            if (auto wrong = checkTypeTest(decl[key], grpcType))
+                return _ts("has a \"", key, "\" that ", wrong);
 
     // What the Add connection form shows
     if (!decl["label"].isString() || decl["label"].asString().empty())

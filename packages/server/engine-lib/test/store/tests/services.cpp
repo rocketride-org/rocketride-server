@@ -1222,6 +1222,51 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE_ERROR(badName, Ec::InvalidParam, "names no \"type\"");
     }
 
+    SECTION(
+        "a type's test is one fixed request of a shape the proxy can send") {
+        // R344 group 4b: the engine checks the shape; the proxy judges that
+        // the type's own rules permit it (credential_types.py)
+        auto withTest = [](const char *test) {
+            auto type = ownType();
+            type["test"] = json::parse(test).value();
+            return resolveDefinition(credentialNode(type));
+        };
+        REQUIRE_NO_ERROR(withTest(
+            R"js({ "method": "GET", "path": "/c/$scope?x=1", "expect": [200] })js"));
+        REQUIRE_NO_ERROR(withTest(
+            R"js({ "method": "POST", "path": "/c/$scope", "headers": { "x-a": "1" },
+                   "body": { "contentType": "text/plain", "text": "ping" } })js"));
+
+        for (
+            const auto &[test, said] : std::vector<std::pair<Text, Text>>{
+                {R"js("GET /c")js", "is not an object"},
+                {R"js({ "method": "DELETE", "path": "/c" })js",
+                 "\"method\" that is not GET, HEAD, POST or PUT"},
+                {R"js({ "method": "GET", "path": "c/x" })js",
+                 "\"path\" that is not a path"},
+                {R"js({ "method": "GET", "path": "/c/x$scope" })js",
+                 "as part of a segment"},
+                {R"js({ "method": "GET", "path": "/$scope/$scope" })js",
+                 "more than once, in its query, or another $"},
+                {R"js({ "method": "GET", "path": "/c/$apikey" })js",
+                 "more than once, in its query, or another $"},
+                {R"js({ "method": "GET", "path": "/c?x=$scope" })js",
+                 "more than once, in its query, or another $"},
+                {R"js({ "method": "GET", "path": "/c", "headers": { "x": "$apikey" } })js",
+                 "not fixed text"},
+                {R"js({ "method": "POST", "path": "/c", "body": { "text": "a" } })js",
+                 "names no contentType"},
+                {R"js({ "method": "POST", "path": "/c", "body": { "contentType": "a/b", "base64": "%%" } })js",
+                 "base64 is not base64 text"},
+                {R"js({ "method": "GET", "path": "/c", "expect": [700] })js",
+                 "no HTTP status"},
+                {R"js({ "method": "GET", "path": "/c", "retry": 1 })js",
+                 "the unknown member \"retry\""}}) {
+            INFO(test);
+            REQUIRE_ERROR(withTest(test.c_str()), Ec::InvalidParam, said);
+        }
+    }
+
     SECTION("a node's matches pairs a connection field with a config path") {
         // azure's account label and its connection's account (R344 A2): the
         // server compares them; the engine takes the member and checks its

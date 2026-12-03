@@ -200,6 +200,21 @@ async def test_test_sends_the_credential_and_returns_the_result():
 
 
 @pytest.mark.asyncio
+async def test_test_sends_the_targets_named_and_returns_each_targets_result():
+    result = {
+        'ok': False,
+        'available': True,
+        'message': 'failed: HTTP 404, NoSuchBucket',
+        'results': [
+            {'scope': 'docs', 'ok': False, 'status': 404, 'code': 'NoSuchBucket', 'message': 'HTTP 404, NoSuchBucket'}
+        ],
+    }
+    fake = FakeClient(result)
+    assert await CredentialsApi(fake).test('row-1', ('docs',)) == result
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'test', 'credentialId': 'row-1', 'scopes': ['docs']})]
+
+
+@pytest.mark.asyncio
 async def test_list_sends_no_filter_by_default_and_unwraps_the_list():
     fake = FakeClient({'credentials': [RECORD]})
     assert await CredentialsApi(fake).list() == [RECORD]
