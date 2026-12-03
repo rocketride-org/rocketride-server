@@ -63,7 +63,10 @@ Reducto type: add one in Settings → Agent Connections with your Reducto API ke
 choose it for the node (for yourself, your team or the workspace). The node's Reducto
 client reaches Reducto through the egress proxy, which writes the connection's key into
 each request; the client carries only a placeholder key, and its base URL is the
-connection's, whatever `REDUCTO_BASE_URL` says. A pipeline started with no connection
+connection's. The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
+for now. `REDUCTO_BASE_URL` once chose the EU or AU platform or a Reducto of your own,
+so the node refuses to start while it is set in the engine's environment, rather than
+send the documents to another platform. A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
 chosen"). A pipe saved before connections existed still opens: the `api_key` it stored is
 dropped when it is converted. Configuration validation checks the option dictionaries
@@ -78,9 +81,16 @@ with five seconds to connect.
 
 The node performs a remote parse only when processing a buffered document.
 It writes text or tables only when their respective output lane has a listener.
-If the upload or parsing fails, or the response cannot be
-read, the parser returns empty text and no tables; the instance logs the
-condition and emits no replacement error document.
+If the upload or the parse fails, the document fails, naming why, and the
+node writes nothing for it:
+
+- the egress proxy's own reason when it refused the request (for example a
+  parse that outlasted the proxy's wait for Reducto's answer);
+- Reducto's HTTP status when Reducto refused it (`Reducto answered HTTP 401`
+  for a key it does not take);
+- a timeout or an unreachable server.
+
+Before R344 such a document came back as empty text with no tables.
 
 ### Redirects
 

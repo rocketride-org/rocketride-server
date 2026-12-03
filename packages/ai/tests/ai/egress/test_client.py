@@ -50,6 +50,7 @@ from ai.egress.client import (
     credential,
     db_url,
     http_client,
+    proxy_refusal,
     shared_ssl_context,
     sqlalchemy_token_hook,
 )
@@ -512,3 +513,30 @@ def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real
         core.call(upstream_client.aclose(), 5)
     finally:
         core.stop()
+
+
+# ==== The proxy's own refusals, read by a node (R344) ===============================
+
+
+def test_proxy_refusal_reads_the_proxys_sentence_and_nothing_from_a_provider():
+    refused = {'x-rr-proxy': 'refused'}
+    assert (
+        proxy_refusal(httpx.Response(403, headers=refused, json={'error': 'request_not_allowed', 'message': 'no.'}))
+        == 'no.'
+    )
+    # the code when there is no sentence; the status when the body is no JSON
+    assert proxy_refusal(httpx.Response(403, headers=refused, json={'error': 'request_not_allowed'})) == (
+        'request_not_allowed'
+    )
+    assert proxy_refusal(httpx.Response(502, headers=refused, content=b'<html>')) == (
+        'the egress proxy refused the request (HTTP 502)'
+    )
+    # a provider's own answer, even one shaped like the proxy's, is not the proxy's
+    assert proxy_refusal(httpx.Response(403, json={'error': 'x', 'message': 'provider says no'})) is None
+    assert proxy_refusal(None) is None
+
+
+def test_proxy_refusal_folds_and_bounds_the_sentence():
+    long = 'word ' * 300
+    text = proxy_refusal(httpx.Response(403, headers={'x-rr-proxy': 'refused'}, json={'message': 'a\nb  ' + long}))
+    assert text.startswith('a b word') and len(text) == 500 and text.endswith('…') and '\n' not in text
