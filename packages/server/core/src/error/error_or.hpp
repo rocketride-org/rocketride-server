@@ -85,10 +85,10 @@ public:
 
     // Two primary states, hasCcode (failure), hasValue (success)
     bool hasCcode() const noexcept {
-        return holds<Error>(*this) && ccode().isSet();
+        return std::holds_alternative<Error>(*this) && ccode().isSet();
     }
 
-    bool hasValue() const noexcept { return holds<ResultType>(*this); }
+    bool hasValue() const noexcept { return std::holds_alternative<ResultType>(*this); }
 
     // Ptr forwards for get, returns a ref to the ptr type
     template <typename T = ResultType, typename = IfPtr<T>>
@@ -109,19 +109,19 @@ public:
 
     // Ccode accessor
     const Error &ccode() const & noexcept(false) {
-        if (!holds<Error>(*this))
+        if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::get<Error>(*this);
     }
 
     Error &ccode() & noexcept(false) {
-        if (!holds<Error>(*this))
+        if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return std::get<Error>(*this);
     }
 
     Error &&ccode() && noexcept(false) {
-        if (!holds<Error>(*this))
+        if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
         return _mv(std::get<Error>(_cast<ErrorOr &&>(*this)));
     }

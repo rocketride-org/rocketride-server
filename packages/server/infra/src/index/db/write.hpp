@@ -168,7 +168,7 @@ public:
         m_wordIdIndex->try_emplace(wordId, addr);
 
         // And associate it with an entry in the noCase map
-        m_wordNoCaseIndex->insert(makePair(addr, wordId));
+        m_wordNoCaseIndex->insert(std::make_pair(addr, wordId));
 
         // keep track of all the words
         ++m_wordCount;
@@ -196,7 +196,7 @@ public:
 
         // Associate the doc hash with the doc ID
         auto [docIdIter, docIdInserted] =
-            m_docIdIndex->try_emplace(id, makeRef(docHashIter->first));
+            m_docIdIndex->try_emplace(id, std::ref(docHashIter->first));
         ASSERT_MSG(docIdInserted, "Unexpected failure inserting doc ID", id);
     }
 
@@ -762,7 +762,7 @@ public:
                          offsets.docIdIndex, *m_docIdIndex,
                          [this]() noexcept -> Error {
                              for (auto &[docId, hashRef] : *m_docIdIndex) {
-                                 auto entry = makePair(docId, hashRef.get());
+                                 auto entry = std::make_pair(docId, hashRef.get());
                                  if (auto ccode = m_stream->tryWrite(
                                          memory::viewCast(entry)))
                                      return ccode;
@@ -1060,7 +1060,7 @@ public:
                          offsets.docIdIndex, *m_docIdIndex,
                          [this]() noexcept -> Error {
                              for (auto &[docId, hashRef] : *m_docIdIndex) {
-                                 auto entry = makePair(docId, hashRef.get());
+                                 auto entry = std::make_pair(docId, hashRef.get());
                                  if (auto ccode = m_stream->tryWrite(
                                          memory::viewCast(entry)))
                                      return ccode;

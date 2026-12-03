@@ -54,14 +54,14 @@ public:
     // in this constructor are perfect forwarded.
     template <typename Func, typename... Args>
     explicit Callback(Func &&func, Args &&...args) noexcept
-        : m_invoker(staticPtrCast<InvokerBase>(allocateInvoker(
+        : m_invoker(std::static_pointer_cast<InvokerBase>(allocateInvoker(
               std::forward<Func>(func), std::forward<Args>(args)...))) {}
 
     // Makes a callback from a callback and a series of args.
     // The args in this constructor are copied.
     template <typename Func, typename... Args>
     static Callback makeCopy(Func &&func, Args &&...args) noexcept {
-        return Callback(staticPtrCast<InvokerBase>(allocateInvoker_CopyArgs(
+        return Callback(std::static_pointer_cast<InvokerBase>(allocateInvoker_CopyArgs(
             std::forward<Func>(func), std::forward<Args>(args)...)));
     }
 
@@ -74,7 +74,7 @@ public:
     static std::shared_ptr<
         Invoker_CopiedArgs<Func, std::invoke_result_t<Func, Args...>, Args...>>
     allocateInvoker_CopyArgs(Func func, Args... args) noexcept {
-        return makeShared<Invoker_CopiedArgs<
+        return std::make_shared<Invoker_CopiedArgs<
             Func, std::invoke_result_t<Func, Args...>, Args...>>(_mv(func),
                                                                  _mv(args)...);
     }
@@ -84,7 +84,7 @@ public:
     static std::shared_ptr<
         Invoker<Func, std::invoke_result_t<Func, Args...>, Args...>>
     allocateInvoker(Func func, Args &&...args) noexcept {
-        return makeShared<
+        return std::make_shared<
             Invoker<Func, std::invoke_result_t<Func, Args...>, Args...>>(
             std::forward<Func>(func), std::forward<Args>(args)...);
     }

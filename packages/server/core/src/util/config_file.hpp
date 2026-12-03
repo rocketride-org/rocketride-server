@@ -141,7 +141,7 @@ private:
         static auto parse(const Line &line) noexcept {
             ASSERT(line.type() == Line::TYPE::Option);
             auto [name, value] = line.value().slice('=');
-            return makePair(iText{Line::sanitize(name)},
+            return std::make_pair(iText{Line::sanitize(name)},
                             value.trimLeft(WhiteSpace));
         }
     };
@@ -151,7 +151,7 @@ private:
     struct Key final {
         static auto parse(TextView key) noexcept {
             auto [section, option] = key.slice('[').second.slice(']');
-            return makePair(section, iTextView{option.trim(WhiteSpace)});
+            return std::make_pair(section, iTextView{option.trim(WhiteSpace)});
         }
     };
 
@@ -160,8 +160,8 @@ private:
         auto [sectionName, optionName] = Key::parse(key);
         auto iter = m_sections.find(sectionName);
         if (iter == m_sections.end())
-            return makeTuple(sectionName, optionName, m_sections.end());
-        return makeTuple(sectionName, optionName, _mv(iter));
+            return std::make_tuple(sectionName, optionName, m_sections.end());
+        return std::make_tuple(sectionName, optionName, _mv(iter));
     }
 
     // A section holds lines in it

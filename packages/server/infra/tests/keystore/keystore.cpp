@@ -247,7 +247,7 @@ void runKeyStoreServiceTests(TextView keystoreName) {
     if (errorOrKeystore.hasCcode()) throw errorOrKeystore.ccode();
     KeyStorePtr keystore = errorOrKeystore.value();
     const auto serviceKey = "service"_tv;
-    errorOrKeystore = makeShared<ServiceKeyStore>(serviceKey, keystore);
+    errorOrKeystore = std::make_shared<ServiceKeyStore>(serviceKey, keystore);
     if (errorOrKeystore.hasCcode()) throw errorOrKeystore.ccode();
     KeyStorePtr servicekeystore = errorOrKeystore.value();
 
