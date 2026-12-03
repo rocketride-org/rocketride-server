@@ -3515,15 +3515,25 @@ class TaskEngine(DAPBase):
         reports = self._refusal_reports
         state = reports.get(frame)
 
-        # Step 2: the first refusal of a quiet window is reported at once
-        if state is None or (not state['pending'] and now - state['at'] >= CONST_FRAME_REFUSAL_REPORT_SECONDS):
+        # Step 2: the first refusal of a quiet window is reported at once. A
+        # summary still writing keeps the state, however long its write takes:
+        # replacing it would leave that summary where no teardown finds it
+        writing = state is not None and state['timer'] is not None and not state['timer'].done()
+        if state is None or (
+            not writing and not state['pending'] and now - state['at'] >= CONST_FRAME_REFUSAL_REPORT_SECONDS
+        ):
             reports[frame] = {'at': now, 'pending': 0, 'last': detail, 'timer': None}
             await self._report_refusals(frame, detail, 1)
             return
 
-        # Step 3: any other is counted, and one summary is due when the window ends
+        # Step 3: any other is counted, and one summary is due when the window
+        # ends. Not once the run is being torn down: its summaries are already
+        # cancelled, and the reader can still deliver lines while the teardown
+        # waits for the exit; a summary started then would outlive the run
         state['pending'] += 1
         state['last'] = detail
+        if self._is_terminating:
+            return
         if state['timer'] is None or state['timer'].done():
             delay = max(0.0, state['at'] + CONST_FRAME_REFUSAL_REPORT_SECONDS - now)
             state['timer'] = asyncio.create_task(self._report_pending_refusals(frame, delay))

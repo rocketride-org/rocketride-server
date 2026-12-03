@@ -415,6 +415,16 @@ standalone catalog nodes.
      stream, never the caller, on an engine shared across users. Its
      `debug` / `warning` / `error` are the engine log, exactly like the
      module-level functions.
+   - *The engine stamps every event.* The node names an event's type (1 to
+     64 letters, digits, `_`, `.`, `:` or `-`) and its fields; the slot and
+     the request tree come from the engine, never from the node. There is no
+     call that takes a trace id: `rocketlib.monitorSSE` is gone, and
+     `monitorOther` writes only `CHN`, refusing every other tag with
+     `ValueError`, because those lines are the engine's to write. A source
+     publishes its status-panel notes with `monitorUser(notes)` and clears
+     them with `monitorUser()`. A sub-pipe joins a tree only through an
+     instance of it: `self.getPipe()` in a node, or
+     `endpoint.getPipe(level, parent=instance)`.
 
    Debug a node in your own run, where the engine is private and its engine
    output reaches you.

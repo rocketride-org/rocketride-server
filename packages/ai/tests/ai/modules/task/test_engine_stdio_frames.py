@@ -386,6 +386,7 @@ class _ReportingEngine:
         """No reports yet: the state TaskEngine.__init__ gives the reporting."""
         self.ops = []
         self._refusal_reports = {}
+        self._is_terminating = False
 
     async def _emit_ops(self, kind, body):
         """Record an ops line."""
@@ -515,8 +516,8 @@ async def test_a_summary_in_flight_stays_cancellable_and_lines_refused_meanwhile
     in_flight = engine._refusal_reports['traceId']['timer']
     assert in_flight is not None and not in_flight.done()
 
-    # Step 2: lines refused while it reports are counted (the first of a quiet window at once, the rest due
-    # once it is written): every refused line is in some report
+    # Step 2: lines refused while it reports are counted, all due once it is written: every refused
+    # line is in some report
     for n in range(4):
         await engine._refuse_frame('traceId', f'late {n}')
     release.set()
@@ -536,6 +537,73 @@ async def test_a_summary_in_flight_stays_cancellable_and_lines_refused_meanwhile
     assert hanging.done() and engine._refusal_reports == {}
     release.set()
     await asyncio.sleep(0.1)
+    assert len(engine.ops) == reported
+
+
+@pytest.mark.asyncio
+async def test_a_summary_writing_past_the_next_window_keeps_its_place_until_the_teardown(monkeypatch):
+    """A refusal after the window, while a summary's write still hangs, never replaces that summary (#3670, 4781752008)."""
+    from ai.modules.task import task_engine as module
+
+    monkeypatch.setattr(module, 'CONST_FRAME_REFUSAL_REPORT_SECONDS', 0.05)
+    engine = _ReportingEngine()
+    release = asyncio.Event()
+    plain_emit = engine._emit_ops
+
+    async def slow_emit(kind, body):
+        if body.get('count', 1) > 1:
+            await release.wait()
+        await plain_emit(kind, body)
+
+    engine._emit_ops = slow_emit
+
+    # Step 1: a summary whose write hangs
+    for n in range(3):
+        await engine._refuse_frame('traceId', f'line {n}')
+    await asyncio.sleep(0.15)
+    writing = engine._refusal_reports['traceId']['timer']
+    assert writing is not None and not writing.done()
+
+    # Step 2: well past the next window, another refusal: counted, and the writing summary keeps its place
+    await asyncio.sleep(0.15)
+    await engine._refuse_frame('traceId', 'after the window')
+    assert engine._refusal_reports['traceId']['timer'] is writing
+    assert engine._refusal_reports['traceId']['pending'] == 1
+    assert [b['count'] for _, b in engine.ops] == [1]
+
+    # Step 3: a teardown before the write is released finds it, cancels it and waits for it
+    await TaskEngine._cancel_refusal_reports(engine)
+    assert writing.done() and engine._refusal_reports == {}
+    release.set()
+    await asyncio.sleep(0.1)
+    assert [b['count'] for _, b in engine.ops] == [1]
+    pending = [t for t in asyncio.all_tasks() if '_report_pending_refusals' in repr(t.get_coro())]
+    assert pending == []
+
+
+@pytest.mark.asyncio
+async def test_lines_refused_after_the_teardown_cancelled_the_summaries_start_no_summary(monkeypatch):
+    """The reader can still deliver lines while the teardown waits for the exit: none of them starts a summary (#3670, 4781751998)."""
+    from ai.modules.task import task_engine as module
+
+    monkeypatch.setattr(module, 'CONST_FRAME_REFUSAL_REPORT_SECONDS', 0.05)
+    engine = _ReportingEngine()
+
+    # Step 1: a first refusal reported at once, then the teardown begins and cancels the summaries
+    await engine._refuse_frame('traceId', 'before the teardown')
+    engine._is_terminating = True
+    await TaskEngine._cancel_refusal_reports(engine)
+
+    # Step 2: two refused lines delivered while the teardown waits for the exit
+    await engine._refuse_frame('traceId', 'during the exit wait 1')
+    await engine._refuse_frame('traceId', 'during the exit wait 2')
+
+    # Step 3: no summary is started, none is left, and none reports later
+    assert all(state['timer'] is None for state in engine._refusal_reports.values())
+    pending = [t for t in asyncio.all_tasks() if '_report_pending_refusals' in repr(t.get_coro())]
+    assert pending == []
+    reported = len(engine.ops)
+    await asyncio.sleep(0.15)
     assert len(engine.ops) == reported
 
 

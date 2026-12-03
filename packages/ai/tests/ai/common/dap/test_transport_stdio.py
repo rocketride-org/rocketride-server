@@ -715,3 +715,22 @@ async def test_chn_signal_names_the_closed_connection():
     assert _single_event(events)['body'] == {'state': '1', 'id': '0123abcd'}
     events, _ = await _drive('>CHN*2')
     assert _single_event(events)['body'] == {'state': '2', 'id': None}
+
+
+# ---------------------------------------------------------------------------
+# The reader: a frame starts in column 0
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('channel', ['stdout', 'stderr'])
+async def test_an_indented_frame_line_is_output_never_a_frame(channel):
+    """The log's continuation of a multi-line message is indented: a ``>`` line there is plain output, on either stream (R299)."""
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'[22MB] x\n       >EXIT*0*bye\r\n\t>SSE*{"traceId":8}\n>CHN*2\r\n')
+    stream.feed_eof()
+    stub = _Stub()
+    await TransportStdio._read_stream(stub, stream, channel)
+    events = [e for e in stub.events if e.get('event') != 'apaevt_status_state']  # stdout's end-of-stream >SVC*0
+    assert [e['event'] for e in events] == ['output', 'output', 'output', 'apaevt_channel']
+    assert [e['body']['output'] for e in events[:3]] == ['[22MB] x\n', '       >EXIT*0*bye\n', '\t>SSE*{"traceId":8}\n']
+    assert stub._exit_judging is None
