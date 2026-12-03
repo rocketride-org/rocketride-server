@@ -629,7 +629,56 @@ def test_a_root_relative_redirect_keeps_the_routes_slash(value, location):
 
 
 @pytest.mark.parametrize(
-    'value', ['/botKEYabc', '/botKEYabc/x?y=1', 'https://api.example/botKEYabc', '//api.example/botKEYabc']
+    'value, location',
+    [
+        # R98 item 35: the default port named is the same origin
+        ('https://api.example:443/v1/next', 'http://proxy/h/tele/v1/next'),
+        ('//api.example:443/v1/next', 'http://proxy/h/tele/v1/next'),
+        ('https://API.Example:443/v1/next?x=1', 'http://proxy/h/tele/v1/next?x=1'),
+        ('https://api.example/v1/next', 'http://proxy/h/tele/v1/next'),
+        # another port, scheme or host is another origin: as it came
+        ('https://api.example:8443/v1/next', 'https://api.example:8443/v1/next'),
+        ('http://api.example:443/v1/next', 'http://api.example:443/v1/next'),
+        ('http://api.example/v1/next', 'http://api.example/v1/next'),
+        ('https://api.example.evil:443/v1/next', 'https://api.example.evil:443/v1/next'),
+        # an explicit port 0 is port 0, never the scheme's default (CodeRabbit on #3661)
+        ('https://api.example:0/v1/next', 'https://api.example:0/v1/next'),
+        ('//api.example:0/v1/next', '//api.example:0/v1/next'),
+        # userinfo is never the origin's, and a port that does not parse is relayed as it came
+        ('https://user@api.example:443/v1/next', 'https://user@api.example:443/v1/next'),
+        ('https://api.example:44x3/v1/next', 'https://api.example:44x3/v1/next'),
+    ],
+)
+def test_a_redirect_is_on_the_origin_by_scheme_host_and_effective_port(value, location):
+    assert http_relay._rewrite_location(value, 'https://api.example', 'tele', 'http://proxy/') == location
+
+
+def test_an_origin_naming_its_default_port_matches_a_redirect_that_leaves_it_out():
+    location = http_relay._rewrite_location(
+        'https://api.example/v1/next', 'https://api.example:443', 'tele', 'http://proxy/'
+    )
+    assert location == 'http://proxy/h/tele/v1/next'
+
+
+def test_an_origin_naming_port_0_is_not_its_schemes_default_port():
+    # the default stands only for a port left out, on the origin's side too
+    for value in ('https://api.example/v1/next', 'https://api.example:443/v1/next'):
+        assert http_relay._rewrite_location(value, 'https://api.example:0', 'tele', 'http://proxy/') == value
+    assert (
+        http_relay._rewrite_location('https://api.example:0/v1/next', 'https://api.example:0', 'tele', 'http://proxy/')
+        == 'http://proxy/h/tele/v1/next'
+    )
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        '/botKEYabc',
+        '/botKEYabc/x?y=1',
+        'https://api.example/botKEYabc',
+        '//api.example/botKEYabc',
+        'https://api.example:443/botKEYabc',
+    ],
 )
 def test_a_redirect_that_runs_on_inside_the_keys_segment_is_dropped(value):
     # /bot<key>abc is under no path of the proxy's: never glued onto /h/<type>

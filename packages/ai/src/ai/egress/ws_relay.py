@@ -362,7 +362,20 @@ def install_websocket_relay(
         try:
             async with aconnect_ws(url, client, headers=wire, subprotocols=subprotocols or None) as upstream:
                 await websocket.accept(subprotocol=upstream.subprotocol)
-                await _pump(websocket, upstream, provider, engine, identity, check_connect)
+                frame_check: Optional[Callable[[Sequence[str]], None]] = check_connect
+                if not provider.frames:
+                    # Step 8: a handshake placement's key is spent once the
+                    # socket is open: nothing more is checked or sent with it,
+                    # so this frame lets go of everything that holds it, and
+                    # the handshake's headers that httpx-ws keeps for the
+                    # socket's life (the same Headers object, and the request
+                    # its response holds) lose the type's header slots. A key
+                    # in a query or url placement stays in httpx-ws's own copy
+                    # of the connect URL until the socket closes
+                    _forget_handshake_headers(provider, wire, upstream)
+                    del grant, rendered, headers, sent, query, pairs, url, wire, path_prefix
+                    frame_check = check_connect = None
+                await _pump(websocket, upstream, provider, engine, identity, frame_check)
         except WebSocketDisconnect as closed:
             # the provider closed: pass its code on
             await _close_quietly(websocket, sendable_close_code(closed.code), closed.reason or '')
@@ -381,6 +394,34 @@ def install_websocket_relay(
             await _close_quietly(websocket, 1011, 'upstream unreachable')
 
 
+def _forget_handshake_headers(provider: CredentialType, wire: httpx.Headers, upstream: Any) -> None:
+    """
+    Take the type's header slots out of the upstream handshake's headers that outlive the handshake.
+
+    httpx-ws keeps the Headers object it was given (a local of its connect
+    generator) and the response, whose request holds a copy, for as long as
+    the socket is open. Neither is read again once the socket is open.
+
+    Args:
+        provider: The credential type, whose header placements hold the key.
+        wire: The headers the handshake was sent with.
+        upstream: The provider's socket (httpx-ws), whose ``response`` holds the request.
+    """
+    names = [placement.name for placement in provider.placements('header')]
+    held = [wire]
+    response = getattr(upstream, 'response', None)
+    if response is not None:
+        try:
+            held.append(response.request.headers)
+        except RuntimeError:
+            # a response built with no request holds no copy
+            pass
+    for headers in held:
+        for name in names:
+            if name in headers:
+                del headers[name]
+
+
 async def _close_quietly(websocket: WebSocket, code: int, reason: str) -> None:
     """Close the engine's socket, which may already be gone."""
     try:
@@ -395,7 +436,7 @@ async def _pump(
     provider: CredentialType,
     engine: EngineRef,
     identity: Identity,
-    check_connect: Callable[[Sequence[str]], None],
+    check_connect: Optional[Callable[[Sequence[str]], None]],
 ) -> None:
     """
     Frames both ways until either side closes; the other side is then closed with the same code.
@@ -410,8 +451,14 @@ async def _pump(
             how long one lasts and a forget there reaches an open socket.
         check_connect: Checks the socket's connect URL and the upstream
             handshake's headers against the type's rules for a frame grant's
-            targets (raises ``Refused``).
+            targets (raises ``Refused``). None for a type with no frame
+            placement, which checks nothing once its socket is open.
+
+    Raises:
+        ValueError: A frame type given no check: its frames would go on unchecked.
     """
+    if provider.frames and check_connect is None:
+        raise ValueError('A frame type is pumped with its connect check')
 
     async def engine_to_upstream() -> None:
         while True:
@@ -431,7 +478,7 @@ async def _pump(
                 # refusal's own code, as the handshake's refusal closes
                 reason = 'bad_credential'
                 try:
-                    text = await _substitute(text, provider, engine, identity, check_connect)
+                    text = await _substitute(text, provider, engine, identity, check_connect)  # type: ignore[arg-type]
                 except Refused as refused:
                     text, reason = None, refused.code
                 if text is None:
