@@ -284,6 +284,14 @@ describe('suggestAt', () => {
 		assert.equal(byLabel(out, 'order details')?.insertText, '"order details"');
 	});
 
+	it('reads back the ClickHouse table name it inserted with a backslash in it', () => {
+		const model = buildCompletionModel({ tables: { 'a\\b': { columns: [{ column: 'v', type: 'String' }] } } });
+		const inserted = byLabel(suggestAt(model, 'SELECT * FROM ', 'clickhouse'), 'a\\b')?.insertText;
+		assert.equal(inserted, '`a\\\\b`');
+		assert.deepEqual(ordered(suggestAt(model, 'SELECT x.', 'clickhouse', ` FROM ${inserted} x`)), ['v']);
+		assert.ok(suggestAt(model, 'SELECT ', 'clickhouse', ` FROM ${inserted}`).some((c) => c.label === 'v'));
+	});
+
 	it('leaves a plain name unquoted', () => {
 		assert.equal(byLabel(suggestAt(MODEL, 'SELECT * FROM ', 'mysql'), 'orders')?.insertText, 'orders');
 	});
