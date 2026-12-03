@@ -27,6 +27,12 @@
  * value, clearing the field deletes the key. `format: textarea` renders a
  * textarea; `secret` leaves mask a stored value until the user chooses to
  * replace it; string leaves get the `${ROCKETRIDE_*}` autocomplete.
+ *
+ * A secret is masked while it is typed, too: a single-line one is a password
+ * input; a multi-line one (`format: textarea` with `secret`, such as a PEM
+ * key) is a textarea whose text is drawn as discs, with spellcheck,
+ * autocomplete, autocorrect and autocapitalize off, and a Show / Hide toggle
+ * so a pasted value can be checked before it is saved.
  */
 
 import { CSSProperties, ReactElement, useCallback, useRef, useState } from 'react';
@@ -54,6 +60,20 @@ const styles = {
 		...commonStyles.inputField,
 		minHeight: 90,
 		resize: 'vertical',
+	} as CSSProperties,
+
+	// A multi-line secret's typed text, drawn as discs. Where
+	// -webkit-text-security is unsupported the text shows; spellcheck and
+	// autocomplete stay off regardless (csstype does not list the property).
+	textMasked: {
+		WebkitTextSecurity: 'disc',
+	} as CSSProperties,
+
+	// The row under a multi-line secret that holds its Show / Hide toggle.
+	secretActions: {
+		display: 'flex',
+		justifyContent: 'flex-end',
+		marginTop: 4,
 	} as CSSProperties,
 
 	// Masked stored-secret display.
@@ -167,6 +187,8 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 	const [editing, setEditing] = useState(false);
 	const hasStoredSecret = Boolean(secret) && (storedSecurely || (typeof stored === 'string' && stored.length > 0));
 	const masked = hasStoredSecret && !editing;
+	// A multi-line secret being typed is masked until the person shows it
+	const [revealed, setRevealed] = useState(false);
 
 	const text = stored === undefined || stored === null ? '' : String(stored);
 	const ghostText = defaultValue === undefined || defaultValue === null ? '' : String(defaultValue);
@@ -231,17 +253,35 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 
 	// --- Textarea ------------------------------------------------------------
 	if (multiline) {
+		// Step 1: a secret's text is masked while typed, unless the person shows it
+		const maskTyped = Boolean(secret) && !revealed;
+
+		// Step 2: a secret opts out of spellcheck, autocomplete, autocorrect and
+		// autocapitalize. "off", not the password input's "new-password": that
+		// token's control group is Password, which a textarea may not carry
+		const secretOptOuts = secret ? { spellCheck: false, autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'off' } : {};
+
+		// Step 3: the textarea (the shell has no multi-line input), and a
+		// secret's Show / Hide toggle under it while it can be edited
 		return (
 			<div ref={wrapperRef}>
 				<textarea
 					{...shared}
-					style={{ ...styles.textarea, ...(invalid ? fieldStyles.inputError : {}) }}
+					{...secretOptOuts}
+					style={{ ...styles.textarea, ...(maskTyped ? styles.textMasked : {}), ...(invalid ? fieldStyles.inputError : {}) }}
 					onChange={(event) => {
 						commit(event.target.value);
 						autocomplete.handleInputChange(event.target.value, event.target.selectionStart ?? event.target.value.length);
 					}}
 					onKeyDown={(event) => autocomplete.handleKeyDown(event, pick)}
 				/>
+				{secret && !disabled && (
+					<div style={styles.secretActions}>
+						<Button variant="ghost" small onClick={() => setRevealed(!revealed)} title={revealed ? 'Mask the value' : 'Show the value to check it'}>
+							{revealed ? 'Hide' : 'Show'}
+						</Button>
+					</div>
+				)}
 				<EnvVarSuggestions open={autocomplete.isOpen} listId={listId} anchorRef={wrapperRef} suggestions={autocomplete.suggestions} highlightedIndex={autocomplete.highlightedIndex} onSelect={pick} onDismiss={autocomplete.handleDismiss} />
 			</div>
 		);
