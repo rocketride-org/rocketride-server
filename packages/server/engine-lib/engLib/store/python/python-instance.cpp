@@ -180,7 +180,8 @@ py::object &IPythonInstanceBase::boundInstance() {
 ///							configuration), built by the global on the
 ///							first touch
 ///			instance		this IPythonInstanceBase class which allows
-///							access to instance functions
+///							access to instance functions, through a
+///							handle held to this binding (R325)
 ///			_caller			the binding's caller context from the pipe,
 ///							when the opener set one
 ///
@@ -212,8 +213,12 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // another configuration
         m_pyInstance.attr("IGlobal") = m_slot->global;
 
-        // Save the ptr to our functions
-        m_pyInstance.attr("instance") = this;
+        // Our functions, for this binding only (R325): the slot's filter
+        // instance serves every binding the slot takes, so the IInstance
+        // holds it through a handle that refuses a use once this binding's
+        // pipe is put back or serves another binding
+        m_pyInstance.attr("instance") =
+            makeBoundInstance(this, m_boundGeneration);
 
         // <deprecated>
         //		This is for compatability but it is ambiguous

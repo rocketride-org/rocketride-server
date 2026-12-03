@@ -67,7 +67,11 @@ const DIRECT: DirectConnection = {
 	mode: 'direct',
 	provider: 'db_mysql',
 	config: { host: 'localhost' },
+	connectionId: 'conn-k1',
 };
+
+/** The keyring of a fake client: a choice is accepted and kept nowhere. */
+const KEYRING = { choose: async () => ({ teams: {} }) };
 
 // A revival starts the record as the realm's list holds it now, and refuses
 // one the list no longer holds: the realm resolving a direct connection
@@ -86,6 +90,7 @@ function fakeClient(behave: (call: IToolCall, index: number) => unknown): IFakeC
 	const calls: IToolCall[] = [];
 	const state = { starts: 0 };
 	const client = {
+		credentials: KEYRING,
 		use: async () => {
 			state.starts += 1;
 			return { token: 'acme.sqlconn-c1.tools_1' };
@@ -195,6 +200,7 @@ describe('retry policy', () => {
 		const appIds: Array<string | undefined> = [];
 		let toolCalls = 0;
 		const client = {
+			credentials: KEYRING,
 			use: async (spec: { appId?: string }) => {
 				appIds.push(spec.appId);
 				return { token: 'acme.sqlconn-c1.tools_1' };

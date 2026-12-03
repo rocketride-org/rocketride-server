@@ -57,6 +57,8 @@ import { useSyncExternalStore } from 'react';
 // The client type comes from the rocketride module itself (an MF shared
 // singleton beside 'shell') — the full SDK surface, no barrel indirection.
 import type { RocketRideClient } from 'rocketride';
+import { forgetDirectPair, retiredPairs } from './directPipe';
+import type { DirectPair } from './directPipe';
 
 // =============================================================================
 // TYPES
@@ -131,6 +133,11 @@ let connections: SavedSqlConnection[] = [];
  * once the write landed, rejects when it failed.
  */
 let persist: ((list: SavedSqlConnection[]) => Promise<void>) | null = null;
+/**
+ * Forgets what a retired record and connection pair left in the keyring
+ * (installed by load with the owner realm's client; directPipe.ts).
+ */
+let forgetPair: ((pair: DirectPair) => Promise<void>) | null = null;
 const listeners = new Set<() => void>();
 
 /** Monotonic load counter — an outdated in-flight load never wins. */
@@ -173,9 +180,22 @@ function commit(next: SavedSqlConnection[]): Promise<void> {
 		console.log('[sql-ui] connection mutation ignored: this document does not own the saved-connection list');
 		return observed(Promise.reject(new Error(NOT_OWNER)));
 	}
+	const retired = retiredPairs(connections, next);
 	connections = next;
 	const written = observed(persist(next));
 	notify();
+	// Once the list without them is durable, the pairs it retired (a direct
+	// record deleted, or naming another connection) are forgotten in the
+	// keyring, one after another; a write that failed retires nothing
+	const forget = forgetPair;
+	if (forget && retired.length > 0) {
+		void written.then(
+			async () => {
+				for (const pair of retired) await forget(pair);
+			},
+			() => undefined
+		);
+	}
 	return written;
 }
 
@@ -232,6 +252,7 @@ export async function loadSavedConnections(client: RocketRideClient): Promise<vo
 			throw err;
 		},
 	);
+	forgetPair = (pair) => forgetDirectPair(client, pair);
 	status = 'ready';
 	notify();
 	// Upserts that raced the load (channel saves landing while the file was
@@ -259,6 +280,7 @@ export function resetSavedConnections(): void {
 	status = 'idle';
 	connections = [];
 	persist = null;
+	forgetPair = null;
 	for (const pending of pendingUpserts.splice(0)) pending.reject(new Error('the saved-connection list was closed before this save was written'));
 	notify();
 }
