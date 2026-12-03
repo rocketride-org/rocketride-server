@@ -50,6 +50,7 @@ from ai.egress.connection_test import (
     run_connection_test,
 )
 from ai.egress.grpc_relay import GrpcRelay
+from ai.egress.http_relay import TlsLease
 from ai.egress.identity import Grant
 from ai.egress.keyring import AccountRef, set_keyring_backend
 
@@ -312,9 +313,9 @@ def test_the_request_goes_upstream_on_the_client_the_listeners_tls_clients_pick(
         def __init__(self, client):
             self.client = client
 
-        def client_for(self, ctype, grant):
+        def lease(self, ctype, grant):
             picked.append((ctype.name, grant.row_id))
-            return self.client
+            return TlsLease(self.client, None)
 
     async def run():
         async with _upstream({}, []) as shared, _upstream({'/alpha': (200, {})}, seen) as own:
