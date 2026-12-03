@@ -1,26 +1,62 @@
 """
-Patcher — comment-preserving JSON5 patcher for services.json files.
+Patcher — reads and writes the ``model`` selector of a services file in the B6 node format.
 
-services.json files use JSON5 format: // comments, trailing commas.
-Stdlib json will reject them. This module uses the json5 package for
-parsing and a bracket-counting splice strategy for writing, so that
-top-level // comment blocks are never disturbed.
+A B6 node lists its models as the branches of its ``model`` selector: an
+object-form ``enum`` keyed by model id, each branch a title and the
+constants it pins::
 
-Patching strategy
------------------
-1. Read the file as raw text.
-2. Parse the whole file with json5 to get the full data dict.
-3. Locate the ``"profiles": {`` block in the raw text via bracket counting.
-4. Re-serialise only the updated profiles dict as JSON (tab-indented).
-5. Splice the new profiles block back into the raw text.
-6. Write the result (or return it in dry-run mode).
+    "models/gemini-3.1-pro-preview": {
+        "title": "Gemini 3.1 Pro",
+        "properties": [
+            { "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+            { "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+        ]
+    },
+
+The selector sits in ``properties`` (or in ``propertyDefinitions`` when
+``properties`` names it). A string in a branch is a reference to a property,
+not a constant. The ``custom`` branch takes a model id the catalogue does not
+list; it is never read as a model and never touched.
+
+Reading
+-------
+Each branch but ``custom`` becomes one profile, keyed by its model id, in the
+shape the merger works on: ``title`` (without the deprecated mark), ``model``
+(the branch key), ``modelTotalTokens`` / ``modelOutputTokens`` when pinned,
+``capabilities.reasoning`` when a ``reasoning`` constant is pinned, and
+``deprecated`` when the title carries `` (deprecated)``. A branch records
+nothing about where it came from, so every profile reads as
+``modelSource: manual``: the provider's own API has authority over it, a
+fallback source (OpenRouter, LiteLLM) has none.
+
+Writing
+-------
+``patch()`` is the only way this tool writes a services file. It edits the
+text in place: a constant's value, a title's deprecated mark, an inserted
+constant, an inserted branch. Every other byte (comments, formatting,
+``legacy.profiles``) is left as it was, and the result is checked to differ
+from the original only inside the selector. A write never deletes a branch
+and never touches ``custom``. A branch is written from the selector's
+constants only (``modelTotalTokens``, ``modelOutputTokens``, and ``reasoning``
+on a node that uses it), so no other profile field (``apikey``, ``base_url``,
+``serverbase``) can reach a branch.
+
+Formats refused
+---------------
+A file with no ``model`` selector of that shape is refused (``FormatError``),
+read or written. So is a pre-B6 file (``preconfig.profiles`` and a ``fields``
+block): every node this tool syncs is in the B6 format, and on a B6 file the
+only ``"profiles"`` block is ``legacy.profiles``, which old pipes convert from
+and this tool must never change.
 """
 
 from __future__ import annotations
 
+import copy
 import json
-import re
-from typing import Dict, Any
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
+
+from core import jsonc
 
 try:
     import json5
@@ -28,12 +64,32 @@ except ImportError:
     raise ImportError("The 'json5' package is required. Install it with: pip install json5")
 
 
+#: The property whose branches are the node's models
+SELECTOR = 'model'
+
+#: The branch that takes a model id the catalogue does not list; never read or written
+CUSTOM_BRANCH = 'custom'
+
+#: How a branch title marks a retired model
+DEPRECATED_SUFFIX = ' (deprecated)'
+
+#: The constants a sync writes into a branch, in the order a branch lists them
+MODEL_CONSTANTS = ('modelTotalTokens', 'modelOutputTokens', 'reasoning')
+
+#: Constants that are token limits, read and written as the profile field of the same name
+_TOKEN_CONSTANTS = ('modelTotalTokens', 'modelOutputTokens')
+
+
+class FormatError(ValueError):
+    """A services file this tool does not read or write: refused, and left untouched."""
+
+
 def load(file_path: str) -> Dict[str, Any]:
     """
-    Parse a services.json file (JSON5 format) and return its data as a dict.
+    Parse a services file (JSONC) and return its data as a dict.
 
     Args:
-        file_path: Absolute or relative path to the services.json file
+        file_path: Path to the services file
 
     Returns:
         Parsed data dict
@@ -42,623 +98,489 @@ def load(file_path: str) -> Dict[str, Any]:
         return json5.load(fh)
 
 
-class B6FormatError(ValueError):
-    """A services file in the B6 node format, which this tool cannot write yet (R271)."""
+def _read_text(file_path: str) -> str:
+    """Read a file's text exactly, line endings included."""
+    with open(file_path, 'r', encoding='utf-8', newline='') as fh:
+        return fh.read()
 
 
-def b6_refusal(file_path: str) -> str | None:
+def _leaf(entry: jsonc.Node) -> Optional[str]:
     """
-    The refusal for writing a services file in the B6 node format, or None for a pre-B6 one.
+    Name the leaf a branch entry supplies, or None for a model constant the sync writes.
 
-    This tool reads and writes the pre-B6 shape (``preconfig.profiles`` and the
-    ``fields`` block). A B6 file has neither: its models are the ``model``
-    selector's branches, and its only ``"profiles"`` block is
-    ``legacy.profiles``, the profiles old pipes convert from. A write would
-    replace that block and add no selectable model, so it is refused until the
-    tool is ported (R271).
+    A string entry references a property (``llm_gmi_cloud.serverbase``); an
+    object is a constant or an inline property (``{"base": "llm.local.serverbase"}``).
 
     Args:
-        file_path: Path to the services.json file
+        entry: One entry of a branch's ``properties``
 
     Returns:
-        The refusal's message, or None when the file may be written
+        The leaf's short name, or None for a model constant
     """
-    if 'preconfig' in load(file_path):
+    if entry.kind == 'scalar':
+        return str(entry.value).rsplit('.', 1)[-1]
+    if entry.kind != 'object':
         return None
-    return (
-        f'sync_models cannot write {file_path}: it is in the B6 node format (no "preconfig"), which this '
-        'tool does not write yet (R271: port tools/sync_models to B6). A write would replace '
-        'legacy.profiles, the profiles old pipes convert from, and add no selectable model'
-    )
+    name = entry.get('name')
+    kind = entry.get('type')
+    if name is not None and name.value in MODEL_CONSTANTS and kind is not None and kind.value == 'constant':
+        return None
+    if name is not None:
+        return str(name.value)
+    base = entry.get('base')
+    return str(base.value).rsplit('.', 1)[-1] if base is not None else None
 
 
-def _find_profiles_block(raw: str) -> tuple[int, int, int]:
+def _constant_entries(branch: jsonc.Node) -> Dict[str, jsonc.Node]:
     """
-    Find the character range of the value of "profiles": { ... } in raw text.
-
-    Uses bracket counting so it handles any level of nesting correctly.
-    Searches for the literal string ``"profiles":`` followed (possibly after
-    whitespace/comments) by ``{``, then counts braces until the matching
-    ``}`` is found.
+    Return a branch's constants by name.
 
     Args:
-        raw: Full file content as a string
+        branch: A branch object
 
     Returns:
-        (start, end, indent_level) where raw[start:end] is the profiles object
-        and indent_level is the number of leading tabs on the ``"profiles":`` line,
-        used to re-indent the serialised replacement block.
-
-    Raises:
-        ValueError: If the profiles block cannot be located
+        name -> the constant's object node
     """
-    # Find "profiles": with optional whitespace before the opening brace
-    pattern = re.compile(r'"profiles"\s*:\s*(\{)', re.DOTALL)
-    match = pattern.search(raw)
-    if not match:
-        raise ValueError('Could not locate "profiles": { in services.json')
-
-    brace_start = match.start(1)
-
-    # Determine indentation of the "profiles": line so the replacement block
-    # can be indented to the same depth.
-    line_start = raw.rfind('\n', 0, brace_start) + 1
-    line_prefix = raw[line_start:brace_start]
-    indent_level = len(line_prefix) - len(line_prefix.lstrip('\t'))
-
-    depth = 0
-    i = brace_start
-    while i < len(raw):
-        ch = raw[i]
-        if ch == '{':
-            depth += 1
-        elif ch == '}':
-            depth -= 1
-            if depth == 0:
-                return brace_start, i + 1, indent_level
-        i += 1
-
-    raise ValueError('Unbalanced braces: could not find end of "profiles" block')
-
-
-# Canonical field order within a single profile dict.
-# Fields listed here appear first, in this order; any unlisted fields follow
-# in their original insertion order.
-_PROFILE_FIELD_ORDER = [
-    'title',
-    'model',
-    'modelSource',
-    'modelTotalTokens',
-    '_src_modelTotalTokens',
-    'modelOutputTokens',
-    '_src_modelOutputTokens',
-    'deprecated',
-    'deprecatedBy',
-    'deprecatedSince',
-    'migration',
-]
-
-
-def _normalize_profile(profile: Any) -> Any:
-    """
-    Return a profile dict with fields in canonical order.
-
-    Non-dict values (e.g. the ``"custom"`` placeholder) are returned unchanged.
-
-    Args:
-        profile: A single profile value from the profiles dict
-
-    Returns:
-        A new dict with fields ordered canonically, or the original value unchanged
-    """
-    if not isinstance(profile, dict):
-        return profile
-    ordered: Dict[str, Any] = {}
-    for key in _PROFILE_FIELD_ORDER:
-        if key in profile:
-            ordered[key] = profile[key]
-    for key, value in profile.items():
-        if key not in ordered:
-            ordered[key] = value
-    return ordered
-
-
-def _inject_source_comments(serialized: str) -> str:
-    """
-    Post-process a serialised profiles JSON string to turn ``_src_FIELD``
-    annotation lines into inline ``// source`` comments on the preceding field.
-
-    The merger writes provenance as sibling keys, e.g.::
-
-        "modelTotalTokens": 1000000,
-        "_src_modelTotalTokens": "openrouter",
-
-    This function converts that pair into::
-
-        "modelTotalTokens": 1000000, // openrouter
-
-    The ``_src_*`` line is then removed.
-
-    Args:
-        serialized: JSON string from json.dumps()
-
-    Returns:
-        String with source annotations converted to inline comments
-    """
-    lines = serialized.split('\n')
-    result = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        # Detect a _src_ annotation line: optional whitespace, "_src_FIELD": "value"
-        src_match = re.match(r'^(\s*)"_src_(\w+)":\s*"([^"]*)"(,?)$', line)
-        if src_match and result:
-            field_name = src_match.group(2)
-            source_val = src_match.group(3)
-            # Find the most recent output line that contains the annotated field
-            for j in range(len(result) - 1, -1, -1):
-                prev = result[j]
-                if f'"{field_name}"' in prev:
-                    # Append the inline comment, stripping any trailing comma first
-                    # then re-appending it so the comment sits before the comma.
-                    comma_match = re.search(r'(,)\s*$', prev)
-                    if comma_match:
-                        result[j] = prev[: comma_match.start(1)] + f', // {source_val}'
-                    else:
-                        result[j] = prev.rstrip() + f' // {source_val}'
-                    break
-            # Drop the _src_ line (do not append to result)
-        else:
-            result.append(line)
-        i += 1
-    text = '\n'.join(result)
-    # Strip trailing commas before a closing `}` (left behind when a `_src_FIELD`
-    # line that was the object's last entry got dropped above). Preserves any
-    # inline `// comment` between the comma and the newline.
-    text = re.sub(
-        r',(\s*//[^\n]*)?(\s*\n\s*\})',
-        lambda m: (m.group(1) or '') + m.group(2),
-        text,
-    )
-    return text
-
-
-def _serialize_profiles(profiles: Dict[str, Any], indent_level: int = 0) -> str:
-    """
-    Serialise a profiles dict to a pretty-printed JSON string with tab indentation.
-
-    All lines after the opening ``{`` are prefixed with ``indent_level`` extra tabs
-    so the block slots in at the correct depth inside the surrounding file.
-    Profile fields are normalised to canonical order before serialisation.
-    ``_src_FIELD`` annotation keys are converted to inline ``// source`` comments.
-
-    Args:
-        profiles: The profiles dict to serialise
-        indent_level: Number of extra tabs to prepend to every line except the first
-
-    Returns:
-        JSON string properly indented for in-place splicing
-    """
-    normalised = {key: _normalize_profile(value) for key, value in profiles.items()}
-    raw = json.dumps(normalised, indent='\t', ensure_ascii=False)
-    raw = _inject_source_comments(raw)
-    if indent_level <= 0:
-        return raw
-    prefix = '\t' * indent_level
-    lines = raw.split('\n')
-    return '\n'.join(lines[:1] + [prefix + line for line in lines[1:]])
-
-
-def _find_fields_block(raw: str) -> tuple[int, int, int]:
-    """
-    Find the character range of the value of ``"fields": { ... }`` in raw text.
-
-    Same bracket-counting approach as ``_find_profiles_block`` but targets
-    the top-level ``"fields"`` key.
-
-    Args:
-        raw: Full file content as a string
-
-    Returns:
-        (start, end, indent_level) where raw[start:end] is the fields object
-
-    Raises:
-        ValueError: If the fields block cannot be located
-    """
-    pattern = re.compile(r'"fields"\s*:\s*(\{)', re.DOTALL)
-    match = pattern.search(raw)
-    if not match:
-        raise ValueError('Could not locate "fields": { in services.json')
-
-    brace_start = match.start(1)
-    line_start = raw.rfind('\n', 0, brace_start) + 1
-    line_prefix = raw[line_start:brace_start]
-    indent_level = len(line_prefix) - len(line_prefix.lstrip('\t'))
-
-    depth = 0
-    i = brace_start
-    while i < len(raw):
-        ch = raw[i]
-        if ch == '{':
-            depth += 1
-        elif ch == '}':
-            depth -= 1
-            if depth == 0:
-                return brace_start, i + 1, indent_level
-        i += 1
-
-    raise ValueError('Unbalanced braces: could not find end of "fields" block')
-
-
-def _detect_namespace(fields: Dict[str, Any]) -> str:
-    """
-    Detect the field namespace prefix from the fields dict.
-
-    Looks for a key ending in ``'.profile'`` (e.g. ``'mistral.profile'`` → ``'mistral'``).
-
-    Args:
-        fields: The parsed ``"fields"`` dict from services.json
-
-    Returns:
-        Namespace string, or empty string if not found
-    """
-    for key in fields:
-        if key.endswith('.profile'):
-            return key[: -len('.profile')]
-    return ''
-
-
-_EXTENDED_THINKING = 'extendedThinking'
-
-# Form properties the patcher places itself; everything else in a field object is the node's own.
-_MANAGED_PROPERTIES = ('llm.cloud.apikey', _EXTENDED_THINKING, 'llm.cloud.modelSource')
-
-
-def _shared_properties(
-    fields: Dict[str, Any],
-    namespace: str,
-    protected: set,
-    profiles: Dict[str, Any] | None = None,
-) -> list:
-    """
-    Return the node's own form properties that every existing model form shows.
-
-    A vision node's forms carry ``vision.systemPrompt`` and ``vision.prompt``
-    next to the API key, so a new model needs them too. Only properties present
-    on every model form count: one that only some models show (``temperature``
-    on OpenAI's non-reasoning models) is a per-model choice, not the node's form.
-
-    Args:
-        fields: The ``"fields"`` dict
-        namespace: Field namespace prefix (e.g. ``'image_vision_mistral'``)
-        protected: Profile keys whose forms are not models (e.g. ``{'custom'}``)
-        profiles: The profiles dict; when given, forms of profiles without a
-            ``model`` are ignored too — placeholders, and the non-dict values
-            ``_normalize_profile`` preserves
-
-    Returns:
-        The shared properties, in the order the first model form lists them
-    """
-    shared: list | None = None
-    for key, value in fields.items():
-        if not key.startswith(f'{namespace}.') or key == f'{namespace}.profile' or not isinstance(value, dict):
+    found: Dict[str, jsonc.Node] = {}
+    entries = branch.get('properties')
+    for entry in entries.items if entries is not None and entries.kind == 'array' else []:
+        if entry.kind != 'object':
             continue
-        obj = value.get('object')
-        props = value.get('properties')
-        if not isinstance(obj, str) or not isinstance(props, list) or obj in protected:
+        name, kind = entry.get('name'), entry.get('type')
+        if name is not None and kind is not None and kind.value == 'constant' and entry.get('default') is not None:
+            found[str(name.value)] = entry
+    return found
+
+
+def _constant_text(name: str, value: Any) -> str:
+    """Render one constant the way the services files write it."""
+    return f'{{ "name": {json.dumps(name)}, "type": "constant", "default": {json.dumps(value)} }}'
+
+
+def _profile_constants(profile: Dict[str, Any], names: Iterable[str]) -> Dict[str, Any]:
+    """
+    Return the constants a profile pins, limited to ``names``.
+
+    ``reasoning`` is written only when the model reasons: a branch never
+    carries ``reasoning: false``.
+
+    Args:
+        profile: A profile in the merger's shape
+        names: The constants the node's branches carry
+
+    Returns:
+        name -> value, in ``MODEL_CONSTANTS`` order
+    """
+    out: Dict[str, Any] = {}
+    for name in MODEL_CONSTANTS:
+        if name not in names:
             continue
-        if profiles is not None:
-            profile = profiles.get(obj)
-            if not isinstance(profile, dict) or not profile.get('model'):
+        if name == 'reasoning':
+            if bool((profile.get('capabilities') or {}).get('reasoning')):
+                out[name] = True
+        elif isinstance(profile.get(name), int) and not isinstance(profile.get(name), bool):
+            out[name] = profile[name]
+    return out
+
+
+class ModelSelector:
+    """
+    The ``model`` selector of one B6 services file: its models as profiles, and the write.
+
+    Attributes:
+        path: The services file
+        text: Its text as read
+        constants: The model constants the node's branches carry, in ``MODEL_CONSTANTS``
+            order: the token limits its model branches pin, and ``reasoning`` on a node
+            that reads it (an ``llm`` node, whose chat path reads the branch's
+            ``reasoning`` constant) or that pins it already
+        held_leaves: Leaves every model branch supplies besides the model constants
+            (``serverbase`` on a node whose driver needs a per-model endpoint). The sync
+            writes none of them, so it adds no model to such a node: a branch without
+            them would not start
+    """
+
+    def __init__(self, path: str, text: str):
+        """
+        Args:
+            path: The services file, for messages
+            text: Its text
+
+        Raises:
+            FormatError: The file has no B6 ``model`` selector, or is in the pre-B6 format
+        """
+        self.path = path
+        self.text = text
+        try:
+            data = json5.loads(text)
+            root = jsonc.parse(text)
+        except ValueError as error:
+            raise FormatError(f'sync_models cannot read {path}: {error}') from error
+        if not isinstance(data, dict) or root.kind != 'object':
+            raise FormatError(f'sync_models cannot read {path}: it is not a services definition')
+        self._data = data
+        located = self._locate(root)
+        if 'preconfig' in data:
+            raise FormatError(
+                f'sync_models does not write {path}: it has "preconfig", the pre-B6 node format, which this '
+                'tool no longer reads or writes (R271). Every node it syncs lists its models as the branches '
+                'of its "model" selector; convert the node to that format'
+            )
+        if located is None:
+            raise FormatError(
+                f'sync_models cannot sync {path}: it has no "model" selector with object-form branches '
+                '(the B6 node format) and no "preconfig", so it lists no models this tool can read'
+            )
+        self._enum, self._enum_path = located
+        #: Where the branches sit in the text: (start, end) of the selector's ``enum`` object
+        self.span: Tuple[int, int] = (self._enum.start, self._enum.end)
+        self.branches: Dict[str, jsonc.Node] = {}
+        for key, _start, value in self._enum.members:
+            if value.kind != 'object':
+                raise FormatError(f'sync_models cannot read {path}: branch {key!r} of "model" is not an object')
+            self.branches[key] = value
+
+        models = [node for key, node in self.branches.items() if key != CUSTOM_BRANCH]
+        pinned = {name for node in models for name in _constant_entries(node)}
+        class_type = data.get('classType') or []
+        reads_reasoning = 'llm' in class_type or 'reasoning' in pinned
+        self.constants: Tuple[str, ...] = tuple(
+            name for name in MODEL_CONSTANTS if (name == 'reasoning' and reads_reasoning) or name in pinned
+        )
+        leaves = [self._leaves(node) for node in models]
+        self.held_leaves: Tuple[str, ...] = tuple(sorted(set.intersection(*leaves))) if leaves else ()
+
+    # ---- reading --------------------------------------------------------------
+
+    @staticmethod
+    def _locate(root: jsonc.Node) -> Optional[Tuple[jsonc.Node, Tuple[Any, ...]]]:
+        """
+        Find the ``model`` selector's ``enum``: (its node, its path in the data), or None.
+
+        Args:
+            root: The document's root object
+
+        Returns:
+            The enum object and the data path to it, or None when there is none
+        """
+        properties = root.get('properties')
+        if properties is None or properties.kind != 'array':
+            return None
+        for index, entry in enumerate(properties.items):
+            if entry.kind == 'object':
+                name = entry.get('name')
+                if name is None or name.value != SELECTOR:
+                    continue
+                selector, path = entry, ('properties', index)
+            elif entry.kind == 'scalar' and entry.value == SELECTOR:
+                definitions = root.get('propertyDefinitions')
+                selector = definitions.get(SELECTOR) if definitions is not None else None
+                if selector is None:
+                    continue
+                path = ('propertyDefinitions', SELECTOR)
+            else:
                 continue
-        own = [p for p in props if p not in _MANAGED_PROPERTIES and not str(p).endswith('.apikey')]
-        shared = own if shared is None else [p for p in shared if p in own]
-    return shared or []
+            enum = selector.get('enum') if selector.kind == 'object' else None
+            if enum is not None and enum.kind == 'object':
+                return enum, (*path, 'enum')
+        return None
+
+    @staticmethod
+    def _leaves(branch: jsonc.Node) -> set:
+        """Return the leaves a branch supplies besides the model constants."""
+        entries = branch.get('properties')
+        items = entries.items if entries is not None and entries.kind == 'array' else []
+        return {leaf for leaf in (_leaf(entry) for entry in items) if leaf}
+
+    def profiles(self) -> Dict[str, Dict[str, Any]]:
+        """
+        Return every model branch as a profile in the merger's shape, keyed by model id.
+
+        Returns:
+            model id -> profile; ``custom`` is not a model and is left out
+        """
+        out: Dict[str, Dict[str, Any]] = {}
+        for key, node in self.branches.items():
+            if key == CUSTOM_BRANCH:
+                continue
+            title_node = node.get('title')
+            title = str(title_node.value) if title_node is not None else key
+            deprecated = title.endswith(DEPRECATED_SUFFIX)
+            profile: Dict[str, Any] = {
+                'title': title[: -len(DEPRECATED_SUFFIX)] if deprecated else title,
+                'model': key,
+                'modelSource': 'manual',
+            }
+            constants = {name: entry.get('default').value for name, entry in _constant_entries(node).items()}
+            for name in _TOKEN_CONSTANTS:
+                if name in constants:
+                    profile[name] = constants[name]
+            if 'reasoning' in constants:
+                profile['capabilities'] = {'reasoning': bool(constants['reasoning'])}
+            if deprecated:
+                profile['deprecated'] = True
+            out[key] = profile
+        return out
+
+    def records(self, field: str) -> bool:
+        """
+        Tell whether a change to a profile field is written into the branch.
+
+        A branch records its token limits and reasoning (where the node carries
+        them) and the deprecated mark. Nothing else of a profile has a place in it:
+        ``modelSource``, ``deprecatedBy`` and ``migration`` are not written.
+
+        Args:
+            field: A field name as the merger reports it (``capabilities.reasoning`` for reasoning)
+
+        Returns:
+            True when a change to it reaches the file
+        """
+        if field == 'deprecated':
+            return True
+        if field == 'capabilities.reasoning':
+            return 'reasoning' in self.constants
+        return field in _TOKEN_CONSTANTS and field in self.constants
+
+    # ---- writing --------------------------------------------------------------
+
+    def _newline(self) -> str:
+        """Return the file's line ending."""
+        return '\r\n' if '\r\n' in self.text else '\n'
+
+    def _title_edit(
+        self, key: str, branch: jsonc.Node, profile: Dict[str, Any], protected: bool
+    ) -> Optional[Tuple[int, int, str]]:
+        """The edit that sets a branch's deprecated mark to the profile's, or None."""
+        title_node = branch.get('title')
+        title = str(title_node.value) if title_node is not None else None
+        marked = title is not None and title.endswith(DEPRECATED_SUFFIX)
+        wanted = marked if protected else bool(profile.get('deprecated'))
+        if wanted == marked:
+            return None
+        if title_node is None:
+            raise FormatError(f'sync_models cannot mark branch {key!r} of {self.path}: it has no title')
+        new_title = title + DEPRECATED_SUFFIX if wanted else title[: -len(DEPRECATED_SUFFIX)]
+        return title_node.start, title_node.end, json.dumps(new_title, ensure_ascii=False)
+
+    def _constant_edits(self, branch: jsonc.Node, wanted: Dict[str, Any]) -> List[Tuple[int, int, str]]:
+        """The edits that set a branch's constants to ``wanted``: values replaced, missing ones inserted."""
+        edits: List[Tuple[int, int, str]] = []
+        current = _constant_entries(branch)
+        missing = []
+        for name, value in wanted.items():
+            entry = current.get(name)
+            if entry is None:
+                missing.append(name)
+                continue
+            default = entry.get('default')
+            if default.value != value or type(default.value) is not type(value):
+                edits.append((default.start, default.end, json.dumps(value)))
+        if not missing:
+            return edits
+
+        entries = branch.get('properties')
+        if entries is None or entries.kind != 'array' or not entries.items:
+            raise FormatError(
+                f'sync_models cannot add {", ".join(missing)} to a branch of {self.path}: it lists no properties'
+            )
+        first = entries.items[0]
+        indent = jsonc.line_indent(self.text, first.start)
+        separator = f',{self._newline()}{indent}' if indent is not None else ', '
+        for name in missing:
+            # After the last model constant that sorts before it; before the first entry when none does
+            order = MODEL_CONSTANTS.index(name)
+            anchor = None
+            for entry in entries.items:
+                entry_name = entry.get('name') if entry.kind == 'object' else None
+                if entry_name is not None and entry_name.value in MODEL_CONSTANTS[:order]:
+                    anchor = entry
+            text = _constant_text(name, wanted[name])
+            if anchor is None:
+                edits.append((first.start, first.start, text + separator))
+            else:
+                edits.append((anchor.end, anchor.end, separator + text))
+        return edits
+
+    def _render_branch(self, key: str, profile: Dict[str, Any], indent: str, unit: str) -> str:
+        """Render a new branch at ``indent``: its title and the node's constants, nothing else."""
+        title = str(profile.get('title') or key)
+        if profile.get('deprecated') and not title.endswith(DEPRECATED_SUFFIX):
+            title += DEPRECATED_SUFFIX
+        constants = _profile_constants(profile, self.constants)
+        head = f'{json.dumps(key, ensure_ascii=False)}: '
+        if not constants:
+            return head + f'{{ "title": {json.dumps(title, ensure_ascii=False)} }}'
+        newline = self._newline()
+        lines = [
+            '{',
+            f'{indent}{unit}"title": {json.dumps(title, ensure_ascii=False)},',
+            f'{indent}{unit}"properties": [',
+            f',{newline}'.join(f'{indent}{unit}{unit}{_constant_text(n, v)}' for n, v in constants.items()),
+            f'{indent}{unit}]',
+            f'{indent}}}',
+        ]
+        return head + newline.join(lines)
+
+    def _insertion(self, keys: List[str], profiles: Dict[str, Dict[str, Any]]) -> Tuple[int, int, str]:
+        """The edit that adds new branches, in the given order, after the last model branch."""
+        if self.held_leaves:
+            raise FormatError(
+                f'sync_models cannot add {", ".join(keys)} to {self.path}: every model branch of the node '
+                f'supplies {", ".join(self.held_leaves)}, which the sync does not write'
+            )
+        members = self._enum.members
+        models = [(key, start, node) for key, start, node in members if key != CUSTOM_BRANCH]
+        newline = self._newline()
+        if models:
+            _key, key_start, anchor = models[-1]
+        elif members:
+            _key, key_start, anchor = members[0]
+        else:
+            raise FormatError(f'sync_models cannot add a model to {self.path}: its "model" selector has no branches')
+        indent = jsonc.line_indent(self.text, key_start)
+        if indent is None:
+            raise FormatError(f'sync_models cannot add a model to {self.path}: its branches are not one per line')
+        # One indentation step, as a multi-line branch of the file takes it (a tab in every services file)
+        title_key = anchor.key_start('title')
+        title_indent = jsonc.line_indent(self.text, title_key) if title_key is not None else None
+        unit = title_indent[len(indent) :] if title_indent and title_indent.startswith(indent) else ''
+        rendered = [self._render_branch(key, profiles[key], indent, unit or '\t') for key in keys]
+        if models:
+            return anchor.end, anchor.end, ''.join(f',{newline}{indent}{text}' for text in rendered)
+        return key_start, key_start, ''.join(f'{text},{newline}{indent}' for text in rendered)
+
+    def render(self, updated_profiles: Dict[str, Any], protected_profile_keys: Optional[Iterable[str]] = None) -> str:
+        """
+        Return the file's text with its branches set to ``updated_profiles``.
+
+        A profile whose branch exists sets that branch's constants and deprecated
+        mark; one with no branch becomes a new branch, appended after the last
+        model branch in sorted model-id order, so a repeated run writes the same
+        bytes. A branch absent from ``updated_profiles`` is left as it is: a
+        write never deletes one. ``custom`` is never touched, and a protected
+        branch is never marked or unmarked deprecated.
+
+        Args:
+            updated_profiles: model id -> profile, in the merger's shape
+            protected_profile_keys: Model ids whose deprecated mark is never changed
+
+        Returns:
+            The new text (the original text when nothing changes)
+
+        Raises:
+            FormatError: A profile is keyed by something other than its model id, a new
+                model would need a leaf the sync does not write, or the result would
+                change anything outside the selector
+        """
+        protected: FrozenSet[str] = frozenset(protected_profile_keys or ())
+        edits: List[Tuple[int, int, str]] = []
+        new_keys: List[str] = []
+        for key, profile in updated_profiles.items():
+            if key == CUSTOM_BRANCH or not isinstance(profile, dict) or not profile.get('model'):
+                continue
+            if profile['model'] != key:
+                raise FormatError(
+                    f'sync_models cannot write profile {key!r} to {self.path}: it names model '
+                    f'{profile["model"]!r}, and a branch is keyed by its model id'
+                )
+            branch = self.branches.get(key)
+            if branch is None:
+                new_keys.append(key)
+                continue
+            title_edit = self._title_edit(key, branch, profile, key in protected)
+            if title_edit is not None:
+                edits.append(title_edit)
+            edits.extend(self._constant_edits(branch, _profile_constants(profile, self.constants)))
+        if new_keys:
+            edits.append(self._insertion(sorted(new_keys), updated_profiles))
+        if not edits:
+            return self.text
+
+        text = jsonc.apply_edits(self.text, edits)
+        self._check_only_the_selector_changed(text)
+        return text
+
+    def _check_only_the_selector_changed(self, text: str) -> None:
+        """Refuse a result that parses differently anywhere but inside the selector's enum."""
+
+        def without_enum(data: Any) -> Any:
+            node = data
+            for step in self._enum_path[:-1]:
+                node = node[step]
+            node.pop(self._enum_path[-1])
+            return data
+
+        try:
+            after = json5.loads(text)
+        except ValueError as error:
+            raise FormatError(f'sync_models made {self.path} unreadable: {error}') from error
+        if without_enum(after) != without_enum(copy.deepcopy(self._data)):
+            raise FormatError(f'sync_models would change {self.path} outside its "model" selector; nothing written')
 
 
-def _repair_field_objects(fields: Dict[str, Any], profiles: Dict[str, Any] | None = None) -> bool:
+def read_selector(file_path: str) -> ModelSelector:
     """
-    Ensure every profile field object that exposes ``llm.cloud.apikey`` also
-    exposes ``llm.cloud.modelSource``, and that ``llm.cloud.modelSource`` is
-    always the last entry in its ``properties`` list.
-
-    Also migrates the legacy per-provider ``<namespace>.apikey`` form (e.g.
-    ``gemini.apikey``) to the shared ``llm.cloud.apikey``.  Older nodes defined
-    their own apikey field locally; the canonical form is the shared one so the
-    UI renders the same widget across providers.  After migration the entry
-    also carries ``llm.cloud.modelSource``.
-
-    This is a forward-compatibility repair: field objects created before
-    ``llm.cloud.modelSource`` was introduced omit it from their properties list,
-    and occasionally a provider-specific field gets inserted after it by hand.
-    Running this repair on every patch pass heals these cases even when no new
-    profiles are being added in the current sync run.
+    Read the ``model`` selector of a services file.
 
     Args:
-        fields: The ``"fields"`` dict to mutate in-place
+        file_path: Path to the services file
 
     Returns:
-        True if at least one field object was repaired, False otherwise
+        The selector
+
+    Raises:
+        FormatError: The file is not in the B6 node format with a ``model`` selector
     """
-    repaired = False
-    for value in fields.values():
-        if not isinstance(value, dict):
-            continue
-        props = value.get('properties')
-        if not isinstance(props, list):
-            continue
-
-        # Migrate legacy <namespace>.apikey → llm.cloud.apikey.  Only if the
-        # entry doesn't already use llm.cloud.apikey (avoid duplicates).
-        if 'llm.cloud.apikey' not in props:
-            for i, prop in enumerate(list(props)):
-                if isinstance(prop, str) and prop.endswith('.apikey') and prop != 'llm.cloud.apikey':
-                    props[i] = 'llm.cloud.apikey'
-                    repaired = True
-                    break  # only one apikey entry per object
-
-        has_apikey = 'llm.cloud.apikey' in props
-
-        # extendedThinking toggle: present iff the model reasons (capabilities.reasoning).
-        # Only managed for nodes that DEFINE the field (today: llm_anthropic) so it never
-        # leaks into providers that neither define nor read it. 'custom' has no capabilities,
-        # so it is treated as non-reasoning and the toggle is removed (it would be inert).
-        obj = value.get('object')
-        if (
-            profiles is not None
-            and _EXTENDED_THINKING in fields
-            and has_apikey
-            and isinstance(obj, str)
-            and obj in profiles
-        ):
-            reasons = bool(((profiles.get(obj) or {}).get('capabilities') or {}).get('reasoning'))
-            if reasons and _EXTENDED_THINKING not in props:
-                props.append(_EXTENDED_THINKING)
-                repaired = True
-            elif not reasons and _EXTENDED_THINKING in props:
-                props.remove(_EXTENDED_THINKING)
-                repaired = True
-
-        has_model_source = 'llm.cloud.modelSource' in props
-        if has_apikey and not has_model_source:
-            props.append('llm.cloud.modelSource')
-            repaired = True
-        elif has_model_source and props[-1] != 'llm.cloud.modelSource':
-            props.remove('llm.cloud.modelSource')
-            props.append('llm.cloud.modelSource')
-            repaired = True
-    return repaired
+    return ModelSelector(file_path, _read_text(file_path))
 
 
-def _update_fields_for_added(
-    fields: Dict[str, Any],
-    namespace: str,
-    profile_key: str,
-    profile: Dict[str, Any],
-    protected: set,
-    profiles: Dict[str, Any] | None = None,
-) -> None:
+def get_profiles(file_path: str) -> Dict[str, Dict[str, Any]]:
     """
-    Add the three field entries required for a newly added profile:
-    the field object, enum entry, and conditional entry.
-
-    Skips protected keys (e.g. ``"custom"``). Does not add duplicate entries.
-    Only updates the ``enum`` if it is a static list of ``[key, title]`` pairs
-    (dynamic ``["*>preconfig.profiles.*.title"]`` references are left untouched).
+    Return the models of a services file as profiles in the merger's shape, keyed by model id.
 
     Args:
-        fields: The ``"fields"`` dict to mutate in-place
-        namespace: Field namespace prefix (e.g. ``'mistral'``)
-        profile_key: Profile key being added (e.g. ``'devstral-medium'``)
-        profile: The new profile dict (used for the title)
-        protected: Profile keys that should never be touched (e.g. ``{'custom'}``)
-        profiles: The full profiles dict, used to tell model forms from placeholders
-    """
-    if not namespace or profile_key in protected:
-        return
-
-    field_key = f'{namespace}.{profile_key}'
-
-    # 1. Field object — the node's shared properties, then (for reasoning models) the
-    # extendedThinking toggle, then modelSource last.
-    if field_key not in fields:
-        props = ['llm.cloud.apikey', *_shared_properties(fields, namespace, protected, profiles)]
-        # Only nodes that define the extendedThinking field get the toggle (today: anthropic).
-        if _EXTENDED_THINKING in fields and bool((profile.get('capabilities') or {}).get('reasoning')):
-            props.append(_EXTENDED_THINKING)
-        props.append('llm.cloud.modelSource')
-        fields[field_key] = {'object': profile_key, 'properties': props}
-
-    # 2 & 3. enum + conditional live inside the profile selector field
-    profile_field = fields.get(f'{namespace}.profile')
-    if not isinstance(profile_field, dict):
-        return
-
-    # enum — only touch if it's a static list of [key, title] pairs
-    enum = profile_field.get('enum', [])
-    if enum and isinstance(enum[0], list):
-        existing = {e[0] for e in enum if isinstance(e, list)}
-        if profile_key not in existing:
-            title = profile.get('title', profile_key)
-            enum.append([profile_key, title])
-
-    # conditional
-    conditional = profile_field.get('conditional', [])
-    existing_vals = {c.get('value') for c in conditional if isinstance(c, dict)}
-    if profile_key not in existing_vals:
-        conditional.append({'value': profile_key, 'properties': [field_key]})
-
-
-def _update_fields_for_deprecated(
-    fields: Dict[str, Any],
-    namespace: str,
-    profile_key: str,
-    protected: set,
-) -> None:
-    """
-    Mark a profile as deprecated in the static enum by appending
-    ``' (deprecated)'`` to its display title.
-
-    The field object and conditional entry are intentionally left intact so
-    that existing pipelines that reference the profile continue to load and run.
-
-    Skips protected keys and dynamic enum references.
-
-    Args:
-        fields: The ``"fields"`` dict to mutate in-place
-        namespace: Field namespace prefix
-        profile_key: Profile key being deprecated
-        protected: Profile keys that should never be touched
-    """
-    if not namespace or profile_key in protected:
-        return
-
-    profile_field = fields.get(f'{namespace}.profile')
-    if not isinstance(profile_field, dict):
-        return
-
-    enum = profile_field.get('enum', [])
-    if not (enum and isinstance(enum[0], list)):
-        return  # dynamic reference — skip
-
-    for entry in enum:
-        if isinstance(entry, list) and entry[0] == profile_key:
-            if len(entry) > 1 and not str(entry[1]).endswith(' (deprecated)'):
-                entry[1] = str(entry[1]) + ' (deprecated)'
-            break
-
-
-def _serialize_fields(fields: Dict[str, Any], indent_level: int = 0) -> str:
-    """
-    Serialise a fields dict to a pretty-printed JSON string with tab indentation.
-
-    Unlike the profiles serialiser, the fields block contains no ``//`` comments
-    so it can be serialised with plain ``json.dumps`` without special handling.
-
-    Args:
-        fields: The complete ``"fields"`` dict
-        indent_level: Number of extra tabs to prepend to every line except the first
+        file_path: Path to the services file
 
     Returns:
-        JSON string properly indented for in-place splicing
+        model id -> profile (``custom`` left out)
+
+    Raises:
+        FormatError: The file is not in the B6 node format with a ``model`` selector
     """
-    raw = json.dumps(fields, indent='\t', ensure_ascii=False)
-    if indent_level <= 0:
-        return raw
-    prefix = '\t' * indent_level
-    lines = raw.split('\n')
-    return '\n'.join(lines[:1] + [prefix + line for line in lines[1:]])
+    return read_selector(file_path).profiles()
 
 
 def patch(
     file_path: str,
     updated_profiles: Dict[str, Any],
-    added_profile_keys: set | None = None,
-    deprecated_profile_keys: set | None = None,
-    protected_profile_keys: set | None = None,
+    protected_profile_keys: Optional[Iterable[str]] = None,
     dry_run: bool = False,
 ) -> str:
     """
-    Update ``preconfig.profiles`` and the ``fields`` block inside a services.json
-    file while preserving all existing // comments and surrounding structure.
+    Write ``updated_profiles`` into the ``model`` selector of a services file.
 
-    For each newly added profile key the function:
-      - adds a ``<ns>.<key>`` field object entry
-      - appends ``[key, title]`` to the static ``enum`` list (if static)
-      - appends a ``conditional`` entry
-
-    For each deprecated profile key the function:
-      - appends ``' (deprecated)'`` to the title in the static ``enum`` list
-
-    Field objects and conditional entries for deprecated profiles are left intact
-    so existing pipelines continue to load and run correctly.
+    The single door every write of this tool goes through. See
+    ``ModelSelector.render`` for what is written; nothing outside the
+    selector's branches changes, and the file is rewritten only when its text
+    does.
 
     Args:
-        file_path: Path to the services.json file to patch
-        updated_profiles: The complete updated profiles dict
-        added_profile_keys: Profile keys that were newly added (need field wiring)
-        deprecated_profile_keys: Profile keys that were deprecated (enum label update)
-        protected_profile_keys: Profile keys to never modify in the fields block
-        dry_run: If True, return the new file content without writing to disk
+        file_path: Path to the services file
+        updated_profiles: model id -> profile, in the merger's shape
+        protected_profile_keys: Model ids whose deprecated mark is never changed
+        dry_run: If True, return the new text without writing it
 
     Returns:
-        The new file content as a string
+        The new file content
 
     Raises:
-        B6FormatError: The file is in the B6 node format and this is not a dry run (R271)
-        ValueError: If the profiles or fields block cannot be located
-        IOError: If the file cannot be read or written
+        FormatError: The file is refused, or the profiles cannot be written into it
+        OSError: The file cannot be read or written
     """
-    # Every write of this tool comes here: a B6 file is never written (R271)
-    if not dry_run:
-        refusal = b6_refusal(file_path)
-        if refusal:
-            raise B6FormatError(refusal)
-
-    with open(file_path, 'r', encoding='utf-8') as fh:
-        raw = fh.read()
-
-    _added = added_profile_keys or set()
-    _deprecated = deprecated_profile_keys or set()
-    _protected = protected_profile_keys or set()
-
-    # --- Patch preconfig.profiles ---
-    # Move newly added profiles to the end, sorted by key, so repeated runs produce
-    # identical file output regardless of the order the provider API returned models in.
-    if _added:
-        existing_portion = {k: v for k, v in updated_profiles.items() if k not in _added}
-        new_portion = {k: updated_profiles[k] for k in sorted(_added) if k in updated_profiles}
-        updated_profiles = {**existing_portion, **new_portion}
-
-    p_start, p_end, p_indent = _find_profiles_block(raw)
-    new_profiles_str = _serialize_profiles(updated_profiles, indent_level=p_indent)
-    raw = raw[:p_start] + new_profiles_str + raw[p_end:]
-
-    try:
-        f_start, f_end, f_indent = _find_fields_block(raw)
-    except ValueError:
-        # No fields block in this file — skip silently
-        f_start = None
-
-    if f_start is not None:
-        # Parse the current fields block from the already-updated raw text
-        fields_text = raw[f_start:f_end]
-        try:
-            fields: Dict[str, Any] = json5.loads(fields_text)
-        except Exception:
-            fields = json.loads(fields_text)
-
-        ns = _detect_namespace(fields)
-
-        # Repair existing field objects (modelSource + capabilities-aware extendedThinking)
-        _repair_field_objects(fields, updated_profiles)
-
-        for key in sorted(_added):
-            profile = updated_profiles.get(key, {})
-            _update_fields_for_added(fields, ns, key, profile, _protected, updated_profiles)
-
-        for key in sorted(_deprecated):
-            _update_fields_for_deprecated(fields, ns, key, _protected)
-
-        new_fields_str = _serialize_fields(fields, indent_level=f_indent)
-        raw = raw[:f_start] + new_fields_str + raw[f_end:]
-
-    if not dry_run:
-        with open(file_path, 'w', encoding='utf-8') as fh:
-            fh.write(raw)
-
-    return raw
-
-
-def get_profiles(file_path: str) -> Dict[str, Any]:
-    """
-    Extract the ``preconfig.profiles`` dict from a services.json file.
-
-    Args:
-        file_path: Path to the services.json file
-
-    Returns:
-        The profiles dict, or an empty dict if the key path does not exist
-    """
-    data = load(file_path)
-    return data.get('preconfig', {}).get('profiles', {})
+    selector = read_selector(file_path)
+    text = selector.render(updated_profiles, protected_profile_keys)
+    if not dry_run and text != selector.text:
+        with open(file_path, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(text)
+    return text

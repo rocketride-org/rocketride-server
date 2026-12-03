@@ -8,8 +8,6 @@ calls ``sync()`` which drives the full fetch → smoke-test → merge pipeline.
 
 from __future__ import annotations
 
-import copy
-import json
 import os
 import re
 from abc import ABC, abstractmethod
@@ -25,14 +23,9 @@ from core.merger import (
     is_openrouter_available,
     merge,
 )
-from core.patcher import patch, _find_fields_block, _repair_field_objects
+from core.patcher import ModelSelector, patch
 from core.reporter import ProviderReport
 from core.smoke import run as smoke_run, SmokeResult
-
-try:
-    import json5 as _json5
-except ImportError:
-    _json5 = None  # type: ignore[assignment]
 
 # Matches dated snapshot suffixes at the end of a model ID:
 #   -2024-05-13  (YYYY-MM-DD, e.g. gpt-4-turbo-2024-04-09)
@@ -364,6 +357,7 @@ class CloudProvider(ABC):
         use_config_overrides: bool = True,
         global_protected_profiles: List[str] | None = None,
         verify_existing: bool = False,
+        node: Optional[ModelSelector] = None,
     ) -> ProviderReport:
         """
         Full sync pipeline: pick source → fetch → discovery gate → smoke (if applicable) → merge.
@@ -392,10 +386,16 @@ class CloudProvider(ABC):
                 model_output_tokens.overrides from the config file.
             global_protected_profiles: Profile keys that must never be deprecated
                 regardless of provider config (e.g. ["custom"])
+            node: The node's ``model`` selector (``patcher.read_selector``). With it,
+                profiles are keyed by model id, the report holds only what a branch
+                records, and an applied sync writes through ``patcher.patch``. An
+                applied sync needs it; without it a dry run merges plain profiles.
 
         Returns:
             ProviderReport describing what changed
         """
+        if apply and node is None:
+            raise ValueError("an applied sync writes through the node's model selector: pass node")
         if model_sources is None:
             model_sources = ['provider', 'openrouter', 'litellm']
 
@@ -628,6 +628,7 @@ class CloudProvider(ABC):
             deprecation_source_key=deprecation_source_key,
             retired_models=retired_models,
             revived_models=revived_models,
+            node=node,
         )
 
     def _fetch_litellm_models(self) -> List[Dict[str, Any]]:
@@ -746,6 +747,7 @@ class CloudProvider(ABC):
         deprecation_source_key: str = 'provider',
         retired_models: Dict[str, str] | None = None,
         revived_models: set | None = None,
+        node: Optional[ModelSelector] = None,
     ) -> ProviderReport:
         """
         Run the smart merge and optionally write results to disk.
@@ -768,6 +770,7 @@ class CloudProvider(ABC):
             deprecation_source: Human-readable label for the model discovery source
                 (e.g. "xAI API", "OpenRouter", "LiteLLM"). Written into the
                 "migration" field of newly deprecated profiles.
+            node: The node's ``model`` selector, or None for a dry run on plain profiles
 
         Returns:
             The populated ProviderReport
@@ -796,6 +799,8 @@ class CloudProvider(ABC):
             token_lookup_id_fn=self.token_lookup_id,
             retired_models=retired_models or {},
             revived_models=revived_models or set(),
+            # A branch is keyed by its model id, so a new profile's key is the id itself
+            profile_key_fn=(lambda model_id: model_id) if node is not None else None,
         )
 
         report.added = merge_result.added
@@ -804,33 +809,38 @@ class CloudProvider(ABC):
         report.unchanged_count = len(merge_result.unchanged)
         report.estimated_tokens = merge_result.estimated_tokens
         report.reappeared_deprecated = merge_result.reappeared_deprecated
+        if node is None:
+            return report
 
-        if apply:
-            # Check if field repairs are needed even when no profiles changed
-            _needs_repair = False
-            if not (merge_result.added or merge_result.updated or merge_result.deprecated):
-                try:
-                    with open(services_json_path, 'r', encoding='utf-8') as _fh:
-                        _raw = _fh.read()
-                    _f_start, _f_end, _ = _find_fields_block(_raw)
-                    try:
-                        _fields = _json5.loads(_raw[_f_start:_f_end])
-                    except Exception:
-                        _fields = json.loads(_raw[_f_start:_f_end])
+        # Report only what the file records. A branch holds its token limits and
+        # reasoning where the node carries them, and the deprecated mark; a change to
+        # anything else (modelSource, a limit the node's branches do not pin) is never
+        # written, so it is not reported as one.
+        report.updated = [
+            (key, 'reasoning' if field == 'capabilities.reasoning' else field, old, new)
+            for key, field, old, new in merge_result.updated
+            if node.records(field)
+        ]
+        changed = {key for key, *_rest in report.updated} | set(report.deprecated)
+        unrecorded = {key for key, *_rest in merge_result.updated}
+        report.unchanged_count = len((set(merge_result.unchanged) | unrecorded) - changed)
 
-                    _fields_copy = copy.deepcopy(_fields)
-                    _needs_repair = _repair_field_objects(_fields_copy, updated_profiles)
-                except Exception:
-                    pass
+        # A node whose every model branch supplies a leaf the sync does not write (a
+        # per-model endpoint) takes no new model from it: the branch would not start.
+        # The models are reported for a human to add by hand.
+        if node.held_leaves and report.added:
+            reason = (
+                f'every model branch of this node supplies {", ".join(node.held_leaves)}, which the sync '
+                'does not write: add the branch by hand'
+            )
+            report.held = [(key, reason) for key, _profile in report.added]
+            for key, _profile in report.added:
+                updated_profiles.pop(key, None)
+            held = {key for key, _reason in report.held}
+            report.estimated_tokens = [key for key in report.estimated_tokens if key not in held]
+            report.added = []
 
-            if merge_result.added or merge_result.updated or merge_result.deprecated or _needs_repair:
-                patch(
-                    services_json_path,
-                    updated_profiles,
-                    added_profile_keys={key for key, _ in merge_result.added},
-                    deprecated_profile_keys=set(merge_result.deprecated),
-                    protected_profile_keys=protected,
-                    dry_run=False,
-                )
+        if apply and (report.added or report.updated or report.deprecated):
+            patch(services_json_path, updated_profiles, protected_profile_keys=protected)
 
         return report

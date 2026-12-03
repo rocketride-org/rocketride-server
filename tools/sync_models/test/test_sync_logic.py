@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import json5
 import pytest
 
 # tools/sync_models/src is added to sys.path by conftest.py
@@ -312,44 +313,42 @@ class TestModelSources:
 class TestPatcher:
     def test_load_json5(self, sample_services_json_file):
         data = patcher_load(sample_services_json_file)
-        assert 'preconfig' in data
-        assert 'profiles' in data['preconfig']
+        assert 'preconfig' not in data
+        assert data['properties'][0]['name'] == 'model'
 
-    def test_get_profiles(self, sample_services_json_file, current_profiles):
+    def test_get_profiles(self, sample_services_json_file):
         profiles = get_profiles(sample_services_json_file)
+        # Keyed by model id; custom is no model
         assert set(profiles.keys()) == {'test-model-a', 'test-model-b'}
-        assert profiles['test-model-a']['modelTotalTokens'] == 16384
+        assert profiles['test-model-a'] == {
+            'title': 'Test Model A',
+            'model': 'test-model-a',
+            'modelSource': 'manual',
+            'modelTotalTokens': 16384,
+            'modelOutputTokens': 4096,
+        }
 
     def test_patch_preserves_comments(self, sample_services_json_file):
         original = Path(sample_services_json_file).read_text(encoding='utf-8')
-        assert '// Node configuration' in original
+        comments = [line.strip() for line in original.splitlines() if '//' in line]
+        assert len(comments) >= 6
 
         new_profiles = {
-            'test-model-a': {
-                'title': 'Test Model A',
-                'model': 'test-model-a',
-                'modelTotalTokens': 16384,
-                'apikey': '',
-            },
-            'test-model-c': {
-                'title': 'Test Model C',
-                'model': 'test-model-c',
-                'modelTotalTokens': 65536,
-                'apikey': '',
-            },
+            'test-model-a': {'title': 'Test Model A', 'model': 'test-model-a', 'modelTotalTokens': 16384},
+            'test-model-c': {'title': 'Test Model C', 'model': 'test-model-c', 'modelTotalTokens': 65536},
         }
         result = patcher_patch(sample_services_json_file, new_profiles, dry_run=True)
 
-        # Comments must survive
-        assert '// Node configuration' in result
-        assert '// Preconfig section' in result
-        assert '// Available profiles' in result
+        # Every comment survives, on its own line as before
+        result_lines = [line.strip() for line in result.splitlines()]
+        assert all(comment in result_lines for comment in comments)
 
-        # New model must be present
-        assert 'test-model-c' in result
+        # The new model is a branch, before custom
+        branches = list(json5.loads(result)['properties'][0]['enum'])
+        assert branches == ['test-model-a', 'test-model-b', 'test-model-c', 'custom']
 
-        # Removed model must be gone
-        assert 'test-model-b' not in result
+        # A model the profiles leave out keeps its branch: a write never deletes one
+        assert '"test-model-b": {' in result
 
     def test_patch_dry_run_does_not_write(self, sample_services_json_file):
         original = Path(sample_services_json_file).read_text(encoding='utf-8')
@@ -369,11 +368,12 @@ class TestPatcher:
         }
         patcher_patch(sample_services_json_file, new_profiles, dry_run=False)
 
-        # Re-read and verify
+        # Re-read and verify: the constant changed, the title (not a sync's to rename) did not
         updated_profiles = get_profiles(sample_services_json_file)
-        assert 'test-model-a' in updated_profiles
         assert updated_profiles['test-model-a']['modelTotalTokens'] == 32000
-        assert 'test-model-b' not in updated_profiles
+        assert updated_profiles['test-model-a']['title'] == 'Test Model A'
+        assert 'test-model-b' in updated_profiles
+        assert 'apikey' not in Path(sample_services_json_file).read_text(encoding='utf-8')
 
 
 # ---------------------------------------------------------------------------
@@ -682,34 +682,40 @@ class TestSwappedOutputTokens:
         }
         assert find_swapped_output_profiles(profiles, confirmed_models={'m2'}) == [('suspect', 131072)]
 
-    def test_native_only_skips_routed_aliases(self):
+    def test_every_branch_counts_whatever_first_listed_it(self):
+        # A branch records no source, and the node calls every model through its own provider
         profiles = {
-            'native': {
-                'model': 'm1',
-                'modelSource': 'provider',
-                'modelTotalTokens': 131072,
-                'modelOutputTokens': 131072,
-            },
-            'routed': {
-                'model': 'm2',
-                'modelSource': 'openrouter',
-                'modelTotalTokens': 131072,
-                'modelOutputTokens': 131072,
-            },
+            'listed-natively': {'model': 'm1', 'modelTotalTokens': 131072, 'modelOutputTokens': 131072},
+            'found-on-openrouter': {'model': 'm2', 'modelTotalTokens': 131072, 'modelOutputTokens': 131072},
         }
-        assert find_swapped_output_profiles(profiles, native_only=True) == [('native', 131072)]
         assert len(find_swapped_output_profiles(profiles)) == 2
 
     def test_catalogue_gate_is_clean(self):
-        # The real gate: fails only where the provider caps completions below its
-        # window and the profile came from that provider's own API.
+        # The real gate: fails where the provider caps completions below its window.
         repo_root = Path(__file__).resolve().parents[3]
         config = sync_models._load_config()
         providers = sorted(sync_models._PROVIDER_REGISTRY)
+        # It reads every node's branches: a gate that read nothing would pass vacuously
+        for name in providers:
+            assert get_profiles(str(repo_root / sync_models._SERVICES_JSON_PATHS[name])), name
         errors, _ = sync_models.check_swapped_outputs(repo_root, providers, config)
-        assert not errors, 'Profiles sending the context window as max_tokens:\n' + '\n'.join(
+        assert not errors, 'Models sending the context window as max_tokens:\n' + '\n'.join(
             f'{p}: {k} ({v:,})' for p, k, v in errors
         )
+
+    def test_the_gate_fails_on_a_capped_branch(self, tmp_path):
+        # A copy of llm_openai with one branch sending its whole window as max_tokens
+        repo_root = Path(__file__).resolve().parents[3]
+        rel = sync_models._SERVICES_JSON_PATHS['llm_openai']
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes((repo_root / rel).read_bytes())
+        profiles = get_profiles(str(target))
+        profiles['gpt-4o']['modelOutputTokens'] = profiles['gpt-4o']['modelTotalTokens']
+        patcher_patch(str(target), profiles)
+
+        errors, _ = sync_models.check_swapped_outputs(tmp_path, ['llm_openai'], sync_models._load_config())
+        assert errors == [('llm_openai', 'gpt-4o', 128000)]
 
 
 # ---------------------------------------------------------------------------
@@ -1203,13 +1209,15 @@ def _services(tmp_path: Path, text: str) -> Path:
     return path
 
 
-class TestB6Guard:
+class TestFormatGuard:
     """
-    A services file in the B6 node format is never written (R271).
+    The tool reads and writes the B6 node format only (R271).
 
-    The tool reads and writes the pre-B6 shape: on a B6 file it would replace
-    legacy.profiles, the profiles old pipes convert from, and add no selectable
-    model. Until it is ported, --apply refuses such a file and leaves it as is.
+    A node's models are the branches of its ``model`` selector. A file with no
+    such selector lists no models the tool can read, and a pre-B6 file
+    (``preconfig.profiles`` and a ``fields`` block) is no longer written: every
+    node the tool syncs is B6. Both are refused, read or written, and left as
+    they are.
     """
 
     _REPO = Path(__file__).resolve().parents[3]
@@ -1218,44 +1226,80 @@ class TestB6Guard:
     _NODE = 'llm_gemini'
     _REL = 'nodes/src/nodes/llm_gemini/services.json'
 
-    def _b6_copy(self, tmp_path):
-        """A copy of a shipped B6 services file at its own path under ``tmp_path``: (path, its bytes)."""
-        source = self._REPO / self._REL
-        assert 'preconfig' not in patcher.load(str(source)), 'the shipped file is expected in the B6 format'
+    #: A pre-B6 node: its models in preconfig.profiles, its forms in a fields block
+    _PRE_B6 = '{"preconfig": {"profiles": {"m": {"model": "m"}}, "default": "m"}, "fields": {}}'
+
+    #: A node with no model selector (a list-form enum is no selector of branches)
+    _NO_SELECTOR = '{"properties": [{"name": "model", "type": "string", "enum": [["m", "M"]]}]}'
+
+    def _copy(self, tmp_path, text=None):
+        """A shipped services file (or ``text``) at its own path under ``tmp_path``: (path, its bytes)."""
         path = tmp_path / self._REL
         path.parent.mkdir(parents=True)
-        path.write_bytes(source.read_bytes())
+        if text is None:
+            path.write_bytes((self._REPO / self._REL).read_bytes())
+        else:
+            path.write_text(text, encoding='utf-8')
         return path, path.read_bytes()
 
-    def test_patch_refuses_a_b6_file_and_leaves_it_untouched(self, tmp_path):
-        path, before = self._b6_copy(tmp_path)
-        with pytest.raises(patcher.B6FormatError, match='R271'):
-            patcher.patch(
-                str(path), {'new-model': {'title': 'New', 'model': 'new-model'}}, added_profile_keys={'new-model'}
-            )
+    def test_a_b6_file_is_written(self, tmp_path):
+        path, before = self._copy(tmp_path)
+        legacy = patcher.load(str(path))['legacy']
+        profiles = get_profiles(str(path))
+        profiles['models/gemini-9-pro'] = {'title': 'Gemini 9 Pro', 'model': 'models/gemini-9-pro'}
+
+        patcher.patch(str(path), profiles)
+
+        assert 'models/gemini-9-pro' in get_profiles(str(path))
+        assert patcher.load(str(path))['legacy'] == legacy
+        assert path.read_bytes() != before
+
+    @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
+    def test_an_unsupported_file_is_refused_and_left_untouched(self, tmp_path, text, refusal):
+        path, before = self._copy(tmp_path, text)
+        with pytest.raises(patcher.FormatError, match=refusal):
+            patcher.patch(str(path), {'new-model': {'title': 'New', 'model': 'new-model'}})
+        with pytest.raises(patcher.FormatError, match=refusal):
+            get_profiles(str(path))
         assert path.read_bytes() == before
 
-    def test_a_dry_run_on_a_b6_file_is_not_refused_and_writes_nothing(self, tmp_path):
-        path, before = self._b6_copy(tmp_path)
-        patcher.patch(str(path), {}, dry_run=True)
-        assert path.read_bytes() == before
-
-    def test_an_applied_sync_refuses_a_b6_file_before_asking_the_provider(self, tmp_path, monkeypatch):
-        path, before = self._b6_copy(tmp_path)
+    @pytest.mark.parametrize('apply', [True, False])
+    @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
+    def test_a_sync_refuses_an_unsupported_file_before_asking_the_provider(
+        self, tmp_path, monkeypatch, text, refusal, apply
+    ):
+        path, before = self._copy(tmp_path, text)
 
         def asked(*_args, **_kwargs):
             raise AssertionError('the provider was asked for models on a refused file')
 
         monkeypatch.setattr(CloudProvider, 'sync', asked)
-        report = sync_models.sync_provider(self._NODE, sync_models._load_config(), tmp_path, apply=True)
-        assert report.error and 'R271' in report.error and 'legacy.profiles' in report.error
+        report = sync_models.sync_provider(self._NODE, sync_models._load_config(), tmp_path, apply=apply)
+        assert report.error and refusal in report.error
         assert path.read_bytes() == before
 
-    def test_a_pre_b6_file_is_still_written(self, tmp_path):
-        path = _services(tmp_path, '{"preconfig": {"profiles": {}}}')
-        assert patcher.b6_refusal(str(path)) is None
-        patcher.patch(str(path), {'m': {'title': 'M', 'model': 'm'}}, added_profile_keys={'m'})
-        assert '"m"' in path.read_text(encoding='utf-8')
+    def test_an_applied_sync_needs_the_selector(self):
+        # Every applied write goes through patch(), which needs the node's selector
+        class _Provider(CloudProvider):
+            def make_client(self, api_key):
+                raise AssertionError('not reached')
+
+            def fetch_models(self, client):
+                raise AssertionError('not reached')
+
+        with pytest.raises(ValueError, match='selector'):
+            _Provider({'env_var': 'UNSET_KEY'}).sync({}, {}, {}, 4096, None, apply=True, services_json_path='x')
+
+    def test_patch_is_the_only_writer(self):
+        # No module but the patcher opens a file for writing (the CI env file aside)
+        src = Path(__file__).resolve().parents[1] / 'src'
+        writers = []
+        for path in sorted(src.rglob('*.py')):
+            text = path.read_text(encoding='utf-8')
+            for needle in ("'w'", '"w"', 'write_text(', 'write_bytes('):
+                if needle in text:
+                    writers.append(f'{path.relative_to(src).as_posix()}: {needle}')
+        assert writers == ["core/patcher.py: 'w'"], writers
 
 
 class TestNewProfileFields:

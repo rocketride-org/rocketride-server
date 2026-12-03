@@ -176,25 +176,24 @@ def _is_swapped_output(out: Optional[int], ctx: Optional[int]) -> bool:
 def find_swapped_output_profiles(
     profiles: Dict[str, Any],
     confirmed_models: Optional[set] = None,
-    native_only: bool = False,
 ) -> List[Tuple[str, int]]:
     """
     Return active profiles whose ``modelOutputTokens`` equals ``modelTotalTokens``.
 
     On a provider that caps completions below its window, such a profile sends
     the whole window as ``max_tokens`` and the call is rejected with a 400.
+    Every model branch of a node is called through that node's own provider,
+    whichever source first listed it (a branch records no source), so each one
+    counts.
 
-    Deprecated profiles and placeholder profiles (no model ID, e.g. "custom")
-    are never reported: the first are unreachable, the second carry no limits.
+    Deprecated profiles and placeholder profiles (no model ID) are never
+    reported: the first are unreachable, the second carry no limits.
 
     Args:
-        profiles: The "preconfig.profiles" mapping from a services.json.
+        profiles: model id -> profile, as ``patcher.get_profiles`` reads a node.
         confirmed_models: Model IDs with an explicit entry in
             ``model_output_tokens.overrides``. A human has stated the value, so
             equality there is a confirmed limit rather than a suspect one.
-        native_only: Restrict to profiles discovered through the provider's own
-            API (``modelSource: provider``). OpenRouter and LiteLLM aliases are
-            served elsewhere and are not bound by this provider's limit.
 
     Returns:
         List of (profile_key, shared_token_value), sorted by key.
@@ -207,8 +206,6 @@ def find_swapped_output_profiles(
         if profile.get('deprecated') or not profile.get('model'):
             continue
         if profile.get('model') in confirmed:
-            continue
-        if native_only and profile.get('modelSource') != 'provider':
             continue
         total = profile.get('modelTotalTokens')
         output = profile.get('modelOutputTokens')
@@ -533,6 +530,7 @@ def merge(
     derive_title_fn=None,
     output_limit_below_context: bool = False,
     token_lookup_id_fn=None,
+    profile_key_fn=None,
 ) -> tuple[Dict[str, Any], MergeResult]:
     """
     Perform a smart merge of current profiles against the provider API model list.
@@ -578,6 +576,10 @@ def merge(
             config overrides stay keyed by the ID stored in services.json. A host
             serving another vendor's model (``"openai/gpt-5.2"`` on GMI Cloud)
             maps it to the vendor's own ID so the vendor's limits are found.
+        profile_key_fn: Optional callable mapping a new model's ID to its profile
+            key. Default ``_make_profile_key``. A B6 node keys its branches by
+            model ID, so its sync passes the identity: the key of a new profile
+            is the branch it becomes.
 
     Returns:
         Tuple of (updated_profiles dict, MergeResult describing what changed)
@@ -588,6 +590,14 @@ def merge(
     _use_litellm = 'litellm' in model_sources
 
     _norm = normalize_profile_model_id  # short alias; None = identity
+    _key_for = profile_key_fn or _make_profile_key
+
+    # The derived form of each existing key, for the key-collision fallback below. Where
+    # keys are already derived (the default) a key is its own entry; where keys are model
+    # IDs (B6) the derived form is what an API alias in another spelling derives too.
+    derived_to_key: Dict[str, str] = {}
+    for key in current_profiles:
+        derived_to_key.setdefault(_make_profile_key(key), key)
 
     # Build lookup: model_id → api entry
     api_lookup: Dict[str, Dict[str, Any]] = {m['id']: m for m in api_models}
@@ -648,6 +658,8 @@ def merge(
         # update token limits only; preserve title and model field.
         if profile_key is None:
             candidate_key = _make_profile_key(model_id)
+            if candidate_key not in updated_profiles:
+                candidate_key = derived_to_key.get(candidate_key, candidate_key)
             if candidate_key in updated_profiles:
                 if candidate_key in exact_matched_profiles:
                     # A versioned model ID already claimed this profile via an exact
@@ -821,7 +833,7 @@ def merge(
                 total_tokens_src = 'estimated'
                 is_estimated = True
 
-            profile_key = _make_profile_key(model_id)
+            profile_key = _key_for(model_id)
             new_profile = build_new_profile(
                 model_id=model_id,
                 total_tokens=total_tokens,
