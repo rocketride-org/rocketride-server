@@ -138,6 +138,7 @@ from ai.common.dap import DAPConn, TransportBase
 from ai.egress.credential_types import (
     ConnectionFieldError,
     credential_types,
+    custom_origin_problem,
     load_credential_types,
     normalize_connection_fields,
     tls_field_problem,
@@ -766,7 +767,7 @@ def _check_declared(
 
     # A store's own TLS (O7): a CA that loads and a verify switch that is true
     # or false, refused here so the form says so, not at the first request
-    found = tls_field_problem(ctype, fields)
+    found = tls_field_problem(ctype, fields) or custom_origin_problem(ctype, fields)
     if found is not None:
         raise _refuse(f'fields.{found[0]}', found[1])
     held = kept or {}

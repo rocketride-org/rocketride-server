@@ -1165,11 +1165,21 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK_FALSE(type.isMember("deny"));
             CHECK_FALSE(type.isMember("usage"));
 
-            // The one shared API key field, secret and required
-            REQUIRE(type["properties"].size() == 1u);
+            // The one shared API key field, secret and required; reducto
+            // and twelvelabs also take a connection's own endpoint
+            // (customOrigin), a plain field
+            const bool custom = Text{tool.name} == "reducto" ||
+                                Text{tool.name} == "twelvelabs";
+            REQUIRE(type["properties"].size() == (custom ? 2u : 1u));
             CHECK(type["properties"][0]["path"] == "apikey");
             CHECK(type["properties"][0]["secret"] == true);
             CHECK(type["properties"][0]["required"] == true);
+            if (custom) {
+                CHECK(type["properties"][1]["path"] == "customEndpoint");
+                CHECK_FALSE(type["properties"][1].isMember("secret"));
+                CHECK(type["customOrigin"] == "$customEndpoint");
+            } else
+                CHECK_FALSE(type.isMember("customOrigin"));
         }
     }
 
@@ -2985,6 +2995,41 @@ TEST_CASE("store::Services::credentialTypes") {
             INFO(tls.toStyledString());
             auto type = ownType();
             type["tls"] = tls;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+    }
+
+    SECTION("a customOrigin member is checked in the proxy's words") {
+        // A connection's own origin. The proxy's CUSTOM_ORIGIN_TAKEN and
+        // CUSTOM_ORIGIN_REFUSED (test_credential_types.py) are the same lists,
+        // and its _custom_origin refuses each in these words. The fixture type
+        // is a plain one (url, apikey secret)
+        const std::vector<json::Value> taken{
+            R"js("$url")js"_json,
+        };
+        for (const auto &custom : taken) {
+            INFO(custom.toStyledString());
+            auto type = ownType();
+            type["customOrigin"] = custom;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js("url")js"_json,
+             "has a \"customOrigin\" that is not \"$field\""},
+            {R"js("$")js"_json,
+             "has a \"customOrigin\" that is not \"$field\""},
+            {R"js(7)js"_json, "has a \"customOrigin\" that is not \"$field\""},
+            {R"js("$nope")js"_json, "reads $nope, which is none of its fields"},
+            {R"js("$apikey")js"_json,
+             "has a \"customOrigin\" that reads $apikey, a field with "
+             "\"secret\": true - an origin is a plain field"},
+        };
+        for (const auto &[custom, refusal] : refused) {
+            INFO(custom.toStyledString());
+            auto type = ownType();
+            type["customOrigin"] = custom;
             REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
                           Ec::InvalidParam, refusal.c_str());
         }

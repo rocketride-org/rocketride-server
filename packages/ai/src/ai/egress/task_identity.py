@@ -316,7 +316,7 @@ def _template_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
 
 def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     """
-    Where a connection's requests go: the type's fixed origin, its region's, its host template's, or the connection's field that holds one.
+    Where a connection's requests go: its own (``customOrigin``), the type's fixed origin, its region's, its host template's, or the connection's field that holds one.
 
     Args:
         ctype: The connection's type.
@@ -334,6 +334,18 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
     """
     if getattr(ctype, 'protocol', None):
         return _login_origin(ctype, fields)
+    # A connection's own origin (customOrigin), when it names one, in place of the type's
+    if ctype.custom_origin_field:
+        held = fields.get(ctype.custom_origin_field)
+        if isinstance(held, str) and held.strip():
+            origin = check_connection_origin(held.strip())
+            if origin is None:
+                raise IdentityError(
+                    403,
+                    'bad_origin',
+                    f"The {ctype.name} connection's {ctype.custom_origin_field} is not an http or https URL",
+                )
+            return origin
     if ctype.regions:
         return _region_origin(ctype, fields)
     if ctype.host_template is not None:

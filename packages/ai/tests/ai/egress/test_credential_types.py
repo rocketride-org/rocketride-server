@@ -276,8 +276,11 @@ def test_each_api_key_tool_type_loads_with_its_origin_header_base_and_rules(name
         value,
         False,
     )
-    assert ctype.fields == ('apikey',)
-    # a key, no scopes, no usage parser, no body targets, no signer or token trade
+    # a key, and for reducto and twelvelabs a connection's own endpoint (customOrigin)
+    custom = name in ('reducto', 'twelvelabs')
+    assert ctype.fields == (('apikey', 'customEndpoint') if custom else ('apikey',))
+    assert ctype.custom_origin_field == ('customEndpoint' if custom else '')
+    # no scopes, no usage parser, no body targets, no signer or token trade
     assert not ctype.scoped and not ctype.usage and not ctype.include_usage and not ctype.body_targets
     assert ctype.signing is None and ctype.token_flow is None
     # only the calls its node makes: an allow list, each rule a path and its method, and no deny list
@@ -650,6 +653,40 @@ def test_a_tls_form_both_parsers_take_is_read(tls):
 @pytest.mark.parametrize('tls, refusal', TLS_REFUSED)
 def test_a_tls_form_both_parsers_refuse_is_refused_in_the_engines_words(tls, refusal):
     assert refusal in str(_refused(bearer(tls=tls)))
+
+
+#: Forms of ``customOrigin`` both parsers take on a plain type (url, apikey). The engine's test
+#: "a customOrigin member is checked in the proxy's words" reads the same lists.
+CUSTOM_ORIGIN_TAKEN = ['$url']
+
+#: Forms both refuse on that type, and the refusal each gets.
+CUSTOM_ORIGIN_REFUSED = [
+    ('url', 'has a "customOrigin" that is not "$field"'),
+    ('$', 'has a "customOrigin" that is not "$field"'),
+    (7, 'has a "customOrigin" that is not "$field"'),
+    ('$nope', 'reads $nope, which is none of its fields'),
+    ('$apikey', 'has a "customOrigin" that reads $apikey, a field with "secret": true - an origin is a plain field'),
+]
+
+
+@pytest.mark.parametrize('custom', CUSTOM_ORIGIN_TAKEN)
+def test_a_custom_origin_form_both_parsers_take_is_read(custom):
+    assert (
+        parse_type(
+            'acme', bearer('https://api.example.com', names=('url', 'apikey'), customOrigin=custom)
+        ).custom_origin_field
+        == 'url'
+    )
+
+
+@pytest.mark.parametrize('custom, refusal', CUSTOM_ORIGIN_REFUSED)
+def test_a_custom_origin_form_both_parsers_refuse_is_refused_in_the_engines_words(custom, refusal):
+    assert refusal in str(_refused(bearer('https://api.example.com', names=('url', 'apikey'), customOrigin=custom)))
+
+
+def test_the_types_whose_old_nodes_read_an_endpoint_from_the_environment_take_a_custom_one():
+    for name in ('google_storage', 'twelvelabs', 'reducto'):
+        assert fixture_types().get(name).custom_origin_field == 'customEndpoint'
 
 
 def test_a_token_flows_other_required_fields_may_be_plain():

@@ -110,13 +110,13 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 26> TypeKeys{
+static constexpr std::array<const char *, 27> TypeKeys{
     "label",      "description",  "properties",  "origin",    "auth",
     "allow",      "deny",         "bodyTargets", "usage",     "includeUsage",
     "clientBase", "authorize",    "token",       "refresh",   "protocol",
     "tiers",      "regions",      "hostLabels",  "transport", "grpcServices",
     "unprefixed", "grpcMetadata", "objectPaths", "tls",       "test",
-    "testList"};
+    "testList",   "customOrigin"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1618,11 +1618,11 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 17> HttpOnlyKeys{
+static constexpr std::array<const char *, 18> HttpOnlyKeys{
     "allow",        "deny",       "bodyTargets",  "clientBase",  "usage",
     "includeUsage", "authorize",  "token",        "refresh",     "transport",
     "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls",
-    "test",         "testList"};
+    "test",         "testList",   "customOrigin"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2042,6 +2042,8 @@ static Text checkTransport(const json::Value &decl) {
                "paths are fixed methods)";
     if (decl.isMember("tls"))
         return "has the transport grpc, which has no \"tls\"";
+    if (decl.isMember("customOrigin"))
+        return "has the transport grpc, which has no \"customOrigin\"";
     if (decl.isMember("usage") && !decl["usage"].asString().empty())
         return "has the transport grpc, which has no \"usage\" parser";
     for (const auto *key : {"allow", "deny"})
@@ -2498,6 +2500,21 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             return "has a \"tls\" verify, which only a type whose requests "
                    "are signed may name: any other would send its secret to "
                    "whoever answers";
+    }
+
+    // A field where a connection may name its own origin (a self-hosted
+    // endpoint, an emulator): "$field", a plain field of the type (collected
+    // into refs, checked once the fields are expanded), never on a frame
+    // type. The same check as the proxy's _custom_origin, in the same words
+    if (decl.isMember("customOrigin")) {
+        const auto &custom = decl["customOrigin"];
+        if (!custom.isString() || custom.asString().size() < 2 ||
+            custom.asString()[0] != '$')
+            return "has a \"customOrigin\" that is not \"$field\"";
+        if (frames)
+            return "takes its credential in a frame, so it has no "
+                   "\"customOrigin\"";
+        refs.push_back(Text{custom.asString().substr(1)});
     }
 
     // The named built-ins: a usage parser the proxy runs (an empty one is
@@ -3107,6 +3124,11 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			alternation - only in a url, only as a whole group,
 //			"^/collections/($scopes)(/|$)", and only in a type with that
 //			"scopes" field.
+//		"customOrigin" (optional):
+//			"$field": an optional plain field where a connection may name its
+//			own origin (a self-hosted or private endpoint, an emulator):
+//			filled, its requests go there in place of the type's origin,
+//			region or host template, under the proxy's destination check.
 //		"tls" (optional):
 //			{"ca": "$field", "verify": "$field"}: the store's own TLS (O7),
 //			each a plain field of the type: a CA's PEM text its certificate
@@ -4179,6 +4201,15 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
                                   ", a field with \"secret\": true - a CA and "
                                   "the verify switch are plain fields"));
         }
+    }
+    if (decl.isMember("customOrigin")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        const Text field{decl["customOrigin"].asString().substr(1)};
+        if (std::find(secret.begin(), secret.end(), field) != secret.end())
+            return refuse(_ts("has a \"customOrigin\" that reads $", field,
+                              ", a field with \"secret\": true - an origin is "
+                              "a plain field"));
     }
 
     // The region field is the engine's to add; a host template reads a

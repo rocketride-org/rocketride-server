@@ -70,6 +70,11 @@ A resolved type holds, as the engine hands it over:
   the usual roots), and, on a type whose requests are signed only, a plain
   boolean field that turns the check off (the key never travels, only a
   signature; any other type would hand its secret to whoever answers).
+- ``customOrigin``: ``"$field"``, an optional plain field where a connection
+  may name its own origin (a self-hosted or private endpoint, an emulator):
+  filled, it is where the connection's requests go in place of the type's
+  origin, region or host template, under the same destination check and TLS
+  rules as any connection's origin.
 - ``usage``: the named parser reading the provider's token counts;
   ``includeUsage``: whether the relay asks a stream to report them.
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
@@ -195,6 +200,7 @@ SCHEMA_KEYS = frozenset(
         # A connection's Test: one request a person asks for, on demand (R344 group 4b)
         'test',
         'testList',
+        'customOrigin',
     }
 )
 
@@ -323,6 +329,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'tls',
         'test',
         'testList',
+        'customOrigin',
     }
 )
 
@@ -763,6 +770,9 @@ class CredentialType:
             (``bodyTargets``); empty when no body does.
         tls: The fields its store's own TLS is read from (``tls``); None
             when it is checked against the usual roots alone.
+        custom_origin_field: The optional plain field where a connection may
+            name its own origin (``customOrigin``); ``''`` when the type
+            takes none.
         object_paths: The paths where its provider takes an object's name
             as data after a scope (``objectPaths``, R261): on them the
             scope is judged strictly and the name forwarded untouched
@@ -811,6 +821,7 @@ class CredentialType:
     body_targets: Tuple[BodyTarget, ...] = ()
     object_paths: Tuple[ObjectPath, ...] = ()
     tls: Optional[TlsFields] = None
+    custom_origin_field: str = ''
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -1252,6 +1263,73 @@ def _tls(
                 'a CA and the verify switch are plain fields'
             )
     return TlsFields(names.get('ca', ''), names.get('verify', ''))
+
+
+def _custom_origin(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], placements: Tuple[Placement, ...]
+) -> str:
+    """
+    A type's ``customOrigin``: the optional plain field where a connection may name its own origin.
+
+    A self-hosted or private endpoint, or an emulator, which the old nodes
+    reached through an environment variable (``*_BASE_URL``,
+    ``API_ENDPOINT_OVERRIDE``, ``STORAGE_EMULATOR_HOST``): filled, it is
+    where the connection's requests go in place of the type's origin, region
+    or host template, under the destination check and TLS rules every
+    connection's origin is under. Not on a frame type (its socket opens to
+    its fixed origin). The same check as the engine's (services.cpp), in the
+    same words.
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        fields: Its fields' short names.
+        placements: Its placements.
+
+    Returns:
+        The field's short name; ``''`` when the type takes none.
+
+    Raises:
+        CredentialTypeError: Not ``"$field"``, a field it does not have or a
+            secret one, or a frame type.
+    """
+    raw = schema.get('customOrigin')
+    if raw is None:
+        return ''
+    if not isinstance(raw, str) or not raw.startswith('$') or not raw[1:]:
+        raise CredentialTypeError(f'{where} has a "customOrigin" that is not "$field"')
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(f'{where} takes its credential in a frame, so it has no "customOrigin"')
+    name = raw[1:]
+    if name not in fields:
+        raise CredentialTypeError(f'{where} reads ${name}, which is none of its fields')
+    sealed: Set[str] = set()
+    _field_names(schema.get('properties'), [], where, secret=sealed)
+    if name in sealed:
+        raise CredentialTypeError(
+            f'{where} has a "customOrigin" that reads ${name}, a field with "secret": true - an origin is a plain field'
+        )
+    return name
+
+
+def custom_origin_problem(ctype: 'CredentialType', fields: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """
+    Why a connection's own origin cannot be used, as it is saved: the field and a sentence; None when it can.
+
+    Args:
+        ctype: The connection's type.
+        fields: The plain fields given.
+
+    Returns:
+        ``(field, sentence)`` for a value that is not an http(s) URL
+        (:func:`check_connection_origin`); None otherwise, an empty one
+        included (the type's own origin then).
+    """
+    name = ctype.custom_origin_field
+    value = fields.get(name) if name else None
+    if value in (None, '') or check_connection_origin(value) is not None:
+        return None
+    return name, f'{name} is an http or https URL (scheme, host, optional port and base path), or left empty'
 
 
 def pem_problem(field: str, value: Any) -> Optional[str]:
@@ -1783,6 +1861,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8d: its store's own TLS (O7): a CA, and on a signing type the switch that turns the check off
     tls = _tls(schema, where, fields, placements)
 
+    # Step 8e: a field where a connection may name its own origin (a self-hosted endpoint, an emulator)
+    custom_origin_field = _custom_origin(schema, where, fields, placements)
+
     # Step 9: what its rules judge is what the relay holds when it judges: a
     # request is judged before a token is minted (with a stand-in where the
     # minted fields go, so a refused request mints nothing) and before it is
@@ -1835,6 +1916,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         body_targets=body_targets,
         object_paths=object_paths,
         tls=tls,
+        custom_origin_field=custom_origin_field,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,
@@ -2488,6 +2570,8 @@ def _transport(
         raise CredentialTypeError(f'{where}: a grpc type has no objectPaths (its paths are fixed methods)')
     if 'tls' in schema:
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "tls"')
+    if 'customOrigin' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "customOrigin"')
     if usage:
         raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
     if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):
