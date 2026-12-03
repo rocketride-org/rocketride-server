@@ -44,6 +44,8 @@ A concrete node implements the abstract hooks below and nothing else. See
 
 from __future__ import annotations
 
+import threading
+
 from abc import ABC, abstractmethod
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
@@ -146,6 +148,10 @@ class GraphGlobalBase(IGlobalBase, ABC):
     # True when _run_query_raw accepts a ``params`` keyword: the execute tool
     # then binds ``$name`` values instead of refusing them.
     supports_execute_params: bool = False
+    # Serialises refresh_schema's reflect and publish, so a refresh that began
+    # before a write cannot publish over a later one. One per node, created in
+    # beginGlobal; None here so a global that never ran it fails loudly.
+    _refresh_lock: Optional[threading.Lock] = None
 
     # ------------------------------------------------------------------
     # Abstract interface — every graph driver must implement these
@@ -185,8 +191,7 @@ class GraphGlobalBase(IGlobalBase, ABC):
         Reflection is best-effort: return whatever the engine exposes and warn on
         failure rather than raising — a missing schema degrades the generated
         query, it does not break the node. With ``strict`` (``refresh_schema``),
-        a failure to list the labels or relationship types raises instead; a
-        label whose property sample fails still degrades as at start.
+        a failed listing or sample raises instead, so nothing partial is published.
         """
 
     @abstractmethod
@@ -288,8 +293,9 @@ class GraphGlobalBase(IGlobalBase, ABC):
         """Re-reflect the schema of the graph this call addresses, publish it, and return it.
 
         A failure raises and leaves the cache as it was. The default replaces
-        the one schema ``beginGlobal`` reflected, in a single assignment; a
-        driver whose graph is a parameter replaces that graph's entry only.
+        the one schema ``beginGlobal`` reflected, in a single assignment under
+        ``_refresh_lock``; a driver whose graph is a parameter replaces that
+        graph's entry only.
 
         Args:
             settings: The calling instance's ``self.settings``.
@@ -297,8 +303,11 @@ class GraphGlobalBase(IGlobalBase, ABC):
         Returns:
             Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
         """
-        refreshed = self._reflect_schema(strict=True)
-        self.graph_schema = refreshed
+        if self._refresh_lock is None:
+            raise RuntimeError('_refresh_lock is created in beginGlobal; this global never ran it')
+        with self._refresh_lock:
+            refreshed = self._reflect_schema(strict=True)
+            self.graph_schema = refreshed
         return refreshed
 
     # ------------------------------------------------------------------
@@ -312,6 +321,7 @@ class GraphGlobalBase(IGlobalBase, ABC):
         gates, caps, budgets) is per call and reaches the hooks as ``settings``.
         """
         self.graph_schema = {'nodes': {}, 'relationships': []}
+        self._refresh_lock = threading.Lock()
 
         # Step 1: open the driver on the control's config
         self._open_driver(self.config)

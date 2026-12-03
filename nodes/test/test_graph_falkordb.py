@@ -36,6 +36,7 @@ import datetime
 import json
 import importlib.util
 import sys
+import threading
 import types
 
 from contextlib import contextmanager
@@ -343,6 +344,7 @@ class _FakeGlobal(_glb_mod.IGlobal):
         self.graph_known = True
         self.graph_schema = graph_schema or {'nodes': {}, 'relationships': []}
         self.call = _settings(allow_writes=allow_writes, max_rows=max_rows)
+        self._refresh_lock = threading.Lock()
 
 
 def _instance(global_state):
@@ -503,23 +505,21 @@ def test_get_schema_comes_from_reflected_schema():
 
 
 class _LabelsGraph(_FakeGraph):
-    """A graph whose ``db.labels()`` answer a test can change after the first reflection."""
+    """A graph whose ``db.labels()`` answer a test can change; ``_raise`` fails only the per-label samples."""
 
     def __init__(self, labels):
         super().__init__()
         self.labels = labels
 
     def ro_query(self, q, params=None, timeout=None):
-        if self._raise:
+        if self._raise and q.startswith('MATCH (n:'):
             raise self._raise
         return _FakeResult(result_set=[[label] for label in self.labels] if q == 'CALL db.labels()' else [])
 
 
 def test_a_label_added_after_start_shows_only_after_refresh_schema():
     graph = _LabelsGraph(['Person'])
-    glb = _FakeGlobal(graph)
-    glb.graph_schema = glb._reflect_schema()
-    inst = _instance(glb)
+    inst = _instance(_FakeGlobal(graph, graph_schema={'nodes': {'Person': []}, 'relationships': []}))
 
     graph.labels.append('Company')
     assert inst.get_schema({})['labels'] == ['Person']
@@ -530,16 +530,14 @@ def test_a_label_added_after_start_shows_only_after_refresh_schema():
     assert inst.get_schema({})['labels'] == ['Person', 'Company']
 
 
-def test_a_failed_refresh_raises_and_keeps_the_schema_it_had():
+def test_a_failed_property_sample_fails_the_refresh_and_keeps_the_schema_it_had():
     graph = _LabelsGraph(['Person'])
-    glb = _FakeGlobal(graph)
-    glb.graph_schema = glb._reflect_schema()
-    inst = _instance(glb)
-
     graph._raise = _StubRedisError('connection reset')
+    inst = _instance(_FakeGlobal(graph, graph_schema={'nodes': {'Person': [('name', 'STRING')]}, 'relationships': []}))
+
     with pytest.raises(RuntimeError, match='Schema refresh failed: connection reset'):
         inst.refresh_schema({})
-    assert inst.get_schema({})['labels'] == ['Person']
+    assert inst.get_schema({})['nodes'] == {'Person': [{'property': 'name', 'type': 'STRING'}]}
 
 
 def test_dialect_identifies_falkordb():
