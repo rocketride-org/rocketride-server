@@ -73,12 +73,11 @@ Calls go out through an httpx client on the node's connection at the egress prox
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_crustdata.apikey` | `string` | **API Key**<br/>Crustdata API key (from https://crustdata.com) | `""` |
-| `tool_crustdata.defaultLimit` | `integer` | **Default Result Limit**<br/>Default maximum number of results per search (1-1000) | `10` |
+| `defaultLimit` | `integer` | **Default Result Limit**<br/>Default maximum number of results per search (1-1000) | `10` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

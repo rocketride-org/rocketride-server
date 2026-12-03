@@ -152,15 +152,14 @@ node's own; see **Authentication** above.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_exa_search.apikey` | `string` | **API Key**<br/>Exa API key (from https://exa.ai) | `""` |
-| `tool_exa_search.includeText` | `boolean` | **Include Text Content**<br/>Include full text content in results | `true` |
-| `tool_exa_search.numResults` | `integer` | **Number of Results**<br/>Maximum number of search results to return (1-50) | `10` |
-| `tool_exa_search.searchType` | `string` | **Search Type**<br/>Type of search to perform | `"auto"` |
-| `tool_exa_search.useAutoprompt` | `boolean` | **Use Autoprompt**<br/>Let Exa optimize the query for better results | `true` |
+| `numResults` | `integer` | **Number of Results**<br/>Maximum number of search results to return (1-50) | `10` |
+| `useAutoprompt` | `boolean` | **Use Autoprompt**<br/>Let Exa optimize the query for better results | `true` |
+| `searchType` | `string` | **Search Type**<br/>Type of search to perform | `"auto"` |
+| `includeText` | `boolean` | **Include Text Content**<br/>Include full text content in results | `true` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

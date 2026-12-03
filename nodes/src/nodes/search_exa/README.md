@@ -83,16 +83,14 @@ Before serializing results, the node validates every `url`, `image`, and `favico
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `search_exa.apikey` | `string` | **API Key**<br/>Exa API key | `""` |
-| `search_exa.highlightChars` | `integer` | **Highlight Chars** | `600` |
-| `search_exa.includeHighlights` | `boolean` | **Include Highlights** | `true` |
-| `search_exa.numResults` | `integer` | **Results** | `5` |
-| `search_exa.profile` | `string` | **Profile** | `"default"` |
-| `search_exa.type` | `string` | **Search Type** | `"auto"` |
+| `type` | `string` | **Search Type** | `"auto"` |
+| `numResults` | `integer` | **Results** | `5` |
+| `includeHighlights` | `boolean` | **Include Highlights** | `true` |
+| `highlightChars` | `integer` | **Highlight Chars** | `600` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

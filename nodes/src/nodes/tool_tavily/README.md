@@ -60,14 +60,13 @@ followed: a 3xx from Tavily comes back as a failed search.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_tavily.apikey` | `string` | **API Key**<br/>Tavily API key (from https://tavily.com) | `""` |
-| `tool_tavily.maxResults` | `integer` | **Max Results**<br/>Maximum number of search results to return (1-20) | `5` |
-| `tool_tavily.searchDepth` | `string` | **Search Depth**<br/>Tavily search depth | `"advanced"` |
-| `tool_tavily.topic` | `string` | **Topic**<br/>Search topic category | `"general"` |
+| `maxResults` | `integer` | **Max Results**<br/>Maximum number of search results to return (1-20) | `5` |
+| `searchDepth` | `string` | **Search Depth**<br/>Tavily search depth | `"advanced"` |
+| `topic` | `string` | **Topic**<br/>Search topic category | `"general"` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

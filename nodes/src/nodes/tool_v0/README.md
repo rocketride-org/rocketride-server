@@ -51,13 +51,11 @@ escaped as one path segment, so it can only ever name a chat.
 
 ## Schema
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `tool_v0.apikey` | `string` | **API Key**<br/>Vercel v0 API key | `""` |
+_No configuration fields._
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 
