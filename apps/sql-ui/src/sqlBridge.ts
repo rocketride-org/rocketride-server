@@ -34,27 +34,27 @@
 //                             persistence, commits every mutation); document
 //                             realms apply the snapshot as a read-only
 //                             replica and never touch the server file.
-//   EVENT  'saveConnection'   editor document → controller: a full record
-//                             (id minted by the editor) to insert/replace.
 //   EVENT  'openError'        document → controller: an open/resolve failure.
 //   EVENT  'active'           document → controller: this document's
 //                             endpoint key came to front — the fallback
 //                             selection signal for hosts without
 //                             DevToolProps.activeDocKey.
 //   OPS    sql.*              document → controller → document: ENDPOINT
-//                             LIFECYCLE only (resolve/release/discover) —
-//                             refcounted direct-mode temp pipelines must be
-//                             managed in ONE realm. Statement traffic runs on
-//                             each frame's own realm client (sqlEnv.ts).
+//                             LIFECYCLE (resolve/release) — refcounted
+//                             direct-mode temp pipelines must be managed in
+//                             ONE realm — and SAVES (sql.saveConnection: a
+//                             full record, id minted by the editor, answered
+//                             once its write landed). Statement traffic runs
+//                             on each frame's own realm client (sqlEnv.ts).
 // =============================================================================
 
 import { typedToolChannel } from 'shell';
 import { ConnectionManager } from 'shell';
 import type { RocketRideClient } from 'rocketride';
 import type { DevToolProps, ToolChannel, TypedToolChannel } from 'shell';
-import { applySavedConnections, getSavedConnections, getSavedConnectionsStatus, resolveEndpoint, subscribeSavedConnections, upsertSavedConnection } from './connect';
+import { applySavedConnections, getSavedConnections, getSavedConnectionsStatus, resolveEndpoint, subscribeSavedConnections } from './connect';
 import type { SavedSqlConnection } from './connect';
-import { serveSqlOps } from './ops';
+import { createSqlOpsClient, serveSqlOps } from './ops';
 import type { SqlStateMap, SqlEventMap } from './ops';
 import { isAuthRequiredRefusal } from 'shared/tools/pipelines/authRequired';
 import { getActiveConnection, subscribeActiveConnection } from './navigation';
@@ -192,16 +192,12 @@ export function createSidebarToolBridge(ctx: SqlToolMountContext): SqlSidebarBri
 
 	// ── Channel duties of the OWNER realm ────────────────────────────────────
 
-	// Editor saves commit here (upsert queues internally until the owner
-	// load installs the writer, so a racing save defers instead of dying).
-	channel.onEvent('saveConnection', (payload) => {
-		upsertSavedConnection(payload);
-	});
-
 	// ENDPOINT LIFECYCLE, served in this one realm — direct-mode temp
-	// pipelines are refcounted, and the refcount must have a single owner.
-	// Statement traffic never arrives here: frames run it on their own
-	// realm client. (Implementations: ops/server.ts.)
+	// pipelines are refcounted, and the refcount must have a single owner —
+	// and editor SAVES, committed here and answered once the write landed
+	// (upsert queues internally until the owner load installs the writer, so
+	// a racing save defers instead of dying). Statement traffic never arrives
+	// here: frames run it on their own realm client. (ops/server.ts.)
 	serveSqlOps(ctx.channel);
 
 	// The list rides to every document as retained state — now, whenever the
@@ -281,13 +277,17 @@ export function attachSqlDocumentHost(ctx: SqlToolMountContext): () => void {
 }
 
 /**
- * Posts an editor document's save to the controller realm for commit.
+ * Commits an editor document's save in the controller realm, and waits for
+ * it: the reply comes once the store write landed, and a failed write is a
+ * rejection carrying its message, so the editor reports a save only once it
+ * is durable (R313).
  *
  * @param ctx - The mount's peer/channel.
  * @param conn - The full record (id minted by the editor).
+ * @returns Resolves once the write landed; rejects when it failed or the controller did not answer.
  */
-export function sendConnectionSave(ctx: SqlToolMountContext, conn: SavedSqlConnection): void {
-	channelOf(ctx).sendEvent('saveConnection', conn);
+export function sendConnectionSave(ctx: SqlToolMountContext, conn: SavedSqlConnection): Promise<void> {
+	return createSqlOpsClient(ctx.channel).saveConnection(conn);
 }
 
 /** The actual one-per-realm wiring behind {@link attachSqlDocumentHost}. */

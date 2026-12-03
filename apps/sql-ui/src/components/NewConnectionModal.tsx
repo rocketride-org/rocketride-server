@@ -294,14 +294,15 @@ export interface NewConnectionModalProps {
 	/** Called with the saved record (id included) after a save. */
 	onSaved?: (saved: SavedSqlConnection) => void;
 	/**
-	 * Commits the record to the saved-connection list. Defaults to the local
-	 * store (owner realms), whose promise settles with the write: the editor
-	 * reports a save and closes only once it is through. Isolated editor
-	 * documents pass a peer post so the commit executes in the OWNER realm
-	 * (see savedConnections.ts ownership); that hand-off returns nothing to
-	 * wait on, so there the editor closes once the save is handed over.
+	 * Commits the record to the saved-connection list, settling with the
+	 * write: the editor reports a save and closes only once it is through,
+	 * and a rejection keeps it open with the error. Defaults to the local
+	 * store (owner realms). Isolated editor documents pass the controller's
+	 * `sql.saveConnection` op, so the commit executes in the OWNER realm
+	 * (see savedConnections.ts ownership) and its reply carries the write's
+	 * outcome back.
 	 */
-	commit?: (conn: SavedSqlConnection) => void | Promise<void>;
+	commit?: (conn: SavedSqlConnection) => Promise<void>;
 	/** Render as a full document page (ContentHeader + body) instead of a
 	 *  modal — the top-level-tab flow. */
 	page?: boolean;
