@@ -52,7 +52,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
-namespace test {
+namespace engine::test {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -322,4 +322,4 @@ private:
     std::thread m_acceptor;
 };
 
-}  // namespace test
+}  // namespace engine::test

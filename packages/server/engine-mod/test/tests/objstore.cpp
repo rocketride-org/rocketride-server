@@ -250,8 +250,8 @@ std::vector<test::StandInRequest> requestsWhere(
 
 // The TLS listener and the socket bound live in ../tls_standin.hpp, shared
 // with the azure cases (R357): R333's untrusted listener is its Self form
-using test::boundIo;
-using UntrustedTls = test::TlsStandIn;
+using engine::test::boundIo;
+using UntrustedTls = engine::test::TlsStandIn;
 
 //-------------------------------------------------------------------------
 /// @details
