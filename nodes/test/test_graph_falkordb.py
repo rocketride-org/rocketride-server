@@ -447,6 +447,14 @@ def test_a_caller_cannot_add_read_procedures():
     assert graph.calls == []
 
 
+def test_query_runs_a_procedure_the_operator_listed():
+    graph = _FakeGraph()
+    glb = _FakeGlobal(graph)
+    glb.call['extra_read_procedures'] = ['algo.pageRank']
+    _instance(glb).query({'cypher': 'CALL algo.pageRank()'})
+    assert [c[0] for c in graph.calls] == ['ro_query']
+
+
 def test_get_query_refuses_an_unlisted_procedure():
     inst = _instance(_FakeGlobal(_FakeGraph()))
     inst._buildQueryOnce = lambda *a, **k: {'isValid': True, 'query': 'CALL apoc.meta.schema()'}
