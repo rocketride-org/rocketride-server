@@ -186,7 +186,10 @@ public:
         m_acceptor = std::thread([this] { acceptLoop(); });
     }
 
-    /// Stops serving: every thread is joined and every socket closed
+    /// Stops serving: every thread is joined and every socket closed. Each
+    /// open client connection is shut down first, so a worker blocked
+    /// sending a reply its client stopped reading returns instead of
+    /// holding the join
     ~StandInProxy() {
         m_stop = true;
         if (m_acceptor.joinable()) m_acceptor.join();
@@ -194,6 +197,7 @@ public:
         {
             std::lock_guard guard{m_lock};
             workers = _mv(m_workers);
+            for (auto client : m_clients) shutdownSocket(client);
         }
         for (auto &worker : workers)
             if (worker.joinable()) worker.join();
@@ -249,6 +253,16 @@ private:
 #endif
     }
 
+    /// Ends both directions of a connection: a send or recv blocked on it
+    /// returns. The socket stays open until its worker closes it
+    static void shutdownSocket(Socket socket) noexcept {
+#if ROCKETRIDE_PLAT_WIN
+        ::shutdown(socket, SD_BOTH);
+#else
+        ::shutdown(socket, SHUT_RDWR);
+#endif
+    }
+
     /// Waits up to 50 ms for a socket to have something to read
     static bool readable(Socket socket) noexcept {
         fd_set set;
@@ -269,9 +283,15 @@ private:
             int on = 1;
             ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
 #endif
+            // Tracked while open, so the destructor can shut it down; it
+            // leaves the set and closes under the lock, so the destructor
+            // never touches a closed (and maybe reused) socket
             std::lock_guard guard{m_lock};
+            m_clients.insert(client);
             m_workers.emplace_back([this, client] {
                 serve(client);
+                std::lock_guard closing{m_lock};
+                m_clients.erase(client);
                 closeSocket(client);
             });
         }
@@ -515,6 +535,9 @@ private:
     /// The accepting thread, and one per connection
     std::thread m_acceptor;
     std::vector<std::thread> m_workers;
+
+    /// The client connections open now (guarded by m_lock)
+    std::set<Socket> m_clients;
 };
 
 }  // namespace engine::test

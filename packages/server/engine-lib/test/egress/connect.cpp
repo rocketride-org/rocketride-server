@@ -68,6 +68,59 @@ Text tunnelUrl(const test::StandInProxy &proxy, TextView path) {
     return proxy.url(_ts(path, "?tempauth=", TunnelSecret));
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		Saves environment variables, each one's presence and value, and
+///		puts that exact state back when it goes out of scope, a failed
+///		REQUIRE included: a variable that was absent is absent again. The
+///		CRT holds no empty value on Windows (_putenv_s with "" removes the
+///		variable), so there an empty one comes back absent, as getenv saw it
+//-------------------------------------------------------------------------
+class TunnelEnvGuard {
+public:
+    explicit TunnelEnvGuard(std::initializer_list<const char *> names) {
+        for (auto name : names) {
+            const char *value = std::getenv(name);
+            m_saved.emplace_back(name, value ? std::optional<std::string>{value}
+                                             : std::nullopt);
+        }
+    }
+
+    ~TunnelEnvGuard() {
+        for (auto saved = m_saved.rbegin(); saved != m_saved.rend(); ++saved) {
+            if (saved->second)
+                set(saved->first.c_str(), saved->second->c_str());
+            else
+                unset(saved->first.c_str());
+        }
+    }
+
+    TunnelEnvGuard(const TunnelEnvGuard &) = delete;
+    TunnelEnvGuard &operator=(const TunnelEnvGuard &) = delete;
+
+    /// Sets a variable
+    static void set(const char *name, const char *value) {
+#if ROCKETRIDE_PLAT_WIN
+        _putenv_s(name, value);
+#else
+        setenv(name, value, 1);
+#endif
+    }
+
+    /// Removes a variable
+    static void unset(const char *name) {
+#if ROCKETRIDE_PLAT_WIN
+        _putenv_s(name, "");
+#else
+        unsetenv(name);
+#endif
+    }
+
+private:
+    /// Each name, with its value when it was present
+    std::vector<std::pair<std::string, std::optional<std::string>>> m_saved;
+};
+
 /// The proxy's headers and every credential: none may reach the destination
 void requireNoCredentials(const test::StandInRequest &request) {
     for (auto name : {"authorization", "proxy-authorization",
@@ -132,26 +185,16 @@ TEST_CASE("egress::connectGet") {
 
     SECTION("the engine's HTTPS_PROXY, HTTP_PROXY and NO_PROXY are ignored") {
         // The engine's environment points at the listener for other
-        // clients; this one always takes its own tunnel
-        auto setEnv = [](const char *name, const char *value) {
-#if ROCKETRIDE_PLAT_WIN
-            _putenv_s(name, value);
-#else
-            if (*value)
-                setenv(name, value, 1);
-            else
-                unsetenv(name);
-#endif
-        };
-        setEnv("NO_PROXY", "*");
-        setEnv("HTTP_PROXY", "http://127.0.0.1:9");
-        setEnv("HTTPS_PROXY", "http://127.0.0.1:9");
+        // clients; this one always takes its own tunnel. The guard puts
+        // each variable back as it was, absent ones absent, even when a
+        // REQUIRE below fails
+        TunnelEnvGuard env{{"NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"}};
+        TunnelEnvGuard::set("NO_PROXY", "*");
+        TunnelEnvGuard::set("HTTP_PROXY", "http://127.0.0.1:9");
+        TunnelEnvGuard::set("HTTPS_PROXY", "http://127.0.0.1:9");
         auto response = egress::connectGet(
             tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
             [](InputData) -> Error { return {}; });
-        setEnv("NO_PROXY", "");
-        setEnv("HTTP_PROXY", "");
-        setEnv("HTTPS_PROXY", "");
         REQUIRE_NO_ERROR(response);
         auto requests = proxy.requests();
         REQUIRE(requests.size() == 2);

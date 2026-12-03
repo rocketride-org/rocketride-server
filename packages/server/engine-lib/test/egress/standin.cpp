@@ -241,3 +241,49 @@ TEST_CASE("egress: the stand-in proxy serves Azure-style requests") {
     REQUIRE(busy.body == "busy");
     REQUIRE(proxy.requests().size() == 1);
 }
+
+TEST_CASE("egress: the stand-in proxy stops while a client never reads its reply") {
+    using Proxy = test::StandInProxy;
+
+    // A reply far larger than the socket buffers, so the stand-in's send
+    // blocks on a client that never reads
+    const Text huge(64 * 1024 * 1024, 'z');
+    auto proxy = std::make_unique<Proxy>([&](const test::StandInRequest &) {
+        return test::StandInReply{200, {}, huge};
+    });
+    REQUIRE(*proxy);
+
+    // A raw client: it sends one request and never reads. Closed at the
+    // end of the test, after the fixture is gone
+    struct Client {
+        Proxy::Socket socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        ~Client() {
+#if ROCKETRIDE_PLAT_WIN
+            ::closesocket(socket);
+#else
+            ::close(socket);
+#endif
+        }
+    } client;
+    REQUIRE(client.socket != Proxy::NoSocket);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons((unsigned short)proxy->port());
+    REQUIRE(::connect(client.socket, _reCast<sockaddr *>(&address),
+                      sizeof(address)) == 0);
+    _const TextView request = "GET /huge HTTP/1.1\r\nHost: x\r\n\r\n"_tv;
+    REQUIRE(::send(client.socket, request.data(), (int)request.size(), 0) ==
+            (int)request.size());
+
+    // The request arrived, and the reply has had time to fill the buffers
+    for (int wait = 0; wait < 500 && proxy->requests().empty(); ++wait)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    REQUIRE(proxy->requests().size() == 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    // Destroyed with the send still blocked: stopped in bounded time
+    auto start = std::chrono::steady_clock::now();
+    proxy.reset();
+    REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
+}
