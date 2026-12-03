@@ -281,6 +281,41 @@ def test_sample_cpu_memory_measures_the_whole_tree_for_billing(monkeypatch, fake
     assert tm._sample_cpu_ms == pytest.approx(2000.0)
 
 
+def test_a_grandchild_reaped_by_its_parent_is_billed_once(monkeypatch, fake_psutil, no_gpu):
+    """A grandchild is measured live; when its parent reaps it, the parent's children_* total is never billed again.
+
+    ``sh -c 'ffmpeg …'``: ffmpeg's 3 s are billed while it runs, by its own
+    deltas. Once it exits, sh's ``children_user`` jumps by ffmpeg's whole
+    lifetime, which must add nothing.
+    """
+    proc = MagicMock(name='proc')
+    proc.cpu_percent.return_value = 0.0
+    proc.memory_info.return_value = SimpleNamespace(rss=0)
+    _root_cpu(proc, (1.0, 0.0), (1.0, 0.0), (1.0, 0.0))
+    sh = MagicMock(name='sh')
+    sh.pid = 31
+    sh.create_time.return_value = 50.0
+    sh.memory_info.return_value = SimpleNamespace(rss=0)
+    sh.cpu_times.side_effect = [
+        SimpleNamespace(user=0.1, system=0.0, children_user=0.0, children_system=0.0),
+        SimpleNamespace(user=0.1, system=0.0, children_user=0.0, children_system=0.0),
+        # ffmpeg has exited and sh reaped it: its whole 3 s land in sh's children_*
+        SimpleNamespace(user=0.1, system=0.0, children_user=3.0, children_system=0.0),
+    ]
+    ffmpeg = _child(32, [(0.0, 0.0), (3.0, 0.0)], rss_mb=0, created=50.0)
+    proc.children.side_effect = [[sh, ffmpeg], [sh, ffmpeg], [sh]]
+    fake_psutil.Process.return_value = proc
+
+    tm, _status = _make_metrics(fake_psutil)
+    _clock(monkeypatch, 100.0, 101.0, 102.0)
+    tm._sample_cpu_memory()
+    tm._sample_cpu_memory()
+    assert tm._sample_cpu_ms == pytest.approx(3000.0)  # ffmpeg's 3 s, live
+
+    tm._sample_cpu_memory()
+    assert tm._sample_cpu_ms == pytest.approx(3000.0)  # sh's reap adds nothing
+
+
 def test_sample_cpu_memory_counts_a_child_started_since_the_last_sample(monkeypatch, fake_psutil, no_gpu):
     """A child that started after the last sample counts in full; one that was only unseen counts from now on."""
     proc = MagicMock(name='proc')

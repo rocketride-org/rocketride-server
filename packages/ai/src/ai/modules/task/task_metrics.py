@@ -896,12 +896,10 @@ class TaskMetrics:
                 for child in self._process.children(recursive=True):
                     try:
                         times = child.cpu_times()
-                        total = (
-                            times.user
-                            + times.system
-                            + getattr(times, 'children_user', 0.0)
-                            + getattr(times, 'children_system', 0.0)
-                        )
+                        # Its own CPU only, never children_user / children_system on top: the
+                        # walk is recursive, so a grandchild is measured live by its own deltas,
+                        # and adding what its parent reaped would bill it a second time
+                        total = float(times.user) + float(times.system)
                         created = child.create_time()
                         identity = (child.pid, created)
                         previous = self._child_cpu.get(identity)
