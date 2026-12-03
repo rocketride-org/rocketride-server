@@ -158,7 +158,7 @@ inline auto setAttributes(Element *elem, Attribs &&...attribs) noexcept {
     auto vals = util::tuple::justOdds(bundle);
 
     // Step 3 iterate the resulting pairs and set each attribute in turn
-    util::tuple::forEach(std::make_pair(_mv(names), _mv(vals)),
+    util::tuple::forEach(std::make_pair(std::move(names), std::move(vals)),
                          [&](const auto &name, const auto &val) noexcept {
                              setAttribute(elem, std::get<0>(name), std::get<0>(val));
                          });

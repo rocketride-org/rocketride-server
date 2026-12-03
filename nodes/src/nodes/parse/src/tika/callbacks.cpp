@@ -259,7 +259,7 @@ void TikaGlobal::onMetadataExtracted(JNIEnv *env, TikaContext *ctx,
                 LOG(Parse,
                     "Tika stopped parsing text from this document because the "
                     "maximum amount of text was reached");
-            metadata.set(_mv(name), _mv(value));
+            metadata.set(std::move(name), std::move(value));
         }
         // Set the metadata, even if it's empty
         ctx->onMetadata(metadata);

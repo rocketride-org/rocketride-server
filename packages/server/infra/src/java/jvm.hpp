@@ -348,7 +348,7 @@ public:
     ///----------------------------------------------------------------
     typedef std::function<void(Jni &)> DeinitCallback;
     void addDeinitCallback(DeinitCallback callback) noexcept {
-        m_deinitCallbacks.emplace_back(_mv(callback));
+        m_deinitCallbacks.emplace_back(std::move(callback));
     }
 
 protected:

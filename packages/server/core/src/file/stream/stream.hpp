@@ -40,9 +40,9 @@ public:
     Stream() = default;
 
     // Move
-    Stream(Stream &&stream) { move(_mv(stream)); }
+    Stream(Stream &&stream) { move(std::move(stream)); }
 
-    Stream &operator=(Stream &&stream) noexcept { return move(_mv(stream)); }
+    Stream &operator=(Stream &&stream) noexcept { return move(std::move(stream)); }
 
     // No copy
     Stream(const Stream &stream) = delete;
@@ -51,7 +51,7 @@ public:
     // Throw based constructor that opens
     template <typename ChrT, typename AllocT>
     Stream(FilePath<ChrT, AllocT> path, Mode mode) noexcept(false) {
-        *open(_mv(path), mode);
+        *open(std::move(path), mode);
     }
 
     ~Stream() noexcept { close(); }
@@ -68,7 +68,7 @@ public:
         if (auto ccode = m_stream.open(path.plat(), mode)) return ccode;
 
         m_mode = mode;
-        m_path = _mv(path);
+        m_path = std::move(path);
         return {};
     }
 
@@ -76,7 +76,7 @@ public:
         if (auto pos = m_stream.seek(offset, whence); pos.check())
             return pos;
         else {
-            m_offset = _mv(*pos);
+            m_offset = std::move(*pos);
             return static_cast<size_t>(m_offset);
         }
     }
@@ -255,7 +255,7 @@ private:
         auto ctx = m_stream.map(m_mode, requestedOffset, requestedSize);
         if (!ctx) return ctx.ccode();
 
-        return std::ref(m_mappings.emplace_back(_mv(*ctx)));
+        return std::ref(m_mappings.emplace_back(std::move(*ctx)));
     }
 
     void unmap() noexcept {
@@ -268,10 +268,10 @@ private:
         if (this == &strm) return *this;
 
         close();
-        m_stream = _mv(strm.m_stream);
-        m_offset = _exch(strm.m_offset, 0);
-        m_mode = _exch(strm.m_mode, Mode::NONE);
-        m_mappings = _mv(strm.m_mappings);
+        m_stream = std::move(strm.m_stream);
+        m_offset = std::exchange(strm.m_offset, 0);
+        m_mode = std::exchange(strm.m_mode, Mode::NONE);
+        m_mappings = std::move(strm.m_mappings);
         return *this;
     }
 

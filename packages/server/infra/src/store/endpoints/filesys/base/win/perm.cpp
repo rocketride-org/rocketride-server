@@ -193,7 +193,7 @@ Error permissions::getPermissions(
     entry.permissions(_tj(static_cast<perms::PermissionSet>(*rights)));
 
     // Add the permissions and get a set number
-    auto permSetId = permissions.add(_mv(*rights));
+    auto permSetId = permissions.add(std::move(*rights));
 
     // Save them into the entry
     entry.permissionId(permSetId);

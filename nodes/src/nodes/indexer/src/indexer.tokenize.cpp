@@ -84,7 +84,7 @@ Error IFilterInstance::Tokenize::parseText(Utf16View text) noexcept {
         } else {
             // Convert the UTF-16 LE text to UTf-8 and store
             __transform(word, utf8);
-            results.emplace_back(_mv(utf8));
+            results.emplace_back(std::move(utf8));
         }
     }
 

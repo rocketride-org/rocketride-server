@@ -346,7 +346,7 @@ private:
             pageSize,
             std::make_shared<PaginatedVectorWordDBDataSupplier<Type>,
                        typename PaginatedVectorWordDBDataSupplier<Type>::Pages>(
-                _mv(pages)));
+                std::move(pages)));
     }
 
     void load(const file::Path &path) noexcept(false) {

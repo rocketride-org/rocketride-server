@@ -46,18 +46,18 @@ public:
 
     SmbFile(const SmbFile &) = delete;
 
-    SmbFile(SmbFile &&file) noexcept { move(_mv(file)); }
+    SmbFile(SmbFile &&file) noexcept { move(std::move(file)); }
 
     SmbFile &operator=(const SmbFile &) = delete;
 
-    SmbFile &operator=(SmbFile &&file) noexcept { return move(_mv(file)); }
+    SmbFile &operator=(SmbFile &&file) noexcept { return move(std::move(file)); }
 
     Error close(bool flush = false) noexcept {
         m_path = "";
         m_mode = Mode::NONE;
         m_offset = {};
 
-        if (auto h = _exch(m_hFile, -1); h != -1)
+        if (auto h = std::exchange(m_hFile, -1); h != -1)
             return smb::client().closeFile(h);
 
         return {};
@@ -111,7 +111,7 @@ public:
             pos.check())
             return pos;
         else {
-            m_offset = _mv(*pos);
+            m_offset = std::move(*pos);
             return static_cast<size_t>(m_offset);
         }
     }
@@ -209,10 +209,10 @@ private:
 
         close();
 
-        m_hFile = _exch(file.m_hFile, -1);
-        m_offset = _exch(file.m_offset, 0);
-        m_path = _exch(file.m_path, Text{});
-        m_mode = _exch(file.m_mode, Mode::NONE);
+        m_hFile = std::exchange(file.m_hFile, -1);
+        m_offset = std::exchange(file.m_offset, 0);
+        m_path = std::exchange(file.m_path, Text{});
+        m_mode = std::exchange(file.m_mode, Mode::NONE);
         return *this;
     }
 

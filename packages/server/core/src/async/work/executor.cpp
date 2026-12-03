@@ -27,7 +27,7 @@ namespace rocketride::async::work {
 
 // Construct with a name, the name is used for logging operations on
 // a specific executor
-Executor::Executor(Text name) noexcept : m_name(_mv(name)) {}
+Executor::Executor(Text name) noexcept : m_name(std::move(name)) {}
 
 // The destructor joins on all the work threads and deinitializes
 // the executor
@@ -39,7 +39,7 @@ ErrorOr<Item> Executor::submit(Location location, Text name,
                                Callback &&cb) noexcept {
     if (async::cancelled()) return async::cancelled(_location);
 
-    auto work = std::make_shared<ItemCtx>(*this, location, _mv(name), _mv(cb));
+    auto work = std::make_shared<ItemCtx>(*this, location, std::move(name), std::move(cb));
 
     if (auto ec = work->setState(ItemState::Submit)) {
         auto ccode = APERRT(ec, "Failed to set task state", work);
@@ -53,7 +53,7 @@ ErrorOr<Item> Executor::submit(Location location, Text name,
         return ccode;
     }
 
-    return Item{_mv(work)};
+    return Item{std::move(work)};
 }
 
 // Deinitializes this executor
@@ -128,7 +128,7 @@ void Executor::serviceLoop() noexcept {
 
         LOGT("Completed servicing item: {} ({})", work, ccode);
 
-        work->setState(ItemState::Complete, _mv(ccode));
+        work->setState(ItemState::Complete, std::move(ccode));
     }
 }
 

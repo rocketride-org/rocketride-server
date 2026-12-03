@@ -170,7 +170,7 @@ public:
     class CustomServicesScope {
     public:
         CustomServicesScope(CustomServicesScope &&other) noexcept
-            : m_services(_mv(other.m_services)), m_outer(other.m_outer) {
+            : m_services(std::move(other.m_services)), m_outer(other.m_outer) {
             if (m_outer) t_custom = &m_services;
             other.m_outer = std::nullopt;
         }
@@ -185,7 +185,7 @@ public:
         CustomServicesScope() noexcept = default;
 
         explicit CustomServicesScope(ServiceDefinitions services) noexcept
-            : m_services(_mv(services)), m_outer(t_custom) {
+            : m_services(std::move(services)), m_outer(t_custom) {
             t_custom = &m_services;
         }
 

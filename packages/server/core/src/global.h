@@ -61,20 +61,15 @@ namespace rocketride {
                  STR_CHARSHIFT(str[2], 16) | STR_CHARSHIFT(str[3], 24))))
 
 // Handy macros for c++ reasons
-#define _mv(x) std::move(x)
-#define _mvOpt(x) std::move(*_exch(x, std::nullopt))
+#define _mvOpt(x) std::move(*std::exchange(x, std::nullopt))
 #define _const static constexpr const
 #define _inline static inline
-#define _thread_local_inline static inline thread_local
 #define _thread_local static thread_local
 #define _forever() while (true)
-#define _exch std::exchange
-#define _tie std::tie
 #define _zip ::boost::combine
 #define _divRoundUp(x, y) (x % y ? (x / y) + 1 : (x / y))
 #define _using(...) if (__VA_ARGS__; true)
 #define _block() if (true)
-#define _forward
 
 using AlwaysT = std::enable_if_t<true>;
 
@@ -151,10 +146,6 @@ inline T polymorphicConstCast(F &&arg) noexcept {
 #define _polyCast ::rocketride::polymorphicCast
 #define _polyPtrCast ::rocketride::polyPtrCast
 #define _polyConstCast ::rocketride::polymorphicConstCast
-#define _bind std::bind
-#define _visit std::visit
-#define _apply std::apply
-#define _tupleFwd std::forward_as_tuple
 
 // Maximum name of a single object not including the null character (such as
 // a filename component, not a path)

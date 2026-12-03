@@ -91,7 +91,7 @@ Error IServiceEndpoint::beginSyncScan(TextView configurationToken) noexcept {
     if (auto value = getSyncToken(ConfigurationKey); value.hasCcode()) {
         return value.ccode();
     } else {
-        if (!(*value).empty()) currentConfigurationToken = _mv(*value);
+        if (!(*value).empty()) currentConfigurationToken = std::move(*value);
     }
 
     // Check whether the configuration changed

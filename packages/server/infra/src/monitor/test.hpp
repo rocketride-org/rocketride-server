@@ -122,7 +122,7 @@ private:
     //-----------------------------------------------------------------
     Error outputWarningOrError(TextView tag, Error &&ccode) noexcept {
         LOGL(Lvl::Always, ccode.location(), _ts(Color::Red, tag, " ", ccode));
-        return _mv(ccode);
+        return ccode;
     }
 };
 

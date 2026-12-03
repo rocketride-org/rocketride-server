@@ -92,7 +92,7 @@ public:
 
     Remote() noexcept(false) : m_mutex{std::make_shared<async::MutexLock>()} {}
 
-    Remote(StreamPtr stream) noexcept(false) : Remote() { *open(_mv(stream)); }
+    Remote(StreamPtr stream) noexcept(false) : Remote() { *open(std::move(stream)); }
 
     ~Remote() noexcept { close(); }
 
@@ -373,7 +373,7 @@ public:
         if (m_stream)
             return APERRT(Ec::InvalidParam, "Already opened", m_stream);
 
-        m_stream = _mv(stream);
+        m_stream = std::move(stream);
 
         if (auto res = _call([&] { load(); }); res.check()) {
             m_stream->close();
@@ -624,7 +624,7 @@ private:
 
         return PaginatedVector<Type>(
             pageSize,
-            std::make_shared<DataSupplier, Pages>(_mv(pages), m_stream, m_mutex));
+            std::make_shared<DataSupplier, Pages>(std::move(pages), m_stream, m_mutex));
     }
 
     void load() noexcept(false) {

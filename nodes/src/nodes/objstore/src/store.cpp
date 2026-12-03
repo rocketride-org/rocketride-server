@@ -301,7 +301,7 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
                     m_targetObjectCompletedMultipartUpload.GetParts().size() +
                     1))
                 .WithETag(res.GetResult().GetETag());
-        m_targetObjectCompletedMultipartUpload.AddParts(_mv(completedPart));
+        m_targetObjectCompletedMultipartUpload.AddParts(std::move(completedPart));
 
         m_targetObjectUploadSize += m_targetObjectDataBuffer.size();
 

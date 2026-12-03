@@ -55,11 +55,11 @@ public:
 
     File(const File &) = delete;
 
-    File(File &&file) noexcept { move(_mv(file)); }
+    File(File &&file) noexcept { move(std::move(file)); }
 
     File &operator=(const File &) = delete;
 
-    File &operator=(File &&file) noexcept { return move(_mv(file)); }
+    File &operator=(File &&file) noexcept { return move(std::move(file)); }
 
     Error close(bool flush = false) noexcept {
         if (flush && m_hFile != -1) {
@@ -67,10 +67,10 @@ public:
         }
 
         unmap();
-        if (auto locked = _exch(m_locked, false); locked)
+        if (auto locked = std::exchange(m_locked, false); locked)
             ::flock(m_hFile, LOCK_UN | LOCK_NB);
 
-        if (auto h = _exch(m_hFile, -1); h != -1) {
+        if (auto h = std::exchange(m_hFile, -1); h != -1) {
             if (::close(h))
                 return APERRT(errno, "Received error while closing file");
         }
@@ -298,9 +298,9 @@ private:
         if (this == &file) return *this;
 
         close();
-        m_hFile = _exch(file.m_hFile, -1);
-        m_map = _exch(file.m_map, {});
-        m_mapMode = _exch(file.m_mapMode, Mode::NONE);
+        m_hFile = std::exchange(file.m_hFile, -1);
+        m_map = std::exchange(file.m_map, {});
+        m_mapMode = std::exchange(file.m_mapMode, Mode::NONE);
         return *this;
     }
 

@@ -63,9 +63,9 @@ public:
 #pragma warning(pop)
         };
 
-        _visit(setThreadName, newName);
+        std::visit(setThreadName, newName);
 #elif defined(ROCKETRIDE_PLAT_UNX)
-        _visit(
+        std::visit(
             [&](const auto &threadName) noexcept {
 #if ROCKETRIDE_PLAT_MAC
                 pthread_setname_np(&threadName.front());

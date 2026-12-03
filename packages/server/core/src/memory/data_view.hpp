@@ -44,7 +44,7 @@ public:
     DataView(const DataView &) = default;
 
     DataView(DataView &&data) noexcept
-        : m_data(_exch(data.m_data, nullptr)), m_size(_exch(data.m_size, 0)) {}
+        : m_data(std::exchange(data.m_data, nullptr)), m_size(std::exchange(data.m_size, 0)) {}
 
     DataView &operator=(const DataView &data) noexcept {
         if (this == &data) return *this;
@@ -57,8 +57,8 @@ public:
     DataView &operator=(DataView &&data) noexcept {
         if (this == &data) return *this;
 
-        m_data = _exch(data.m_data, nullptr);
-        m_size = _exch(data.m_size, 0);
+        m_data = std::exchange(data.m_data, nullptr);
+        m_size = std::exchange(data.m_size, 0);
         return *this;
     }
 

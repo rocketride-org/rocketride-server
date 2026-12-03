@@ -47,7 +47,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
 
     // At this point we need setup some global state from the top level options
     if (auto paths = value.lookup<config::Paths>("paths"))
-        config::paths() = _mv(paths);
+        config::paths() = std::move(paths);
 
     // Allow paths to be overridden from the command line
     if (PathsBase) config::paths() = static_cast<file::Path>(*PathsBase);
@@ -80,11 +80,11 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // Set the traces flags if defined
     if (levels) log::enableLevel(levels);
 
-    if (auto id = value.lookup<Text>("nodeId")) config::nodeId(false) = _mv(id);
+    if (auto id = value.lookup<Text>("nodeId")) config::nodeId(false) = std::move(id);
 
     // In case we crash, add the node and task ids to the dump prefix
     if (auto taskId = value.lookup<Text>("taskId"))
-        dev::crashDumpPrefix() = _mv(taskId);
+        dev::crashDumpPrefix() = std::move(taskId);
 
     // Register the global nodeid variable too if set
     if (config::nodeId(false)) config::vars().add("NodeId", config::nodeId());

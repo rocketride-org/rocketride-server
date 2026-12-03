@@ -308,7 +308,7 @@ inline std::pair<F, S> slice(TextView str, TextView delim, bool caseAware,
     auto [first, second] = str.slice(delim, caseAware, retainDelimInFirst);
     static_assert(!traits::IsStrViewV<F> && !traits::IsStrViewV<S>,
                   "Cannot extract a view from another view");
-    return std::pair<F, S>{_mv(first), _mv(second)};
+    return std::pair<F, S>{std::move(first), std::move(second)};
 }
 
 // Replace a string portion with another string portion

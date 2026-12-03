@@ -246,7 +246,7 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
         thisEndpoint = {};
 
         // Move it to a shared ptr
-        ServiceGlobal global = _mv(*result);
+        ServiceGlobal global = std::move(*result);
 
         // Set the self referential weak ptr
         global->global = global;
@@ -341,7 +341,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
         }
 
         // Get the shared ptr
-        ServiceInstance instance = _mv(*result);
+        ServiceInstance instance = std::move(*result);
 
         // Save the self referential weak ptr
         instance->instance = instance;
@@ -404,7 +404,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
         pipe->busy = true;
 
         // Save it in the pipe stack
-        m_instanceStacks.push_back(_mv(instanceStack));
+        m_instanceStacks.push_back(std::move(instanceStack));
 
         // Return it
         return pipe;

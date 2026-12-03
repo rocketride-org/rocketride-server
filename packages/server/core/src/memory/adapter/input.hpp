@@ -37,7 +37,7 @@ public:
     static_assert(sizeof(value_type) == sizeof(uint8_t));
 
     Input(const BackingT &backing, std::optional<file::Path> path = {}) noexcept
-        : m_backing(backing), m_path(_mv(path)) {}
+        : m_backing(backing), m_path(std::move(path)) {}
 
     uint64_t offset() const noexcept(false) { return m_offset; }
 

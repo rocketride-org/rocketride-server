@@ -344,11 +344,11 @@ public:
 
         // Move construct/move assign, moves the reference from one ptr to
         // another.
-        Ptr(Ptr &&ptr) noexcept { operator=(_mv(ptr)); }
+        Ptr(Ptr &&ptr) noexcept { operator=(std::move(ptr)); }
 
         Ptr &operator=(Ptr &&ptr) noexcept {
             // Move the other reference's state over
-            m_reference = _mv(ptr.m_reference);
+            m_reference = std::move(ptr.m_reference);
             ptr.m_reference.reset();
 
             return *this;
@@ -450,7 +450,7 @@ public:
         void putRef() noexcept {
             if (!m_reference) return;
 
-            HandleTable::get().put(_mv(m_reference.value()));
+            HandleTable::get().put(std::move(m_reference.value()));
             m_reference.reset();
         }
 
@@ -660,7 +660,7 @@ public:
         slot.unlock();
 
         // And return a ref into the ptr
-        return Ptr{SlotRef{_mv(*res)}};
+        return Ptr{SlotRef{std::move(*res)}};
     }
 
     // Kinda like alloc but, we don't construct the type we look it up
@@ -677,7 +677,7 @@ public:
         slot.unlock();
 
         // And return a ref into the ptr
-        return SlotRef{_mv(*res)};
+        return SlotRef{std::move(*res)};
     }
 
     // Checks if a handle address is valid, and marked Ready. On failure

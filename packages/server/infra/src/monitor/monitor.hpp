@@ -52,11 +52,11 @@ public:
     //-----------------------------------------------------------------
     //	Constructor/destructor
     //-----------------------------------------------------------------
-    Monitor(FactoryArgs args) noexcept : m_type(_mv(args.type)) {
+    Monitor(FactoryArgs args) noexcept : m_type(std::move(args.type)) {
         // To ensure we capture all cases of exit register our own handler to
         // call exit
         m_fatalitySlot = dev::registerFatalityHandler(
-            _bind(&Monitor::onFatality, this, _1, _2));
+            std::bind(&Monitor::onFatality, this, _1, _2));
     }
     virtual ~Monitor() noexcept {
         // Deregister our notification
@@ -188,7 +188,7 @@ protected:
     ///		Error to output
     //-----------------------------------------------------------------
     void onFatality(Location location, Error ccode) noexcept {
-        exit(_mv(ccode));
+        exit(std::move(ccode));
     }
 
     //-----------------------------------------------------------------

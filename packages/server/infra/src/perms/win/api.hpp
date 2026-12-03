@@ -375,7 +375,7 @@ Error expandDomainGroup(const WindowsIdentity &group,
     // The "Domain Users" group is a computed group with no actual members and
     // must be expanded differently [APPLAT-805]
     if (group.sid.relativeId() == DOMAIN_GROUP_RID_USERS)
-        return expandDomainUsersGroup(group.sid.domainSid(), _mv(callback));
+        return expandDomainUsersGroup(group.sid.domainSid(), std::move(callback));
 
     // ADSI requires COM; COM must be initialized (and uninitialized) from the
     // worker thread ComInit::init will initialize COM once and store the result
@@ -397,7 +397,7 @@ Error expandDomainGroup(const WindowsIdentity &group,
             try {
                 perms::adsi::DirectoryObject member(memberDn);
                 if (auto memberSid = member.sid())
-                    memberSids.emplace_back(_mv(memberSid));
+                    memberSids.emplace_back(std::move(memberSid));
             } catch (const Error &ccode) {
                 // Log the member that failed
                 LOG(Permissions, "Failed to map group member", ccode, memberDn);
@@ -419,12 +419,12 @@ template <typename Callback>
 Error expandGroup(const WindowsIdentity &group, Callback &&callback) noexcept {
     switch (group.type) {
         case perms::WindowsIdentity::Type::typeLocal:
-            return expandLocalGroup(group, _mv(callback));
+            return expandLocalGroup(group, std::move(callback));
 
         case perms::WindowsIdentity::Type::typeDomain: {
-            auto eDomain = expandDomainGroup(group, _mv(callback));
+            auto eDomain = expandDomainGroup(group, std::move(callback));
             if (eDomain) {
-                auto eLocal = expandLocalGroup(group, _mv(callback));
+                auto eLocal = expandLocalGroup(group, std::move(callback));
                 if (!eLocal) return eLocal;
             }
             return eDomain;

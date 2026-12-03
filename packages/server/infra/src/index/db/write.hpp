@@ -48,7 +48,7 @@ public:
     ~WordDb() noexcept { deinit(false); }
 
     void setWordAddCallback(WordAddCallback cb = {}) noexcept {
-        m_wordAddCallback = _mv(cb);
+        m_wordAddCallback = std::move(cb);
     }
 
     explicit operator bool() const noexcept { return static_cast<bool>(m_stream); }
@@ -1447,7 +1447,7 @@ public:
             return ccode;
         }
 
-        m_stream = _mv(stream);
+        m_stream = std::move(stream);
         LOGT("Successfully opened word DB", m_stream);
 
         // Get an ICU normalizer instance (used by contexts, but they have no
@@ -1457,7 +1457,7 @@ public:
         if (!normalizer)
             return APERRT(normalizer.ccode(),
                           "Unable to get normalizer instance");
-        m_normalizer.emplace(_mv(*normalizer));
+        m_normalizer.emplace(std::move(*normalizer));
 
         m_wordStrings.emplace();
 
@@ -1507,7 +1507,7 @@ public:
         });
         if (!stream) return stream.ccode();
 
-        return open(_mv(*stream));
+        return open(std::move(*stream));
     }
 
 private:

@@ -277,7 +277,7 @@ inline ErrorOr<DiskUtilization> diskUtilization(
     if (!du.systemDiskUtilization && du.diskUtilization.empty())
         return APERR(Ec::Unexpected, "No disk utilization statistics found");
 
-    cached = _mv(du);
+    cached = std::move(du);
     cacheLastUpdated = time::now();
     return *cached;
 }
@@ -566,7 +566,7 @@ inline ErrorOr<ProcessorIdentifier> processorIdentifier() noexcept {
                      "PROCESSOR_IDENTIFIER environment variable",
                      piComps.first);
 
-    res.architecture = _mv(cpuComps[0]);
+    res.architecture = std::move(cpuComps[0]);
     res.family = _fs<uint32_t>(cpuComps[2]);
     res.model = _fs<uint32_t>(cpuComps[4]);
     res.stepping = _fs<uint32_t>(cpuComps[6]);

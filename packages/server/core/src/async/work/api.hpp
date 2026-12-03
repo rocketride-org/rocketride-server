@@ -31,15 +31,15 @@ template <typename Cb, typename... Args>
 inline ErrorOr<Item> submit(Executor &executor, Location location, Text name,
                             Cb cb, Args &&...args) noexcept {
     return executor.submit(
-        location, _mv(name),
-        Callback::makeCopy(_mv(cb), std::forward<Args>(args)...));
+        location, std::move(name),
+        Callback::makeCopy(std::move(cb), std::forward<Args>(args)...));
 }
 
 template <typename Cb, typename... Args>
 inline ErrorOr<Item> submitRef(Executor &executor, Location location, Text name,
                                Cb cb, Args &&...args) noexcept {
-    return executor.submit(location, _mv(name),
-                           Callback{_mv(cb), std::forward<Args>(args)...});
+    return executor.submit(location, std::move(name),
+                           Callback{std::move(cb), std::forward<Args>(args)...});
 }
 
 // Submits a callback with args to executed asynchronously in the
@@ -48,15 +48,15 @@ template <typename Cb, typename... Args>
 inline ErrorOr<Item> submit(Location location, Text name, Cb cb,
                             Args &&...args) noexcept {
     return globalExecutor().submit(
-        location, _mv(name),
-        Callback::makeCopy(_mv(cb), std::forward<Args>(args)...));
+        location, std::move(name),
+        Callback::makeCopy(std::move(cb), std::forward<Args>(args)...));
 }
 
 template <typename Cb, typename... Args>
 inline ErrorOr<Item> submitRef(Location location, Text name, Cb cb,
                                Args &&...args) noexcept {
     return globalExecutor().submit(
-        location, _mv(name), Callback{_mv(cb), std::forward<Args>(args)...});
+        location, std::move(name), Callback{std::move(cb), std::forward<Args>(args)...});
 }
 
 }  // namespace rocketride::async::work

@@ -106,7 +106,7 @@ void listener() noexcept {
     while (!async::cancelled(false)) {
         auto guard = g_lock.acquire();
         g_cond.wait(guard, [&] { return g_pending; }, {}, false);
-        if (auto signal = _exch(g_pending, 0)) processSignal(signal);
+        if (auto signal = std::exchange(g_pending, 0)) processSignal(signal);
     }
 }
 

@@ -196,7 +196,7 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
     } else if constexpr (traits::IsSameTypeV<T, std::initializer_list<TextView>>) {
         bool delim = false;
         for (auto &entry : arg) {
-            if (_exch(delim, true) && opts.delimiter())
+            if (std::exchange(delim, true) && opts.delimiter())
                 buff << opts.delimiter();
             buff << entry;
         }

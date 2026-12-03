@@ -152,12 +152,12 @@ public:
     Packet() = default;
 
     Packet(HeaderType hdr, PacketType &&cmd, DataType &&data) noexcept
-        : Parent(_mv(hdr)), m_cmd(_mv(cmd)), m_data(_mv(data)) {}
+        : Parent(std::move(hdr)), m_cmd(std::move(cmd)), m_data(std::move(data)) {}
 
-    Packet(PacketType &&cmd) noexcept : m_cmd(_mv(cmd)) {}
+    Packet(PacketType &&cmd) noexcept : m_cmd(std::move(cmd)) {}
 
     Packet(PacketType &&cmd, DataType &&data) noexcept
-        : m_cmd(_mv(cmd)), m_data(_mv(data)) {}
+        : m_cmd(std::move(cmd)), m_data(std::move(data)) {}
 
     decltype(auto) operator->() const noexcept { return &m_cmd; }
 
@@ -183,7 +183,7 @@ public:
         auto cmd = _fjc<PacketType>(*cmdVal);
         if (!cmd) return cmd.ccode();
 
-        return Packet{hdr, _mv(*cmd), _mv(data)};
+        return Packet{hdr, std::move(*cmd), std::move(data)};
     }
 
     // Marshal prepares a header, a payload, and moves the caller data view out
@@ -196,7 +196,7 @@ public:
         hdr.id = id.value_or(nextId());
         hdr.length = payload.size();
         hdr.dataLength = m_data.size();
-        return ParseResult{hdr, _mv(payload), m_data};
+        return ParseResult{hdr, std::move(payload), m_data};
     }
 
     // Render a packet as a stirng, forward the render to render the command

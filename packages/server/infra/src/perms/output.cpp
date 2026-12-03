@@ -40,7 +40,7 @@ ErrorOr<Text> outputPermission(
     Text line;
 
     // Based on the type -- pack it and output
-    _visit(
+    std::visit(
         overloaded{
             [&](const std::reference_wrapper<const PermissionSet> permSetRef) noexcept {
                 auto &permSet = permSetRef.get();

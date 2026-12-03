@@ -77,7 +77,7 @@ inline ErrorOr<typename Api::Type> hashLocalFile(
     if (info) {
         auto _info = stream.stat();
         if (!_info) return _info.ccode();
-        info->get() = _mv(_info);
+        info->get() = std::move(_info);
     }
 
     // Record the current access time and restore after signing
@@ -116,7 +116,7 @@ inline ErrorOr<typename Api::Type> hashSmbFile(
     if (info) {
         auto _info = stream.stat();
         if (!_info) return _info.ccode();
-        info->get() = _mv(_info);
+        info->get() = std::move(_info);
     }
 
     // Reading the file over SMB doesn't update its atime, so don't bother

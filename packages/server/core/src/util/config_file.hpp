@@ -161,7 +161,7 @@ private:
         auto iter = m_sections.find(sectionName);
         if (iter == m_sections.end())
             return std::make_tuple(sectionName, optionName, m_sections.end());
-        return std::make_tuple(sectionName, optionName, _mv(iter));
+        return std::make_tuple(sectionName, optionName, std::move(iter));
     }
 
     // A section holds lines in it
@@ -192,15 +192,15 @@ public:
             !(traits::IsStdStringViewV<T> && traits::IsStdStringViewV<T>),
             "Cannot read config with views");
         auto [sectionName, optionName, section] = lookupSection(key);
-        if (section == m_sections.end()) return _mv(defaultValue);
+        if (section == m_sections.end()) return defaultValue;
 
         auto option = section->options.find(optionName);
-        if (option == section->options.end()) return _mv(defaultValue);
+        if (option == section->options.end()) return defaultValue;
 
         auto [_optionName, value] = Option::parse(*option->second);
         auto res = _fsc<T>(value);
-        if (res.check()) return _mv(defaultValue);
-        return _mv(res.value());
+        if (res.check()) return defaultValue;
+        return std::move(res.value());
     }
 
     // Looks up a value from the global section
@@ -273,7 +273,7 @@ private:
 
         // Load the data
         auto data = file::fetch<TextChr>(m_path);
-        if (!data) return _mv(data.ccode());
+        if (!data) return std::move(data.ccode());
 
         // Transform the text lines into line objects
         m_lines = util::transform<Lines>(
@@ -295,7 +295,7 @@ private:
                     section =
                         *m_sections.emplace(Section{"", m_lines.begin()}).first;
                 auto [optionName, value] = Option::parse(iter->value());
-                section->get().options[_mv(optionName)] = iter;
+                section->get().options[std::move(optionName)] = iter;
             }
         }
         return {};

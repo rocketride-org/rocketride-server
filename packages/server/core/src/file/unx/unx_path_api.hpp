@@ -63,7 +63,7 @@ struct UnxPathApi {
             length -= comps.back().size();
             comps.pop_back();
         }
-        return {length, _mv(comps)};
+        return {length, std::move(comps)};
     }
 
     // Recognize the path format given a path, note unx paths don't

@@ -60,7 +60,7 @@ std::vector<rocketride::Text> createTrace() noexcept {
 
     std::vector<rocketride::Text> frames;
     backtrace_full(lbstate, 0, fullCb, errorCb, &frames);
-    return _mv(frames);
+    return frames;
 }
 
 namespace rocketride::dev {

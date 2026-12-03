@@ -30,7 +30,7 @@ inline ErrorOr<Key> generateKey(const Cipher &cipher) noexcept {
     auto keyData = randomBytes(cipher.keyLength());
     if (!keyData) return keyData.ccode();
 
-    return Key(cipher, _mv(keyData));
+    return Key(cipher, std::move(keyData));
 }
 
 // Hide the internal API's used for unit testing
@@ -64,7 +64,7 @@ inline ErrorOr<Key> deriveKeyFromPassword(const Cipher &cipher,
                                                    cipher.keyLength());
     if (!keyData) return keyData.ccode();
 
-    return Key(cipher, _mv(keyData));
+    return Key(cipher, std::move(keyData));
 }
 
 // Hide the internal API's used for unit testing
@@ -130,7 +130,7 @@ inline ErrorOr<Key> deriveKeyFromKey(const Key &key, InputData info,
                                               key.cipher().keyLength());
     if (!keyData) return keyData.ccode();
 
-    return Key(key.cipher(), _mv(keyData));
+    return Key(key.cipher(), std::move(keyData));
 }
 
 }  // namespace rocketride::crypto
