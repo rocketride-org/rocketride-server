@@ -297,15 +297,15 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'MEDIA_TOOLKIT_FFMPEG',
         # Bare names individual node READMEs document as engine-host fallbacks
         # for their API keys (directly, or through the vendor SDK's own
-        # default). New nodes should read ROCKETRIDE_* instead.
+        # default). New nodes should read ROCKETRIDE_* instead. EXA_API_KEY
+        # and CRUSTDATA_API_KEY no longer pass: no node reads them, and the
+        # Exa and Crustdata keys are Agent Connections connections' (R290).
         'OPENAI_API_KEY',
         'ELEVENLABS_API_KEY',
         'RIME_API_KEY',
         'NOTION_API_KEY',
-        'EXA_API_KEY',
         'MEM0_API_KEY',
         'COGNEE_API_KEY',
-        'CRUSTDATA_API_KEY',
         'HYDRA_DB_API_KEY',
         'HYDRA_DB_BASE_URL',
         'HOTDATA_API_KEY',

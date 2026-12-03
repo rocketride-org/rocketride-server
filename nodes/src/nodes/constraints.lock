@@ -494,8 +494,10 @@ httptools==0.8.0
 httpx==0.28.1
     # via
     #   -r nodes/src/nodes/requirements.txt
+    #   -r nodes/src/nodes/search_exa/requirements.txt
     #   -r nodes/src/nodes/store_qdrant/requirements.txt
     #   -r nodes/src/nodes/store_weaviate/requirements.txt
+    #   -r nodes/src/nodes/tool_exa_search/requirements.txt
     #   anthropic
     #   astrapy
     #   chromadb
@@ -1398,14 +1400,12 @@ requests==2.34.2
     #   -r nodes/src/nodes/cloud_tts/requirements.txt
     #   -r nodes/src/nodes/graph_hydradb/requirements.txt
     #   -r nodes/src/nodes/requirements.txt
-    #   -r nodes/src/nodes/search_exa/requirements.txt
     #   -r nodes/src/nodes/store_weaviate/requirements.txt
     #   -r nodes/src/nodes/telegram/requirements.txt
     #   -r nodes/src/nodes/tool_bland_ai/requirements.txt
     #   -r nodes/src/nodes/tool_cognee/requirements.txt
     #   -r nodes/src/nodes/tool_crustdata/requirements.txt
     #   -r nodes/src/nodes/tool_deepl/requirements.txt
-    #   -r nodes/src/nodes/tool_exa_search/requirements.txt
     #   -r nodes/src/nodes/tool_github/requirements.txt
     #   -r nodes/src/nodes/tool_gohighlevel/requirements.txt
     #   -r nodes/src/nodes/tool_guild/requirements.txt

@@ -1475,6 +1475,12 @@ def test_filter_subprocess_env_is_an_allowlist():
     }
 
 
+def test_filter_subprocess_env_no_longer_passes_the_exa_or_crustdata_key():
+    """The Exa and Crustdata keys are Agent Connections connections' (R290): neither bare name reaches an engine."""
+    env = filter_subprocess_env({'PATH': '/usr/bin', 'EXA_API_KEY': 'exa', 'CRUSTDATA_API_KEY': 'crust'})
+    assert env == {'PATH': '/usr/bin'}
+
+
 def test_filter_subprocess_env_opt_in_names_and_prefixes():
     """RR_SUBPROCESS_ENV adds exact names and '*'-suffixed prefixes, separated
     by commas or spaces. The knob itself is operator-tier (RR_*) and is not
