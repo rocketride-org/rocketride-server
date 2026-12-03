@@ -260,6 +260,80 @@ loader.endLoad()
     assert _case(lines, 'after-put') == 'refused RuntimeError'
 
 
+def test_a_call_during_the_endinstance_pass_never_builds_a_node_the_pass_has_passed(tmp_path):
+    """
+    A worker's touch of a node putPipe has already ended is refused, never a new instance left bound (R351, item 2).
+
+    The pass ends the chain's nodes in order. While a later node's endInstance
+    runs (here it sleeps, letting the worker run), a worker holding the
+    handle of a node the pass already ended reads ``pyInstance``. Before, that
+    constructed the node again under the ending binding (CodeRabbit on #3703),
+    and nothing ended it. A node's own endInstance writing on into the next
+    node still binds it: that runs on the ending thread.
+    """
+    lines = _server_lines(
+        tmp_path,
+        f"""
+import threading, time
+import nodes.response.IInstance as response
+import nodes.test_crash.IInstance as middle
+from rocketlib import getObject
+
+CHAIN = {CHAIN!r}
+kept = {{}}
+begun = []
+ending = threading.Event()
+result = {{}}
+
+def forward(self, text):
+    kept['instance'] = self.instance
+    self.instance.writeText(text)
+
+def begin(self):
+    begun.append(1)
+
+original_end = getattr(response.IInstance, 'endInstance', None)
+
+def slow_end(self):
+    ending.set()
+    time.sleep(0.5)
+    if original_end:
+        original_end(self)
+
+middle.IInstance.writeText = forward
+middle.IInstance.beginInstance = begin
+response.IInstance.endInstance = slow_end
+loader = engLib.ILoader()
+loader.beginLoad(CHAIN)
+target = loader.target
+first = target.getPipe('none')
+first.open(getObject(obj={{'url': 'discord://1/2', 'name': 'one'}}))
+first.writeText('go')
+first.close()
+
+def worker():
+    ending.wait(5)
+    try:
+        kept['instance'].pyInstance
+        result['touch'] = 'written'
+    except Exception as e:
+        result['touch'] = f'refused {{type(e).__name__}}'
+
+thread = threading.Thread(target=worker)
+thread.start()
+target.putPipe(first)
+thread.join()
+print(f'RESULT {{result["touch"]}} {{len(begun)}}', flush=True)
+loader.endLoad()
+""",
+        check=True,
+    )
+    touch, begun = next(line for line in lines if line.startswith('RESULT ')).split(' ', 1)[1].rsplit(' ', 1)
+    # Refused, and the middle node was constructed once, for the call, never again for the ending binding
+    assert touch.startswith('refused '), touch
+    assert begun == '1'
+
+
 # ---------------------------------------------------------------------------
 # The handle carries the instance's API, member for member
 # ---------------------------------------------------------------------------

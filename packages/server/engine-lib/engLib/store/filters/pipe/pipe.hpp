@@ -251,6 +251,19 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		The generation putPipe() is ending, and the thread ending it,
+    ///		set at the start of putPipe() (R351): from then on an instance
+    ///		of the chain is bound to that generation only by the ending
+    ///		thread itself (a node's endInstance writing on into the next
+    ///		node), never by another thread's call, which would construct
+    ///		a node the endInstance pass has already passed and leave it
+    ///		bound. Cleared by the getPipe() that hands the pipe out again
+    //-----------------------------------------------------------------
+    std::atomic<uint64_t> endingGeneration{0};
+    std::atomic<std::thread::id> endingThread{};
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		The binding's caller context (plan 5.3): set by the opener
     ///		right after getPipe(), copied into each Python instance of
     ///		the chain when the binder constructs it, cleared by
