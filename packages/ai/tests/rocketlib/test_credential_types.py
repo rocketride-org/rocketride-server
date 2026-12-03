@@ -256,6 +256,7 @@ def test_a_type_with_regions_carries_the_region_field_the_engine_adds():
         'default': 'eu',
     }
 
+
 def test_a_grpc_type_reaches_the_proxy_with_its_transport_services_and_encoding():
     declared = _declared('types_grpc', 'types_grpc')
     declared['credentials']['transport'] = 'grpc'
