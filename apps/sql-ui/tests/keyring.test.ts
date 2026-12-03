@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -498,6 +498,19 @@ describe('moving saved passwords into connections', () => {
 		assert.equal(await first, true);
 		assert.deepEqual(busy, [true, false]);
 		assert.equal(inFlight.current, false);
+	});
+
+	it('saves a new record under one id for the whole editor session, so a retry after an uncertain save never adds a second', () => {
+		const held = { current: null as string | null };
+		let minted = 0;
+		const mint = (): string => `conn-${++minted}`;
+		// A new record: the first save mints its id, and a retry (the owner did not answer in time) reuses it
+		assert.equal(sessionRecordId(held, undefined, mint), 'conn-1');
+		assert.equal(sessionRecordId(held, undefined, mint), 'conn-1');
+		assert.equal(minted, 1);
+		// An edited record always keeps its own id
+		assert.equal(sessionRecordId({ current: null }, 'existing', mint), 'existing');
+		assert.equal(minted, 1);
 	});
 
 	it('lets Save run again after a refused write', async () => {

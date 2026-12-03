@@ -315,8 +315,8 @@ const ConnectionEditorBody: React.FC<{
 	onCloseSelf: () => void;
 	/** Open the workbench of a freshly added connection. */
 	onOpenSaved: (saved: SavedSqlConnection) => void;
-	/** Commit override for isolated documents (peer post to the owner realm). */
-	commit?: (conn: SavedSqlConnection) => void;
+	/** Commit override for isolated documents: the owner realm's `sql.saveConnection` op, settling with the write. */
+	commit?: (conn: SavedSqlConnection) => Promise<void>;
 }> = ({ connId, onCloseSelf, onOpenSaved, commit }) => {
 	const connections = useSavedConnections();
 	const status = useSavedConnectionsStatus();

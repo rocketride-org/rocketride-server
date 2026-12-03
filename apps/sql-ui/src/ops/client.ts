@@ -9,10 +9,10 @@
 
 import { createToolOpClient } from 'shell';
 import type { ToolChannel } from 'shell';
-import type { SqlEndpoint } from '../connect';
+import type { SavedSqlConnection, SqlEndpoint } from '../connect';
 import type { SqlOps } from './types';
 
-/** The frame's typed view of the controller-served lifecycle ops. */
+/** The frame's typed view of the controller-served ops. */
 export interface ISqlOpsClient {
 	/** Resolve a saved connection to a live endpoint (the controller owns
 	 *  direct-mode revival). */
@@ -20,6 +20,9 @@ export interface ISqlOpsClient {
 	/** Stop a direct connection's temp pipeline, fire-and-forget (a late or
 	 *  lost reply is fine — the idle TTL reaps). */
 	releaseEndpoint(key: string): void;
+	/** Commit an editor's save in the controller realm: resolves once the
+	 *  store write landed, rejects with the write's error when it failed. */
+	saveConnection(conn: SavedSqlConnection): Promise<void>;
 }
 
 /**
@@ -41,5 +44,6 @@ export function createSqlOpsClient(channel: ToolChannel): ISqlOpsClient {
 		releaseEndpoint: (key) => {
 			void call('sql.releaseEndpoint', { key }).catch(() => undefined);
 		},
+		saveConnection: (conn) => call('sql.saveConnection', { conn }),
 	};
 }

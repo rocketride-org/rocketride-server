@@ -57,6 +57,12 @@ export interface SqlOps extends ToolOpMap {
 	/** Stop a direct connection's temp pipeline, best effort (no-op for
 	 *  non-direct keys). Fire-and-forget callers may ignore the result. */
 	'sql.releaseEndpoint': ToolOpSpec<{ key: string }, void>;
+
+	// ── Saves (the controller realm owns the list) ──────────────────────────
+	/** Commit an editor document's save: answers once the store write landed,
+	 *  and rejects with the write's error when it failed, so the editor
+	 *  reports a save only once it is durable (R313). */
+	'sql.saveConnection': ToolOpSpec<{ conn: SavedSqlConnection }, void>;
 }
 
 /** The sql tool's state topics (controller → documents). */
@@ -67,8 +73,6 @@ export interface SqlStateMap extends ToolStateMap {
 
 /** The sql tool's events. */
 export interface SqlEventMap extends ToolEventMap {
-	/** Editor save, handed to the controller realm to commit. */
-	saveConnection: SavedSqlConnection;
 	/** Open/resolve failure message, surfaced to the sidebar. */
 	openError: string;
 	/** The frame realm's active endpoint key (activeDocKey fallback). */
