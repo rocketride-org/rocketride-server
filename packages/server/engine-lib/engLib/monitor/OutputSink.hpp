@@ -47,6 +47,9 @@
 // writes to the real descriptor itself (guessing its number, ctypes), and on
 // Windows a module whose C runtime cached the original standard handles
 // before the sink was installed (msvcrt.dll, a statically linked runtime).
+// Such a module writes to the real streams, past the sink: the handles it
+// cached are kept open, so it never writes into a closed handle, or into
+// whatever object is given a closed handle's value next.
 //-----------------------------------------------------------------------------
 
 namespace engine::monitor {
@@ -135,6 +138,21 @@ void uninstall() noexcept;
 ///		Whether the sink is installed
 //-----------------------------------------------------------------------------
 bool installed() noexcept;
+
+#if ROCKETRIDE_PLAT_WIN
+//-----------------------------------------------------------------------------
+/// @details
+///		_dup2(src, target), keeping open the handle target held. _dup2
+///		closes it, and code that cached it (a module with its own C runtime,
+///		GetStdHandle called before the move) would then write into a closed
+///		handle, or into the next object given its value (R351). The kept
+///		handle is no longer inherited by children. Under a debugger the
+///		handle is closed, as _dup2 does
+///	@returns
+///		Whether the move was made
+//-----------------------------------------------------------------------------
+bool moveKeeping(int src, int target) noexcept;
+#endif
 
 }  // namespace sink
 }  // namespace engine::monitor

@@ -123,7 +123,7 @@ int rawCopy(int fd) noexcept {
 /// Put src on target (1 or 2): inherited by children, and the process's
 /// standard handle, which a child started without its own handles gets
 bool moveOnto(int src, int target) noexcept {
-    if (::_dup2(src, target) != 0) return false;
+    if (!moveKeeping(src, target)) return false;
     if (!setInherit(target, true)) return false;
     ::SetStdHandle(target == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE,
                    osHandle(target));
@@ -417,6 +417,35 @@ void closeAll(std::initializer_list<int> fds) noexcept {
 }
 
 }  // namespace
+
+#if ROCKETRIDE_PLAT_WIN
+bool moveKeeping(int src, int target) noexcept {
+    // Step 1: the handle under target is protected from the close _dup2
+    // makes. Not under a debugger: there a close of a protected handle
+    // raises STATUS_HANDLE_NOT_CLOSABLE in the closing thread, so the move
+    // closes the handle as the C runtime does
+    const HANDLE before = osHandle(target);
+    const bool keep =
+        !::IsDebuggerPresent() &&
+        ::SetHandleInformation(before, HANDLE_FLAG_PROTECT_FROM_CLOSE,
+                               HANDLE_FLAG_PROTECT_FROM_CLOSE) != 0;
+
+    // Step 2: the move; the C runtime frees target's slot even though the
+    // close failed, then gives target a copy of src's handle
+    const bool moved = ::_dup2(src, target) == 0;
+
+    // Step 3: the kept handle is closable again, and no longer passed to
+    // children, as the copy the sink writes through is not. If the move
+    // failed it is still target's, so only the protection goes
+    if (keep)
+        ::SetHandleInformation(
+            before,
+            moved ? HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT
+                  : HANDLE_FLAG_PROTECT_FROM_CLOSE,
+            0);
+    return moved;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // THE SINK

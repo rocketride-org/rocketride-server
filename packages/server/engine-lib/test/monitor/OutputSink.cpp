@@ -23,8 +23,19 @@
 
 #include "test.h"
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
+#if ROCKETRIDE_PLAT_WIN
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
+
 // The output sink's line splitter (R299 part C): what node output becomes
-// before it reaches the server's reader. The sink itself, on a real engine,
+// before it reaches the server's reader, and on Windows the move that keeps
+// the handles fd 1 and fd 2 held (R351). The sink itself, on a real engine,
 // is tested from Python (tests/rocketlib/test_frame_injection.py)
 
 namespace {
@@ -90,3 +101,91 @@ TEST_CASE("monitor::sink::splitter") {
         REQUIRE(split({std::string(10, 'z') + "\n"}, 4) == "zzzz\nzzzz\nzz\n");
     }
 }
+
+#if ROCKETRIDE_PLAT_WIN
+namespace {
+/// A file of its own in the temp directory, opened for writing as a C
+/// runtime descriptor
+struct ScratchFile {
+    std::filesystem::path path;
+    int fd = -1;
+
+    explicit ScratchFile(const char *name) {
+        path = std::filesystem::temp_directory_path() /
+               (std::string{"rr-sink-"} + name + "-" +
+                std::to_string(::GetCurrentProcessId()) + ".txt");
+        fd = ::_wopen(path.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY,
+                      _S_IREAD | _S_IWRITE);
+    }
+    ~ScratchFile() {
+        if (fd >= 0) ::_close(fd);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    HANDLE handle() const { return (HANDLE)::_get_osfhandle(fd); }
+    std::string read() const {
+        std::ifstream in{path, std::ios::binary};
+        return {std::istreambuf_iterator<char>{in}, {}};
+    }
+};
+
+bool isOpen(HANDLE handle) {
+    DWORD flags = 0;
+    return ::GetHandleInformation(handle, &flags) != 0;
+}
+
+bool writeHandle(HANDLE handle, std::string_view text) {
+    DWORD written = 0;
+    return ::WriteFile(handle, text.data(), static_cast<DWORD>(text.size()),
+                       &written, nullptr) &&
+           written == text.size();
+}
+}  // namespace
+
+// R351: the sink's move of fd 1 and fd 2 keeps open the handles they held.
+// _dup2 closes them, so code that cached one (a module with its own C
+// runtime) wrote into a closed handle, or into the next object given its
+// value, instead of the real stream
+TEST_CASE("monitor::sink::moveKeeping") {
+    // A protected handle's close raises under a debugger, so there the move
+    // closes the handle as _dup2 does
+    if (::IsDebuggerPresent()) {
+        WARN("under a debugger the move closes the handle: not tested");
+        return;
+    }
+
+    SECTION("_dup2 alone closes the handle the target held") {
+        ScratchFile target{"plain-target"}, src{"plain-src"};
+        const HANDLE cached = target.handle();
+        REQUIRE(::_dup2(src.fd, target.fd) == 0);
+        REQUIRE_FALSE(isOpen(cached));
+    }
+
+    SECTION("the handle the target held stays open, on its own object") {
+        ScratchFile target{"kept-target"}, src{"kept-src"};
+        const HANDLE cached = target.handle();
+        REQUIRE(::SetHandleInformation(cached, HANDLE_FLAG_INHERIT,
+                                       HANDLE_FLAG_INHERIT));
+
+        REQUIRE(engine::monitor::sink::moveKeeping(src.fd, target.fd));
+
+        // Kept, closable again, and no longer passed to children
+        DWORD flags = 0;
+        REQUIRE(::GetHandleInformation(cached, &flags));
+        REQUIRE((flags & HANDLE_FLAG_PROTECT_FROM_CLOSE) == 0);
+        REQUIRE((flags & HANDLE_FLAG_INHERIT) == 0);
+
+        // What is written through the kept handle reaches the target's
+        // file; what is written to the descriptor now reaches src's
+        REQUIRE(writeHandle(cached, "through the kept handle\n"));
+        REQUIRE(::_write(target.fd, "through the descriptor\n", 23) == 23);
+        ::CloseHandle(cached);
+        ::_close(target.fd);
+        target.fd = -1;
+        ::_close(src.fd);
+        src.fd = -1;
+        REQUIRE(target.read() == "through the kept handle\n");
+        REQUIRE(src.read() == "through the descriptor\n");
+    }
+}
+#endif
