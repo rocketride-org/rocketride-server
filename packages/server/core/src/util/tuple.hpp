@@ -123,7 +123,7 @@ template <typename F, typename... Ts, size_t... Is>
 void forEach(const std::tuple<Ts...> &tuple, F &&func,
              std::index_sequence<Is...>) noexcept(false) {
     using expander = int[];
-    (void)expander{0, ((void)func(get<Is>(tuple)), 0)...};
+    (void)expander{0, ((void)func(std::get<Is>(tuple)), 0)...};
 }
 
 template <typename F, typename... Ts>
@@ -136,7 +136,7 @@ template <typename F, typename... Ts, size_t... Is>
 void forEach(std::tuple<Ts...> &tuple, F &&func,
              std::index_sequence<Is...>) noexcept(false) {
     using expander = int[];
-    (void)expander{0, ((void)func(get<Is>(tuple)), 0)...};
+    (void)expander{0, ((void)func(std::get<Is>(tuple)), 0)...};
 }
 
 template <typename F, typename... Ts>
@@ -150,7 +150,7 @@ template <typename F, typename... Ts1, typename... Ts2, size_t... Is>
 void forEach(const std::tuple<Ts1...> &tuple1, const std::tuple<Ts2...> &tuple2, F &&func,
              std::index_sequence<Is...>) noexcept(false) {
     using expander = int[];
-    (void)expander{0, ((void)func(get<Is>(tuple1), get<Is>(tuple2)), 0)...};
+    (void)expander{0, ((void)func(std::get<Is>(tuple1), std::get<Is>(tuple2)), 0)...};
 }
 
 template <typename F, typename... Ts1, typename... Ts2>

@@ -256,7 +256,7 @@ private:
     static auto lockInstanceMap() noexcept {
         static async::Mutex mutex = {};
         static InstanceMap instances = {};
-        return makePair(std::unique_lock{mutex}, makeRef(instances));
+        return std::make_pair(std::unique_lock{mutex}, std::ref(instances));
     }
 
     // Adds a tracked instance
@@ -281,7 +281,7 @@ private:
                 instances.emplace(key, Instance{location, _mv(render)}).first;
 
         ASSERT(instances.find(key) != instances.end());
-        return makePair(key, makeRef(iter->second));
+        return std::make_pair(key, std::ref(iter->second));
     }
 
     // Removes an instance from the tracked instance list
@@ -293,7 +293,7 @@ private:
         ASSERT(iter != instances.end());
         auto info = _mv(iter->second);
         instances.erase(iter);
-        return makePair(ptr, _mv(info));
+        return std::make_pair(ptr, _mv(info));
     }
 
 public:

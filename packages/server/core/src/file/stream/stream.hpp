@@ -255,7 +255,7 @@ private:
         auto ctx = m_stream.map(m_mode, requestedOffset, requestedSize);
         if (!ctx) return ctx.ccode();
 
-        return makeRef(m_mappings.emplace_back(_mv(*ctx)));
+        return std::ref(m_mappings.emplace_back(_mv(*ctx)));
     }
 
     void unmap() noexcept {

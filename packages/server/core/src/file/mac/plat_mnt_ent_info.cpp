@@ -39,7 +39,7 @@ namespace rocketride::file {
 
 // Obtain refreshed information about the mounted file systems
 std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept {
-    auto result = makeShared<MntEntInfoCache>();
+    auto result = std::make_shared<MntEntInfoCache>();
     // TBD remove the related functions, not used anywhere
     return result;
 }

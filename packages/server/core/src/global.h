@@ -79,26 +79,6 @@ namespace rocketride {
 using AlwaysT = std::enable_if_t<true>;
 
 template <typename T>
-_const auto makeRef(T &&arg) noexcept {
-    return std::ref(std::forward<T>(arg));
-}
-
-template <typename T, typename V>
-inline auto holds(V &&variant) noexcept {
-    return std::holds_alternative<T>(variant);
-}
-
-template <typename T, typename V>
-inline auto getIf(V &variant) noexcept {
-    return std::get_if<T>(&variant);
-}
-
-template <typename T, typename V>
-inline auto get(V &&variant) noexcept {
-    return std::get<T>(variant);
-}
-
-template <typename T>
 constexpr auto MaxValue = std::numeric_limits<T>::max();
 
 template <typename T>
@@ -130,16 +110,6 @@ using PolyFlatSet = ::fc::flat_set<PmrVector<T>, Compare>;
 using namespace std::placeholders;
 
 // Useful smart ptr helpers
-template <typename T, typename... Args>
-auto makeUnique(Args &&...args) noexcept(false) {
-    return std::make_unique<T>(std::forward<Args>(args)...);
-}
-
-template <typename T, typename... Args>
-auto makeShared(Args &&...args) noexcept(false) {
-    return std::make_shared<T>(std::forward<Args>(args)...);
-}
-
 template <typename T, typename Callback>
 auto makeUniqueCb(Callback &&cb) noexcept(false) {
     return std::make_unique<T>(cb());
@@ -148,22 +118,6 @@ auto makeUniqueCb(Callback &&cb) noexcept(false) {
 template <typename T, typename Callback>
 auto makeSharedCb(Callback &&cb) noexcept(false) {
     return std::make_shared<T>(cb());
-}
-
-template <typename First, typename Second>
-constexpr decltype(auto) makePair(First &&first, Second &&second) noexcept {
-    return std::make_pair(std::forward<First>(first),
-                          std::forward<Second>(second));
-}
-
-template <typename... Args>
-constexpr auto makeTuple(Args &&...args) noexcept {
-    return std::make_tuple(std::forward<Args>(args)...);
-}
-
-template <typename T, typename F>
-constexpr auto staticPtrCast(F &&from) noexcept {
-    return std::static_pointer_cast<T>(std::forward<F>(from));
 }
 
 template <typename T, typename F>

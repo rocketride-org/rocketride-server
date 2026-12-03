@@ -195,7 +195,7 @@ private:
         }
 
         // Allocate the connection
-        auto conn = makeShared<net::rpc::Connection>();
+        auto conn = std::make_shared<net::rpc::Connection>();
         if (!conn)
             return APERR(Ec::InvalidRpc, "Unable to create a connection");
 

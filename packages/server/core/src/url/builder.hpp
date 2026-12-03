@@ -99,7 +99,7 @@ struct Builder final {
     decltype(auto) operator<<(ParameterValue<T> &&attrib) noexcept {
         auto v = _ts(attrib.val);
         auto [iter, inserted] = m_parameters.emplace(
-            makePair(_mv(attrib.key), encode(_ts(attrib.val))));
+            std::make_pair(_mv(attrib.key), encode(_ts(attrib.val))));
         ASSERTD_MSG(inserted, "Duplicate URL query parameter", iter->first);
         return *this;
     }

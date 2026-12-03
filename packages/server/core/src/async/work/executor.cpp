@@ -39,7 +39,7 @@ ErrorOr<Item> Executor::submit(Location location, Text name,
                                Callback &&cb) noexcept {
     if (async::cancelled()) return async::cancelled(_location);
 
-    auto work = makeShared<ItemCtx>(*this, location, _mv(name), _mv(cb));
+    auto work = std::make_shared<ItemCtx>(*this, location, _mv(name), _mv(cb));
 
     if (auto ec = work->setState(ItemState::Submit)) {
         auto ccode = APERRT(ec, "Failed to set task state", work);
