@@ -112,12 +112,12 @@ struct WinPathApi {
     //		2 - the prefix to return to the FilePath if not empty
     //			(otherwise the detected prefix is returned)
     _const std::array PrefixList{
-        makeTuple(LongUncPrefix, PathType::UNC, ViewType{}),
-        makeTuple(LongSnapPrefix, PathType::SNAP, LongPrefix),
-        makeTuple(LongPrefix, PathType::INVALID, ViewType{}),
-        makeTuple(UncPrefix, PathType::UNC, ViewType{}),
-        makeTuple(DevicePrefix, PathType::DEVICE, ViewType{}),
-        makeTuple(SharePrefix, PathType::SHARE, ViewType{})};
+        std::make_tuple(LongUncPrefix, PathType::UNC, ViewType{}),
+        std::make_tuple(LongSnapPrefix, PathType::SNAP, LongPrefix),
+        std::make_tuple(LongPrefix, PathType::INVALID, ViewType{}),
+        std::make_tuple(UncPrefix, PathType::UNC, ViewType{}),
+        std::make_tuple(DevicePrefix, PathType::DEVICE, ViewType{}),
+        std::make_tuple(SharePrefix, PathType::SHARE, ViewType{})};
 
     // Called when a FilePath is constructed, for windows we use this
     // time to upper case any drive letters in the path

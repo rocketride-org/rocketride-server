@@ -66,7 +66,7 @@ struct Listener : Catch::EventListenerBase {
     }
 
     static auto currentPrefix() noexcept {
-        return makePair(lock(), TextView{m_prefix});
+        return std::make_pair(lock(), TextView{m_prefix});
     }
 
 private:

@@ -64,7 +64,7 @@ public:
 
             LOGT("Next {} isDir", name, entry.isDir);
 
-            return makePair(_mv(name), _mv(entry));
+            return std::make_pair(_mv(name), _mv(entry));
         } else {
             StrType name{m_path.get_allocator()};
 

@@ -685,7 +685,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
 
         // A RELEASED SLOT IS NOT JOINED. The server releases a control's
         // slots when its configuration changed, and a release can only MARK
-        // one a binding still holds (releaseGlobals, GlobalSlot::released):
+        // one a binding still std::holds_alternative (releaseGlobals, GlobalSlot::released):
         // it is retired by whichever binding lets go of it last. Until then
         // the slot was still this key's entry in the map, so a claim arriving
         // in that window joined it and ran on the configuration the slot was

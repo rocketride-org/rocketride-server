@@ -344,7 +344,7 @@ private:
         size_t pageSize = pages.size() > 0 ? std::get<2>(pages[0]) : 0;
         return PaginatedVector<Type>(
             pageSize,
-            makeShared<PaginatedVectorWordDBDataSupplier<Type>,
+            std::make_shared<PaginatedVectorWordDBDataSupplier<Type>,
                        typename PaginatedVectorWordDBDataSupplier<Type>::Pages>(
                 _mv(pages)));
     }
