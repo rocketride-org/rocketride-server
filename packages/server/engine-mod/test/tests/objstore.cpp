@@ -54,6 +54,12 @@
 #include "../test.h"
 #include "egress/standin.hpp"
 
+#if !ROCKETRIDE_PLAT_WIN
+    // UntrustedTls waits on its listener with select(); the stand-in no
+    // longer brings this header in (it polls)
+    #include <sys/select.h>
+#endif
+
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
