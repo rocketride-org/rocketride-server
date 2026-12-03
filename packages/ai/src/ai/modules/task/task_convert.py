@@ -409,14 +409,23 @@ def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List
     in the file, never read, so its values say nothing about where the pipe
     runs.
 
+    A dotted ``key`` (``parameters.url``) is a path instead: read at exactly
+    that path of the stored config, segment by segment through objects only,
+    whatever the node's schema declares now (a C++ node whose ``parameters``
+    all moved to its connection has no group left to read them through). A
+    missing segment, or one that is no object, holds no value.
+
     Args:
         config: The stored config.
-        key: The key's short name.
+        key: The key's short name, or a dotted path.
         active: The names of the blocks that take effect (``_Component.active_blocks``).
 
     Returns:
         The values found, in no particular order.
     """
+    if '.' in key:
+        value = _get_path(config, key)
+        return [] if value is None else [value]
     found: List[Any] = []
     for name, value in config.items():
         if not isinstance(name, str):
@@ -519,9 +528,9 @@ class _Component:
         of converting it onto the provider: such a pipe never silently runs
         somewhere else. Each rule names a ``key``, matched as a dropped key is
         (at the root, by its short name, or inside a profile- or branch-named
-        block), and either the values that are refused (``in``) or the only
-        ones that are not (``notIn``; an empty value, the default, is never
-        refused by it). Strings compare trimmed, case-insensitive and without a
+        block; a dotted key is a path, see ``_values_named``), and either the
+        values that are refused (``in``) or the only ones that are not
+        (``notIn``; an empty value, the default, is never refused by it). Strings compare trimmed, case-insensitive and without a
         trailing slash. Applies to a current config and an old one alike.
 
         Args:
@@ -561,7 +570,8 @@ class _Component:
         A key the node dropped whose value said WHERE requests went (a region, a
         server's URL) is never dropped silently: the conversion reports the
         value it held, so the person who picks the node's connection picks one
-        for that place. Each rule names a ``key``, matched as a dropped key is,
+        for that place. Each rule names a ``key``, matched as a dropped key is
+        (a dotted key is a path, see ``_values_named``),
         and a ``message`` in which ``{value}`` stands for the stored value
         (trimmed; a URL without its userinfo, query or fragment, see
         ``_named_value``). One message per distinct non-empty value. Applies

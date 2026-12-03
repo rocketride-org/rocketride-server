@@ -889,6 +889,56 @@ def test_a_key_inside_a_schema_group_is_refused_and_named():
     assert 'this pipe used region cn' in [w['message'] for w in named.warnings]
 
 
+def test_a_dotted_key_is_read_at_exactly_that_path():
+    # A C++ node whose parameters all moved to its connection has no group left to read the old
+    # values through: a rule names the path the old value sat at, whatever the schema declares
+    rules = {
+        'dropped': ['apikey', 'parameters'],
+        'refuse': [{'key': 'parameters.serverbase', 'notIn': ['https://api.example.com/v1'], 'message': REFUSED}],
+        'warn': [{'key': 'parameters.region', 'message': 'this pipe used region {value}'}],
+    }
+
+    # A dotted warn fires with its value, redacted as a plain key's is
+    result, kept = _provider({'model': 'm', 'parameters': {'region': ' cn '}}, **rules)
+    assert not result.errors and kept == {'model': 'm'}
+    assert 'this pipe used region cn' in [w['message'] for w in result.warnings]
+    result, _ = _provider(
+        {'model': 'm', 'parameters': {'region': 'https://u:secret@host.example/r?k=x'}},
+        **{**rules, 'warn': [{'key': 'parameters.region', 'message': 'used {value}'}]},
+    )
+    assert 'used https://host.example/r' in [w['message'] for w in result.warnings]
+
+    # A dotted refuse refuses, and leaves the pipe as saved
+    config = {'model': 'm', 'parameters': {'serverbase': 'http://localhost:8000/v1'}}
+    result, kept = _provider(config, **rules)
+    assert [e['message'] for e in result.errors] == [REFUSED] and kept == config
+
+    # A missing path, an empty value, or a path through a non-object is silent
+    for config in (
+        {'model': 'm'},
+        {'model': 'm', 'parameters': {}},
+        {'model': 'm', 'parameters': {'serverbase': '', 'region': ''}},
+        {'model': 'm', 'parameters': 'not an object'},
+        {'model': 'm', 'region': 'cn', 'serverbase': 'http://localhost:8000/v1'},
+    ):
+        result, _ = _provider(config, **rules)
+        assert not result.errors, config
+        assert not any('used region' in w['message'] for w in result.warnings), config
+
+
+def test_a_plain_key_is_not_read_as_a_path():
+    # A plain key keeps reading the root and the active blocks only: a stored parameters
+    # block the schema declares no group for is not one of them
+    rules = {
+        'dropped': ['apikey', 'parameters', 'region'],
+        'warn': [{'key': 'region', 'message': 'this pipe used region {value}'}],
+    }
+    result, _ = _provider({'model': 'm', 'region': 'cn'}, **rules)
+    assert 'this pipe used region cn' in [w['message'] for w in result.warnings]
+    result, _ = _provider({'model': 'm', 'parameters': {'region': 'cn'}}, **rules)
+    assert not any('used region' in w['message'] for w in result.warnings)
+
+
 def test_a_malformed_warn_rule_is_skipped():
     config = {'model': 'm', 'region': 'cn'}
     for warn in (7, ['x'], [{'key': 'region'}], [{'key': 'region', 'message': 'names nothing'}]):
