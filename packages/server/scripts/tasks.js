@@ -1307,13 +1307,33 @@ function makeCopyTestDataAction() {
 					}
 				}
 			}
+
+			// Staged for this invocation: the run actions after it stage nothing more
+			ctx._testDataStaged = Promise.resolve();
 		},
 	};
+}
+
+/**
+ * Stage the test binaries and data into dist before a test binary runs (R317).
+ *
+ * The binaries run from dist, so a run action invoked on its own (without
+ * server:copy-test-data before it) ran whatever binary an earlier copy left
+ * there. Staged once per builder invocation: actions running in parallel share
+ * the one copy, and none copies while another's binary runs.
+ *
+ * @param {object} ctx - The invocation's shared context.
+ * @param {object} task - The calling task, for its output.
+ */
+async function stageTestData(ctx, task) {
+	if (!ctx._testDataStaged) ctx._testDataStaged = makeCopyTestDataAction().run(ctx, task);
+	await ctx._testDataStaged;
 }
 
 function makeRunAptestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
+			await stageTestData(ctx, task);
 			const exe = path.join(DIST_DIR, getExecName('aptest'));
 			const args = [...(options.catch || [])];
 			if (options.trace?.length) {
@@ -1327,8 +1347,13 @@ function makeRunAptestAction(options = {}) {
 function makeRunEngtestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
+			await stageTestData(ctx, task);
 			const exe = path.join(DIST_DIR, getExecName('engtest'));
-			const args = [...(options.catch || [])];
+			// engtest reads its Catch arguments from --testArgs only (engine-lib
+			// test/main.cpp, split on whitespace) and passes nothing else to
+			// Catch, so a bare --catch value was dropped and the whole suite ran
+			// (R317). aptest and nodetest pass their argv to Catch as given
+			const args = options.catch?.length ? [`--testArgs=${options.catch.join(' ')}`] : [];
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
 			}
@@ -1340,6 +1365,7 @@ function makeRunEngtestAction(options = {}) {
 function makeRunNodetestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
+			await stageTestData(ctx, task);
 			const exe = path.join(DIST_DIR, getExecName('nodetest'));
 			const args = [...(options.catch || [])];
 			if (options.trace?.length) {
