@@ -36,7 +36,9 @@ object of up to five conditions, all of which must hold:
 - ``header``: ``{name: regex}``, each anchored (``^``) and matched against
   every value the request carries for that header.
 - ``query``: ``{name: regex}``: a query parameter that must be there, each of
-  its values (decoded) matched as a header's are. Azure's container is a
+  its values (decoded) matched as a header's are. A deny rule also reads each
+  name and value trimmed, as a server that trims them does (``legalhold%20``
+  is ``legalhold``); so does a deny rule's ``queryNames``. Azure's container is a
   container only with ``restype=container``: ``{"restype": "^container$"}``.
 - ``queryNames``: a regex every query parameter's name must match for an
   allow rule (a request with no query matches), and one name is enough for
@@ -948,6 +950,34 @@ def query_pairs(query: str) -> List[Tuple[str, str]]:
     return pairs
 
 
+#: What a server may trim from a query name or value besides whitespace
+#: (``str.strip``'s: a space, a no-break space, a NEL and the rest): a
+#: zero-width space and a byte-order mark, which .NET's Trim took until 4.0.
+_TRIMMED_TOO = '\u200b\ufeff'
+
+
+def trimmed(text: str) -> str:
+    """
+    A query name or value as a server that trims it reads it.
+
+    A ``$``-anchored deny (``^legalhold$``) would miss ``legalhold%20``,
+    ``legalhold%C2%A0`` or ``legalhold%C2%85`` (none a control character,
+    so not refused first), which a server trimming the value reads as
+    ``legalhold``; a deny rule reads the trimmed form as well (R338).
+
+    Args:
+        text: The decoded name or value.
+
+    Returns:
+        It without leading or trailing whitespace, zero-width spaces or byte-order marks.
+    """
+    while True:
+        cut = text.strip().strip(_TRIMMED_TOO)
+        if cut == text:
+            return cut
+        text = cut
+
+
 def holds_control(text: str) -> bool:
     """
     Whether text holds a control character: U+0000 to U+001F, or U+007F.
@@ -1050,9 +1080,20 @@ class Matcher:
 
         Returns:
             False when a deny rule matches; else, with an allow list, whether
-            one of its rules matches; else whether the type has no scopes.
+            one of its rules matches; else whether the type has no scopes. A
+            deny rule is tried on the query as sent and with each name and
+            value :func:`trimmed`, as a server that trims them reads it, so
+            a trailing space cannot slip past one; an allow rule reads the
+            query as sent alone, so a trimmed spelling never widens what it
+            allows.
         """
-        if any(rule.matches(method, path, header_values, every=False, query=query) for rule in self.deny):
+        forms = [list(query)]
+        read = [(trimmed(name), trimmed(value)) for name, value in query]
+        if read != forms[0]:
+            forms.append(read)
+        if any(
+            rule.matches(method, path, header_values, every=False, query=pairs) for pairs in forms for rule in self.deny
+        ):
             return False
         if self.allow is not None:
             return any(rule.matches(method, path, header_values, every=True, query=query) for rule in self.allow)
