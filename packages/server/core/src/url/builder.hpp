@@ -98,8 +98,7 @@ struct Builder final {
     template <typename T>
     decltype(auto) operator<<(ParameterValue<T> &&attrib) noexcept {
         auto v = _ts(attrib.val);
-        auto [iter, inserted] = m_parameters.emplace(
-            std::make_pair(std::move(attrib.key), encode(_ts(attrib.val))));
+        auto [iter, inserted] = m_parameters.emplace(std::make_pair(std::move(attrib.key), encode(_ts(attrib.val))));
         ASSERTD_MSG(inserted, "Duplicate URL query parameter", iter->first);
         return *this;
     }

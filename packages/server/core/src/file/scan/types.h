@@ -31,23 +31,18 @@ namespace rocketride::file {
 // a TextChr version in the root file namespace, best of both
 // worlds
 namespace scan {
-template <typename ChrT, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::File>
+template <typename ChrT, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::File>
 using FileScanner = Scanner<ChrT, AllocT, LevelT, File>;
 
 #if ROCKETRIDE_PLAT_WIN
-template <typename ChrT, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::Volume>
+template <typename ChrT, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::Volume>
 using VolumeScanner = Scanner<ChrT, AllocT, LevelT, Volume>;
-template <typename ChrT, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::Volume>
+template <typename ChrT, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::Volume>
 using VolumeMountPointScanner = Scanner<ChrT, AllocT, LevelT, VolumeMountPoint>;
-template <typename ChrT, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::Volume>
+template <typename ChrT, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::Volume>
 using DriveLetterScanner = Scanner<ChrT, AllocT, LevelT, DriveLetter>;
 #else
-template <typename ChrT, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::Volume>
+template <typename ChrT, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::Volume>
 using MountPointScanner = Scanner<ChrT, AllocT, LevelT, MountPoint>;
 #endif
 }  // namespace scan

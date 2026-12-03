@@ -74,32 +74,24 @@ TEST_CASE("json::convert") {
         Value json;
 
         struct ReturnsSuccess {
-            static Error __fromJson(ReturnsSuccess &,
-                                    const Value &) noexcept {
-                return {};
-            }
+            static Error __fromJson(ReturnsSuccess &, const Value &) noexcept { return {}; }
         };
         REQUIRE(_fjc<ReturnsSuccess>(json));
 
         struct ReturnsError {
-            static Error __fromJson(ReturnsError &,
-                                    const Value &) noexcept {
+            static Error __fromJson(ReturnsError &, const Value &) noexcept {
                 return APERR(Ec::InvalidJson, "Invalid");
             }
         };
         REQUIRE_FALSE(_fjc<ReturnsError>(json));
 
         struct ThrowsNothing {
-            static ThrowsNothing __fromJson(const Value &) noexcept(
-                false) {
-                return ThrowsNothing();
-            }
+            static ThrowsNothing __fromJson(const Value &) noexcept(false) { return ThrowsNothing(); }
         };
         REQUIRE(_fjc<ThrowsNothing>(json));
 
         struct ThrowsException {
-            static ThrowsException __fromJson(const Value &) noexcept(
-                false) {
+            static ThrowsException __fromJson(const Value &) noexcept(false) {
                 APERR_THROW(Ec::InvalidJson, "Invalid");
             }
         };
@@ -154,63 +146,48 @@ TEST_CASE("json::convert") {
     }
 
     SECTION("Value to String") {
-        auto compareStrs = [](const JSONCPP_STRING &left,
-                              const JSONCPP_STRING &right) {
+        auto compareStrs = [](const JSONCPP_STRING &left, const JSONCPP_STRING &right) {
             auto epsilon = 0.01;
             return std::abs(_fs<double>(left) - _fs<double>(right)) < epsilon;
         };
 
         REQUIRE(json::valueToString(json::Int{-899}) == JSONCPP_STRING{"-899"});
 
-        REQUIRE(json::valueToString(json::Int{895559}) ==
-                JSONCPP_STRING{"895559"});
+        REQUIRE(json::valueToString(json::Int{895559}) == JSONCPP_STRING{"895559"});
 
         REQUIRE(json::valueToString(json::Int{0}) == JSONCPP_STRING{"0"});
 
-        REQUIRE_FALSE(json::valueToString(static_cast<json::UInt>(-899)) ==
-                      JSONCPP_STRING{"-899"});
+        REQUIRE_FALSE(json::valueToString(static_cast<json::UInt>(-899)) == JSONCPP_STRING{"-899"});
 
-        REQUIRE(json::valueToString(json::UInt{895559}) ==
-                JSONCPP_STRING{"895559"});
+        REQUIRE(json::valueToString(json::UInt{895559}) == JSONCPP_STRING{"895559"});
 
         REQUIRE(json::valueToString(json::UInt{0}) == JSONCPP_STRING{"0"});
 
         // Cannot compare directly to double string due to precision loss
-        REQUIRE(
-            compareStrs(json::valueToString(0.001), JSONCPP_STRING("0.001")));
+        REQUIRE(compareStrs(json::valueToString(0.001), JSONCPP_STRING("0.001")));
 
-        REQUIRE(compareStrs(json::valueToString(-20.005),
-                            JSONCPP_STRING("-20.005")));
+        REQUIRE(compareStrs(json::valueToString(-20.005), JSONCPP_STRING("-20.005")));
 
-        REQUIRE(compareStrs(json::valueToString(890031.0000045),
-                            JSONCPP_STRING("890031.0000045")));
+        REQUIRE(compareStrs(json::valueToString(890031.0000045), JSONCPP_STRING("890031.0000045")));
 
         const char *oldLocale = setlocale(LC_NUMERIC, nullptr);
 
         const char *locale = "fr_FR";
         setlocale(LC_NUMERIC, locale);
-        REQUIRE(
-            compareStrs(json::valueToString(31.405), JSONCPP_STRING("31.405")));
+        REQUIRE(compareStrs(json::valueToString(31.405), JSONCPP_STRING("31.405")));
 
         locale = "ru_RU";
         setlocale(LC_NUMERIC, locale);
-        REQUIRE(
-            compareStrs(json::valueToString(992.45), JSONCPP_STRING("992.45")));
+        REQUIRE(compareStrs(json::valueToString(992.45), JSONCPP_STRING("992.45")));
 
         setlocale(LC_NUMERIC, oldLocale);
 
         if constexpr (std::numeric_limits<double>::is_iec559) {
-            REQUIRE(
-                json::valueToString(std::numeric_limits<double>::quiet_NaN()) ==
-                JSONCPP_STRING("null"));
+            REQUIRE(json::valueToString(std::numeric_limits<double>::quiet_NaN()) == JSONCPP_STRING("null"));
 
-            REQUIRE(
-                json::valueToString(std::numeric_limits<double>::infinity()) ==
-                JSONCPP_STRING("1e+9999"));
+            REQUIRE(json::valueToString(std::numeric_limits<double>::infinity()) == JSONCPP_STRING("1e+9999"));
 
-            REQUIRE(
-                json::valueToString(-std::numeric_limits<double>::infinity()) ==
-                JSONCPP_STRING("-1e+9999"));
+            REQUIRE(json::valueToString(-std::numeric_limits<double>::infinity()) == JSONCPP_STRING("-1e+9999"));
         }
 
         REQUIRE(json::valueToString(false) == JSONCPP_STRING("false"));
@@ -219,26 +196,20 @@ TEST_CASE("json::convert") {
 
         REQUIRE(json::valueToQuotedString(nullptr) == JSONCPP_STRING(""));
 
-        REQUIRE(json::valueToQuotedString("Hello World") ==
-                JSONCPP_STRING(R"("Hello World")"));
+        REQUIRE(json::valueToQuotedString("Hello World") == JSONCPP_STRING(R"("Hello World")"));
 
-        REQUIRE(json::valueToQuotedString(R"("Hello World")") ==
-                JSONCPP_STRING("\"\\\"Hello World\\\"\""));
+        REQUIRE(json::valueToQuotedString(R"("Hello World")") == JSONCPP_STRING("\"\\\"Hello World\\\"\""));
 
         // Test escaped sequence variants
         {
-            auto escSequenceChars =
-                std::array{'\"', '\\', '\b', '\f', '\n', '\r', '\t'};
-            auto expectedEscChars =
-                std::array{'\"', '\\', 'b', 'f', 'n', 'r', 't'};
+            auto escSequenceChars = std::array{'\"', '\\', '\b', '\f', '\n', '\r', '\t'};
+            auto expectedEscChars = std::array{'\"', '\\', 'b', 'f', 'n', 'r', 't'};
             for (size_t i = 0; i < escSequenceChars.size(); ++i) {
                 auto escapeStr = std::string(1, escSequenceChars[i]);
                 auto expectedEscapeStr = std::string(1, expectedEscChars[i]);
                 auto normal = "Hello" + escapeStr + "World" + escapeStr;
-                auto quoted = "\"Hello\\" + expectedEscapeStr + "World\\" +
-                              expectedEscapeStr + "\"";
-                REQUIRE(json::valueToQuotedString(normal.c_str()) ==
-                        JSONCPP_STRING(quoted));
+                auto quoted = "\"Hello\\" + expectedEscapeStr + "World\\" + expectedEscapeStr + "\"";
+                REQUIRE(json::valueToQuotedString(normal.c_str()) == JSONCPP_STRING(quoted));
             }
         }
 
@@ -247,8 +218,7 @@ TEST_CASE("json::convert") {
             auto strWithCtrlChar = "Hello" + std::string(1, 2) + "World";
             auto quoted = R"("Hello\u0002World")";
 
-            REQUIRE(json::valueToQuotedString(strWithCtrlChar.c_str()) ==
-                    JSONCPP_STRING(quoted));
+            REQUIRE(json::valueToQuotedString(strWithCtrlChar.c_str()) == JSONCPP_STRING(quoted));
         }
     }
 }

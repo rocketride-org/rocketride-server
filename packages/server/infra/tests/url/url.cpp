@@ -91,17 +91,17 @@ TEST_CASE("url::url") {
         }
 
         SECTION("encoded tls bobo query") {
-            auto url = Url{
-                "bobo://localhost.rocketride.com:9545/"
-                "pipe.6c499452-root-4553-8eb9-6b26179dd55b.00000000.scan?"
-                "bufferSize=10MB&maxIoSize=256KB&secure=true&tlsCaFile=C%3A%"
-                "5Ccode%5Crocketride%5Crocketride-app%5Cbuild%5Crocketride%"
-                "5Cdebug%5Capp%5Cserver%5Ccertificates%5Clocal-ca.pem&"
-                "tlsKeyFile=C%3A%5Ccode%5Crocketride%5Crocketride-app%5Cbuild%"
-                "5Crocketride%5Cdebug%5Capp%5Cserver%5Ccertificates%"
-                "5Clocalhost-key.pem&tlsCertFile=C%3A%5Ccode%5Crocketride%"
-                "5Crocketride-app%5Cbuild%5Crocketride%5Cdebug%5Capp%5Cserver%"
-                "5Ccertificates%5Clocalhost-cert.pem"};
+            auto url =
+                Url{"bobo://localhost.rocketride.com:9545/"
+                    "pipe.6c499452-root-4553-8eb9-6b26179dd55b.00000000.scan?"
+                    "bufferSize=10MB&maxIoSize=256KB&secure=true&tlsCaFile=C%3A%"
+                    "5Ccode%5Crocketride%5Crocketride-app%5Cbuild%5Crocketride%"
+                    "5Cdebug%5Capp%5Cserver%5Ccertificates%5Clocal-ca.pem&"
+                    "tlsKeyFile=C%3A%5Ccode%5Crocketride%5Crocketride-app%5Cbuild%"
+                    "5Crocketride%5Cdebug%5Capp%5Cserver%5Ccertificates%"
+                    "5Clocalhost-key.pem&tlsCertFile=C%3A%5Ccode%5Crocketride%"
+                    "5Crocketride-app%5Cbuild%5Crocketride%5Cdebug%5Capp%5Cserver%"
+                    "5Ccertificates%5Clocalhost-cert.pem"};
             REQUIRE(url.valid());
             REQUIRE(url.lookup("bufferSize") == "10MB");
             REQUIRE(url.lookup("maxIoSize") == "256KB");
@@ -127,18 +127,17 @@ TEST_CASE("url::url") {
                     "app\\build\\rocketride\\debug\\app\\server\\certificates\\"
                     "local-ca.pem");
             auto str = _ts(url);
-            REQUIRE(
-                str ==
-                "bobo://localhost.rocketride.com:9545/"
-                "pipe.6c499452-root-4553-8eb9-6b26179dd55b.00000000.scan?"
-                "bufferSize=10MB&maxIoSize=256KB&secure=true&tlsCaFile=C%3A%"
-                "5Ccode%5Crocketride%5Crocketride-app%5Cbuild%5Crocketride%"
-                "5Cdebug%5Capp%5Cserver%5Ccertificates%5Clocal-ca.pem&"
-                "tlsKeyFile=C%3A%5Ccode%5Crocketride%5Crocketride-app%5Cbuild%"
-                "5Crocketride%5Cdebug%5Capp%5Cserver%5Ccertificates%"
-                "5Clocalhost-key.pem&tlsCertFile=C%3A%5Ccode%5Crocketride%"
-                "5Crocketride-app%5Cbuild%5Crocketride%5Cdebug%5Capp%5Cserver%"
-                "5Ccertificates%5Clocalhost-cert.pem");
+            REQUIRE(str ==
+                    "bobo://localhost.rocketride.com:9545/"
+                    "pipe.6c499452-root-4553-8eb9-6b26179dd55b.00000000.scan?"
+                    "bufferSize=10MB&maxIoSize=256KB&secure=true&tlsCaFile=C%3A%"
+                    "5Ccode%5Crocketride%5Crocketride-app%5Cbuild%5Crocketride%"
+                    "5Cdebug%5Capp%5Cserver%5Ccertificates%5Clocal-ca.pem&"
+                    "tlsKeyFile=C%3A%5Ccode%5Crocketride%5Crocketride-app%5Cbuild%"
+                    "5Crocketride%5Cdebug%5Capp%5Cserver%5Ccertificates%"
+                    "5Clocalhost-key.pem&tlsCertFile=C%3A%5Ccode%5Crocketride%"
+                    "5Crocketride-app%5Cbuild%5Crocketride%5Cdebug%5Capp%5Cserver%"
+                    "5Ccertificates%5Clocalhost-cert.pem");
         }
     }
     SECTION("://") {
@@ -207,31 +206,26 @@ TEST_CASE("url::url") {
 TEST_CASE("url::url/APPLAT-6771", "[.]") {
     SECTION("special characters") {
         SECTION("ctor") {
-            auto url = Url{"bobo", "john/smith/?-in-folder-name/?-in-file-name",
-                           "key1=value1&key2=value2"};
+            auto url = Url{"bobo", "john/smith/?-in-folder-name/?-in-file-name", "key1=value1&key2=value2"};
             REQUIRE(_ts(url) ==
                     "bobo://john/smith/%3F-in-folder-name/"
                     "%3F-in-file-name?key1=value1&key2=value2");
-            REQUIRE(url.fullpath() ==
-                    "john/smith/?-in-folder-name/?-in-file-name");
+            REQUIRE(url.fullpath() == "john/smith/?-in-folder-name/?-in-file-name");
             REQUIRE(url.queryString() == "key1=value1&key2=value2");
         }
 
         SECTION("setPath") {
-            auto url =
-                Url{"bobo", "john/smith/bobo", "key1=value1&key2=value2"};
+            auto url = Url{"bobo", "john/smith/bobo", "key1=value1&key2=value2"};
             url = url.setPath("john/smith/?-in-folder-name/?-in-file-name");
             REQUIRE(_ts(url) ==
                     "bobo://john/smith/%3F-in-folder-name/"
                     "%3F-in-file-name?key1=value1&key2=value2");
-            REQUIRE(url.fullpath() ==
-                    "john/smith/?-in-folder-name/?-in-file-name");
+            REQUIRE(url.fullpath() == "john/smith/?-in-folder-name/?-in-file-name");
             REQUIRE(url.queryString() == "key1=value1&key2=value2");
         }
 
         SECTION("setFileName") {
-            auto url =
-                Url{"bobo", "john/smith/bobo", "key1=value1&key2=value2"};
+            auto url = Url{"bobo", "john/smith/bobo", "key1=value1&key2=value2"};
             url = url.setFileName("?-in-file-name");
             REQUIRE(_ts(url) == "bobo://john/smith/%3F-in-file-name");
             REQUIRE(url.fullpath() == "john/smith/?-in-file-name");
@@ -244,18 +238,14 @@ TEST_CASE("url::url/APPLAT-6771", "[.]") {
             REQUIRE(_ts(url) ==
                     "bobo://john/smith/%3F-in-folder-name/"
                     "%3F-in-file-name?key1=value1&key2=value2");
-            REQUIRE(url.fullpath() ==
-                    "john/smith/?-in-folder-name/?-in-file-name");
+            REQUIRE(url.fullpath() == "john/smith/?-in-folder-name/?-in-file-name");
             REQUIRE(url.queryString() == "key1=value1&key2=value2");
         }
 
         SECTION("parent") {
-            auto url = Url{"bobo", "john/smith/?-in-folder-name/?-in-file-name",
-                           "key1=value1&key2=value2"};
+            auto url = Url{"bobo", "john/smith/?-in-folder-name/?-in-file-name", "key1=value1&key2=value2"};
             url = url.parent();
-            REQUIRE(
-                _ts(url) ==
-                "bobo://john/smith/%3F-in-folder-name?key1=value1&key2=value2");
+            REQUIRE(_ts(url) == "bobo://john/smith/%3F-in-folder-name?key1=value1&key2=value2");
             REQUIRE(url.fullpath() == "john/smith/?-in-folder-name");
             REQUIRE(url.queryString() == "key1=value1&key2=value2");
         }

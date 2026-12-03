@@ -53,13 +53,10 @@ static async::SharedLock &registryLock() noexcept {
 ///	@returns
 ///		The factory, or Ec::FactoryNotFound
 //-------------------------------------------------------------------------
-ErrorOr<FACTORY> Factory::findFactory(iTextView type,
-                                      iTextView name) noexcept {
+ErrorOr<FACTORY> Factory::findFactory(iTextView type, iTextView name) noexcept {
     {
         auto guard = registryLock().readLock();
-        if (auto iter = factories().find({type, name});
-            iter != factories().end())
-            return *iter;
+        if (auto iter = factories().find({type, name}); iter != factories().end()) return *iter;
     }
 
     // Not registered, so map the node declaring it and look again. Unlocked
@@ -70,17 +67,13 @@ ErrorOr<FACTORY> Factory::findFactory(iTextView type,
     // node already, and then loadNode has nothing left to do here
     {
         auto guard = registryLock().readLock();
-        if (auto iter = factories().find({type, name});
-            iter != factories().end())
-            return *iter;
+        if (auto iter = factories().find({type, name}); iter != factories().end()) return *iter;
     }
 
     // A module refused at load says why, by name
-    if (auto refusal = nodeRefusal(name); !refusal.empty())
-        return APERRL(Error, Ec::FactoryNotFound, refusal);
+    if (auto refusal = nodeRefusal(name); !refusal.empty()) return APERRL(Error, Ec::FactoryNotFound, refusal);
 
-    return APERRL(Error, Ec::FactoryNotFound,
-                  "Could not find a factory for type:", string::enclose(type),
+    return APERRL(Error, Ec::FactoryNotFound, "Could not find a factory for type:", string::enclose(type),
                   "name:", string::enclose(name));
 }
 
@@ -131,14 +124,11 @@ static async::MutexLock &nodeLock() noexcept {
 ///	@param[in]	libPath
 ///		The node's shared library
 //-------------------------------------------------------------------------
-Error Factory::registerNode(iTextView name,
-                            const file::Path &libPath) noexcept {
+Error Factory::registerNode(iTextView name, const file::Path &libPath) noexcept {
     auto guard = nodeLock().acquire();
 
-    auto [iter, inserted] = nodes().insert({(iText) name, NODE{libPath}});
-    if (!inserted)
-        return APERRL(Error, Ec::InvalidParam, "Node already registered",
-                      string::enclose(name));
+    auto [iter, inserted] = nodes().insert({(iText)name, NODE{libPath}});
+    if (!inserted) return APERRL(Error, Ec::InvalidParam, "Node already registered", string::enclose(name));
 
     LOG(Factory, "Register node", string::enclose(name), libPath);
     return Error{};
@@ -165,8 +155,7 @@ void Factory::loadNode(iTextView name) noexcept {
 
     // Skipped where the host does not share the engine module
     if (!nodeModulesSupported()) {
-        LOG(Factory, "Node", string::enclose(name),
-            "skipped, this host does not share the engine module");
+        LOG(Factory, "Node", string::enclose(name), "skipped, this host does not share the engine module");
         return;
     }
 
@@ -175,8 +164,7 @@ void Factory::loadNode(iTextView name) noexcept {
     // second init would register them twice
     for (auto &[other, entry] : nodes()) {
         if (!entry.deinit || entry.libPath != node.libPath) continue;
-        LOG(Factory, "Node", string::enclose(name), "shares", node.libPath,
-            "with", string::enclose(other));
+        LOG(Factory, "Node", string::enclose(name), "shares", node.libPath, "with", string::enclose(other));
         return;
     }
 
@@ -189,30 +177,24 @@ void Factory::loadNode(iTextView name) noexcept {
     }
 
     // Bound before either runs, so a node missing one is not half-registered
-    auto initNode =
-        plat::dynamicBind<bool()>(node.libPath, ROCKETRIDE_NODE_INIT);
+    auto initNode = plat::dynamicBind<bool()>(node.libPath, ROCKETRIDE_NODE_INIT);
     if (!initNode) {
-        LOG(Factory, "The node", node.libPath, "has no", ROCKETRIDE_NODE_INIT,
-            initNode.ccode());
+        LOG(Factory, "The node", node.libPath, "has no", ROCKETRIDE_NODE_INIT, initNode.ccode());
         return;
     }
 
-    auto deinitNode =
-        plat::dynamicBind<void()>(node.libPath, ROCKETRIDE_NODE_DEINIT);
+    auto deinitNode = plat::dynamicBind<void()>(node.libPath, ROCKETRIDE_NODE_DEINIT);
     if (!deinitNode) {
-        LOG(Factory, "The node", node.libPath, "has no",
-            ROCKETRIDE_NODE_DEINIT, deinitNode.ccode());
+        LOG(Factory, "The node", node.libPath, "has no", ROCKETRIDE_NODE_DEINIT, deinitNode.ccode());
         return;
     }
 
     // Let the node register its factories, if it was built against this
     // engine's class layout (admitNode); refused, the lookup that
     // wanted it fails with the refusal's words
-    auto abiOf =
-        plat::dynamicBind<uint64_t()>(node.libPath, ROCKETRIDE_NODE_ABI);
+    auto abiOf = plat::dynamicBind<uint64_t()>(node.libPath, ROCKETRIDE_NODE_ABI);
     bool initialized = false;
-    node.refusal = admitNode(name, node.libPath, nodeAbi(),
-                             abiOf ? *abiOf : nullptr, *initNode, initialized);
+    node.refusal = admitNode(name, node.libPath, nodeAbi(), abiOf ? *abiOf : nullptr, *initNode, initialized);
     if (!node.refusal.empty()) return;
     if (!initialized) {
         LOG(Factory, "The node", node.libPath, "failed to initialize");
@@ -254,27 +236,23 @@ void Factory::loadNode(iTextView name) noexcept {
 ///	@returns
 ///		The refusal, empty when the module was admitted and init ran
 //-------------------------------------------------------------------------
-Text Factory::admitNode(iTextView name, const file::Path &libPath,
-                        uint64_t expected, RocketrideNodeAbi abiOf,
+Text Factory::admitNode(iTextView name, const file::Path &libPath, uint64_t expected, RocketrideNodeAbi abiOf,
                         RocketrideNodeInit init, bool &initialized) noexcept {
     initialized = false;
     if (expected) {
         const uint64_t found = abiOf ? abiOf() : 0;
         if (found != expected) {
-            Text refusal =
-                abiOf ? _ts("The node module ", libPath, " for ",
-                            string::enclose(name),
-                            " was built against another engine's class "
-                            "layout (its stamp ",
-                            found, ", this engine's ", expected,
-                            "); it is refused. Rebuild it against this "
-                            "engine")
-                      : _ts("The node module ", libPath, " for ",
-                            string::enclose(name), " exports no ",
-                            ROCKETRIDE_NODE_ABI,
-                            ": it was built before the engine checked node "
-                            "layouts, against an unknown one; it is refused. "
-                            "Rebuild it against this engine");
+            Text refusal = abiOf ? _ts("The node module ", libPath, " for ", string::enclose(name),
+                                       " was built against another engine's class "
+                                       "layout (its stamp ",
+                                       found, ", this engine's ", expected,
+                                       "); it is refused. Rebuild it against this "
+                                       "engine")
+                                 : _ts("The node module ", libPath, " for ", string::enclose(name), " exports no ",
+                                       ROCKETRIDE_NODE_ABI,
+                                       ": it was built before the engine checked node "
+                                       "layouts, against an unknown one; it is refused. "
+                                       "Rebuild it against this engine");
             LOG(Always, refusal);
             return refusal;
         }
@@ -353,14 +331,11 @@ Error Factory::registerFactoryEntry(const FACTORY &factory) noexcept {
     auto guard = registryLock().writeLock();
 
     auto expansions = expand(factory);
-    if (expansions.empty())
-        return APERRL(Error, Ec::InvalidParam, "Invalid factory", factory);
+    if (expansions.empty()) return APERRL(Error, Ec::InvalidParam, "Invalid factory", factory);
 
     for (auto &expanded : expansions) {
         auto [iter, inserted] = factories().insert(expanded);
-        if (!inserted)
-            return APERRL(Error, Ec::InvalidParam, "Factory already registered",
-                          factory);
+        if (!inserted) return APERRL(Error, Ec::InvalidParam, "Factory already registered", factory);
         LOG(Factory, "Register", expanded);
     }
 

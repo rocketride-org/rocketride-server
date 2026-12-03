@@ -26,21 +26,20 @@
 // Assertion macro, logs the line, breaks into the debugger, then aborts.
 // ASSERTD, ASSERTD_MSG	<-- Always checks, debug/release
 // ASSERT, ASSERT_MSG	<-- Only checks on debug, null op on release
-#define ASSERTD_MSG(x, ...)                                               \
-    do {                                                                  \
-        if (!(x)) {                                                       \
-            ::rocketride::dev::enterDebugger(_location, "Assertion Failure:", #x, \
-                                     __VA_ARGS__);                        \
-            std::abort();                                                 \
-        }                                                                 \
+#define ASSERTD_MSG(x, ...)                                                                     \
+    do {                                                                                        \
+        if (!(x)) {                                                                             \
+            ::rocketride::dev::enterDebugger(_location, "Assertion Failure:", #x, __VA_ARGS__); \
+            std::abort();                                                                       \
+        }                                                                                       \
     } while (false)
 
-#define ASSERTD(x)                                                         \
-    do {                                                                   \
-        if (!(x)) {                                                        \
+#define ASSERTD(x)                                                                 \
+    do {                                                                           \
+        if (!(x)) {                                                                \
             ::rocketride::dev::enterDebugger(_location, "Assertion Failure:", #x); \
-            std::abort();                                                  \
-        }                                                                  \
+            std::abort();                                                          \
+        }                                                                          \
     } while (false)
 
 #if defined(ROCKETRIDE_BUILD_DEBUG)

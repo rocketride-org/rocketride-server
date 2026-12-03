@@ -31,8 +31,7 @@ namespace rocketride::string::detail {
 template <typename ArgType>
 struct PackTraits {
     using Type = std::decay_t<std::remove_cv_t<ArgType>>;
-    using TypeNoPtr =
-        std::decay_t<std::remove_cv_t<std::remove_pointer_t<ArgType>>>;
+    using TypeNoPtr = std::decay_t<std::remove_cv_t<std::remove_pointer_t<ArgType>>>;
 
     static constexpr auto Size = sizeof(Type);
 
@@ -66,75 +65,58 @@ struct PackTraits {
 
     static constexpr auto IsNull = std::is_null_pointer_v<Type>;
 
-    static constexpr auto IsUtf8String = traits::IsSameTypeV<Type, const char *> ||
-                               traits::IsSameTypeV<Type, const char *> ||
-                               std::is_base_of_v<std::string, Type> ||
-                               IsStdString || IsStdStringView || IsTextView ||
-                               IsText;
+    static constexpr auto IsUtf8String =
+        traits::IsSameTypeV<Type, const char *> || traits::IsSameTypeV<Type, const char *> ||
+        std::is_base_of_v<std::string, Type> || IsStdString || IsStdStringView || IsTextView || IsText;
 
     static constexpr auto IsUtf16String =
 #if ROCKETRIDE_PLAT_WIN
-        traits::IsSameTypeV<Type, const wchar_t *> ||
-        std::is_base_of_v<std::wstring, Type> || IsStdWString ||
+        traits::IsSameTypeV<Type, const wchar_t *> || std::is_base_of_v<std::wstring, Type> || IsStdWString ||
         IsStdWStringView ||
 #endif
         traits::IsSameTypeV<Type, const char16_t *> || IsUtf16View || IsUtf16;
 
     static constexpr auto IsStringable =
-        std::is_convertible_v<Type, const char *> ||
-        std::is_convertible_v<Type, const wchar_t *> ||
-        std::is_convertible_v<Type, const std::string &> ||
-        std::is_convertible_v<Type, std::string> ||
-        std::is_convertible_v<Type, std::string_view> ||
-        std::is_same_v<Type, char> || IsStdString || IsStdStringView ||
+        std::is_convertible_v<Type, const char *> || std::is_convertible_v<Type, const wchar_t *> ||
+        std::is_convertible_v<Type, const std::string &> || std::is_convertible_v<Type, std::string> ||
+        std::is_convertible_v<Type, std::string_view> || std::is_same_v<Type, char> || IsStdString || IsStdStringView ||
         IsUtf16 || IsUtf16View || IsText || IsTextView;
 
-    static constexpr auto IsUtf8StringPtr =
-        std::is_pointer_v<Type> &&
-        (std::is_base_of_v<std::string, TypeNoPtr> ||
-         std::is_base_of_v<std::string_view, TypeNoPtr>);
+    static constexpr auto IsUtf8StringPtr = std::is_pointer_v<Type> && (std::is_base_of_v<std::string, TypeNoPtr> ||
+                                                                        std::is_base_of_v<std::string_view, TypeNoPtr>);
 
     static constexpr auto IsUtf16StringPtr =
-        std::is_pointer_v<Type> &&
-        (
+        std::is_pointer_v<Type> && (
 #if ROCKETRIDE_PLAT_WIN
-            std::is_base_of_v<std::wstring, TypeNoPtr> ||
-            std::is_base_of_v<std::basic_string_view<wchar_t>, TypeNoPtr> ||
+                                       std::is_base_of_v<std::wstring, TypeNoPtr> ||
+                                       std::is_base_of_v<std::basic_string_view<wchar_t>, TypeNoPtr> ||
 #endif
-            std::is_base_of_v<std::basic_string<char16_t>, TypeNoPtr> ||
-            std::is_base_of_v<std::basic_string_view<char16_t>, TypeNoPtr>);
+                                       std::is_base_of_v<std::basic_string<char16_t>, TypeNoPtr> ||
+                                       std::is_base_of_v<std::basic_string_view<char16_t>, TypeNoPtr>);
 
     static constexpr auto IsChronoDuration = traits::IsChronoDurationV<Type>;
 
-    static constexpr auto IsContainer =
-        traits::IsContainerV<Type> || traits::IsTupleV<Type>;
+    static constexpr auto IsContainer = traits::IsContainerV<Type> || traits::IsTupleV<Type>;
     static constexpr auto IsSequenceContainer = traits::IsSequenceContainerV<Type>;
     static constexpr auto IsTuple = traits::IsTupleV<Type>;
 
-    static constexpr auto HasStreamOut =
-        traits::HasStreamOutOverloadV<std::stringstream, Type>;
-    static constexpr auto HasStreamIn =
-        traits::HasStreamInOverloadV<std::stringstream, Type>;
+    static constexpr auto HasStreamOut = traits::HasStreamOutOverloadV<std::stringstream, Type>;
+    static constexpr auto HasStreamIn = traits::HasStreamInOverloadV<std::stringstream, Type>;
     static constexpr auto IsOptional = traits::IsOptionalV<Type>;
-    static constexpr auto IsSmartPtr =
-        traits::IsSharedPtrV<Type> || traits::IsUniquePtrV<Type>;
+    static constexpr auto IsSmartPtr = traits::IsSharedPtrV<Type> || traits::IsUniquePtrV<Type>;
 
-    static constexpr auto IsException =
-        std::is_convertible_v<Type, const std::exception &>;
+    static constexpr auto IsException = std::is_convertible_v<Type, const std::exception &>;
 
     static constexpr std::array DecimalWidthMap{0, 3, 5, 0, 10, 0, 0, 0, 20};
 
     static constexpr size_t HexWidth = (IsIntegral ? Size * 2 : 0);
     static constexpr size_t DecimalWidth = (IsIntegral ? DecimalWidthMap[Size] : 0);
 
-    static constexpr auto IsClassString = IsStringable || IsUtf8String || IsUtf16String ||
-                                IsUtf8StringPtr || IsUtf16StringPtr;
-    static constexpr auto IsClassNumber =
-        !IsClassString && (IsIntegral || IsFloat || IsBool);
-    static constexpr auto IsClassContainer =
-        !IsClassString && !IsClassNumber && IsContainer;
-    static constexpr auto IsClassMisc =
-        !IsClassString && !IsClassNumber && !IsClassContainer;
+    static constexpr auto IsClassString =
+        IsStringable || IsUtf8String || IsUtf16String || IsUtf8StringPtr || IsUtf16StringPtr;
+    static constexpr auto IsClassNumber = !IsClassString && (IsIntegral || IsFloat || IsBool);
+    static constexpr auto IsClassContainer = !IsClassString && !IsClassNumber && IsContainer;
+    static constexpr auto IsClassMisc = !IsClassString && !IsClassNumber && !IsClassContainer;
 };
 
 }  // namespace rocketride::string::detail

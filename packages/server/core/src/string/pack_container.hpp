@@ -26,8 +26,7 @@
 namespace rocketride::string::detail {
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::Container) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::Container) noexcept {
     if constexpr (traits::IsTupleV<T>) {
         Error ccode;
         bool delim = false;
@@ -40,17 +39,14 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
         bool delim = false;
         for (auto &entry : arg) {
             if (std::exchange(delim, true)) buff << opts.delimiter(' ');
-            if (auto ccode = packSelector(entry, opts.setDelimiter('='), buff);
-                ccode)
-                return ccode;
+            if (auto ccode = packSelector(entry, opts.setDelimiter('='), buff); ccode) return ccode;
         }
         return {};
     } else {
         bool delim = false;
         for (auto &entry : arg) {
             if (std::exchange(delim, true)) buff << opts.delimiter(' ');
-            if (auto ccode = packSelector(entry, opts, buff); ccode)
-                return ccode;
+            if (auto ccode = packSelector(entry, opts, buff); ccode) return ccode;
         }
         return {};
     }

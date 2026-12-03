@@ -41,62 +41,59 @@ inline constexpr auto Type = "datanet"_itv;
 // allows call Url::toPath(...), Url::toUrl(...), etc
 //-------------------------------------------------------------------------
 #ifndef ROCKETRIDE_CORE_IMPORT
-static url::UrlConfig urlConfig{
-    {//------------------------------------------------------------
-     /// @details
-     ///	Define the protocol capabilities
-     //------------------------------------------------------------
-     .capabilities = Url::PROTOCOL_CAPS::NETWORK | Url::PROTOCOL_CAPS::DATANET,
+static url::UrlConfig urlConfig{{//------------------------------------------------------------
+                                 /// @details
+                                 ///	Define the protocol capabilities
+                                 //------------------------------------------------------------
+                                 .capabilities = Url::PROTOCOL_CAPS::NETWORK | Url::PROTOCOL_CAPS::DATANET,
 
-     //------------------------------------------------------------
-     /// @details
-     ///	Define the protocol type
-     //------------------------------------------------------------
-     .protocol = Type,
+                                 //------------------------------------------------------------
+                                 /// @details
+                                 ///	Define the protocol type
+                                 //------------------------------------------------------------
+                                 .protocol = Type,
 
-     //------------------------------------------------------------
-     /// @details
-     ///	    Given a fully qualified url in the form of
-     ///	    datanet://<host>/dir/file.dat, returns the
-     ///	    path ("<host>", "dir", "file.dat")
-     /// @param[in]	fromUrl
-     ///	    Url to convert
-     /// @param[out] toPath
-     ///	    Receives the path
-     //------------------------------------------------------------
-     .toPath = [](const Url &fromUrl, file::Path &toPath) -> Error {
-         // Validate it
-         if (auto ccode = urlConfig.validate(fromUrl)) return ccode;
+                                 //------------------------------------------------------------
+                                 /// @details
+                                 ///	    Given a fully qualified url in the form of
+                                 ///	    datanet://<host>/dir/file.dat, returns the
+                                 ///	    path ("<host>", "dir", "file.dat")
+                                 /// @param[in]	fromUrl
+                                 ///	    Url to convert
+                                 /// @param[out] toPath
+                                 ///	    Receives the path
+                                 //------------------------------------------------------------
+                                 .toPath = [](const Url &fromUrl, file::Path &toPath) -> Error {
+                                     // Validate it
+                                     if (auto ccode = urlConfig.validate(fromUrl)) return ccode;
 
-         // Get the path
-         auto path = fromUrl.fullpath();
+                                     // Get the path
+                                     auto path = fromUrl.fullpath();
 
-         // Grab what we need and convert to a path
-         toPath =
-             file::Path{config::paths().lookup(path.at(1)) / path.fileName()};
+                                     // Grab what we need and convert to a path
+                                     toPath = file::Path{config::paths().lookup(path.at(1)) / path.fileName()};
 
-         return {};
-     },
+                                     return {};
+                                 },
 
-     //------------------------------------------------------------
-     /// @details
-     ///	    verifies that the given url is valid and in the form
-     ///	    of datanet://<host>/dir/file
-     /// @param[in]	url
-     ///	    Url to convert
-     //------------------------------------------------------------
-     .validate = [](const Url &url) -> Error {
-         // Get the path
-         const auto path = url.fullpath();
+                                 //------------------------------------------------------------
+                                 /// @details
+                                 ///	    verifies that the given url is valid and in the form
+                                 ///	    of datanet://<host>/dir/file
+                                 /// @param[in]	url
+                                 ///	    Url to convert
+                                 //------------------------------------------------------------
+                                 .validate = [](const Url &url) -> Error {
+                                     // Get the path
+                                     const auto path = url.fullpath();
 
-         // Must have at exactly 3 components
-         if (path.count() != 3)
-             return APERRX(
-                 Level, Ec::InvalidParam,
-                 "datanet path has unexpected number of components:", path);
+                                     // Must have at exactly 3 components
+                                     if (path.count() != 3)
+                                         return APERRX(Level, Ec::InvalidParam,
+                                                       "datanet path has unexpected number of components:", path);
 
-         return {};
-     }}};
+                                     return {};
+                                 }}};
 #endif
 
 //-------------------------------------------------------------------------
@@ -133,9 +130,7 @@ public:
     //---------------------------------------------------------------------
     Error open(const Url &url, stream::Mode mode) override {
         // Calculate the mode string expected by the app
-        const auto remoteMode =
-            (stream::isWriteMode(mode) && stream::isCreateMode(mode)) ? "w+"
-                                                                      : "r";
+        const auto remoteMode = (stream::isWriteMode(mode) && stream::isCreateMode(mode)) ? "w+" : "r";
 
         // Create the connection
         ErrorOr<ConnPtr> conn = makeConnection(url);
@@ -145,12 +140,10 @@ public:
 
         // Open it
         LOGT("Opening path: {} mode: ", url, remoteMode);
-        auto file = m_conn->submit<net::rpc::v3::file::Open>(
-            url.pathComp(1), url.pathComp(2), remoteMode);
+        auto file = m_conn->submit<net::rpc::v3::file::Open>(url.pathComp(1), url.pathComp(2), remoteMode);
 
         // Verify a file handle was returned (will be 0 in the error case)
-        if (!file->data.hFile)
-            APERRT_THROW(Ec::InvalidRpc, "Could not open", path());
+        if (!file->data.hFile) APERRT_THROW(Ec::InvalidRpc, "Could not open", path());
 
         LOGT("Successfully opened", path());
         m_hStream = std::move(file->data.hFile);
@@ -169,12 +162,9 @@ public:
     void write(InputData data) noexcept(false) override {
         if (!data.size()) return;
 
-        auto res = std::move(*m_conn->submitData<net::rpc::v3::file::Write>(
-            data, m_hStream, data.size(), m_offset));
+        auto res = std::move(*m_conn->submitData<net::rpc::v3::file::Write>(data, m_hStream, data.size(), m_offset));
 
-        if (res->data.length != data.size())
-            APERRT_THROW(Ec::InvalidRpc, "Short write", data.size(),
-                         res->data.length);
+        if (res->data.length != data.size()) APERRT_THROW(Ec::InvalidRpc, "Short write", data.size(), res->data.length);
 
         m_offset += data.size();
 
@@ -185,10 +175,9 @@ public:
         if (!data.size()) return 0;
 
         size_t sizeToRead = data.size();  // amount of bytes we`re about to read
-        size_t sizeRead = 0;  // total number of bytes we actually read
-        size_t resSize = 0;   // current response data size
-        size_t offsetInBuffer =
-            0;  // offset in buffer where to put data from current response
+        size_t sizeRead = 0;              // total number of bytes we actually read
+        size_t resSize = 0;               // current response data size
+        size_t offsetInBuffer = 0;        // offset in buffer where to put data from current response
 
         /*
         * The application is limiting read chunks to 256K. If the engine issues
@@ -203,8 +192,7 @@ public:
         For more details see https://rocketride.atlassian.net/browse/APPLAT-3664
         */
         while (sizeToRead > 0) {
-            auto res = std::move(*m_conn->submit<net::rpc::v3::file::Read>(
-                m_hStream, sizeToRead, m_offset));
+            auto res = std::move(*m_conn->submit<net::rpc::v3::file::Read>(m_hStream, sizeToRead, m_offset));
 
             resSize = res.data().size();
 
@@ -212,14 +200,10 @@ public:
                 break;
 
             if (res->data.length != resSize)
-                APERRT_THROW(Ec::InvalidRpc,
-                             "Data returned does not match the length", resSize,
-                             res->data.length);
+                APERRT_THROW(Ec::InvalidRpc, "Data returned does not match the length", resSize, res->data.length);
 
             if (resSize > sizeToRead)
-                APERRT_THROW(Ec::InvalidRpc,
-                             "Data read size is bigger than requested", resSize,
-                             sizeToRead);
+                APERRT_THROW(Ec::InvalidRpc, "Data read size is bigger than requested", resSize, sizeToRead);
 
             // append data from request at needed offset
             data.copyAt(offsetInBuffer, res.data());
@@ -240,9 +224,7 @@ public:
         return sizeRead;
     }
 
-    void setOffset(uint64_t offset) noexcept(false) override {
-        m_offset = offset;
-    }
+    void setOffset(uint64_t offset) noexcept(false) override { m_offset = offset; }
 
     size_t size() noexcept(false) override {
         auto res = std::move(*m_conn->submit<net::rpc::v3::file::Length>(m_hStream));
@@ -268,12 +250,10 @@ private:
 
         // Allocate the connection
         auto conn = std::make_shared<net::rpc::Connection>();
-        if (!conn)
-            return APERR(Ec::InvalidRpc, "Unable to create a connection");
+        if (!conn) return APERR(Ec::InvalidRpc, "Unable to create a connection");
 
         // Now, connect it
-        if (auto ccode =
-                conn->connect(url.host(), url.port(), isSecure, tlsOptions)) {
+        if (auto ccode = conn->connect(url.host(), url.port(), isSecure, tlsOptions)) {
             return ccode;
         }
 

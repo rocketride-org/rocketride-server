@@ -64,10 +64,8 @@ namespace rocketride::test {
 inline void boundIo(StandInProxy::Socket socket) noexcept {
 #if ROCKETRIDE_PLAT_WIN
     const DWORD wait = 5000;
-    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&wait),
-                 sizeof(wait));
-    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&wait),
-                 sizeof(wait));
+    ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&wait), sizeof(wait));
+    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&wait), sizeof(wait));
 #else
     const timeval wait{5, 0};
     ::setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
@@ -87,8 +85,7 @@ struct TlsIdentity {
     TlsIdentity(const TlsIdentity &) = delete;
     TlsIdentity &operator=(const TlsIdentity &) = delete;
     TlsIdentity(TlsIdentity &&other) noexcept
-        : key(std::exchange(other.key, nullptr)),
-          cert(std::exchange(other.cert, nullptr)) {}
+        : key(std::exchange(other.key, nullptr)), cert(std::exchange(other.cert, nullptr)) {}
     TlsIdentity &operator=(TlsIdentity &&other) noexcept {
         if (this != &other) {
             release();
@@ -122,8 +119,7 @@ struct TlsIdentity {
     ///	@param[in] issuer
     ///		The issuing identity; null for a self-signed one
     //---------------------------------------------------------------------
-    static TlsIdentity make(const char *commonName, bool authority,
-                            const TlsIdentity *issuer = nullptr) {
+    static TlsIdentity make(const char *commonName, bool authority, const TlsIdentity *issuer = nullptr) {
         static std::atomic<long> serial{1};
         TlsIdentity made;
         made.key = EVP_EC_gen("P-256");
@@ -135,9 +131,8 @@ struct TlsIdentity {
         X509_gmtime_adj(X509_getm_notAfter(made.cert), 3600);
         X509_set_pubkey(made.cert, made.key);
         auto name = X509_get_subject_name(made.cert);
-        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                                   reinterpret_cast<const unsigned char *>(commonName),
-                                   -1, -1, 0);
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(commonName), -1,
+                                   -1, 0);
         X509 *signer = issuer ? issuer->cert : made.cert;
         EVP_PKEY *signerKey = issuer ? issuer->key : made.key;
         X509_set_issuer_name(made.cert, X509_get_subject_name(signer));
@@ -217,8 +212,7 @@ public:
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (::bind(m_listener, reinterpret_cast<sockaddr *>(&address),
-                   sizeof(address)) != 0 ||
+        if (::bind(m_listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0 ||
             ::listen(m_listener, 16) != 0)
             return;
 #if ROCKETRIDE_PLAT_WIN
@@ -250,18 +244,14 @@ public:
     int port() const noexcept { return m_port; }
 
     /// https://127.0.0.1:<port><path>
-    Text url(TextView path = {}) const {
-        return _ts("https://127.0.0.1:", m_port, path);
-    }
+    Text url(TextView path = {}) const { return _ts("https://127.0.0.1:", m_port, path); }
 
     /// The certificate that issued the listener's (its CA's, or its own
     /// when self-signed), in PEM: what a client must trust
     Text issuerPem() const { return m_ca ? m_ca.pem() : m_leaf.pem(); }
 
     /// A root that issued nothing here, in PEM: a bundle's other entry
-    static Text unrelatedRootPem() {
-        return TlsIdentity::make("RocketRide unrelated root", true).pem();
-    }
+    static Text unrelatedRootPem() { return TlsIdentity::make("RocketRide unrelated root", true).pem(); }
 
     /// Connections accepted (each a handshake a client started)
     int handshakes() const noexcept { return m_handshakes; }
@@ -285,9 +275,7 @@ private:
             FD_ZERO(&set);
             FD_SET(m_listener, &set);
             timeval wait{0, 50 * 1000};
-            if (::select((int)m_listener + 1, &set, nullptr, nullptr, &wait) <=
-                0)
-                continue;
+            if (::select((int)m_listener + 1, &set, nullptr, nullptr, &wait) <= 0) continue;
             auto client = ::accept(m_listener, nullptr, nullptr);
             if (client == StandInProxy::NoSocket) continue;
             boundIo(client);
@@ -299,8 +287,7 @@ private:
                 char buffer[4096];
                 if (SSL_read(ssl, buffer, sizeof(buffer)) > 0) {
                     ++m_requests;
-                    const char reply[] =
-                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                    const char reply[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
                     SSL_write(ssl, reply, (int)sizeof(reply) - 1);
                 }
                 SSL_shutdown(ssl);

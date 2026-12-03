@@ -98,11 +98,9 @@ public:
     ///     iterates it. That is the ownership question, not this one
     //-------------------------------------------------------------
     IJsonIterator(json::Value &value, bool snapshot = false)
-        : m_value(value), m_snapshot(snapshot), m_size(value.size()),
-          m_type(value.type()) {
+        : m_value(value), m_snapshot(snapshot), m_size(value.size()), m_type(value.type()) {
         if (value.isObject())
-            for (const auto &key : value.getMemberNames())
-                m_keys.emplace_back(key);
+            for (const auto &key : value.getMemberNames()) m_keys.emplace_back(key);
     }
 
     //-------------------------------------------------------------
@@ -129,9 +127,7 @@ public:
             // Fetched fresh from the live value: a live view's item stays
             // live and a snapshot's item is its own copy, as before
             auto &val = m_value[json::ArrayIndex(m_at++)];
-            return m_snapshot && (val.isObject() || val.isArray())
-                       ? snapshotChild(val)
-                       : getPythonValue(val);
+            return m_snapshot && (val.isObject() || val.isArray()) ? snapshotChild(val) : getPythonValue(val);
         }
 
         if (m_value.isObject()) {
@@ -150,11 +146,9 @@ public:
             // whole object, so that is where the question is asked
             if (m_at >= m_keys.size()) {
                 const auto live = m_value.getMemberNames();
-                if (live.size() != m_keys.size())
-                    throw std::runtime_error(keysChanged());
+                if (live.size() != m_keys.size()) throw std::runtime_error(keysChanged());
                 for (size_t at = 0; at < live.size(); ++at)
-                    if (m_keys[at] != Text{live[at]})
-                        throw std::runtime_error(keysChanged());
+                    if (m_keys[at] != Text{live[at]}) throw std::runtime_error(keysChanged());
                 throw py::stop_iteration();
             }
 
@@ -187,8 +181,7 @@ private:
     ///     Python's own message for the container being iterated
     //-------------------------------------------------------------
     const char *changed() const noexcept {
-        return m_value.isArray() ? "list changed size during iteration"
-                                 : "dictionary changed size during iteration";
+        return m_value.isArray() ? "list changed size during iteration" : "dictionary changed size during iteration";
     }
 
     //-------------------------------------------------------------
@@ -198,9 +191,7 @@ private:
     ///     The size test cannot see that, so saying "changed size" there
     ///     would be a false sentence about a true fault
     //-------------------------------------------------------------
-    const char *keysChanged() const noexcept {
-        return "dictionary keys changed during iteration";
-    }
+    const char *keysChanged() const noexcept { return "dictionary keys changed during iteration"; }
 
     //-------------------------------------------------------------
     /// @details
@@ -276,7 +267,6 @@ private:
     //-------------------------------------------------------------
     bool m_snapshot = false;
 
-
     //-------------------------------------------------------------
     /// @details
     ///     Refuses a write to a snapshot, naming what to do instead
@@ -298,8 +288,7 @@ private:
     ///     place rather than six
     //-------------------------------------------------------------
     py::object childValue(const json::Value &val) {
-        if (m_snapshot && (val.isObject() || val.isArray()))
-            return snapshotChild(val);
+        if (m_snapshot && (val.isObject() || val.isArray())) return snapshotChild(val);
         return getPythonValue(val);
     }
 
@@ -312,13 +301,11 @@ private:
     static unsigned toArrayIndex(const py::int_ &index) {
         const unsigned long long wide = PyLong_AsUnsignedLongLong(index.ptr());
         if (wide == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
-            if (!PyErr_ExceptionMatches(PyExc_OverflowError))
-                throw py::error_already_set();
+            if (!PyErr_ExceptionMatches(PyExc_OverflowError)) throw py::error_already_set();
             PyErr_Clear();
             throw std::invalid_argument("list index out of range");
         }
-        if (wide > std::numeric_limits<unsigned>::max())
-            throw std::invalid_argument("list index out of range");
+        if (wide > std::numeric_limits<unsigned>::max()) throw std::invalid_argument("list index out of range");
         return static_cast<unsigned>(wide);
     }
 
@@ -421,8 +408,7 @@ public:
     //-------------------------------------------------------------
     std::string getKey(const py::object &obj) {
         // If it is a string or a number
-        if (py::isinstance<py::str>(obj) || py::isinstance<py::int_>(obj) ||
-            py::isinstance<py::float_>(obj))
+        if (py::isinstance<py::str>(obj) || py::isinstance<py::int_>(obj) || py::isinstance<py::float_>(obj))
             return py::str(obj);
 
         // Something else
@@ -462,12 +448,10 @@ public:
         if (m_pjson->isNull()) return keys;
 
         // If it's not an object, invalid
-        if (!m_pjson->isObject())
-            throw std::invalid_argument("Value must be an object to get keys");
+        if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to get keys");
 
         // Obtain the key names and copy them over
-        for (const auto &member : m_pjson->getMemberNames())
-            keys.emplace_back(member.data(), member.size());
+        for (const auto &member : m_pjson->getMemberNames()) keys.emplace_back(member.data(), member.size());
 
         // Return the ketys
         return keys;
@@ -488,9 +472,7 @@ public:
         if (m_pjson->isNull()) return values;
 
         // If it's not an object, invalid
-        if (!m_pjson->isObject())
-            throw std::invalid_argument(
-                "Value must be an object to get values");
+        if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to get values");
 
         // Get the keys of the JSON object
         auto keys = m_pjson->getMemberNames();
@@ -519,9 +501,7 @@ public:
         if (m_pjson->isNull()) return keyValuePairs;
 
         // If it's not an object, invalid
-        if (!m_pjson->isObject())
-            throw std::invalid_argument(
-                "Value must be an object to iterate over");
+        if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to iterate over");
 
         // Get the keys of the JSON object
         auto keys = m_pjson->getMemberNames();
@@ -531,8 +511,7 @@ public:
             const py::object value = childValue((*m_pjson)[key]);
 
             // Add each (key, value) tuple to the list
-            keyValuePairs.append(
-                py::make_tuple(py::str(key.data(), key.size()), value));
+            keyValuePairs.append(py::make_tuple(py::str(key.data(), key.size()), value));
         }
 
         // Return the tuples of key/value pairs
@@ -561,8 +540,7 @@ public:
         if (m_pjson->isNull()) return def;
 
         // Otherwise, it must be an object
-        if (!m_pjson->isObject())
-            throw std::invalid_argument("Value must be an object to use get");
+        if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to use get");
 
         // If we don't have this member, return the default
         // which defaults to None
@@ -603,12 +581,9 @@ public:
                     if (!py::isinstance<py::int_>(item)) continue;
 
                     int overflow = 0;
-                    const long long wide =
-                        PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
-                    if (overflow == 0 && wide == -1 && PyErr_Occurred())
-                        throw py::error_already_set();
-                    if (overflow == 0 && wide == arrayItem.asInt())
-                        return true;
+                    const long long wide = PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
+                    if (overflow == 0 && wide == -1 && PyErr_Occurred()) throw py::error_already_set();
+                    if (overflow == 0 && wide == arrayItem.asInt()) return true;
                 }
 
                 // If this is a string type
@@ -640,8 +615,7 @@ public:
     //-------------------------------------------------------------
     IJsonIterator iter() {
         // If is not an object or array, return an empty iterator
-        if (!m_pjson->isObject() && !m_pjson->isArray())
-            return IJsonIterator(*m_pjson, m_snapshot);
+        if (!m_pjson->isObject() && !m_pjson->isArray()) return IJsonIterator(*m_pjson, m_snapshot);
 
         // Return an iterator. It carries the mark, so a container item of a
         // snapshot is handed out as its own copy here too
@@ -668,14 +642,12 @@ public:
             const auto key = getKey(item);
 
             // Attempt to remove the key from the JSON object
-            if (!m_pjson->isMember((Text)key))
-                throw std::invalid_argument("Key not found");
+            if (!m_pjson->isMember((Text)key)) throw std::invalid_argument("Key not found");
 
             // Remove the member (use pointer+end overload so embedded NULs
             // are preserved; 1-arg removeMember(JSONCPP_STRING) truncates at \0)
             json::Value removed;
-            m_pjson->removeMember(key.data(), key.data() + key.size(),
-                                  &removed);
+            m_pjson->removeMember(key.data(), key.data() + key.size(), &removed);
             return;
         }
 
@@ -684,8 +656,7 @@ public:
             const auto index = getIndex(item);
 
             // Check the index
-            if (index >= m_pjson->size())
-                throw std::invalid_argument("list index out of range");
+            if (index >= m_pjson->size()) throw std::invalid_argument("list index out of range");
 
             // Remove it
             m_pjson->removeIndex(index);
@@ -706,17 +677,13 @@ public:
         // If the key is a string or a number
         if (py::isinstance<py::str>(key)) {
             // If the value is null, initialize it as an object
-            if (m_pjson->isNull())
-                m_pjson->operator=(json::Value(json::objectValue));
-        } else if (py::isinstance<py::int_>(key) ||
-                   py::isinstance<py::float_>(key)) {
+            if (m_pjson->isNull()) m_pjson->operator=(json::Value(json::objectValue));
+        } else if (py::isinstance<py::int_>(key) || py::isinstance<py::float_>(key)) {
             // If the value is null, initialize it as an object
-            if (m_pjson->isNull())
-                m_pjson->operator=(json::Value(json::arrayValue));
+            if (m_pjson->isNull()) m_pjson->operator=(json::Value(json::arrayValue));
         } else {
             // Must be a number or a string
-            throw std::invalid_argument(
-                "Key must be either a number or a string");
+            throw std::invalid_argument("Key must be either a number or a string");
         }
 
         // Ensure the target is an object
@@ -761,8 +728,7 @@ public:
             // 999,999 of a two-element array is a mistake in the caller,
             // and a million nulls is not what it meant
             const auto size = m_pjson->size();
-            if (index > size)
-                throw std::invalid_argument("list index out of range");
+            if (index > size) throw std::invalid_argument("list index out of range");
 
             // Create a value
             auto item = json::Value();
@@ -785,8 +751,7 @@ public:
             // refused without running the value's conversion at all - and it
             // is asked again here, because the array may also have SHRUNK
             const auto now = m_pjson->size();
-            if (index > now)
-                throw std::invalid_argument("list index out of range");
+            if (index > now) throw std::invalid_argument("list index out of range");
 
             // Save it: in range it replaces, at size() it appends, and
             // either way the array stays dense
@@ -816,8 +781,7 @@ public:
             auto itemKey = getKey(key);
 
             // If we don't have this member, return none
-            if (!m_pjson->isMember((Text)itemKey))
-                throw std::invalid_argument("Invalid key");
+            if (!m_pjson->isMember((Text)itemKey)) throw std::invalid_argument("Invalid key");
 
             // Get the value
             auto &val = (*m_pjson)[itemKey];
@@ -832,8 +796,7 @@ public:
             auto itemIndex = getIndex(key);
 
             // Check in range
-            if (itemIndex >= m_pjson->size())
-                throw std::invalid_argument("list index out of range");
+            if (itemIndex >= m_pjson->size()) throw std::invalid_argument("list index out of range");
 
             // Get the value
             auto &val = (*m_pjson)[itemIndex];
@@ -857,8 +820,7 @@ public:
         if (m_pjson->isArray() || m_pjson->isObject()) return m_pjson->size();
 
         // A scalar does not have a length
-        throw std::invalid_argument(
-            "Value must be an object or an array to get the length");
+        throw std::invalid_argument("Value must be an object or an array to get the length");
     }
 
     //-------------------------------------------------------------
@@ -879,12 +841,10 @@ public:
     void append(py::object value) {
         refuseIfSnapshot();
         // If the value is null or an object, initialize it as an array
-        if (m_pjson->isNull() || m_pjson->isObject())
-            m_pjson->operator=(json::Value(json::arrayValue));
+        if (m_pjson->isNull() || m_pjson->isObject()) m_pjson->operator=(json::Value(json::arrayValue));
 
         // If this is an object or an array, it has a size
-        if (!m_pjson->isArray())
-            throw std::invalid_argument("Value must be an an array to append");
+        if (!m_pjson->isArray()) throw std::invalid_argument("Value must be an an array to append");
 
         // Create a value
         auto item = json::Value(json::objectValue);
@@ -908,12 +868,10 @@ public:
 
         // Validate the index before mutating null or copying elements
         const unsigned insertIndex = toArrayIndex(index);
-        if (insertIndex > m_pjson->size())
-            throw std::invalid_argument("list index out of range");
+        if (insertIndex > m_pjson->size()) throw std::invalid_argument("list index out of range");
 
         // If the value is null, initialize it as an array
-        if (m_pjson->isNull())
-            m_pjson->operator=(json::Value(json::arrayValue));
+        if (m_pjson->isNull()) m_pjson->operator=(json::Value(json::arrayValue));
 
         // Create a value
         auto item = json::Value();
@@ -925,15 +883,13 @@ public:
         json::Value newArray(json::arrayValue);
 
         // Move items up to the insertion index
-        for (unsigned i = 0; i < insertIndex; ++i)
-            newArray.append(std::move((*m_pjson)[i]));
+        for (unsigned i = 0; i < insertIndex; ++i) newArray.append(std::move((*m_pjson)[i]));
 
         // Add the new item
         newArray.append(std::move(item));
 
         // Copy the remaining items
-        for (unsigned i = insertIndex; i < m_pjson->size(); ++i)
-            newArray.append(std::move((*m_pjson)[i]));
+        for (unsigned i = insertIndex; i < m_pjson->size(); ++i) newArray.append(std::move((*m_pjson)[i]));
 
         // Replace the old array
         m_pjson->operator=(std::move(newArray));
@@ -961,9 +917,7 @@ public:
         //
         // Its sibling insert has had this test all along, which is how the
         // shape of the refusal here is chosen to match
-        if (!m_pjson->isArray())
-            throw std::invalid_argument(
-                "Value must be an array to remove by index");
+        if (!m_pjson->isArray()) throw std::invalid_argument("Value must be an array to remove by index");
 
         // Get the index
         const unsigned removeIndex = toArrayIndex(index);
@@ -972,8 +926,7 @@ public:
         // every element and the assignment put back an identical array: the
         // caller was told it had removed something when nothing had gone.
         // delitem already refuses this, in these words
-        if (removeIndex >= m_pjson->size())
-            throw std::invalid_argument("list index out of range");
+        if (removeIndex >= m_pjson->size()) throw std::invalid_argument("list index out of range");
 
         // Create a new array
         json::Value newArray(json::arrayValue);
@@ -1014,8 +967,7 @@ public:
 
         // If this is an array
         if (m_pjson->isArray()) {
-            for (unsigned index = 0; index < m_pjson->size(); index++)
-                keys.push_back(std::to_string(index));
+            for (unsigned index = 0; index < m_pjson->size(); index++) keys.push_back(std::to_string(index));
             return keys;
         }
 
@@ -1058,9 +1010,7 @@ public:
                 auto tKey = key.substr(start, end - start);
 
                 // Make sure it is an object
-                if (!m_pjson->isObject())
-                    throw std::invalid_argument(
-                        "Value must be an object to get by key");
+                if (!m_pjson->isObject()) throw std::invalid_argument("Value must be an object to get by key");
 
                 // If quoted, check if the key exists in the JSON object
                 if (!m_pjson->isMember((Text)tKey)) return py::none();
@@ -1094,8 +1044,7 @@ public:
             py::dict result;
             for (const auto &item : json_obj->getMemberNames()) {
                 auto &value = (*json_obj)[item];
-                result[py::str(item.data(), item.size())] =
-                    toDictRecurse(&value);
+                result[py::str(item.data(), item.size())] = toDictRecurse(&value);
             }
             return result;
         } else if (json_obj->isArray()) {

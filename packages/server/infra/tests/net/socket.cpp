@@ -165,8 +165,7 @@ TEST_CASE("net::Socket connect tries each resolved address") {
 
     addrinfo *resolved = nullptr;
     auto service = std::to_string(port);
-    REQUIRE(::getaddrinfo("localhost", service.c_str(), &hints, &resolved) ==
-            0);
+    REQUIRE(::getaddrinfo("localhost", service.c_str(), &hints, &resolved) == 0);
     util::Guard freeResolved{[&]() noexcept { ::freeaddrinfo(resolved); }};
     REQUIRE(resolved != nullptr);
 
@@ -179,18 +178,15 @@ TEST_CASE("net::Socket connect tries each resolved address") {
         // The first address is IPv6: prove it fails on its own, which is
         // exactly where the Windows connect used to stop, and the error the
         // unx connect used to return after falling through
-        auto probe = ::socket(resolved->ai_family, resolved->ai_socktype,
-                              resolved->ai_protocol);
+        auto probe = ::socket(resolved->ai_family, resolved->ai_socktype, resolved->ai_protocol);
         if (probe != BadSocket) {
-            auto probeResult = ::connect(probe, resolved->ai_addr,
-                                         (socklen_t)resolved->ai_addrlen);
+            auto probeResult = ::connect(probe, resolved->ai_addr, (socklen_t)resolved->ai_addrlen);
             auto probeError = rocketride::net::lastSocketError();
             closeRaw(probe);
             REQUIRE(probeResult != 0);
             if (haveIpv6) {
                 // Refused on Linux and Windows, timed out on macOS CI (#4233)
-                CHECK((probeError == ErrConnRefused ||
-                       probeError == ErrTimedOut));
+                CHECK((probeError == ErrConnRefused || probeError == ErrTimedOut));
             }
         }
         LOG(Test,
@@ -202,8 +198,7 @@ TEST_CASE("net::Socket connect tries each resolved address") {
             "localhost does not resolve IPv6 first then IPv4 here, so the "
             "fall-through past the first address is NOT exercised (first "
             "family "
-            << resolved->ai_family << ", later IPv4 "
-            << (laterIpv4 ? "yes" : "no") << ", IPv6 loopback "
+            << resolved->ai_family << ", later IPv4 " << (laterIpv4 ? "yes" : "no") << ", IPv6 loopback "
             << (haveIpv6 ? "yes" : "no") << ")");
     }
 

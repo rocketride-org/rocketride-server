@@ -44,8 +44,7 @@ namespace rocketride::perms {
 //-----------------------------------------------------------------
 template <log::Lvl LvlT>
 ErrorOr<int> permissions::getEffectivePermissions(
-    struct stat &entryStat, const Text &path,
-    store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
+    struct stat &entryStat, const Text &path, store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
     int permission = 0;
     int owner = entryStat.st_uid;
     int group = entryStat.st_gid;
@@ -83,9 +82,7 @@ ErrorOr<int> permissions::getEffectivePermissions(
                     if (stat(parentPath.c_str(), &parentSt) == 0) {
                         endpoint.m_folderPermissions[parentPath] = parentSt;
                     } else {
-                        return MONERR(warning, Ec::Warning,
-                                      "Could not determine the permissions",
-                                      path);
+                        return MONERR(warning, Ec::Warning, "Could not determine the permissions", path);
                     }
                 }
             }
@@ -173,9 +170,8 @@ ErrorOr<int> permissions::getEffectivePermissions(
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error permissions::mapId(
-    TextView idStr, std::unordered_set<Text> &mappedIds,
-    perms::PermissionInformation &permissionInfo) noexcept {
+Error permissions::mapId(TextView idStr, std::unordered_set<Text> &mappedIds,
+                         perms::PermissionInformation &permissionInfo) noexcept {
     using namespace perms;
 
     if (!idStr) return {};
@@ -200,8 +196,7 @@ Error permissions::mapId(
                 return {};
             }
 
-            UserRecord userRecord{
-                .id = idStr, .local = true, .authority = {}, .name = *username};
+            UserRecord userRecord{.id = idStr, .local = true, .authority = {}, .name = *username};
             permissionInfo.add(userRecord);
             break;
         }
@@ -216,24 +211,19 @@ Error permissions::mapId(
             GroupRecord group{.id = idStr, .local = true, .authority = {}};
 
             std::vector<Text> memberIds;
-            auto groupName = perms::expandGroup(
-                *gid, [&](const struct passwd &member) noexcept -> Error {
-                    const auto formattedMemberId = renderUid(member);
-                    if (auto ccode =
-                            mapId(formattedMemberId, mappedIds, permissionInfo))
-                        return ccode;
+            auto groupName = perms::expandGroup(*gid, [&](const struct passwd &member) noexcept -> Error {
+                const auto formattedMemberId = renderUid(member);
+                if (auto ccode = mapId(formattedMemberId, mappedIds, permissionInfo)) return ccode;
 
-                    group.memberIds.emplace_back(std::move(formattedMemberId));
-                    return {};
-                });
+                group.memberIds.emplace_back(std::move(formattedMemberId));
+                return {};
+            });
 
             if (!groupName) {
                 if (groupName.ccode() == Ec::NotFound)
-                    MONERR(warning, groupName.ccode(), "Group not found",
-                           idStr);
+                    MONERR(warning, groupName.ccode(), "Group not found", idStr);
                 else
-                    MONERR(warning, groupName.ccode(), "Unable to expand group",
-                           idStr);
+                    MONERR(warning, groupName.ccode(), "Unable to expand group", idStr);
                 return {};
             }
 
@@ -299,9 +289,8 @@ ErrorOr<std::list<Text>> permissions::outputPermissions(
 ///		Error
 //-----------------------------------------------------------------
 template <log::Lvl LvlT>
-Error permissions::getPermissions(
-    Entry &entry, Text &osPath, perms::PermissionInformation &permissions,
-    store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
+Error permissions::getPermissions(Entry &entry, Text &osPath, perms::PermissionInformation &permissions,
+                                  store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
     using namespace perms;
 
     LOGT("Getting permissions for", entry);
@@ -327,24 +316,20 @@ Error permissions::getPermissions(
         const auto renderedUid = renderUid(st_uid);
         permSet.ownerId = renderedUid;
         if (auto rights = makeOwnerRights(st_mode)) {
-            permSet.perms.insert(
-                Permission{.principalId = std::move(renderedUid), .rights = rights});
+            permSet.perms.insert(Permission{.principalId = std::move(renderedUid), .rights = rights});
         }
     } else
         LOGT("File is owned by nobody");
 
     if (st_gid != cGidNoGroup) {
         if (auto rights = makeGroupRights(st_mode)) {
-            permSet.perms.insert(
-                Permission{.principalId = renderGid(st_gid), .rights = rights});
+            permSet.perms.insert(Permission{.principalId = renderGid(st_gid), .rights = rights});
         }
     } else
         LOGT("File is owned by nogroup");
 
     // Treat a file as failed if we weren't able to determine owner or rights
-    if (permSet.empty())
-        return APERRT(Ec::NoPermissions, "No mappable rights found for file",
-                      entry);
+    if (permSet.empty()) return APERRT(Ec::NoPermissions, "No mappable rights found for file", entry);
 
     // Add the permissions and get a set number
     auto permSetId = permissions.add(std::move(permSet));

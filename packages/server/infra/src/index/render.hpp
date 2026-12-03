@@ -27,8 +27,7 @@ namespace rocketride::index {
 
 // Render document text to buffer
 template <typename Buffer>
-void renderWords(const WordDbRead &db, DocId docId, Buffer &buff,
-                 std::optional<size_t> maxLength = {},
+void renderWords(const WordDbRead &db, DocId docId, Buffer &buff, std::optional<size_t> maxLength = {},
                  std::optional<std::reference_wrapper<bool>> truncated = {}) noexcept {
     if (truncated) truncated->get() = false;
 
@@ -49,8 +48,7 @@ void renderWords(const WordDbRead &db, DocId docId, Buffer &buff,
 }
 
 // Render document text to string
-inline Text renderWords(const WordDbRead &db, DocId docId,
-                        std::optional<size_t> maxLength = {},
+inline Text renderWords(const WordDbRead &db, DocId docId, std::optional<size_t> maxLength = {},
                         std::optional<std::reference_wrapper<bool>> truncated = {}) noexcept {
     Text text;
     auto buffer = string::PackAdapter{text, 0};
@@ -59,8 +57,7 @@ inline Text renderWords(const WordDbRead &db, DocId docId,
 }
 
 // Render document text to file path
-inline Error renderWordsToFile(const WordDbRead &db, DocId docId,
-                               const file::Path &path,
+inline Error renderWordsToFile(const WordDbRead &db, DocId docId, const file::Path &path,
                                std::optional<size_t> maxLength = {},
                                std::optional<std::reference_wrapper<bool>> truncated = {}) noexcept {
     if (truncated) truncated->get() = false;

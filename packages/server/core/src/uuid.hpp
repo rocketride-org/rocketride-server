@@ -49,13 +49,9 @@ public:
         return uuid.m_uuid.value() == m_uuid.value();
     }
 
-    bool operator!=(const Uuid &uuid) const noexcept {
-        return operator==(uuid) == false;
-    }
+    bool operator!=(const Uuid &uuid) const noexcept { return operator==(uuid) == false; }
 
-    explicit operator bool() const noexcept {
-        return static_cast<bool>(m_uuid);
-    }
+    explicit operator bool() const noexcept { return static_cast<bool>(m_uuid); }
 
     static auto create() noexcept {
         static boost::uuids::random_generator generator = {};
@@ -69,9 +65,7 @@ public:
 
     template <typename Buffer>
     static Error __fromString(Uuid &uuid, const Buffer &buff) noexcept {
-        auto res = error::call(_location, [&] {
-            uuid.m_uuid = boost::lexical_cast<UnderlyingType>(buff.toString());
-        });
+        auto res = error::call(_location, [&] { uuid.m_uuid = boost::lexical_cast<UnderlyingType>(buff.toString()); });
         if (res.check()) return std::move(res.ccode());
         return {};
     }

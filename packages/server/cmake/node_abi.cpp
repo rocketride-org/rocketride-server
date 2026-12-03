@@ -41,6 +41,4 @@
 ///	@returns
 ///		rocketride::store::abiStamp() as this module sees the classes
 //-------------------------------------------------------------------------
-extern "C" ROCKETRIDE_NODE_API uint64_t rocketrideNodeAbi() noexcept {
-    return rocketride::store::abiStamp();
-}
+extern "C" ROCKETRIDE_NODE_API uint64_t rocketrideNodeAbi() noexcept { return rocketride::store::abiStamp(); }

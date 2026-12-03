@@ -49,8 +49,7 @@ public:
     ResultQueue(Text name) noexcept : m_name(std::move(name)) {}
 
     // Create a result queue with threads
-    ResultQueue(Text name, size_t threadCount, size_t maxDepth = 100) noexcept
-        : ResultQueue(std::move(name)) {
+    ResultQueue(Text name, size_t threadCount, size_t maxDepth = 100) noexcept : ResultQueue(std::move(name)) {
         start(threadCount, maxDepth);
     }
 
@@ -63,8 +62,7 @@ public:
     // 	ACTIVE 		- Actively being processed by a thread
     // 	COMPLETED 	- No completion handler present, entry completed
     // 				  result is set
-    APUTIL_DEFINE_ENUM_C(State, 0, 5, INIT = _begin, PENDING, ACTIVE,
-                         COMPLETED);
+    APUTIL_DEFINE_ENUM_C(State, 0, 5, INIT = _begin, PENDING, ACTIVE, COMPLETED);
 
     // This structure is what encapsulates a item of work. It lives
     // in the entries container, threads wake up then race to grab
@@ -127,8 +125,7 @@ public:
             return false;
         };
 
-        if (!m_cond.wait_for(guard, maxWait.asMilliseconds(), pred))
-            return false;
+        if (!m_cond.wait_for(guard, maxWait.asMilliseconds(), pred)) return false;
 
         if (m_stop) return false;
         return true;
@@ -143,17 +140,13 @@ public:
         auto guard = lock();
         auto pred = [&]() noexcept {
             if (m_completionHandler)
-                return countIndexState({State::PENDING, State::ACTIVE,
-                                        State::COMPLETED}) == 0 ||
-                       m_stop;
+                return countIndexState({State::PENDING, State::ACTIVE, State::COMPLETED}) == 0 || m_stop;
             else
-                return countIndexState({State::PENDING, State::ACTIVE}) == 0 ||
-                       m_stop;
+                return countIndexState({State::PENDING, State::ACTIVE}) == 0 || m_stop;
         };
 
         if (maxWait) {
-            if (!m_cond.wait_for(guard, maxWait->asMilliseconds(), pred))
-                return false;
+            if (!m_cond.wait_for(guard, maxWait->asMilliseconds(), pred)) return false;
         }
         m_cond.wait(guard, pred);
         return true;
@@ -225,8 +218,7 @@ public:
         // Add the requested set of threads
         m_threads.reserve(threadCount);
         for (auto i = 0; i < threadCount; i++)
-            m_threads.emplace_back(_location, _ts(m_name, " thread #", i),
-                                   std::bind(&ResultQueue::service, this));
+            m_threads.emplace_back(_location, _ts(m_name, " thread #", i), std::bind(&ResultQueue::service, this));
 
         // And start em
         m_threads.reserve(threadCount);
@@ -283,8 +275,7 @@ public:
     // Returns the sum of pending + active + completed
     size_t total() const noexcept {
         auto guard = lock();
-        return countIndexState(
-            {State::PENDING, State::ACTIVE, State::COMPLETED});
+        return countIndexState({State::PENDING, State::ACTIVE, State::COMPLETED});
     }
 
     // Boolean operator returns true if something is going on in the
@@ -299,26 +290,23 @@ public:
     auto __toString(Buffer &buff) const noexcept {
         // Do this unlocked, shouldn't be an issue since we do not
         // resize the entry array
-        return string::formatBuffer(buff, "{} {}{}-{}-{}", m_name,
-                                    m_stop ? "(Cancelled)" : "",
-                                    Count(countIndexState({State::PENDING})),
-                                    Count(countIndexState({State::ACTIVE})),
+        return string::formatBuffer(buff, "{} {}{}-{}-{}", m_name, m_stop ? "(Cancelled)" : "",
+                                    Count(countIndexState({State::PENDING})), Count(countIndexState({State::ACTIVE})),
                                     Count(countIndexState({State::COMPLETED})));
     }
 
 private:
     // Counts the entries with a matching state value
     auto countIndexState(std::initializer_list<State> states) const noexcept {
-        return util::countIf(
-            m_index, [&](const auto &orderid, const auto &index) noexcept {
-                return util::anyOf(states, m_entries[index].state);
-            });
+        return util::countIf(m_index, [&](const auto &orderid, const auto &index) noexcept {
+            return util::anyOf(states, m_entries[index].state);
+        });
     }
 
     // Waits for an available initialized entry entry to populate
     // during a submit
     std::optional<std::reference_wrapper<Entry>> waitEntryInit(Guard &guard,
-                                  std::optional<time::Duration> maxWait = {}) noexcept {
+                                                               std::optional<time::Duration> maxWait = {}) noexcept {
         std::optional<std::reference_wrapper<Entry>> result;
 
         auto pred = [&]() noexcept {
@@ -348,7 +336,7 @@ private:
 
     // Waits for an indexed entry state, returns the found entry state
     std::optional<std::reference_wrapper<Entry>> waitIndexState(Guard &guard,
-                                   std::initializer_list<State> states) noexcept {
+                                                                std::initializer_list<State> states) noexcept {
         std::optional<std::reference_wrapper<Entry>> result;
         m_cond.wait(guard, [&]() noexcept {
             if (m_stop) return true;
@@ -380,8 +368,7 @@ private:
             auto guard = lock();
             std::optional<std::reference_wrapper<Entry>> entry;
             if (m_completionHandler)
-                entry =
-                    waitIndexState(guard, {State::PENDING, State::COMPLETED});
+                entry = waitIndexState(guard, {State::PENDING, State::COMPLETED});
             else
                 entry = waitIndexState(guard, {State::PENDING});
 
@@ -493,9 +480,7 @@ private:
 
     // Locates an entry by its state
     std::optional<std::reference_wrapper<Entry>> locate(State state) noexcept {
-        auto iter = util::findIf(m_entries, [&](const auto &entry) noexcept {
-            return entry.state == state;
-        });
+        auto iter = util::findIf(m_entries, [&](const auto &entry) noexcept { return entry.state == state; });
 
         if (iter == m_entries.end()) return {};
 

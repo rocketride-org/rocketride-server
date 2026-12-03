@@ -42,8 +42,7 @@ app::Opt Dumps{"--dumps"};
 bool dumpsEnabled() noexcept {
     // Read like the --log.* switches, except that a value which is not a
     // boolean leaves dumps off rather than ending the engine
-    if (!Dumps)
-        return false;
+    if (!Dumps) return false;
     auto enabled = _fsc<bool>(*Dumps);
     return enabled.hasValue() && enabled.value();
 }
@@ -52,8 +51,7 @@ size_t g_nextSlot = 1;
 std::map<size_t, FatalityHandler> g_fatalityHandlers;
 std::atomic<bool> g_fatalityFinished{false};
 std::atomic<CrashOutputDrainCallback> g_crashOutputDrain{nullptr};
-static_assert(std::atomic<CrashOutputDrainCallback>::is_always_lock_free,
-              "g_crashOutputDrain must be lock-free");
+static_assert(std::atomic<CrashOutputDrainCallback>::is_always_lock_free, "g_crashOutputDrain must be lock-free");
 
 bool &bugCheck() noexcept {
     static bool check = plat::IsDebug ? true : false;
@@ -81,13 +79,9 @@ size_t registerFatalityHandler(FatalityHandler &&handler) noexcept {
     return slot;
 }
 
-void deRegisterFatalityHandler(size_t slot) noexcept {
-    g_fatalityHandlers.erase(slot);
-}
+void deRegisterFatalityHandler(size_t slot) noexcept { g_fatalityHandlers.erase(slot); }
 
-bool fatalityHandlerEverRegistered() noexcept {
-    return g_nextSlot > 1;
-}
+bool fatalityHandlerEverRegistered() noexcept { return g_nextSlot > 1; }
 
 void onFatality(Location location, const Error &ccode) noexcept {
     auto handlers = g_fatalityHandlers;
@@ -99,13 +93,9 @@ Text &crashDumpPrefix() noexcept {
     return prefix;
 }
 
-const file::Path &crashDumpLocation() noexcept {
-    return actualCrashDumpLocation();
-}
+const file::Path &crashDumpLocation() noexcept { return actualCrashDumpLocation(); }
 
-void crashDumpLocation(const file::Path &path) noexcept {
-    actualCrashDumpLocation() = path;
-}
+void crashDumpLocation(const file::Path &path) noexcept { actualCrashDumpLocation() = path; }
 
 Text createCrashDumpName(TextView extension) noexcept {
     StackTextVector components;
@@ -115,19 +105,16 @@ Text createCrashDumpName(TextView extension) noexcept {
 
     // Include the version and build hash (if known), which helps with
     // identifying the corresponding symbols
-    if (auto version = app::projectVersion())
-        components.emplace_back(std::move(version));
+    if (auto version = app::projectVersion()) components.emplace_back(std::move(version));
 
-    if (auto buildHash = app::buildHash())
-        components.emplace_back(std::move(buildHash));
+    if (auto buildHash = app::buildHash()) components.emplace_back(std::move(buildHash));
 
     // Hostname
     components.emplace_back(plat::hostName());
 
     // Current timestamp (UTC) in abbreviated ISO 8601 format (eliding dashes
     // and colons)
-    components.emplace_back(
-        time::formatDateTime(time::nowSystem(), "%Y%m%dT%H%M%SZ"));
+    components.emplace_back(time::formatDateTime(time::nowSystem(), "%Y%m%dT%H%M%SZ"));
 
     // Process ID (for uniqueness)
     components.emplace_back(_ts(async::processId()));

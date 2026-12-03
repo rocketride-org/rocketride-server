@@ -27,8 +27,7 @@ namespace rocketride::dev {
 
 inline Error dumpProcess() noexcept {
     // Without --dumps there is nothing to write, as on Unix
-    if (!dumpsEnabled())
-        return APERR(Ec::NotSupported);
+    if (!dumpsEnabled()) return APERR(Ec::NotSupported);
     return plat::createMinidump();
 }
 

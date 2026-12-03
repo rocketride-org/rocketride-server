@@ -87,8 +87,7 @@ public:
     explicit EnvironmentProxy(const Text &url) {
         for (const auto *name : Names) {
             const auto *was = std::getenv(name);
-            m_saved.emplace_back(name, was ? std::optional<Text>{Text{was}}
-                                           : std::optional<Text>{});
+            m_saved.emplace_back(name, was ? std::optional<Text>{Text{was}} : std::optional<Text>{});
             set(name, url.c_str());
         }
     }
@@ -101,16 +100,14 @@ public:
         // back and left it for every later case in the binary; restoring
         // in reverse ends with the value saved FIRST, which is the real one
         for (auto it = m_saved.rbegin(); it != m_saved.rend(); ++it)
-            set(it->first.c_str(),
-                it->second ? it->second->c_str() : nullptr);
+            set(it->first.c_str(), it->second ? it->second->c_str() : nullptr);
     }
 
     EnvironmentProxy(const EnvironmentProxy &) = delete;
     EnvironmentProxy &operator=(const EnvironmentProxy &) = delete;
 
 private:
-    static constexpr const char *Names[] = {
-        "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"};
+    static constexpr const char *Names[] = {"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"};
 
     static void set(const char *name, const char *value) {
 #if ROCKETRIDE_PLAT_WIN
@@ -175,25 +172,22 @@ public:
     /// still fail closed rather than build a client from nothing
     //-----------------------------------------------------------------
     enum class Shape {
-        Whole,         ///< The fields, as the server sends them
-        NoFields,      ///< A body with no `fields` member at all
-        FieldsNotDict, ///< `fields` is a string
-        EmptyFields,   ///< `fields` is there and holds nothing
-        WrongTypes,    ///< Every field is a number
+        Whole,          ///< The fields, as the server sends them
+        NoFields,       ///< A body with no `fields` member at all
+        FieldsNotDict,  ///< `fields` is a string
+        EmptyFields,    ///< `fields` is there and holds nothing
+        WrongTypes,     ///< Every field is a number
     };
 
     void shape(Shape shape) noexcept { m_shape = shape; }
 
-    explicit CredentialStandIn(std::map<std::string, json::Value> served)
-        : m_served(std::move(served)) {
+    explicit CredentialStandIn(std::map<std::string, json::Value> served) : m_served(std::move(served)) {
         rocketride::python::LockPython lock;
         py::object doors = py::module_::import("rocketlib").attr("doors");
         m_doors = doors;
-        doors.attr("setNodeChannel")(py::cpp_function(
-            [this](const std::string &command, const py::dict &arguments,
-                   const py::object &) -> py::tuple {
-                return answer(command, arguments);
-            }));
+        doors.attr("setNodeChannel")(
+            py::cpp_function([this](const std::string &command, const py::dict &arguments,
+                                    const py::object &) -> py::tuple { return answer(command, arguments); }));
     }
 
     ~CredentialStandIn() {
@@ -222,21 +216,16 @@ private:
     py::tuple answer(const std::string &command, const py::dict &arguments) {
         // Only the credential door is stood in for. Anything else is "no
         // such command", as the real channel answers it
-        if (command != "credential.get")
-            throw py::value_error("command not allowed: " + command);
+        if (command != "credential.get") throw py::value_error("command not allowed: " + command);
 
         CredentialAsk ask;
-        if (arguments.contains("type"))
-            ask.type = py::cast<std::string>(arguments["type"]);
-        if (arguments.contains("node"))
-            ask.node = py::cast<std::string>(arguments["node"]);
+        if (arguments.contains("type")) ask.type = py::cast<std::string>(arguments["type"]);
+        if (arguments.contains("node")) ask.node = py::cast<std::string>(arguments["node"]);
         // PRESENT, not non-empty: engine-level work leaves it out entirely
         ask.hasBinding = arguments.contains("correlationId");
-        if (ask.hasBinding)
-            ask.binding = py::cast<std::string>(arguments["correlationId"]);
+        if (ask.hasBinding) ask.binding = py::cast<std::string>(arguments["correlationId"]);
         if (arguments.contains("scopes"))
-            for (const auto &scope : arguments["scopes"])
-                ask.scopes.push_back(py::cast<std::string>(scope));
+            for (const auto &scope : arguments["scopes"]) ask.scopes.push_back(py::cast<std::string>(scope));
         m_asked.push_back(ask);
 
         // A shared engine's server cannot resolve a control for a fetch
@@ -244,10 +233,9 @@ private:
         // the engine's half - sending it when one is current - is provable
         if (m_needBinding && !ask.hasBinding) {
             const py::object doorError = m_doors.attr("DoorError");
-            PyErr_SetObject(doorError.ptr(),
-                            py::str("credential.get: no_binding: the request "
-                                    "names no binding this engine knows")
-                                .ptr());
+            PyErr_SetObject(doorError.ptr(), py::str("credential.get: no_binding: the request "
+                                                     "names no binding this engine knows")
+                                                 .ptr());
             throw py::error_already_set();
         }
 
@@ -256,11 +244,10 @@ private:
             // The server's own code and sentence, so a node branching on
             // the code branches the same way here as in a real engine
             const py::object doorError = m_doors.attr("DoorError");
-            PyErr_SetObject(doorError.ptr(),
-                            py::str("credential.get: unavailable: the node "
-                                    "has no connection of this type in this "
-                                    "run")
-                                .ptr());
+            PyErr_SetObject(doorError.ptr(), py::str("credential.get: unavailable: the node "
+                                                     "has no connection of this type in this "
+                                                     "run")
+                                                 .ptr());
             throw py::error_already_set();
         }
 
@@ -280,8 +267,7 @@ private:
                 return py::make_tuple(std::move(body), py::none());
             case Shape::WrongTypes: {
                 py::dict wrong;
-                for (const auto &member : found->second.getMemberNames())
-                    wrong[py::str(member)] = py::int_(7);
+                for (const auto &member : found->second.getMemberNames()) wrong[py::str(member)] = py::int_(7);
                 body["fields"] = std::move(wrong);
                 return py::make_tuple(std::move(body), py::none());
             }

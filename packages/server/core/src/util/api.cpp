@@ -41,10 +41,8 @@ bool printableEnvKeys(TextView keys) noexcept {
     static constexpr size_t Longest = 128;
     if (!keys || keys.size() > Longest) return false;
     for (const auto chr : keys) {
-        const bool nameChar = (chr >= 'A' && chr <= 'Z')
-                              || (chr >= 'a' && chr <= 'z')
-                              || (chr >= '0' && chr <= '9') || chr == '_'
-                              || chr == ',';
+        const bool nameChar = (chr >= 'A' && chr <= 'Z') || (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9') ||
+                              chr == '_' || chr == ',';
         if (!nameChar) return false;
     }
     return true;
@@ -73,8 +71,7 @@ bool printableEnvKeys(TextView keys) noexcept {
 ///		everywhere - so this line is the record and failing the task belongs
 ///		to whoever can
 //-----------------------------------------------------------------------------
-bool refuseEnvRead(const char *text, size_t length,
-                   EnvRefusal why) noexcept {
+bool refuseEnvRead(const char *text, size_t length, EnvRefusal why) noexcept {
     const bool sealed = app::environmentSealed();
     if (!sealed && why == EnvRefusal::Sealed) return false;
 
@@ -91,23 +88,19 @@ bool refuseEnvRead(const char *text, size_t length,
     }
 
     const TextView whole{text, length};
-    const auto keys =
-        string::extract(whole.slice(']', {}, true).first, '[', ']');
+    const auto keys = string::extract(whole.slice(']', {}, true).first, '[', ']');
 
     // Sealed first, whatever the caller asked with: on a hosted engine the
     // value was never looked at, so nothing else can be said about it
-    const auto reason =
-        sealed ? "does not read its environment after start"
-               : (why == EnvRefusal::Unread
-                      ? "could not read that environment variable, which was"
-                        " rewritten while it was being read"
-                      : "has no value set for that environment variable");
+    const auto reason = sealed ? "does not read its environment after start"
+                               : (why == EnvRefusal::Unread ? "could not read that environment variable, which was"
+                                                              " rewritten while it was being read"
+                                                            : "has no value set for that environment variable");
 
     if (printableEnvKeys(keys))
         LOG(Error, "This engine", reason, "- left unexpanded:", keys);
     else
-        LOG(Error, "This engine", reason,
-            "- left an environment reference unexpanded, of length", length);
+        LOG(Error, "This engine", reason, "- left an environment reference unexpanded, of length", length);
 
     return true;
 }

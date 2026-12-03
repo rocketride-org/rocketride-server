@@ -25,16 +25,13 @@
 
 namespace wil {
 // Typedef the FindVolume smart handle (requires special close function)
-typedef unique_any_handle_invalid<decltype(&::FindVolumeClose),
-                                  ::FindVolumeClose>
-    unique_hfindvolume;
+typedef unique_any_handle_invalid<decltype(&::FindVolumeClose), ::FindVolumeClose> unique_hfindvolume;
 }  // namespace wil
 
 namespace rocketride::file::scan {
 
 // Windows version of the os directory enumerator
-template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::Volume>
+template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::Volume>
 class Volume {
 public:
     // Null entry type
@@ -53,10 +50,8 @@ public:
 
         // Start a new find operation
         ArrayName name;
-        m_hFind.reset(
-            ::FindFirstVolumeW(&name.front(), static_cast<DWORD>(name.size())));
-        if (!m_hFind)
-            return APERRT(::GetLastError(), "Failed to find a first volume");
+        m_hFind.reset(::FindFirstVolumeW(&name.front(), static_cast<DWORD>(name.size())));
+        if (!m_hFind) return APERRT(::GetLastError(), "Failed to find a first volume");
 
         // Stash first for later
         m_firstVol = name;
@@ -73,8 +68,7 @@ public:
         }
 
         ArrayName nextName;
-        if (::FindNextVolumeW(m_hFind.get(), &nextName.front(),
-                              static_cast<DWORD>(nextName.size()))) {
+        if (::FindNextVolumeW(m_hFind.get(), &nextName.front(), static_cast<DWORD>(nextName.size()))) {
             name = &nextName.front();
             return {};
         }

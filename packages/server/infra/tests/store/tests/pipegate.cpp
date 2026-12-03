@@ -53,17 +53,15 @@ TEST_CASE("store::pipeGate") {
 
     auto config = task["config"];
     auto service = config["service"];
-    auto endpoint = IServiceEndpoint::getTargetEndpoint(
-        {.jobConfig = task, .taskConfig = config, .serviceConfig = service});
+    auto endpoint =
+        IServiceEndpoint::getTargetEndpoint({.jobConfig = task, .taskConfig = config, .serviceConfig = service});
     REQUIRE_NO_ERROR(endpoint);
     REQUIRE_NO_ERROR(endpoint->beginEndpoint(OPEN_MODE::SCAN));
 
     util::Guard noGate{[] {}, [] { IServiceEndpoint::pipeGate = nullptr; }};
 
     SECTION("a refusing gate refuses a native caller") {
-        IServiceEndpoint::pipeGate = [] {
-            return APERR(Ec::LicenseLimit, "Out of credits");
-        };
+        IServiceEndpoint::pipeGate = [] { return APERR(Ec::LicenseLimit, "Out of credits"); };
         REQUIRE_ERROR(endpoint->getPipe(), Ec::LicenseLimit, "Out of credits");
     }
 
@@ -87,8 +85,7 @@ def refuse():
 import engLib
 engLib.setPipeGate(refuse)
 )");
-            py::object ep =
-                py::cast((*endpoint).get(), py::return_value_policy::reference);
+            py::object ep = py::cast((*endpoint).get(), py::return_value_policy::reference);
             try {
                 ep.attr("getPipe")();
             } catch (py::error_already_set &e) {

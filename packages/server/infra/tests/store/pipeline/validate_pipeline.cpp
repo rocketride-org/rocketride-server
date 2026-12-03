@@ -107,19 +107,16 @@ TEST_CASE("store::validatePipeline") {
         llm["provider"] = "llm_opnai";
 
         runAccepts();
-        REQUIRE(reported(root) ==
-                std::vector<Text>{
-                    "llm_openai_1: Component llm_openai_1 names provider "
-                    "llm_opnai, which is not a service on this engine; use a "
-                    "provider from the service catalog"});
+        REQUIRE(reported(root) == std::vector<Text>{"llm_openai_1: Component llm_openai_1 names provider "
+                                                    "llm_opnai, which is not a service on this engine; use a "
+                                                    "provider from the service catalog"});
     }
 
     // An unknown provider reports once; its wires are not checked against it
     SECTION("provider:unknown, wired") {
         llm["provider"] = "llm_opnai";
         llm["input"] = R"([{"lane": "text", "from": "parse_1"}])"_json;
-        components[5]["input"].append(
-            R"({"lane": "answers", "from": "llm_openai_1"})"_json);
+        components[5]["input"].append(R"({"lane": "answers", "from": "llm_openai_1"})"_json);
 
         runAccepts();
         auto errors = reported(root);
@@ -131,17 +128,14 @@ TEST_CASE("store::validatePipeline") {
     // the run fails with "No control listeners registered for llm"
     SECTION("control:backwards") {
         llm.removeMember("control");
-        extract["control"] =
-            R"([{"classType": "llm", "from": "llm_openai_1"}])"_json;
+        extract["control"] = R"([{"classType": "llm", "from": "llm_openai_1"}])"_json;
 
         runAccepts();
-        REQUIRE(reported(root) ==
-                std::vector<Text>{
-                    "extract_data_1: Component extract_data_1 control from "
-                    "llm_openai_1 has classType llm, which is not a class of "
-                    "rocketride.extract_data (text); a control entry goes on "
-                    "the node being called, with from naming the node that "
-                    "calls it"});
+        REQUIRE(reported(root) == std::vector<Text>{"extract_data_1: Component extract_data_1 control from "
+                                                    "llm_openai_1 has classType llm, which is not a class of "
+                                                    "rocketride.extract_data (text); a control entry goes on "
+                                                    "the node being called, with from naming the node that "
+                                                    "calls it"});
     }
 
     // The chunker fed documents by a node that never writes them
@@ -149,11 +143,9 @@ TEST_CASE("store::validatePipeline") {
         chunker["input"][0]["from"] = "parse_1";
 
         runAccepts();
-        REQUIRE(reported(root) ==
-                std::vector<Text>{
-                    "chunker_1: Component chunker_1 input from parse_1 is on "
-                    "lane documents, which rocketride.parse does not "
-                    "produce; it produces text, table, image, video, audio"});
+        REQUIRE(reported(root) == std::vector<Text>{"chunker_1: Component chunker_1 input from parse_1 is on "
+                                                    "lane documents, which rocketride.parse does not "
+                                                    "produce; it produces text, table, image, video, audio"});
     }
 
     // A lane the node never reads
@@ -161,11 +153,9 @@ TEST_CASE("store::validatePipeline") {
         llm["input"] = R"([{"lane": "text", "from": "parse_1"}])"_json;
 
         runAccepts();
-        REQUIRE(reported(root) ==
-                std::vector<Text>{
-                    "llm_openai_1: Component llm_openai_1 input from parse_1 "
-                    "is on lane text, which rocketride.llm_openai does not "
-                    "take; it takes questions"});
+        REQUIRE(reported(root) == std::vector<Text>{"llm_openai_1: Component llm_openai_1 input from parse_1 "
+                                                    "is on lane text, which rocketride.llm_openai does not "
+                                                    "take; it takes questions"});
     }
 
     // All the faults come back together, not one per call
@@ -173,8 +163,7 @@ TEST_CASE("store::validatePipeline") {
         llm["provider"] = "llm_opnai";
         chunker["input"][0]["from"] = "parse_1";
         llm.removeMember("control");
-        extract["control"] =
-            R"([{"classType": "llm", "from": "llm_openai_1"}])"_json;
+        extract["control"] = R"([{"classType": "llm", "from": "llm_openai_1"}])"_json;
 
         runAccepts();
         auto errors = reported(root);
@@ -206,8 +195,7 @@ TEST_CASE("store::validatePipeline") {
         }());
         REQUIRE_NO_ERROR(scope);
 
-        const auto add = [&](const char *id, const char *provider,
-                             const char *lane, const char *from) {
+        const auto add = [&](const char *id, const char *provider, const char *lane, const char *from) {
             json::Value component;
             component["id"] = id;
             component["provider"] = provider;
@@ -235,11 +223,9 @@ TEST_CASE("store::validatePipeline") {
             add("text_1", "fx_text", "text", "tool_1");
 
             runAccepts();
-            REQUIRE(reported(root) ==
-                    std::vector<Text>{
-                        "text_1: Component text_1 input from tool_1 is on "
-                        "lane text, which fx_tool does not produce; it "
-                        "produces no lanes"});
+            REQUIRE(reported(root) == std::vector<Text>{"text_1: Component text_1 input from tool_1 is on "
+                                                        "lane text, which fx_tool does not produce; it "
+                                                        "produces no lanes"});
         }
     }
 }
@@ -254,8 +240,7 @@ std::vector<Text> reported(json::Value root) {
     const json::Value &validated = *result;
     if (!validated.isMember("errors")) return errors;
     for (const auto &error : validated["errors"])
-        errors.push_back(
-            _ts(error["id"].asString(), ": ", error["message"].asString()));
+        errors.push_back(_ts(error["id"].asString(), ": ", error["message"].asString()));
     return errors;
 }
 
@@ -296,8 +281,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         // isMember() is the FIRST read a request meets, and it throws on a
         // non-object: resolving through json::Value::find asserts
         // objectValue or nullValue
-        for (const auto &body : {R"("just text")"_json, R"([1,2])"_json,
-                                 R"(7)"_json, R"(null)"_json}) {
+        for (const auto &body : {R"("just text")"_json, R"([1,2])"_json, R"(7)"_json, R"(null)"_json}) {
             auto answer = validatePipelineOrComponent(body);
             REQUIRE(answer.hasCcode());
             REQUIRE(answer.ccode() == Ec::InvalidParam);
@@ -352,8 +336,7 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         for (const auto &component :
              {R"({"id": ["a"], "provider": "rocketride.webhook", "config": {}})"_json,
               R"({"id": "a", "provider": ["webhook"], "config": {}})"_json,
-              R"({"id": "a", "provider": "rocketride.webhook", "config": "text"})"_json,
-              R"("not a component")"_json}) {
+              R"({"id": "a", "provider": "rocketride.webhook", "config": "text"})"_json, R"("not a component")"_json}) {
             json::Value root(json::objectValue);
             root["component"] = component;
 
@@ -468,8 +451,7 @@ TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
     auto answer = validatePipelineOrComponent(root);
     REQUIRE_NO_ERROR(answer);
 
-    const auto &config =
-        (*answer)["pipeline"]["components"][json::ArrayIndex(0)]["config"];
+    const auto &config = (*answer)["pipeline"]["components"][json::ArrayIndex(0)]["config"];
 
     // A "type" IS added here, deliberately and always has been: validate
     // writes the source's provider into its config so the stack can be built
@@ -530,15 +512,13 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         // thrown, ONCE, and the message names the field - "must be a string"
         // alone would leave a person hunting through a config for which of
         // its keys is meant
-        const auto said =
-            reported(*json::parseData(pipelineWith(R"(["webhook"])"_tv)));
+        const auto said = reported(*json::parseData(pipelineWith(R"(["webhook"])"_tv)));
         REQUIRE(said.size() == 1);
         REQUIRE(said[0].contains("'type'"));
     }
 
     SECTION("config.type is an object, whole-pipeline form") {
-        const auto said =
-            reported(*json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
+        const auto said = reported(*json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
         REQUIRE(said.size() == 1);
         REQUIRE(said[0].contains("'type'"));
     }
@@ -568,13 +548,11 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         // asserted: no error, AND the null replaced - leaving it in place
         // would hand the node nothing where it reads a type, which is the
         // silent version of the fault this rule exists to make loud
-        auto answer =
-            validatePipelineOrComponent(*json::parseData(pipelineWith(R"(null)"_tv)));
+        auto answer = validatePipelineOrComponent(*json::parseData(pipelineWith(R"(null)"_tv)));
         REQUIRE_NO_ERROR(answer);
         REQUIRE(reported(*json::parseData(pipelineWith(R"(null)"_tv))).empty());
 
-        const auto &config =
-            (*answer)["pipeline"]["components"][json::ArrayIndex(0)]["config"];
+        const auto &config = (*answer)["pipeline"]["components"][json::ArrayIndex(0)]["config"];
         REQUIRE(config["type"].isString());
         REQUIRE(config["type"].asString() == "rocketride.webhook");
     }
@@ -651,8 +629,7 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         json::Value root = R"({"pipeline": { "schema": 2,"source": "a",
             "components": [{"id": "a", "provider": "rocketride.webhook",
                             "config": {}}]}})"_json;
-        root["pipeline"]["components"][json::ArrayIndex(0)]["config"] =
-            sealedOnly();
+        root["pipeline"]["components"][json::ArrayIndex(0)]["config"] = sealedOnly();
 
         auto answer = validatePipelineOrComponent(root);
         REQUIRE_NO_ERROR(answer);
@@ -667,15 +644,13 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
 
         // AND THE POINT OF THE CASE: the setting does not come back in the
         // open, because nothing unsealed it
-        const auto &config = (*answer)["pipeline"]["components"]
-                                      [json::ArrayIndex(0)]["config"];
+        const auto &config = (*answer)["pipeline"]["components"][json::ArrayIndex(0)]["config"];
         REQUIRE_FALSE(config.isMember("password"));
     }
 
     SECTION("the single-component form loads it, and returns no plain value") {
         json::Value root(json::objectValue);
-        json::Value component =
-            R"({"id": "a", "provider": "rocketride.webhook"})"_json;
+        json::Value component = R"({"id": "a", "provider": "rocketride.webhook"})"_json;
         component["config"] = sealedOnly();
         root["component"] = component;
 
@@ -691,8 +666,7 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         // ignored, and the value that was in the open stays in the open,
         // exactly as the caller sent it. Validate neither seals nor unseals
         json::Value root(json::objectValue);
-        json::Value component =
-            R"({"id": "a", "provider": "rocketride.webhook"})"_json;
+        json::Value component = R"({"id": "a", "provider": "rocketride.webhook"})"_json;
         auto config = sealedOnly();
         config["password"] = "k-in-the-open";
         component["config"] = config;
@@ -706,8 +680,7 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         // The block is still there, untouched: this validate does not rewrite
         // a stored config
         REQUIRE(returned.isMember("secureParameters"));
-        REQUIRE(returned["secureParameters"]["token"].asString()
-                == "an-opaque-stored-token");
+        REQUIRE(returned["secureParameters"]["token"].asString() == "an-opaque-stored-token");
     }
 }
 
@@ -744,8 +717,7 @@ TEST_CASE("store::validatePipeline::invokesIValidator") {
         REQUIRE(Text{err["message"].asString()}.contains("chunk_overlap"));
 
         // Input config is echoed unchanged
-        const auto &cfg = (*answer)["pipeline"]["components"]
-                                   [json::ArrayIndex(3)]["config"];
+        const auto &cfg = (*answer)["pipeline"]["components"][json::ArrayIndex(3)]["config"];
         REQUIRE(cfg["sentence"]["chunk_size"].asInt() == 100);
         REQUIRE(cfg["sentence"]["chunk_overlap"].asInt() == 200);
     }
@@ -771,8 +743,7 @@ TEST_CASE("store::validatePipeline::invokesIValidator") {
         bool foundWarning = false;
         for (const auto &warn : (*answer)["warnings"]) {
             if (warn["id"].asString() == "fs_1" &&
-                Text{warn["message"].asString()}.contains(
-                    "collection is recommended")) {
+                Text{warn["message"].asString()}.contains("collection is recommended")) {
                 foundWarning = true;
             }
         }
@@ -816,9 +787,7 @@ TEST_CASE("store::validatePipeline::invokesIValidator") {
         auto first = validatePipelineOrComponent(root);
         REQUIRE_NO_ERROR(first);
         REQUIRE((!(*first).isMember("errors") || (*first)["errors"].empty()));
-        REQUIRE((*first)["pipeline"]["components"][json::ArrayIndex(0)]["config"]
-                       ["mode"]
-                           .asString() == "Source");
+        REQUIRE((*first)["pipeline"]["components"][json::ArrayIndex(0)]["config"]["mode"].asString() == "Source");
 
         // Re-validating the returned pipeline carries synthesized "mode": "Source"
         // and must still validate cleanly without an unknown-key error.
@@ -828,8 +797,7 @@ TEST_CASE("store::validatePipeline::invokesIValidator") {
 
         // A non-synthesized invalid "mode" value is still rejected.
         json::Value bogus = root;
-        bogus["pipeline"]["components"][json::ArrayIndex(0)]["config"]["mode"] =
-            "bogus";
+        bogus["pipeline"]["components"][json::ArrayIndex(0)]["config"]["mode"] = "bogus";
         auto bad = validatePipelineOrComponent(bogus);
         REQUIRE_NO_ERROR(bad);
         REQUIRE((*bad)["errors"].isArray());

@@ -27,8 +27,8 @@ namespace rocketride::string::icu {
 
 // BoundaryIterator abstracts the ICU rule based break iterator for iterating a
 // non owned string view
-template <typename RuleSet, typename ChrT, typename TraitsT = Case<ChrT>,
-          size_t maxWordSize = 256, typename AllocT = std::allocator<ChrT>>
+template <typename RuleSet, typename ChrT, typename TraitsT = Case<ChrT>, size_t maxWordSize = 256,
+          typename AllocT = std::allocator<ChrT>>
 class BoundaryIterator {
 public:
     static constexpr auto LogLevel = Lvl::Icu;
@@ -37,19 +37,16 @@ public:
     static constexpr auto IsWide = sizeof(ChrT) == sizeof(Utf16Chr);
     static constexpr auto MaxWordSize = maxWordSize;
 
-    BoundaryIterator(const AllocT &alloc = {}) noexcept(false)
-        : m_word(alloc), m_iter(*allocate()) {}
+    BoundaryIterator(const AllocT &alloc = {}) noexcept(false) : m_word(alloc), m_iter(*allocate()) {}
 
     template <typename ChrTT = ChrT, typename TraitsTT = string::Case<ChrTT>>
-    BoundaryIterator(StrView<ChrTT, TraitsTT> input,
-                     const AllocT &alloc = {}) noexcept
+    BoundaryIterator(StrView<ChrTT, TraitsTT> input, const AllocT &alloc = {}) noexcept
         : m_word(alloc), m_iter(*allocate()) {
         setText(input);
     }
 
     template <typename ChrTT = ChrT, typename TraitsTT = string::Case<ChrTT>>
-    void setText(StrView<ChrTT, TraitsTT> input,
-                 const AllocT &alloc = {}) noexcept {
+    void setText(StrView<ChrTT, TraitsTT> input, const AllocT &alloc = {}) noexcept {
         LOGT("Parsing text:\n", input);
         m_text = _tr<UnicodeString>(input);
         m_iter->setText(m_text);
@@ -64,8 +61,7 @@ public:
     void last() noexcept { m_start = m_end = m_iter->last(); }
 
     ViewType next() noexcept {
-        for (auto &end = m_end, &start = m_start; end != BreakIterator::DONE;
-             end = m_iter->next()) {
+        for (auto &end = m_end, &start = m_start; end != BreakIterator::DONE; end = m_iter->next()) {
             if (end == BreakIterator::DONE) return {};
 
             // Assign start to end after we leave scope
@@ -83,8 +79,7 @@ public:
 
             // Transform directly to our word member
             __transform(wordWide, m_word);
-            LOGT("Parsed word: \"{}\" status: {} ({})", m_word,
-                 RuleSet::renderStatus(m_iter->getRuleStatus()),
+            LOGT("Parsed word: \"{}\" status: {} ({})", m_word, RuleSet::renderStatus(m_iter->getRuleStatus()),
                  m_iter->getRuleStatus());
 
             // Increment the cursor for next time
@@ -97,8 +92,7 @@ public:
     }
 
     ViewType previous() noexcept {
-        for (auto &end = m_end, &start = m_start; start != BreakIterator::DONE;
-             start = m_iter->previous()) {
+        for (auto &end = m_end, &start = m_start; start != BreakIterator::DONE; start = m_iter->previous()) {
             if (start == BreakIterator::DONE) return {};
 
             // Assign start to end after we leave scope
@@ -128,8 +122,7 @@ public:
 
             // Transform directly to our word member
             __transform(wordWide, m_word);
-            LOGT("Parsed word: \"{}\" status: {} ({})", m_word,
-                 RuleSet::renderStatus(m_iter->getRuleStatus()),
+            LOGT("Parsed word: \"{}\" status: {} ({})", m_word, RuleSet::renderStatus(m_iter->getRuleStatus()),
                  m_iter->getRuleStatus());
 
             return m_word;
@@ -139,8 +132,7 @@ public:
     }
 
     template <typename ChrTT = ChrT, typename TraitsTT = TraitsT>
-    static ErrorOr<std::vector<StrType>> parseWords(
-        StrView<ChrTT, TraitsTT> data, const AllocT &alloc = {}) noexcept {
+    static ErrorOr<std::vector<StrType>> parseWords(StrView<ChrTT, TraitsTT> data, const AllocT &alloc = {}) noexcept {
         return _call([&] {
             static thread_local async::Tls<BoundaryIterator> iter(_location);
             iter->setText(data, alloc);
@@ -159,15 +151,13 @@ protected:
     static ErrorOr<BreakPtr> allocate() noexcept {
         // Create a word break iterator for the us utf8 locale
         UErrorCode ec = U_ZERO_ERROR;
-        BreakPtr breakIter{
-            BreakIterator::createWordInstance(Locale("en_US.UTF-8"), ec)};
+        BreakPtr breakIter{BreakIterator::createWordInstance(Locale("en_US.UTF-8"), ec)};
         if (U_SUCCESS(ec)) {
             ASSERTD(breakIter);
             return breakIter;
         }
 
-        return APERRL(Icu, Ec::Icu,
-                      "Failed to create ICU break iterator:", u_errorName(ec));
+        return APERRL(Icu, Ec::Icu, "Failed to create ICU break iterator:", u_errorName(ec));
     }
 
     BreakPtr m_iter;

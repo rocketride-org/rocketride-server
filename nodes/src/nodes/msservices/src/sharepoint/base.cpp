@@ -48,8 +48,7 @@ static Text percentDecoded(TextView encoded) noexcept {
     };
     Text decoded;
     for (size_t at = 0; at < encoded.size(); ++at) {
-        if (encoded[at] == '%' && at + 2 < encoded.size() &&
-            hex(encoded[at + 1]) >= 0 && hex(encoded[at + 2]) >= 0) {
+        if (encoded[at] == '%' && at + 2 < encoded.size() && hex(encoded[at + 1]) >= 0 && hex(encoded[at + 2]) >= 0) {
             decoded += (char)(hex(encoded[at + 1]) * 16 + hex(encoded[at + 2]));
             at += 2;
             continue;
@@ -65,9 +64,7 @@ static Text percentDecoded(TextView encoded) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::beginFilterInstance() noexcept {
-    return Parent::beginFilterInstance();
-}
+Error IFilterInstance::beginFilterInstance() noexcept { return Parent::beginFilterInstance(); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -130,16 +127,13 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
-                                 const json::Value &taskConfig,
+Error IFilterEndpoint::setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                                  const json::Value &serviceConfig) noexcept {
     // Let the parent decode everything first
-    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig))
-        return ccode;
+    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig)) return ccode;
 
     // Then parse the bucket out
-    if (auto ccode = SharePointCppConfig::__fromJson(config, m_msConfig))
-        return ccode;
+    if (auto ccode = SharePointCppConfig::__fromJson(config, m_msConfig)) return ccode;
 
     // THE FETCH IS NOT MADE HERE. This runs for every way an endpoint is
     // built, the single-component validate among them, and validate signs in
@@ -188,10 +182,8 @@ Error IFilterEndpoint::fetchConnection() noexcept {
                      "registration signs in at its own tenant, so the "
                      "connection must name it");
     if (connectionTenant != m_msConfig->m_tenantId)
-        return APERR(Ec::NoPermissions,
-                     "the SharePoint connection is for tenant",
-                     connectionTenant, "and this source reads tenant",
-                     m_msConfig->m_tenantId);
+        return APERR(Ec::NoPermissions, "the SharePoint connection is for tenant", connectionTenant,
+                     "and this source reads tenant", m_msConfig->m_tenantId);
 
     // The app registration, as the connection holds it. Both are required of
     // a connection: one without them cannot sign in, and saying so here
@@ -286,11 +278,9 @@ Error IFilterEndpoint::endEndpoint() noexcept {
 /// @details
 ///		end the endpoint operation
 //-------------------------------------------------------------------------
-ErrorOr<std::shared_ptr<MsSharepointNode>>
-IFilterEndpoint::createClient() noexcept {
+ErrorOr<std::shared_ptr<MsSharepointNode>> IFilterEndpoint::createClient() noexcept {
     // Start the endpoint
-    std::shared_ptr<MsSharepointNode> msSharepointNode(
-        new MsSharepointNode(m_msConfig));
+    std::shared_ptr<MsSharepointNode> msSharepointNode(new MsSharepointNode(m_msConfig));
 
     // Parse it and get the keys, bucket, etc
     auto ccode = msSharepointNode->createConnection();
@@ -348,8 +338,7 @@ Error IFilterInstance::getClient() noexcept {
 /// @returns
 ///     Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::renderObject(ServicePipe &target,
-                                    Entry &object) noexcept {
+Error IFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     LOGT("Rendering Sharepoint object {}", object);
@@ -387,8 +376,7 @@ Error IFilterInstance::renderObject(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::renderStandardFile(ServicePipe &target,
-                                          Entry &object) noexcept {
+Error IFilterInstance::renderStandardFile(ServicePipe &target, Entry &object) noexcept {
     LOGT("Rendering Sharepoint object {}", object.fileName());
     Error ccode;
     auto start = time::now();
@@ -444,8 +432,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
             const auto pDataTag = TAG_OBJECT_STREAM_DATA::build(m_pTagBuffer);
             auto dataBuffer = OutputData(pDataTag->data.data, sizeToRead);
             unsigned char *ptr = dataBuffer.template cast<unsigned char>();
-            std::copy(dataVec.begin() + offset,
-                      dataVec.begin() + offset + sizeToRead, ptr);
+            std::copy(dataVec.begin() + offset, dataVec.begin() + offset + sizeToRead, ptr);
 
             // Indicate end of TAG buffer
             pDataTag->setDataSize(static_cast<Dword>(sizeToRead));
@@ -459,8 +446,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
         size -= dataVa;
     }
 
-    LOGT("Rendering elapsed {}, completed {} object", time::now() - start,
-         object.name.get());
+    LOGT("Rendering elapsed {}, completed {} object", time::now() - start, object.name.get());
 
     ccode = sendTagEndStream(target);
 
@@ -482,8 +468,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::sendTagMetadata(ServicePipe &target,
-                                       Entry &object) noexcept {
+Error IFilterInstance::sendTagMetadata(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     // Get the internal tag buffer
@@ -516,8 +501,7 @@ Error IFilterInstance::sendTagMetadata(ServicePipe &target,
 
     // Build the tag
     const auto pMetadata =
-        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
-            ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
     // Write it out
     return pDown->sendTag(target, pMetadata);
@@ -535,8 +519,7 @@ Error IFilterInstance::sendTagMetadata(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer,
-                                          Entry &object) noexcept {
+Error IFilterInstance::sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept {
     // Setup
     auto type = TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA;
     size_t streamOffset = 0;
@@ -617,8 +600,7 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
         return false;
     }
 
-    auto pathDetails =
-        m_msSharepointNode->getItemPath(siteId, driveId, object.uniqueName());
+    auto pathDetails = m_msSharepointNode->getItemPath(siteId, driveId, object.uniqueName());
     if (pathDetails.hasCcode() && !(pathDetails.ccode() == Ec::NotFound)) {
         object.completionCode(pathDetails.ccode());
         return false;
@@ -631,14 +613,12 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     // ("" at the drive's root), its name. The drive was missing here before,
     // so no item ever matched and every one read as moved, i.e. deleted
     Text objectPath;
-    for (size_t at = 0; at < urlPath.count(); ++at)
-        objectPath += at ? _ts("/", urlPath.at(at)) : Text{urlPath.at(at)};
+    for (size_t at = 0; at < urlPath.count(); ++at) objectPath += at ? _ts("/", urlPath.at(at)) : Text{urlPath.at(at)};
     // Graph's parentReference.path is percent-encoded ("/drive/root:/
     // Documents/my%20file.docx"); the scan named the folders by their own
     // names, so the path is decoded before the two are compared
     Text actualPath =
-        _ts(urlPath.at(0), "/", urlPath.at(DRIVE_POS),
-            percentDecoded(pathDetails.value()), "/", object.name());
+        _ts(urlPath.at(0), "/", urlPath.at(DRIVE_POS), percentDecoded(pathDetails.value()), "/", object.name());
 
     // return false in case of match
     return !(0 == Utf8icmp(objectPath, actualPath));

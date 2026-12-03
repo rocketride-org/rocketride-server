@@ -29,9 +29,7 @@ namespace rocketride::compress {
 // of our abstraction
 template <>
 struct CompApi<Type::LZ4> {
-    static size_t deflateBound(size_t len) noexcept {
-        return ::LZ4_compressBound(_nc<int>(len));
-    }
+    static size_t deflateBound(size_t len) noexcept { return ::LZ4_compressBound(_nc<int>(len)); }
 
     template <typename In, typename Out>
     static ErrorOr<size_t> deflate(const In &input, Out &output) noexcept {
@@ -39,11 +37,9 @@ struct CompApi<Type::LZ4> {
         output.resize(deflateBound(in.size()));
         auto out = memory::viewCast<uint8_t>(output);
 
-        auto resultSize = ::LZ4_compress_default(
-            in.template cast<const char>(), out.template cast<char>(),
-            in.template sizeAs<int>(), out.template sizeAs<int>());
-        if (resultSize <= 0)
-            return APERR(Ec::Lz4Deflate, "Failure compressing");
+        auto resultSize = ::LZ4_compress_default(in.template cast<const char>(), out.template cast<char>(),
+                                                 in.template sizeAs<int>(), out.template sizeAs<int>());
+        if (resultSize <= 0) return APERR(Ec::Lz4Deflate, "Failure compressing");
         output.resize(resultSize);
         return in.size();
     }
@@ -51,17 +47,14 @@ struct CompApi<Type::LZ4> {
     static Error inflate(InputData in, OutputData out) noexcept {
         if (in.empty()) return {};
 
-        if (out.empty())
-            return APERR(Ec::InvalidParam, "Output buffer is empty");
+        if (out.empty()) return APERR(Ec::InvalidParam, "Output buffer is empty");
 
         auto expectedSize = out.size();
 
         auto resultSize =
-            ::LZ4_decompress_safe(in.cast<const char>(), out.cast<char>(),
-                                  in.sizeAs<int>(), out.sizeAs<int>());
+            ::LZ4_decompress_safe(in.cast<const char>(), out.cast<char>(), in.sizeAs<int>(), out.sizeAs<int>());
         if (resultSize <= 0 || resultSize != expectedSize)
-            return APERR(Ec::Lz4Inflate, "Invalid decompression size",
-                         resultSize, "!=", expectedSize);
+            return APERR(Ec::Lz4Inflate, "Invalid decompression size", resultSize, "!=", expectedSize);
         return {};
     }
 };

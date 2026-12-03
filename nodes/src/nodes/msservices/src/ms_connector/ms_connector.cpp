@@ -35,35 +35,28 @@ inline void MsNode::setupSslOptions() noexcept(false) {
 #if ROCKETRIDE_PLAT_UNX
     if (auto caFile = crypto::commonCertPath()) {
         _translate([&, caFile = std::move(caFile)] {
-            m_msConfig->m_http_config.set_ssl_context_callback(
-                [&, caFile = std::move(caFile)](boost::asio::ssl::context &context) {
-                    auto res = _call([&, caFile = std::move(caFile)] {
-                        context.use_certificate_chain_file(
-                            caFile.plat().c_str());
-                        context.load_verify_file(caFile.plat().c_str());
-                        context.set_verify_mode(boost::asio::ssl::verify_peer);
+            m_msConfig->m_http_config.set_ssl_context_callback([&, caFile = std::move(caFile)](
+                                                                   boost::asio::ssl::context &context) {
+                auto res = _call([&, caFile = std::move(caFile)] {
+                    context.use_certificate_chain_file(caFile.plat().c_str());
+                    context.load_verify_file(caFile.plat().c_str());
+                    context.set_verify_mode(boost::asio::ssl::verify_peer);
 
-                        // Disable weaker context
-                        context.set_options(
-                            boost::asio::ssl::context::default_workarounds |
-                            boost::asio::ssl::context::no_sslv2 |
-                            boost::asio::ssl::context::no_sslv3 |
-                            boost::asio::ssl::context::no_tlsv1 |
-                            boost::asio::ssl::context::no_tlsv1_1 |
-                            boost::asio::ssl::context::no_compression);
+                    // Disable weaker context
+                    context.set_options(boost::asio::ssl::context::default_workarounds |
+                                        boost::asio::ssl::context::no_sslv2 | boost::asio::ssl::context::no_sslv3 |
+                                        boost::asio::ssl::context::no_tlsv1 | boost::asio::ssl::context::no_tlsv1_1 |
+                                        boost::asio::ssl::context::no_compression);
 
-                        // Allow only strong ciphers
-                        return SSL_CTX_set_cipher_list(
-                            context.native_handle(),
-                            "HIGH:!DSS:!aNULL@STRENGTH");
-                    });
-
-                    if (res.check())
-                        LOG(Always, "Failed to setup ssl:{} cacert:{}",
-                            res.ccode(), caFile);
-                    else
-                        LOG(Always, "Set ca file path in ssl context", caFile);
+                    // Allow only strong ciphers
+                    return SSL_CTX_set_cipher_list(context.native_handle(), "HIGH:!DSS:!aNULL@STRENGTH");
                 });
+
+                if (res.check())
+                    LOG(Always, "Failed to setup ssl:{} cacert:{}", res.ccode(), caFile);
+                else
+                    LOG(Always, "Set ca file path in ssl context", caFile);
+            });
         });
     }
 #endif
@@ -79,9 +72,7 @@ inline void MsNode::setupSslOptions() noexcept(false) {
 ///	@param[in]	msConfig
 ///		ms config
 //------------------------------------------------------------------
-void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept {
-    m_msConfig = msConfig;
-}
+void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept { m_msConfig = msConfig; }
 
 //-----------------------------------------------------------------
 /// @details
@@ -140,8 +131,7 @@ Error MsNode::requestToken() noexcept {
             Text clientSecret;
             _block() {
                 std::lock_guard guard{m_msConfig->m_credentialLock};
-                if (!m_msConfig->isValid())
-                    return APERR(Ec::Empty, "Credentials not found!");
+                if (!m_msConfig->isValid()) return APERR(Ec::Empty, "Credentials not found!");
                 tenant = m_msConfig->m_connectionTenant;
                 clientId = m_msConfig->m_clientId;
                 clientSecret = m_msConfig->m_clientSecret;
@@ -151,25 +141,21 @@ Error MsNode::requestToken() noexcept {
             // registration belongs to. The tenant is one path segment of the
             // sign-in URL, percent-encoded so that no character of it can
             // reach another path; the host is the constant's
-            const Text url = _ts(*signIn, rocketride::string::urlEncode(tenant, true),
-                                 "/oauth2/v2.0/token");
+            const Text url = _ts(*signIn, rocketride::string::urlEncode(tenant, true), "/oauth2/v2.0/token");
             http_client login(U_STRING_T(url));
 
             // THE BODY IS FORM-ENCODED, every value of it: a secret holding
             // "+", "&", "=" or "%" is sent as the characters it holds, never
             // read by the sign-in as a space, another field or an escape
-            Text body = _ts(
-                "client_id=", rocketride::string::urlEncode(clientId, true),
-                "&client_secret=", rocketride::string::urlEncode(clientSecret, true),
-                "&grant_type=",
-                rocketride::string::urlEncode("client_credentials", true),
-                "&scope=", rocketride::string::urlEncode(".default", true));
+            Text body = _ts("client_id=", rocketride::string::urlEncode(clientId, true),
+                            "&client_secret=", rocketride::string::urlEncode(clientSecret, true),
+                            "&grant_type=", rocketride::string::urlEncode("client_credentials", true),
+                            "&scope=", rocketride::string::urlEncode(".default", true));
 
             http_headers headers;
             http_response response;
             unsigned short int retries = 0;
-            headers.add(U_STRING_T("Content-Type"),
-                        U_STRING_T("application/x-www-form-urlencoded"));
+            headers.add(U_STRING_T("Content-Type"), U_STRING_T("application/x-www-form-urlencoded"));
             do {
                 auto ccode = request<Text>(login, methods::POST, body, headers);
                 // A SIGN-IN THAT FAILED IS NOT AN ABSENCE. Ec::NotFound means
@@ -187,9 +173,7 @@ Error MsNode::requestToken() noexcept {
                     // connection, as it did when the overload retried
                     // underneath it
                     if (++retries > MS_MAX_TOKEN_RETRIES)
-                        return APERR(Ec::RequestFailed,
-                                     "Credential failed, please check:",
-                                     ccode.ccode().message());
+                        return APERR(Ec::RequestFailed, "Credential failed, please check:", ccode.ccode().message());
                     waitBeforeNextRequest();
                     continue;
                 }
@@ -210,23 +194,18 @@ Error MsNode::requestToken() noexcept {
                     // The answer is mapped exactly as it is after the last
                     // retry, by the same expression, so a refusal reports
                     // what a refusal reported before
-                    if (isDefinitiveRefusal(response.status_code()) ||
-                        ++retries > MS_MAX_TOKEN_RETRIES)
+                    if (isDefinitiveRefusal(response.status_code()) || ++retries > MS_MAX_TOKEN_RETRIES)
                         // The same mapping the object store and azure nodes
                         // use for a refused request: the sign-in's own answer
                         // decides. A tenant that refuses these credentials
                         // (401, 403) is a permission failure the operator can
                         // act on; anything else is a failed request. Never
                         // NotFound, which the scan reads as absence
-                        return APERR(
-                            response.status_code() ==
-                                        status_codes::Unauthorized ||
-                                    response.status_code() ==
-                                        status_codes::Forbidden
-                                ? Ec::NoPermissions
-                                : Ec::RequestFailed,
-                            "Credential failed, please check, error code: ",
-                            response.status_code());
+                        return APERR(response.status_code() == status_codes::Unauthorized ||
+                                             response.status_code() == status_codes::Forbidden
+                                         ? Ec::NoPermissions
+                                         : Ec::RequestFailed,
+                                     "Credential failed, please check, error code: ", response.status_code());
 
                     // THROTTLED: the service's own Retry-After decides the
                     // wait, here as in requestWithCallBack. The sign-in does
@@ -245,9 +224,8 @@ Error MsNode::requestToken() noexcept {
                 break;
             } while (true);
 
-            web::json::value value = extract_data<web::json::value>(
-                response,
-                [](http_response &res) { return res.extract_json(); });
+            web::json::value value =
+                extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
             // The sign-in's answer: an object with the token, its lifetime
             // and its type, each of its own type, checked before it is read
@@ -258,8 +236,7 @@ Error MsNode::requestToken() noexcept {
                 // An answer of the wrong shape is a malformed sign-in, not an
                 // absence: InvalidFormat so the scan cannot read it as an
                 // empty SharePoint
-                return APERR(Ec::InvalidFormat,
-                             "Credential failed, please check");
+                return APERR(Ec::InvalidFormat, "Credential failed, please check");
             }
 
             // The token's lifetime, a whole number of seconds above 0 (3599.0
@@ -280,20 +257,17 @@ Error MsNode::requestToken() noexcept {
             int64_t expiry = token.expires_in();
             // expire our token 5 minutes before actual expiry, 300 sec = 5 min
             // this is to make sure that we do not fail during a request
-            int64_t expiresIn =
-                expiry > EARLY_REQUEST ? expiry - EARLY_REQUEST : expiry;
+            int64_t expiresIn = expiry > EARLY_REQUEST ? expiry - EARLY_REQUEST : expiry;
             m_msConfig->m_expires_at += expiresIn;
 
-            oauth2_config m_oauth2_config(
-                clientId, clientSecret,
-                U_STRING_T("dummy"), U_STRING_T("dummy"), U_STRING_T("dummy"));
+            oauth2_config m_oauth2_config(clientId, clientSecret, U_STRING_T("dummy"), U_STRING_T("dummy"),
+                                          U_STRING_T("dummy"));
             m_oauth2_config.set_token(token);
             m_msConfig->m_http_config.set_oauth2(m_oauth2_config);
         }
         // lock released
     }
-    m_api.reset(
-        new http_client(U_STRING_T(*graph), m_msConfig->m_http_config));
+    m_api.reset(new http_client(U_STRING_T(*graph), m_msConfig->m_http_config));
     return {};
 }
 
@@ -305,8 +279,7 @@ Error MsNode::requestToken() noexcept {
 ///	@returns
 ///		http_response
 //------------------------------------------------------------------
-ErrorOr<const http_response> MsNode::request(
-    const http_request &request) noexcept {
+ErrorOr<const http_response> MsNode::request(const http_request &request) noexcept {
     if (!m_api) return APERR(Ec::Failed, "Client not initialized");
     if (m_msConfig->m_expires_at <= std::time(0))
         if (auto ccode = requestToken()) return ccode;
@@ -336,8 +309,7 @@ ErrorOr<const http_response> MsNode::request(
 ///	@returns
 ///		http_response
 //------------------------------------------------------------------
-ErrorOr<const http_response> MsNode::request(
-    const method &mtd, Text url, const http_headers &header) noexcept {
+ErrorOr<const http_response> MsNode::request(const method &mtd, Text url, const http_headers &header) noexcept {
     http_request req(mtd);
     utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
     req.headers() = header;
@@ -347,8 +319,7 @@ ErrorOr<const http_response> MsNode::request(
     try {
         req.set_request_uri(urlMessages);
     } catch (...) {
-        return APERR(Ec::InvalidUrl,
-                     "A Microsoft Graph request's URL does not parse");
+        return APERR(Ec::InvalidUrl, "A Microsoft Graph request's URL does not parse");
     }
 
     // ONE ATTEMPT. The tries, the waits and the throttle are
@@ -372,8 +343,8 @@ ErrorOr<const http_response> MsNode::request(
 ///		http_response
 //------------------------------------------------------------------
 template <class T>
-ErrorOr<const http_response> MsNode::request(
-    const method &mtd, Text url, T &body, const http_headers &header) noexcept {
+ErrorOr<const http_response> MsNode::request(const method &mtd, Text url, T &body,
+                                             const http_headers &header) noexcept {
     http_request req(mtd);
     utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
     req.headers() = header;
@@ -383,8 +354,7 @@ ErrorOr<const http_response> MsNode::request(
     try {
         req.set_request_uri(urlMessages);
     } catch (...) {
-        return APERR(Ec::InvalidUrl,
-                     "A Microsoft Graph request's URL does not parse");
+        return APERR(Ec::InvalidUrl, "A Microsoft Graph request's URL does not parse");
     }
     req.set_body(body);
 
@@ -404,9 +374,8 @@ ErrorOr<const http_response> MsNode::request(
 ///	@returns
 ///		http_response
 //------------------------------------------------------------------
-ErrorOr<const http_response> MsNode::request(
-    http_client &client, const method &mtd,
-    const http_headers &header) noexcept {
+ErrorOr<const http_response> MsNode::request(http_client &client, const method &mtd,
+                                             const http_headers &header) noexcept {
     http_request req(mtd);
     req.headers() = header;
 
@@ -429,9 +398,8 @@ ErrorOr<const http_response> MsNode::request(
 ///		http_response
 //------------------------------------------------------------------
 template <class T>
-ErrorOr<const http_response> MsNode::request(
-    http_client &client, const method &mtd, T &body,
-    const http_headers &header) noexcept {
+ErrorOr<const http_response> MsNode::request(http_client &client, const method &mtd, T &body,
+                                             const http_headers &header) noexcept {
     http_request req(mtd);
     req.headers() = header;
     req.set_body(body);
@@ -453,9 +421,9 @@ ErrorOr<const http_response> MsNode::request(
 ///	@returns
 ///		http_response
 //------------------------------------------------------------------
-ErrorOr<const http_response> MsNode::requestWithCallBack(
-    RequestCallBack callback, const std::vector<web::http::status_code> &codes,
-    const unsigned short int max_retries) noexcept {
+ErrorOr<const http_response> MsNode::requestWithCallBack(RequestCallBack callback,
+                                                         const std::vector<web::http::status_code> &codes,
+                                                         const unsigned short int max_retries) noexcept {
     // THE ONE RETRY LEVEL. Each `request` overload used to retry
     // MS_MAX_RETRIES times itself, with a wait between tries, and this loop
     // retried MS_MAX_RETRIES times on top: ten tries of ten, so a lasting
@@ -481,12 +449,10 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
             // says which codes those are). The cause is what rides out,
             // because it names what a person has to change
             if (isTerminalFailure(failed))
-                return MONERR(warning, failed.code(),
-                              "request not retried:", failed.message());
+                return MONERR(warning, failed.code(), "request not retried:", failed.message());
 
             if (++retries > max_retries)
-                return MONERR(warning, Ec::Warning,
-                              "request failed after:", retries,
+                return MONERR(warning, Ec::Warning, "request failed after:", retries,
                               "retries, the last:", failed.message());
             waitBeforeNextRequest();
             continue;
@@ -504,12 +470,10 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
         // and keep their retries (isDefinitiveRefusal says why), and an
         // answer this caller ACCEPTS has already returned, above
         if (isDefinitiveRefusal(response.status_code()))
-            return MONERR(warning, Ec::Warning, "request refused:",
-                          response.status_code(), "- not retried");
+            return MONERR(warning, Ec::Warning, "request refused:", response.status_code(), "- not retried");
 
         if (++retries > max_retries)
-            return MONERR(warning, Ec::Warning, "request failed",
-                          response.status_code(), "after:", retries,
+            return MONERR(warning, Ec::Warning, "request failed", response.status_code(), "after:", retries,
                           " retries");
 
         // THROTTLED: Graph's own Retry-After decides the wait, which is why
@@ -525,8 +489,7 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
 
 MsContainer::MsContainer() noexcept : m_syncToken() {}
 
-MsContainer::MsContainer(Text syncToken,
-                         std::list<web::json::array> values) noexcept
+MsContainer::MsContainer(Text syncToken, std::list<web::json::array> values) noexcept
     : m_syncToken(syncToken), m_values(values) {}
 
 MsContainer::MsContainer(const MsContainer &value) noexcept
@@ -557,40 +520,25 @@ MsContainer::~MsContainer() noexcept {}
 //------------------------------------------------------------------
 const Text &MsContainer::syncToken() const noexcept { return m_syncToken; }
 
-std::list<web::json::array> MsContainer::getValues() const noexcept {
-    return m_values;
-}
+std::list<web::json::array> MsContainer::getValues() const noexcept { return m_values; }
 
-void MsContainer::setSyncToken(const Text &syncToken) noexcept {
-    m_syncToken = syncToken;
-}
+void MsContainer::setSyncToken(const Text &syncToken) noexcept { m_syncToken = syncToken; }
 
-void MsContainer::pushValues(web::json::array values) noexcept {
-    m_values.push_back(values);
-}
+void MsContainer::pushValues(web::json::array values) noexcept { m_values.push_back(values); }
 
-void MsContainer::insertList(std::list<web::json::array> &values) noexcept {
-    m_values.splice(m_values.end(), values);
-}
+void MsContainer::insertList(std::list<web::json::array> &values) noexcept { m_values.splice(m_values.end(), values); }
 
-const web::http::status_code &MsContainer::getStatusCode() const noexcept {
-    return m_statusCode;
-}
-void MsContainer::setStatusCode(
-    const web::http::status_code statusCode) noexcept {
-    m_statusCode = statusCode;
-}
+const web::http::status_code &MsContainer::getStatusCode() const noexcept { return m_statusCode; }
+void MsContainer::setStatusCode(const web::http::status_code statusCode) noexcept { m_statusCode = statusCode; }
 
-void MsContainer::setIsDelta(const bool isDelta) noexcept {
-    m_isDelta = isDelta;
-}
+void MsContainer::setIsDelta(const bool isDelta) noexcept { m_isDelta = isDelta; }
 
 void MsContainer::cleanValues() noexcept { m_values.clear(); }
 
 bool MsContainer::isDelta() const noexcept { return m_isDelta; }
 
-ErrorOr<const http_response> MsNode::requestAndCheck(
-    http_client &client, const http_request &request, int &retries) noexcept {
+ErrorOr<const http_response> MsNode::requestAndCheck(http_client &client, const http_request &request,
+                                                     int &retries) noexcept {
     http_response response;
 
     // pplx::task can fail, for eg network issue.
@@ -622,8 +570,7 @@ ErrorOr<const http_response> MsNode::requestAndCheck(
 ///	@returns
 ///		The client, or the refusal naming the link's origin
 //------------------------------------------------------------------
-ErrorOr<std::shared_ptr<http_client>> MsNode::nextPageClient(
-    const utility::string_t &link) noexcept {
+ErrorOr<std::shared_ptr<http_client>> MsNode::nextPageClient(const utility::string_t &link) noexcept {
     if (!m_api) return APERR(Ec::Failed, "Client not initialized");
     const web::uri graph = m_api->base_uri();
     return graphClient(link, "a next page's link", getHttpConfig(), &graph);
@@ -692,8 +639,7 @@ static Error listingNeverEnds() noexcept {
 ///		The listing's URL, its tokens redacted
 //------------------------------------------------------------------
 static Error nextLinkMalformed(TextView url) noexcept {
-    return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", url,
-                 "names a next link that is not a string");
+    return APERR(Ec::InvalidJson, "Microsoft Graph's answer to", url, "names a next link that is not a string");
 }
 
 //------------------------------------------------------------------
@@ -710,30 +656,26 @@ static Error nextLinkMalformed(TextView url) noexcept {
 ///	@returns
 ///		values
 //------------------------------------------------------------------
-ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
-    const method &mtd, Text url, const ScanCallBack &callback, bool isDelta,
-    const http_headers &header, const Text deltaKey) noexcept {
+ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(const method &mtd, Text url, const ScanCallBack &callback,
+                                                       bool isDelta, const http_headers &header,
+                                                       const Text deltaKey) noexcept {
     MsContainer msContainer;
     msContainer.setIsDelta(isDelta);
     // callback function for request
-    const RequestCallBack requestCallBack =
-        [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
         return request(mtd, url, header);
     };
 
     // make a request and check for codes OK, NOTFOUND or GONE
-    auto ccode = requestWithCallBack(
-        requestCallBack, CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA, MS_MAX_RETRIES);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA, MS_MAX_RETRIES);
 
     // Graph's 404 is "not there" (Ec::NotFound); a first page that failed
     // (its retries spent) is the listing's error, which the scan reports:
     // it was an empty success before
     if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "A Microsoft Graph listing failed:",
-                      ccode.ccode().message());
+        return MONERR(warning, Ec::Warning, "A Microsoft Graph listing failed:", ccode.ccode().message());
     if (ccode.value().status_code() == web::http::status_codes::NotFound)
-        return MONERR(warning, Ec::NotFound, "Items not found",
-                      redactedUrl(url));
+        return MONERR(warning, Ec::NotFound, "Items not found", redactedUrl(url));
 
     http_response response = ccode.value();
 
@@ -745,8 +687,8 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     }
 
     // Get json data: a listing page, its shape checked before it is read
-    web::json::value responseValue = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value responseValue =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     auto values = graphValues(responseValue, redactedUrl(url));
     if (!values) return values.ccode();
@@ -772,15 +714,13 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     // The base is a COPY: a sign-in in the loop below replaces the client,
     // and a reference into the old one would then name freed memory
     const web::uri base = m_api->base_uri();
-    std::set<utility::string_t> fetchedLinks{
-        graphPageKey(base, U_STRING_T(url))};
+    std::set<utility::string_t> fetchedLinks{graphPageKey(base, U_STRING_T(url))};
     size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
         // A next link naming a page already read, or a listing past
         // MS_MAX_PAGES pages, would never end or hand a page out again
         const auto nextLink = graphText(responseValue, "@odata.nextLink");
-        if (!fetchedLinks.insert(graphPageKey(base, nextLink)).second
-            || ++pages > MS_MAX_PAGES)
+        if (!fetchedLinks.insert(graphPageKey(base, nextLink)).second || ++pages > MS_MAX_PAGES)
             return listingNeverEnds();
 
         // check if config has expired: a sign-in that fails here stops the
@@ -792,15 +732,12 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         // Graph origin, stops the listing part way
         auto tempClient = nextPageClient(nextLink);
         if (!tempClient) return listingCutShort(tempClient.ccode());
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
+        const RequestCallBack requestCallBackNextLink = [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(**tempClient, methods::GET);
         };
 
         // make a request and check for codes OK, NOTFOUND, GONE
-        auto ccode = requestWithCallBack(requestCallBackNextLink,
-                                         CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA,
-                                         MS_MAX_RETRIES);
+        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA, MS_MAX_RETRIES);
 
         // A page after the first that fails, or that Graph no longer has,
         // stops the listing as an error: a scan that reached part of its
@@ -821,9 +758,8 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         }
         http_response responseNextLink = ccode.value();
 
-        responseValue = extract_data<web::json::value>(
-            responseNextLink,
-            [](http_response &res) { return res.extract_json(); });
+        responseValue =
+            extract_data<web::json::value>(responseNextLink, [](http_response &res) { return res.extract_json(); });
 
         auto nextLinkValues = graphValues(responseValue, redactedUrl(url));
         if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
@@ -831,12 +767,10 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
 
         // callback: a page it refuses stops the listing part way, and no
         // delta token is kept (it was, on the last page, before)
-        if (auto callbackCcode = callback(msContainer))
-            return listingCutShort(callbackCcode);
+        if (auto callbackCcode = callback(msContainer)) return listingCutShort(callbackCcode);
         msContainer.cleanValues();
     }
-    if (graphNextLinkMalformed(responseValue))
-        return listingCutShort(nextLinkMalformed(redactedUrl(url)));
+    if (graphNextLinkMalformed(responseValue)) return listingCutShort(nextLinkMalformed(redactedUrl(url)));
     if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
         Text deltaLink(graphText(responseValue, "@odata.deltaLink"));
         auto test = deltaLink.slice(deltaKey);
@@ -853,13 +787,11 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
 ///	@returns
 ///		values
 //------------------------------------------------------------------
-ErrorOr<MsContainer> MsNode::requestValues(
-    const method &mtd, Text url, const http_headers &header,
-    const std::vector<web::http::status_code> &codes,
-    const Text deltaKey) noexcept {
+ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url, const http_headers &header,
+                                           const std::vector<web::http::status_code> &codes,
+                                           const Text deltaKey) noexcept {
     MsContainer msContainer;
-    const RequestCallBack requestCallBack =
-        [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
         return request(mtd, url, header);
     };
 
@@ -867,9 +799,7 @@ ErrorOr<MsContainer> MsNode::requestValues(
     // MEANS something by has to arrive here, rather than be retried as a
     // failure with the status lost on the way
     auto ccode = requestWithCallBack(requestCallBack, codes, MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found",
-                      redactedUrl(url));
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not found", redactedUrl(url));
 
     http_response response = ccode.value();
     msContainer.setStatusCode(response.status_code());
@@ -889,8 +819,8 @@ ErrorOr<MsContainer> MsNode::requestValues(
         return msContainer;
     }
     // A listing page, its shape checked before it is read
-    web::json::value responseValue = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value responseValue =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     auto values = graphValues(responseValue, redactedUrl(url));
     if (!values) return values.ccode();
@@ -901,15 +831,13 @@ ErrorOr<MsContainer> MsNode::requestValues(
     // and query because this page's URL is relative while a next link is
     // absolute. A copy, since a sign-in in the loop replaces the client
     const web::uri base = m_api->base_uri();
-    std::set<utility::string_t> fetchedLinks{
-        graphPageKey(base, U_STRING_T(url))};
+    std::set<utility::string_t> fetchedLinks{graphPageKey(base, U_STRING_T(url))};
     size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
         // A next link naming a page already read, or a listing past
         // MS_MAX_PAGES pages, would never end or list a page again
         const auto nextLink = graphText(responseValue, "@odata.nextLink");
-        if (!fetchedLinks.insert(graphPageKey(base, nextLink)).second
-            || ++pages > MS_MAX_PAGES)
+        if (!fetchedLinks.insert(graphPageKey(base, nextLink)).second || ++pages > MS_MAX_PAGES)
             return listingNeverEnds();
 
         // check if config has expired: a sign-in that fails here stops the
@@ -921,29 +849,25 @@ ErrorOr<MsContainer> MsNode::requestValues(
         // Graph origin, stops the listing part way
         auto tempClient = nextPageClient(nextLink);
         if (!tempClient) return listingCutShort(tempClient.ccode());
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
+        const RequestCallBack requestCallBackNextLink = [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(**tempClient, methods::GET);
         };
 
-        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
-                                         MS_MAX_RETRIES);
+        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK, MS_MAX_RETRIES);
         // A page after the first that fails is the listing's error, never a
         // short list
         if (ccode.hasCcode()) return listingCutShort(ccode.ccode());
         http_response responseNextLink = ccode.value();
 
-        responseValue = extract_data<web::json::value>(
-            responseNextLink,
-            [](http_response &res) { return res.extract_json(); });
+        responseValue =
+            extract_data<web::json::value>(responseNextLink, [](http_response &res) { return res.extract_json(); });
 
         auto nextLinkValues = graphValues(responseValue, redactedUrl(url));
         if (!nextLinkValues) return listingCutShort(nextLinkValues.ccode());
         msContainer.pushValues(*nextLinkValues);
     }
     // A next link of another type: never a short list taken as complete
-    if (graphNextLinkMalformed(responseValue))
-        return listingCutShort(nextLinkMalformed(redactedUrl(url)));
+    if (graphNextLinkMalformed(responseValue)) return listingCutShort(nextLinkMalformed(redactedUrl(url)));
     if (responseValue.has_string_field(U_STRING_T("@odata.deltaLink"))) {
         Text deltaLink(graphText(responseValue, "@odata.deltaLink"));
         auto test = deltaLink.slice(deltaKey);
@@ -960,30 +884,26 @@ ErrorOr<MsContainer> MsNode::requestValues(
 ///	@returns
 ///		value
 //------------------------------------------------------------------
-ErrorOr<MsContainer> MsNode::requestValue(const method &, Text url,
-                                          const http_headers &header) noexcept {
+ErrorOr<MsContainer> MsNode::requestValue(const method &, Text url, const http_headers &header) noexcept {
     MsContainer msContainer;
     http_response response;
 
-    const RequestCallBack requestCallBack =
-        [this, &url, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &url, &header]() -> ErrorOr<const http_response> {
         return request(methods::GET, url, header);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
     if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Item not found");
     response = ccode.value();
 
     msContainer.setStatusCode(response.status_code());
 
     if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", response.status_code());
+        return APERR(Ec::Failed, "Request failed with error code:", response.status_code());
     }
 
-    web::json::value responseValue = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value responseValue =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
     if (auto ccode = graphObject(responseValue, redactedUrl(url))) return ccode;
 
     // create array of 1, MsContainer works with array
@@ -1006,12 +926,9 @@ void MsNode::waitBeforeNextRequestThrottled(http_response &response) noexcept {
 
     // Get the Retry-After from the response
     // response header contains Retry-After
-    if (response.headers().has(U_STRING_T("Retry-After")))
-        waitInSec = response.headers()[U_STRING_T("Retry-After")];
+    if (response.headers().has(U_STRING_T("Retry-After"))) waitInSec = response.headers()[U_STRING_T("Retry-After")];
 
-    MONERR(warning, Ec::Warning,
-           "Request to Graph API is throttled, waiting for", waitInSec,
-           " seconds");
+    MONERR(warning, Ec::Warning, "Request to Graph API is throttled, waiting for", waitInSec, " seconds");
 
     try {
         int value = std::stoi(waitInSec.c_str());

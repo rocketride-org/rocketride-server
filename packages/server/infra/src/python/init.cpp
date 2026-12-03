@@ -117,8 +117,7 @@ Error preInitialize() {
     const auto status = ::Py_PreInitialize(&preconfig);
     if (::PyStatus_Exception(status))
         return APERRL(Python, Ec::Python,
-                      "Python could not be set up to use UTF-8:",
-                      status.err_msg ? status.err_msg : "no reason given");
+                      "Python could not be set up to use UTF-8:", status.err_msg ? status.err_msg : "no reason given");
     return {};
 }
 
@@ -158,8 +157,7 @@ Error setPaths() {
                 // We will target the extension/src directory which is how we can
                 // extend the base server
                 auto target = projectDir / "extension/src";
-                if (file::exists(target))
-                    paths.push_back(target);
+                if (file::exists(target)) paths.push_back(target);
             }
 
             // Add the normal dev paths, in the submodule when there is one
@@ -226,8 +224,7 @@ Error setPaths() {
                 py::object resolved_path = path_python.attr("resolve")();
 
                 // Check if the path exists as a std::filesystem::path
-                std::filesystem::path std_path =
-                    resolved_path.attr("as_posix")().cast<std::string>();
+                std::filesystem::path std_path = resolved_path.attr("as_posix")().cast<std::string>();
                 if (std::filesystem::exists(std_path)) {
                     // Insert the resolved path at the beginning of sys.path
                     sys_path.insert(0, py::str(resolved_path));
@@ -242,8 +239,7 @@ Error setPaths() {
 
     // Call it
     if (auto ccode = callPython(python)) return ccode;
-    if (customNodesDir)
-        return rocketride::python::registerNodesSourceFinder(customNodesDir);
+    if (customNodesDir) return rocketride::python::registerNodesSourceFinder(customNodesDir);
     return {};
 }
 
@@ -277,13 +273,11 @@ Error setConfig(int argc, wchar_t **argv) {
     g_config.buffered_stdio = 0;
 
     // Setup the arguments
-    if (auto ccode = checkStatus(::PyConfig_SetArgv(&g_config, argc, argv)))
-        return ccode;
+    if (auto ccode = checkStatus(::PyConfig_SetArgv(&g_config, argc, argv))) return ccode;
 
     // Setup our home dir before processing arguments
     path = static_cast<Text>(root.plat(false));
-    if (auto ccode = checkStatus(::PyConfig_SetString(
-            &g_config, &g_config.home, static_cast<const wchar_t *>(path))))
+    if (auto ccode = checkStatus(::PyConfig_SetString(&g_config, &g_config.home, static_cast<const wchar_t *>(path))))
         return ccode;
 
     // Process the arguments
@@ -376,9 +370,7 @@ void setupDebug() noexcept {
                     LOG(Python, "Debugger attached to debugpy");
                 }
             } catch (const py::error_already_set &e) {
-                LOG(Python,
-                    "Debugging not available or is not yet attached: {}",
-                    e.what());
+                LOG(Python, "Debugging not available or is not yet attached: {}", e.what());
             } catch (...) {
                 LOG(Python, "Error setting attaching to debugpy");
             }
@@ -405,8 +397,7 @@ void setupDebug() noexcept {
 ///--------------------------------------------------------------------
 void syncThreadName() noexcept {
     // Only attempt this once per thread
-    if (tls_thread_named)
-        return;
+    if (tls_thread_named) return;
     tls_thread_named = true;
 
     try {
@@ -417,14 +408,12 @@ void syncThreadName() noexcept {
         // Python started this thread and named it: the engine takes that
         // name, unless it has a real one of its own (the main thread)
         if (!py::isinstance(currentThread, threading.attr("_DummyThread"))) {
-            std::string name =
-                py::cast<std::string>(currentThread.attr("name"));
+            std::string name = py::cast<std::string>(currentThread.attr("name"));
 
             // A context made now is born with the name; one made earlier
             // holds only the placeholder
             auto ctx = async::ThreadApi::thisCtx(name);
-            if (ctx->name() == async::ThreadApi::ExternalName)
-                ctx->setName(TextView{name});
+            if (ctx->name() == async::ThreadApi::ExternalName) ctx->setName(TextView{name});
 
             if (ctx->name() == TextView{name}) {
                 LOG(Python, "Engine thread name taken from Python:", name);
@@ -466,15 +455,13 @@ void syncThreadName() noexcept {
 ///--------------------------------------------------------------------
 void setupProfiler() noexcept {
     // Only ever attempt this once per thread
-    if (tls_profiler_checked)
-        return;
+    if (tls_profiler_checked) return;
 
     try {
         // If the manager was never imported no session can exist, and
         // checking sys.modules avoids triggering an import here
         auto sys_modules = py::module_::import("sys").attr("modules");
-        if (!sys_modules.contains("ai.common.cprofile_manager"))
-            return;
+        if (!sys_modules.contains("ai.common.cprofile_manager")) return;
 
         // Register with the active session; a no-op when none is running
         auto mgr = py::module_::import("ai.common.cprofile_manager");
@@ -564,8 +551,7 @@ bool isPython() noexcept {
 ///		target, leaving all arguments after the script untouched so
 ///		eaas.py still handles --node_path when passed after ./ai/eaas.py.
 //---------------------------------------------------------------------
-std::vector<Text> stripRetiredPythonOpts(const std::vector<Text> &args,
-                                         bool &warnNodePath) {
+std::vector<Text> stripRetiredPythonOpts(const std::vector<Text> &args, bool &warnNodePath) {
     warnNodePath = false;
     std::vector<Text> out;
     out.reserve(args.size());
@@ -591,8 +577,7 @@ std::vector<Text> stripRetiredPythonOpts(const std::vector<Text> &args,
             continue;
         }
 
-        if (arg == "-" || arg == "--" || !arg.startsWith("-") ||
-            arg.startsWith("-c") || arg.startsWith("-m") ||
+        if (arg == "-" || arg == "--" || !arg.startsWith("-") || arg.startsWith("-c") || arg.startsWith("-m") ||
             arg.startsWith("-Im")) {
             for (; index < args.size(); ++index) out.push_back(args[index]);
             break;
@@ -619,8 +604,7 @@ Error registerNodesSourceFinder(const file::Path &nodesDir) noexcept {
     const auto python = localfcn()->Error {
         const std::string rawPath = nodesDir.str().c_str();
         py::object pathlib = py::module_::import("pathlib");
-        const std::string resolved =
-            py::str(pathlib.attr("Path")(rawPath).attr("resolve")());
+        const std::string resolved = py::str(pathlib.attr("Path")(rawPath).attr("resolve")());
 
         py::dict ns;
         ns["source_dir"] = py::str(resolved);
@@ -727,8 +711,7 @@ Error init() noexcept {
 
             // Convert the argument
             argv[argc] = ::Py_DecodeLocale(arg, nullptr);
-            if (argv[argc] == nullptr)
-                return APERRL(Python, Ec::Python, "Unable to convert argument");
+            if (argv[argc] == nullptr) return APERRL(Python, Ec::Python, "Unable to convert argument");
 
             // One more argument
             argc++;
@@ -736,8 +719,7 @@ Error init() noexcept {
     } else if (!args.empty()) {
         // Get the executable name and save it
         argv[0] = ::Py_DecodeLocale(args[0], nullptr);
-        if (argv[argc] == nullptr)
-            return APERRL(Python, Ec::Python, "Unable to convert argument");
+        if (argv[argc] == nullptr) return APERRL(Python, Ec::Python, "Unable to convert argument");
 
         // One more argument
         argc++;
@@ -748,8 +730,7 @@ Error init() noexcept {
     if (auto ccode = setConfig(argc, argv)) return ccode;
 
     // Initialize python
-    if (auto ccode = checkStatus(::Py_InitializeFromConfig(&g_config)))
-        return ccode;
+    if (auto ccode = checkStatus(::Py_InitializeFromConfig(&g_config))) return ccode;
 
     // The exit begins when the script's main has returned:
     // Py_RunMain finalizes Python before the engine writes its exit frame,
@@ -764,20 +745,16 @@ Error init() noexcept {
     try {
         py::module_ threading = py::module_::import("threading");
         py::object original = threading.attr("_shutdown");
-        threading.attr("_shutdown") =
-            py::cpp_function([mark, original]() -> py::object {
-                mark();
-                return original();
-            });
+        threading.attr("_shutdown") = py::cpp_function([mark, original]() -> py::object {
+            mark();
+            return original();
+        });
     } catch (const py::error_already_set &e) {
-        LOG(Python, "Warning: the sink's exit mark falls back to atexit",
-            e.what());
+        LOG(Python, "Warning: the sink's exit mark falls back to atexit", e.what());
         try {
-            py::module_::import("atexit").attr("register")(
-                py::cpp_function(mark));
+            py::module_::import("atexit").attr("register")(py::cpp_function(mark));
         } catch (const py::error_already_set &e2) {
-            LOG(Python, "Warning: the sink's exit mark could not be set up",
-                e2.what());
+            LOG(Python, "Warning: the sink's exit mark could not be set up", e2.what());
         }
     }
 
@@ -801,23 +778,17 @@ Error init() noexcept {
                     // Convert status through __index__ and validate C int range
                     // before exitBegun() so a caught TypeError/OverflowError
                     // never latches permanent exit mode.
-                    py::object indexObj = py::reinterpret_steal<py::object>(
-                        PyNumber_Index(status.ptr()));
+                    py::object indexObj = py::reinterpret_steal<py::object>(PyNumber_Index(status.ptr()));
                     if (!indexObj) throw py::error_already_set();
 
                     int overflow = 0;
-                    const long longVal =
-                        PyLong_AsLongAndOverflow(indexObj.ptr(), &overflow);
-                    if (overflow != 0 || longVal < INT_MIN ||
-                        longVal > INT_MAX) {
+                    const long longVal = PyLong_AsLongAndOverflow(indexObj.ptr(), &overflow);
+                    if (overflow != 0 || longVal < INT_MIN || longVal > INT_MAX) {
                         if (!PyErr_Occurred())
-                            PyErr_SetString(
-                                PyExc_OverflowError,
-                                "Python int too large to convert to C int");
+                            PyErr_SetString(PyExc_OverflowError, "Python int too large to convert to C int");
                         throw py::error_already_set();
                     }
-                    if (longVal == -1 && PyErr_Occurred())
-                        throw py::error_already_set();
+                    if (longVal == -1 && PyErr_Occurred()) throw py::error_already_set();
 
                     const int exitCode = static_cast<int>(longVal);
                     bool sameProcess = true;
@@ -827,8 +798,7 @@ Error init() noexcept {
                     static thread_local bool settling = false;
                     if (sameProcess && !settling) {
                         settling = true;
-                        util::Guard resetSettling{
-                            [] {}, [&] { settling = false; }};
+                        util::Guard resetSettling{[] {}, [&] { settling = false; }};
                         rocketride::monitor::sink::exitBegun();
 
                         // Flush sys.stdout and sys.stderr on detached threads
@@ -837,71 +807,50 @@ Error init() noexcept {
                         constexpr uint32_t totalBudgetMs = 1000;
                         constexpr uint32_t flushBudgetMs = 500;
                         const auto start = std::chrono::steady_clock::now();
-                        const auto totalUntil =
-                            start + std::chrono::milliseconds(totalBudgetMs);
-                        const auto flushUntil =
-                            start + std::chrono::milliseconds(flushBudgetMs);
+                        const auto totalUntil = start + std::chrono::milliseconds(totalBudgetMs);
+                        const auto flushUntil = start + std::chrono::milliseconds(flushBudgetMs);
 
                         bool allFlushed = false;
                         {
                             py::gil_scoped_release release;
-                            auto doneOut =
-                                std::make_shared<std::atomic<bool>>(false);
-                            auto doneErr =
-                                std::make_shared<std::atomic<bool>>(false);
-                            auto startFlush =
-                                [](const char *name,
-                                   const std::shared_ptr<std::atomic<bool>>
-                                       &done) noexcept {
-                                    try {
-                                        std::thread([name, done] {
-                                            {
-                                                py::gil_scoped_acquire gil;
-                                                try {
-                                                    py::module_ sys =
-                                                        py::module_::import(
-                                                            "sys");
-                                                    py::object stream =
-                                                        sys.attr(name);
-                                                    if (!stream.is_none())
-                                                        stream.attr("flush")();
-                                                } catch (...) {
-                                                    // Best-effort per-stream
-                                                    // flush
-                                                }
+                            auto doneOut = std::make_shared<std::atomic<bool>>(false);
+                            auto doneErr = std::make_shared<std::atomic<bool>>(false);
+                            auto startFlush = [](const char *name,
+                                                 const std::shared_ptr<std::atomic<bool>> &done) noexcept {
+                                try {
+                                    std::thread([name, done] {
+                                        {
+                                            py::gil_scoped_acquire gil;
+                                            try {
+                                                py::module_ sys = py::module_::import("sys");
+                                                py::object stream = sys.attr(name);
+                                                if (!stream.is_none()) stream.attr("flush")();
+                                            } catch (...) {
+                                                // Best-effort per-stream
+                                                // flush
                                             }
-                                            done->store(
-                                                true,
-                                                std::memory_order_release);
-                                        }).detach();
-                                    } catch (...) {
-                                        done->store(true,
-                                                    std::memory_order_release);
-                                    }
-                                };
+                                        }
+                                        done->store(true, std::memory_order_release);
+                                    }).detach();
+                                } catch (...) {
+                                    done->store(true, std::memory_order_release);
+                                }
+                            };
                             startFlush("stdout", doneOut);
                             startFlush("stderr", doneErr);
 
-                            while (
-                                (!doneOut->load(std::memory_order_acquire) ||
-                                 !doneErr->load(std::memory_order_acquire)) &&
-                                std::chrono::steady_clock::now() < flushUntil)
-                                std::this_thread::sleep_for(
-                                    std::chrono::milliseconds(1));
+                            while ((!doneOut->load(std::memory_order_acquire) ||
+                                    !doneErr->load(std::memory_order_acquire)) &&
+                                   std::chrono::steady_clock::now() < flushUntil)
+                                std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-                            const auto left =
-                                std::chrono::duration_cast<
-                                    std::chrono::milliseconds>(
-                                    totalUntil -
-                                    std::chrono::steady_clock::now())
-                                    .count();
-                            if (left > 0)
-                                rocketride::monitor::sink::settle(
-                                    static_cast<uint32_t>(left));
+                            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                  totalUntil - std::chrono::steady_clock::now())
+                                                  .count();
+                            if (left > 0) rocketride::monitor::sink::settle(static_cast<uint32_t>(left));
 
                             allFlushed =
-                                doneOut->load(std::memory_order_acquire) &&
-                                doneErr->load(std::memory_order_acquire);
+                                doneOut->load(std::memory_order_acquire) && doneErr->load(std::memory_order_acquire);
                             if (!allFlushed) std::_Exit(exitCode);
                         }
                         origExit(py::int_(exitCode));
@@ -911,8 +860,7 @@ Error init() noexcept {
                 },
                 py::arg("status"));
         } catch (const py::error_already_set &e) {
-            LOG(Python, "Warning: could not wrap os._exit for output sink",
-                e.what());
+            LOG(Python, "Warning: could not wrap os._exit for output sink", e.what());
         }
     }
 
@@ -953,8 +901,7 @@ Error deinit() noexcept {
 
         // Deinit
         auto status = ::Py_FinalizeEx();
-        if (status < 0)
-            LOG(Python, "Warning: Problem shutting down python", status);
+        if (status < 0) LOG(Python, "Warning: Problem shutting down python", status);
 
         // No longer initialized
         g_initialized = false;
@@ -1021,8 +968,7 @@ Error executePythonArguments(py::object &argv) {
 
     // Check if argv is a sequence (list or tuple)
     if (!py::isinstance<py::sequence>(argv)) {
-        throw APERR(Ec::InvalidCommand,
-                    "Invalid argument types in executeArguments");
+        throw APERR(Ec::InvalidCommand, "Invalid argument types in executeArguments");
     }
 
     // Convert the Python object to a sequence

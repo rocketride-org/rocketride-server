@@ -93,19 +93,15 @@ struct SharePointCppConfig : public MsConfig {
     ///		configuration object to set
     ///	@returns
     //---------------------------------------------------------------------
-    static Error __fromJson(store::IServiceConfig &serviceConfig,
-                            std::shared_ptr<MsConfig> msConfig) noexcept {
+    static Error __fromJson(store::IServiceConfig &serviceConfig, std::shared_ptr<MsConfig> msConfig) noexcept {
         // THE NODE'S TENANT says which directory this source reads and keys
         // its state (getConfigSubKey), so it stays where a person set it. The
         // app signs in at its CONNECTION's tenant, and a connection for
         // another tenant than this one is refused (the endpoint checks that
         // where it fetches). The client id and secret are the SharePoint
         // connection's alone: the endpoint fetches them
-        if (auto ccode = serviceConfig.parameters.lookupAssign(
-                "tenant", msConfig->m_tenantId))
-            return ccode;
-        if (!msConfig->m_tenantId)
-            return APERR(Ec::InvalidParam, "Missing required tenantId");
+        if (auto ccode = serviceConfig.parameters.lookupAssign("tenant", msConfig->m_tenantId)) return ccode;
+        if (!msConfig->m_tenantId) return APERR(Ec::InvalidParam, "Missing required tenantId");
 
         // Done
         return {};
@@ -126,44 +122,32 @@ public:
 
     Error setConfig(store::IServiceConfig &serviceConfig) noexcept;
     Error createConnection() noexcept;
-    ErrorOr<Text> getUploadSession(const Entry *entry, const Text &siteId,
-                                   const file::Path &filePath) noexcept;
-    Error uploadFile(const Entry *entry, const Text &siteId,
-                     const file::Path &filePath,
+    ErrorOr<Text> getUploadSession(const Entry *entry, const Text &siteId, const file::Path &filePath) noexcept;
+    Error uploadFile(const Entry *entry, const Text &siteId, const file::Path &filePath,
                      memory::Data<Byte> &body) noexcept;
-    ErrorOr<std::vector<unsigned char>> downloadFile(
-        const file::Path &filePath) noexcept;
+    ErrorOr<std::vector<unsigned char>> downloadFile(const file::Path &filePath) noexcept;
     ErrorOr<Text> getDownloadUrl(const Entry &entry) noexcept;
-    ErrorOr<std::vector<unsigned char>> downloadInChunksFile(
-        const Text &url) noexcept;
+    ErrorOr<std::vector<unsigned char>> downloadInChunksFile(const Text &url) noexcept;
     Error uploadFileInParts(const Text &Url, memory::Data<Byte> &body) noexcept;
     ErrorOr<Text> getSiteId(const Text &siteName) noexcept;
-    ErrorOr<Text> getDriveRoot(const Text &siteId,
-                               const Text &driveId) noexcept;
-    ErrorOr<const std::list<Text>> getItemIds(const file::Path &filePath,
-                                              const Text &startsWith) noexcept;
+    ErrorOr<Text> getDriveRoot(const Text &siteId, const Text &driveId) noexcept;
+    ErrorOr<const std::list<Text>> getItemIds(const file::Path &filePath, const Text &startsWith) noexcept;
     Error deleteFileWithId(const Text &siteId, const Text &id) noexcept;
     void setTotalSize(const size_t &totalSize) noexcept;
     const size_t &getPartUploaded() const noexcept;
     void clearSizes() noexcept;
-    Error getItems(const Path &path, const ScanAddObject &callback,
-                   const msservices::SetSyncTokenCallBack &,
+    Error getItems(const Path &path, const ScanAddObject &callback, const msservices::SetSyncTokenCallBack &,
                    const msservices::GetSyncTokenCallBack &) noexcept;
-    Error getItemsAndFolders(std::list<Entry> &entries,
-                             const DriveInfo &driveInfo, const Path &path,
+    Error getItemsAndFolders(std::list<Entry> &entries, const DriveInfo &driveInfo, const Path &path,
                              const Text &siteId, const ScanAddObject &callback,
                              const msservices::SetSyncTokenCallBack &,
                              const msservices::GetSyncTokenCallBack &) noexcept;
-    Error getAllSitesAndItems(const ScanAddObject &callback,
-                              const msservices::SetSyncTokenCallBack &,
+    Error getAllSitesAndItems(const ScanAddObject &callback, const msservices::SetSyncTokenCallBack &,
                               const msservices::GetSyncTokenCallBack &) noexcept;
-    ErrorOr<Entry> getMetaData(const Text &userId,
-                               const Text &messageId) noexcept;
-    ErrorOr<Text> getItemPath(const Text &siteId, const Text &driveId,
-                              const Text &messageId) noexcept;
+    ErrorOr<Entry> getMetaData(const Text &userId, const Text &messageId) noexcept;
+    ErrorOr<Text> getItemPath(const Text &siteId, const Text &driveId, const Text &messageId) noexcept;
     Error deleteItem(const Entry &object) noexcept;
-    ErrorOr<Entry> getMetaDataUsingPath(const Text &siteId,
-                                        const Text &itemPath) noexcept;
+    ErrorOr<Entry> getMetaDataUsingPath(const Text &siteId, const Text &itemPath) noexcept;
     //---------------------------------------------------------------------
     /// @details
     ///        Processes a MsContainer to the list of Entry
@@ -176,10 +160,9 @@ public:
     ///    @returns
     ///        list of entry, or Ec::InvalidJson when an item has no usable id
     //---------------------------------------------------------------------
-    static ErrorOr<std::list<Entry>> getEntries(
-        MsContainer &msContainer, const Text &rootId = Text(),
-        Text url = Text(), Text parentId = Text(), Text itemId = Text(),
-        Entry::SyncScanType scanType = Entry::SyncScanType::FULL) noexcept {
+    static ErrorOr<std::list<Entry>> getEntries(MsContainer &msContainer, const Text &rootId = Text(),
+                                                Text url = Text(), Text parentId = Text(), Text itemId = Text(),
+                                                Entry::SyncScanType scanType = Entry::SyncScanType::FULL) noexcept {
         std::list<Entry> m_entries;
         for (auto values : msContainer.getValues()) {
             for (auto value : values) {
@@ -192,8 +175,7 @@ public:
                 // deletion whose id is missing, not a string or empty fails
                 // the listing, never handed out under an empty id
                 if (graphText(value, "id").empty())
-                    return APERR(Ec::InvalidJson,
-                                 "Microsoft Graph listed an item with no id");
+                    return APERR(Ec::InvalidJson, "Microsoft Graph listed an item with no id");
                 Entry entry;
                 entry.reset();
                 entry.operation.set(Entry::OPERATION::ADD);
@@ -243,8 +225,7 @@ public:
                     entry.uniqueName(graphText(value, "id"));
                     // do not add root
                     if (rootId == entry.uniqueName()) continue;
-                    if (itemId && entry.uniqueName() == itemId)
-                        entry.syncScanType.set(scanType);
+                    if (itemId && entry.uniqueName() == itemId) entry.syncScanType.set(scanType);
                 } else {
                     entry.isContainer(false);
 
@@ -257,39 +238,27 @@ public:
                     }
                     entry.name(name);
                     entry.uniqueName(graphText(value, "id"));
-                    time_t createTime =
-                        MsContainer::convertFromGraphAPIDateTime(
-                            utility::datetime::from_string(
-                                graphText(value, "createdDateTime"),
-                                utility::datetime::date_format::ISO_8601));
+                    time_t createTime = MsContainer::convertFromGraphAPIDateTime(utility::datetime::from_string(
+                        graphText(value, "createdDateTime"), utility::datetime::date_format::ISO_8601));
                     entry.createTime(createTime);
-                    time_t modifyTime =
-                        MsContainer::convertFromGraphAPIDateTime(
-                            utility::datetime::from_string(
-                                graphText(value, "lastModifiedDateTime"),
-                                utility::datetime::date_format::ISO_8601));
+                    time_t modifyTime = MsContainer::convertFromGraphAPIDateTime(utility::datetime::from_string(
+                        graphText(value, "lastModifiedDateTime"), utility::datetime::date_format::ISO_8601));
                     entry.modifyTime(modifyTime);
 
                     size_t sizeT = value.has_number_field(U_STRING_T("size"))
-                                       ? value.at(U_STRING_T("size"))
-                                             .as_number()
-                                             .to_uint64()
+                                       ? value.at(U_STRING_T("size")).as_number().to_uint64()
                                        : 0;
                     entry.size.set(sizeT);
                     entry.storeSize.set(sizeT);
 
                     const auto hashes =
                         value.has_object_field(U_STRING_T("file")) &&
-                                value.at(U_STRING_T("file"))
-                                    .has_object_field(U_STRING_T("hashes"))
-                            ? graphText(value.at(U_STRING_T("file"))
-                                            .at(U_STRING_T("hashes")),
-                                        "quickXorHash")
+                                value.at(U_STRING_T("file")).has_object_field(U_STRING_T("hashes"))
+                            ? graphText(value.at(U_STRING_T("file")).at(U_STRING_T("hashes")), "quickXorHash")
                             : utility::string_t{};
                     // The hash formatted exactly as before, so a stored
                     // change key still compares equal
-                    entry.changeKey(hashes.empty() ? _ts(modifyTime, ";", sizeT)
-                                                   : _ts(hashes.c_str()));
+                    entry.changeKey(hashes.empty() ? _ts(modifyTime, ";", sizeT) : _ts(hashes.c_str()));
                 }
                 m_entries.push_back(entry);
             }
@@ -298,25 +267,17 @@ public:
     }
 
 private:
-    Error getSiteIdAndPath(const file::Path &filePath, Text &path,
-                           Text &siteId) noexcept;
+    Error getSiteIdAndPath(const file::Path &filePath, Text &path, Text &siteId) noexcept;
     Text findSiteId(web::json::value &value, const Text &siteName) noexcept;
     ErrorOr<const std::list<SiteInfo>> getAllSites() noexcept;
     ErrorOr<const std::list<DriveInfo>> getAllDrives(const Text &) noexcept;
-    ErrorOr<MsContainer> getItems(const Text &siteId, const Text &driveId,
-                                  const Text &path,
-                                  const ScanCallBack &callback,
-                                  const Text &syncToken) noexcept;
-    ErrorOr<Entry> getRootInfo(const Text &siteId, const DriveInfo &drive,
-                               const Path &path) noexcept;
-    ErrorOr<Entry> getSiteEntry(const Text &siteId,
-                                const Text &siteName) noexcept;
-    ErrorOr<Entry> getDriveInfo(const Text &siteId,
-                                const DriveInfo &drive) noexcept;
-    ErrorOr<Text> getItemId(const Text &siteId, const DriveInfo &drive,
-                            const Path &path) noexcept;
-    Error getParents(const Text &siteId, const DriveInfo &drive,
-                     const Text &pathId, const Path &path,
+    ErrorOr<MsContainer> getItems(const Text &siteId, const Text &driveId, const Text &path,
+                                  const ScanCallBack &callback, const Text &syncToken) noexcept;
+    ErrorOr<Entry> getRootInfo(const Text &siteId, const DriveInfo &drive, const Path &path) noexcept;
+    ErrorOr<Entry> getSiteEntry(const Text &siteId, const Text &siteName) noexcept;
+    ErrorOr<Entry> getDriveInfo(const Text &siteId, const DriveInfo &drive) noexcept;
+    ErrorOr<Text> getItemId(const Text &siteId, const DriveInfo &drive, const Path &path) noexcept;
+    Error getParents(const Text &siteId, const DriveInfo &drive, const Text &pathId, const Path &path,
                      MsContainer &parentsContainer) noexcept;
 
     //-----------------------------------------------------------------

@@ -35,9 +35,7 @@ UrlConfig::Mappers &UrlConfig::mappers() noexcept {
 /// @details
 /// 	Adds a new protocol type - usually from a static declaration
 //-------------------------------------------------------------------------
-UrlConfig::UrlConfig(const Mapper &mapper) {
-    mappers()[mapper.protocol] = mapper;
-}
+UrlConfig::UrlConfig(const Mapper &mapper) { mappers()[mapper.protocol] = mapper; }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -62,9 +60,7 @@ ErrorOr<UrlConfig::MapperPtr> UrlConfig::getMapper(const iTextView type) {
     auto mapper = registry.find(type);
 
     // If we couldn't find it
-    if (mapper == registry.end())
-        return APERR(Ec::InvalidSchema, "The url protocol", type,
-                     "was not found");
+    if (mapper == registry.end()) return APERR(Ec::InvalidSchema, "The url protocol", type, "was not found");
 
     // Return it
     return &mapper->second;
@@ -97,9 +93,7 @@ Error UrlConfig::toPath(const Url &fromUrl, file::Path &toPath) {
     if (!mapper) return mapper.ccode();
 
     // If we don't have a conversion for it
-    if (!(*mapper)->toPath)
-        return APERR(Ec::InvalidSchema, "The protocol", protocol,
-                     "has no toPath");
+    if (!(*mapper)->toPath) return APERR(Ec::InvalidSchema, "The protocol", protocol, "has no toPath");
 
     // Convert it
     return (*mapper)->toPath(fromUrl, toPath);
@@ -110,16 +104,13 @@ Error UrlConfig::toPath(const Url &fromUrl, file::Path &toPath) {
 /// 	Map a protocol/path to a url and add any prefixes the
 ///		url may require
 //-------------------------------------------------------------------------
-Error UrlConfig::toUrl(const iTextView fromProtocol, const file::Path &fromPath,
-                       Url &toUrl) {
+Error UrlConfig::toUrl(const iTextView fromProtocol, const file::Path &fromPath, Url &toUrl) {
     // Find the mapper
     auto mapper = getMapper(fromProtocol);
     if (!mapper) return mapper.ccode();
 
     // If we don't have a conversion for it
-    if (!(*mapper)->toUrl)
-        return APERR(Ec::InvalidSchema, "The protocol", protocol,
-                     "has no toUrl");
+    if (!(*mapper)->toUrl) return APERR(Ec::InvalidSchema, "The protocol", protocol, "has no toUrl");
 
     // Convert it
     return (*mapper)->toUrl(fromProtocol, fromPath, toUrl);
@@ -138,9 +129,7 @@ Error UrlConfig::osPath(const Url &fromUrl, Text &toPath) {
     if (!mapper) return mapper.ccode();
 
     // If we don't have a conversion for it
-    if (!(*mapper)->osPath)
-        return APERR(Ec::InvalidSchema, "The protocol", protocol,
-                     "has no osPath");
+    if (!(*mapper)->osPath) return APERR(Ec::InvalidSchema, "The protocol", protocol, "has no osPath");
 
     // Convert it
     return (*mapper)->osPath(fromUrl, toPath);

@@ -61,9 +61,7 @@ Text stopWritten(Fn &&fn) {
     return *text;
 }
 
-bool stopWrote(const Text &text, TextView message) {
-    return text.find(message) != Text::npos;
-}
+bool stopWrote(const Text &text, TextView message) { return text.find(message) != Text::npos; }
 
 template <typename MonitorType>
 void checkStopCancel(TextView type) {
@@ -80,8 +78,7 @@ void checkStopCancel(TextView type) {
     // Each error is made before the capture: APERR itself logs an error
     // when the error trace level is on (--trace=error)
     SECTION("without a stop a cancel is written") {
-        auto failures =
-            APERR(Ec::Cancelled, "Too many consecutive failures:", 5);
+        auto failures = APERR(Ec::Cancelled, "Too many consecutive failures:", 5);
         auto flush = APERR(Ec::Cancelled, "Unable to flush the queue");
         auto text = stopWritten([&] {
             mon.error(std::move(failures));
@@ -119,8 +116,7 @@ void checkStopCancel(TextView type) {
             auto cancel = APERR(Ec::Cancelled, "Thread globally cancelled");
             auto wrapped = APERR(cancel, "Scanning path failed", "/");
             Error returned;
-            auto text = stopWritten(
-                [&] { returned = mon.error(std::move(wrapped)); });
+            auto text = stopWritten([&] { returned = mon.error(std::move(wrapped)); });
             REQUIRE_FALSE(stopWrote(text, "Scanning path failed"));
             REQUIRE_FALSE(stopWrote(text, "Thread globally cancelled"));
             REQUIRE(mon.errors().size() == 1);
@@ -141,9 +137,7 @@ void checkStopCancel(TextView type) {
 }
 }  // namespace
 
-TEST_CASE("monitor::stop: App writes no cancel of a stop") {
-    checkStopCancel<rocketride::monitor::App>("App");
-}
+TEST_CASE("monitor::stop: App writes no cancel of a stop") { checkStopCancel<rocketride::monitor::App>("App"); }
 
 TEST_CASE("monitor::stop: Console writes no cancel of a stop") {
     checkStopCancel<rocketride::monitor::TestConsole>("TestConsole");

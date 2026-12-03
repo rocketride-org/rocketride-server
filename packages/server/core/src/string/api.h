@@ -30,8 +30,7 @@ template <typename Number>
 Text toHex(Number number, FormatOptions options = {Format::PREFIX}) noexcept;
 
 template <typename Number>
-Text toHumanSize(Number size, size_t maxPrecision = 2,
-                 FormatOptions options = {}) noexcept;
+Text toHumanSize(Number size, size_t maxPrecision = 2, FormatOptions options = {}) noexcept;
 
 template <typename Number>
 Text toHumanCount(Number value, FormatOptions options = {}) noexcept;
@@ -54,43 +53,34 @@ bool inRangeInclusive(ChrT start, ChrT subject, ChrT end) noexcept;
 template <template <typename ChrT> typename TraitT, typename ChrT>
 bool inRangeExclusive(ChrT start, ChrT subject, ChrT end) noexcept;
 
-template <template <typename ChrT> typename TraitT, typename ChrT,
-          typename... ChrTs>
+template <template <typename ChrT> typename TraitT, typename ChrT, typename... ChrTs>
 bool isEqual(ChrT left, ChrTs... right) noexcept;
 
-template <template <typename ChrT> typename TraitT, typename ChrT,
-          typename... ChrTs>
+template <template <typename ChrT> typename TraitT, typename ChrT, typename... ChrTs>
 bool isLess(ChrT left, ChrTs... right) noexcept;
 
-template <template <typename ChrT> typename TraitT, typename ChrT,
-          typename... ChrTs>
+template <template <typename ChrT> typename TraitT, typename ChrT, typename... ChrTs>
 bool isGreater(ChrT left, ChrTs... right) noexcept;
 
-template <template <typename ChrT> typename TraitT, typename ChrT,
-          typename... ChrTs>
+template <template <typename ChrT> typename TraitT, typename ChrT, typename... ChrTs>
 bool isLessEqual(ChrT left, ChrTs... right) noexcept;
 
-template <template <typename ChrT> typename TraitT, typename ChrT,
-          typename... ChrTs>
+template <template <typename ChrT> typename TraitT, typename ChrT, typename... ChrTs>
 bool isGreaterEqual(ChrT left, ChrTs... right) noexcept;
 
-Text enclose(TextChr chr, TextChr firstDelim = '\'',
-             TextChr secondDelim = '\0') noexcept;
-Text enclose(TextView str, TextChr firstDelim = '\'',
-             TextChr secondDelim = '\0') noexcept;
+Text enclose(TextChr chr, TextChr firstDelim = '\'', TextChr secondDelim = '\0') noexcept;
+Text enclose(TextView str, TextChr firstDelim = '\'', TextChr secondDelim = '\0') noexcept;
 
-Text extract(TextView str, TextChr firstDelim = '\'',
-             TextChr secondDelim = '\0', bool caseAware = true) noexcept;
+Text extract(TextView str, TextChr firstDelim = '\'', TextChr secondDelim = '\0', bool caseAware = true) noexcept;
 
 template <typename ContainerT = std::vector<Text>>
-ContainerT split(TextView str, TextView delim, bool includeEmpty = false,
-                 std::optional<size_t> max = {}, bool caseAware = true) noexcept;
+ContainerT split(TextView str, TextView delim, bool includeEmpty = false, std::optional<size_t> max = {},
+                 bool caseAware = true) noexcept;
 
-Text joinVector(TextView delim, const std::vector<Text>& comps) noexcept;
+Text joinVector(TextView delim, const std::vector<Text> &comps) noexcept;
 
 template <typename ContainerT = std::vector<Text>>
-Text concat(const ContainerT& parts, TextView delim,
-            bool includeEmpty = false) noexcept;
+Text concat(const ContainerT &parts, TextView delim, bool includeEmpty = false) noexcept;
 
 size_t find(TextView str, TextView token, bool caseAware = true) noexcept;
 
@@ -100,52 +90,41 @@ bool endsWith(TextView str, TextView trailing, bool caseAware = true) noexcept;
 bool endsWithControlOrColor(TextView str) noexcept;
 
 Text addLeading(TextView str, TextView leading, bool caseAware = true) noexcept;
-Text addTrailing(TextView str, TextView trailing,
-                 bool caseAware = true) noexcept;
+Text addTrailing(TextView str, TextView trailing, bool caseAware = true) noexcept;
 
 template <typename... Tokens>
-Text remove(TextView str, std::optional<bool> caseAware, Tokens&&... tokens) noexcept;
+Text remove(TextView str, std::optional<bool> caseAware, Tokens &&...tokens) noexcept;
 
 template <typename... Tokens>
-Text remove(TextView str, Tokens&&... tokens) noexcept;
+Text remove(TextView str, Tokens &&...tokens) noexcept;
 
-Text removeLeading(TextView str, TextView leading,
-                   bool caseAware = true) noexcept;
-Text removeTrailing(TextView str, TextView trailing,
-                    bool caseAware = true) noexcept;
+Text removeLeading(TextView str, TextView leading, bool caseAware = true) noexcept;
+Text removeTrailing(TextView str, TextView trailing, bool caseAware = true) noexcept;
 
-Text trimLeading(TextView str,
-                 std::initializer_list<char> leading = {'\t', '\n', '\r', ' ', '\0'},
+Text trimLeading(TextView str, std::initializer_list<char> leading = {'\t', '\n', '\r', ' ', '\0'},
                  bool caseAware = true) noexcept;
-Text trimTrailing(TextView str,
-                  std::initializer_list<char> trailing = {'\t', '\n', '\r', ' ', '\0'},
+Text trimTrailing(TextView str, std::initializer_list<char> trailing = {'\t', '\n', '\r', ' ', '\0'},
                   bool caseAware = true) noexcept;
 
-inline Text trim(TextView str,
-                 std::initializer_list<char> chars = {'\t', '\n', '\r', ' ', '\0'},
+inline Text trim(TextView str, std::initializer_list<char> chars = {'\t', '\n', '\r', ' ', '\0'},
                  bool caseAware = true) noexcept {
     return trimTrailing(trimLeading(str, chars, caseAware), chars, caseAware);
 }
 
 template <typename F = Text, typename S = Text>
-std::pair<F, S> slice(TextView str, TextView delim, bool caseAware = true,
-                 bool retainDelimInFirst = false) noexcept;
+std::pair<F, S> slice(TextView str, TextView delim, bool caseAware = true, bool retainDelimInFirst = false) noexcept;
 
-Text replace(TextView _str, TextView token, TextView replacement,
-             bool caseAware = true) noexcept;
+Text replace(TextView _str, TextView token, TextView replacement, bool caseAware = true) noexcept;
 
-inline auto replace(TextView _str, Utf8Chr token, Utf8Chr replacement,
-                    bool caseAware = true) noexcept {
+inline auto replace(TextView _str, Utf8Chr token, Utf8Chr replacement, bool caseAware = true) noexcept {
     return replace(_str, {&token, 1}, {&replacement, 1}, caseAware);
 }
 
-inline auto replace(TextView _str, TextView token, Utf8Chr replacement,
-                    bool caseAware = true) noexcept {
+inline auto replace(TextView _str, TextView token, Utf8Chr replacement, bool caseAware = true) noexcept {
     return replace(_str, token, {&replacement, 1}, caseAware);
 }
 
-inline auto replace(TextView _str, Utf8Chr token, TextView replacement,
-                    bool caseAware = true) noexcept {
+inline auto replace(TextView _str, Utf8Chr token, TextView replacement, bool caseAware = true) noexcept {
     return replace(_str, {&token, 1}, replacement, caseAware);
 }
 
@@ -158,9 +137,8 @@ constexpr bool isAscii(ChrT chr) noexcept {
     return (chr & (~static_cast<ChrT>(0x7f))) == 0;
 }
 
-template <typename ContT,
-          typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
-bool isAscii(const ContT& str) noexcept {
+template <typename ContT, typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
+bool isAscii(const ContT &str) noexcept {
     return _allOf(str, isAscii<typename traits::ValueT<ContT>>);
 }
 
@@ -169,16 +147,14 @@ bool isAscii(const ContT& str) noexcept {
 template <typename ChrT, typename = std::enable_if_t<traits::IsPodV<ChrT>>>
 constexpr bool isNumeric(ChrT chr, bool hex = false) noexcept {
     if (chr >= '0' && chr <= '9') return true;
-    if (hex && ((chr >= 'a' && chr <= 'f') || (chr >= 'A' && chr <= 'F')))
-        return true;
+    if (hex && ((chr >= 'a' && chr <= 'f') || (chr >= 'A' && chr <= 'F'))) return true;
     return false;
 }
 
 // Returns true if the string represents a positive or negative floating point
 // or integral number
-template <typename ContT,
-          typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
-bool isNumeric(const ContT& str, bool hex = false) noexcept {
+template <typename ContT, typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
+bool isNumeric(const ContT &str, bool hex = false) noexcept {
     if (str.empty()) return true;
 
     size_t i = {};
@@ -189,8 +165,7 @@ bool isNumeric(const ContT& str, bool hex = false) noexcept {
 
     // If it's a hexadecimal string and begins with the hex prefix, "0x", skip
     // the prefix
-    if (hex && (str.size() - i) >= 2 && str[i] == '0' && str[i + 1] == 'x')
-        i += 2;
+    if (hex && (str.size() - i) >= 2 && str[i] == '0' && str[i + 1] == 'x') i += 2;
 
     // If we skipped a prefix, but there are no remaining characters (e.g. just
     // "0x" or "-"), it's not a number
@@ -215,9 +190,8 @@ constexpr bool isHex(ChrT chr) noexcept {
     return isNumeric(chr, true);
 }
 
-template <typename ContT,
-          typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
-bool isHex(const ContT& str) noexcept {
+template <typename ContT, typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
+bool isHex(const ContT &str) noexcept {
     return isNumeric(str, true);
 }
 
@@ -238,9 +212,8 @@ constexpr bool isSymbol(ChrT ch) noexcept {
     return false;
 }
 
-template <typename ContT,
-          typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
-bool isSymbol(const ContT& str) noexcept {
+template <typename ContT, typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
+bool isSymbol(const ContT &str) noexcept {
     return _allOf(str, isSymbol<typename traits::ValueT<ContT>>);
 }
 
@@ -272,9 +245,8 @@ constexpr bool isUtfInfixNumeric(Utf16Chr ch) {
 // type is utf8 or utf16 it'll check if its one of the control character values
 // all other type cause this function to return false
 template <typename ChrT>
-constexpr bool isControl(ChrT&& chr) noexcept {
-    if constexpr (traits::IsSameTypeV<Utf8Chr, ChrT> ||
-                  traits::IsSameTypeV<ChrT, Utf16Chr>) {
+constexpr bool isControl(ChrT &&chr) noexcept {
+    if constexpr (traits::IsSameTypeV<Utf8Chr, ChrT> || traits::IsSameTypeV<ChrT, Utf16Chr>) {
         switch (chr) {
             case '\n':
             case '\r':
@@ -320,9 +292,8 @@ constexpr bool isHorizontalSpace(ChrT chr) noexcept {
     return false;
 }
 
-template <typename ContT,
-          typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
-bool isHorizontalSpace(const ContT& str) noexcept {
+template <typename ContT, typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
+bool isHorizontalSpace(const ContT &str) noexcept {
     return _allOf(str, isHorizontalSpace<typename traits::ValueT<ContT>>);
 }
 
@@ -348,9 +319,8 @@ constexpr bool isVerticalSpace(ChrT chr) noexcept {
     return false;
 }
 
-template <typename ContT,
-          typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
-bool isVerticalSpace(const ContT& str) noexcept {
+template <typename ContT, typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
+bool isVerticalSpace(const ContT &str) noexcept {
     return _allOf(str, isVerticalSpace<typename traits::ValueT<ContT>>);
 }
 
@@ -359,9 +329,8 @@ constexpr bool isSpace(ChrT chr) noexcept {
     return isHorizontalSpace(chr) || isVerticalSpace(chr);
 }
 
-template <typename ContT,
-          typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
-bool isSpace(const ContT& str) noexcept {
+template <typename ContT, typename = std::enable_if_t<traits::IsStringOrContainerV<ContT>>>
+bool isSpace(const ContT &str) noexcept {
     return _allOf(str, isSpace<typename traits::ValueT<ContT>>);
 }
 
@@ -369,16 +338,13 @@ bool isSpace(const ContT& str) noexcept {
 // NOte: This api should only be used if you know what you are doing as
 // the views will go invalid the moment the source string deconstruction.
 template <typename ChrT, typename TraitsT>
-inline auto tokenizeView(Str<ChrT, TraitsT>& str, ChrT delimiter) noexcept {
-    return view::tokenizeVector<ChrT, TraitsT>(StrView<ChrT, TraitsT>{str},
-                                               delimiter, {&delimiter, 1});
+inline auto tokenizeView(Str<ChrT, TraitsT> &str, ChrT delimiter) noexcept {
+    return view::tokenizeVector<ChrT, TraitsT>(StrView<ChrT, TraitsT>{str}, delimiter, {&delimiter, 1});
 }
 
 template <typename ChrT, typename TraitsT>
-inline auto tokenizeView(Str<ChrT, TraitsT>& str, ChrT delimiter,
-                         StrView<ChrT, TraitsT> trimChars) noexcept {
-    return view::tokenizeVector<ChrT, TraitsT>(StrView<ChrT, TraitsT>{str},
-                                               delimiter, trimChars);
+inline auto tokenizeView(Str<ChrT, TraitsT> &str, ChrT delimiter, StrView<ChrT, TraitsT> trimChars) noexcept {
+    return view::tokenizeVector<ChrT, TraitsT>(StrView<ChrT, TraitsT>{str}, delimiter, trimChars);
 }
 
 }  // namespace rocketride::string

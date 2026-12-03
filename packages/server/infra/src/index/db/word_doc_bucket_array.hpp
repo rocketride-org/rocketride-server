@@ -37,8 +37,7 @@ public:
     //---------------------------------------------------------
     // Constructor
     //---------------------------------------------------------
-    WordDocBucketArray(memory::memory_resource *allocator) noexcept
-        : BucketArrayBase(allocator) {}
+    WordDocBucketArray(memory::memory_resource *allocator) noexcept : BucketArrayBase(allocator) {}
 
     //---------------------------------------------------------
     // Destructor
@@ -70,27 +69,22 @@ public:
         size_t bucket = index / getBucketElementsCount();
         size_t offset = index % getBucketElementsCount();
 
-        if (!m_mainBlock[bucket] || !m_mainBlock[bucket][offset] ||
-            m_mainBlock[bucket][offset].last->data != data) {
+        if (!m_mainBlock[bucket] || !m_mainBlock[bucket][offset] || m_mainBlock[bucket][offset].last->data != data) {
             if (!m_mainBlock[bucket]) {  // lazy init of secondary page
-                auto bytesCount =
-                    sizeof(SecondaryBlock) * getBucketElementsCount();
-                SecondaryBlock *block = new SecondaryBlock
-                    [getBucketElementsCount()];  // do it from regular memory
-                                                 // because of pretty big size
-                                                 // allocating here
+                auto bytesCount = sizeof(SecondaryBlock) * getBucketElementsCount();
+                SecondaryBlock *block = new SecondaryBlock[getBucketElementsCount()];  // do it from regular memory
+                                                                                       // because of pretty big size
+                                                                                       // allocating here
                 memset(block, 0, bytesCount);
                 m_mainBlock[bucket] = block;
             }
 
             SlistNode *docWordIdElement =
-                reinterpret_cast<SlistNode *>(m_resourseAllocator->allocate(
-                    sizeof(SlistNode), nodeAlignment));
+                reinterpret_cast<SlistNode *>(m_resourseAllocator->allocate(sizeof(SlistNode), nodeAlignment));
             docWordIdElement->data = data;
             docWordIdElement->pNext = nullptr;
 
-            if (!m_mainBlock[bucket]
-                            [offset]) {  // adding first element into slist
+            if (!m_mainBlock[bucket][offset]) {  // adding first element into slist
                 m_mainBlock[bucket][offset].first = docWordIdElement;
                 m_mainBlock[bucket][offset].last = docWordIdElement;
             } else {  // adding new element into existing list
@@ -101,7 +95,6 @@ public:
     }
 
 private:
-    const uint16_t nodeAlignment =
-        1;  // singly-linked list nodes alignment inside slabs
+    const uint16_t nodeAlignment = 1;  // singly-linked list nodes alignment inside slabs
 };
 }  // namespace rocketride::index::db

@@ -39,7 +39,6 @@
 
 namespace rocketride {
 
-
 namespace task {
 // Internal to engLib (execute.cpp); declared here to drive the logging path
 Error executeTaskConfigFile(const file::Path &path) noexcept;
@@ -170,8 +169,8 @@ TEST_CASE("egress: the binding current on a thread (R396)") {
 
 TEST_CASE("egress: no log line carries the token") {
     SECTION("redacted() blanks every secret under egress, and only there") {
-        auto task = parse(_ts(R"({"egress": {"runtime": "spawn", "host": "h", "token": ")",
-                              Sentinel, R"(", "clientSecret": "s", "accessKey": "k",
+        auto task = parse(_ts(R"({"egress": {"runtime": "spawn", "host": "h", "token": ")", Sentinel,
+                              R"(", "clientSecret": "s", "accessKey": "k",
                               "refresh_token": "r", "ca": "/ca.pem"},
                               "config": {"token": "kept"}})"));
         auto clean = egress::redacted(task);
@@ -215,18 +214,14 @@ TEST_CASE("egress: no log line carries the token") {
         auto clean = egress::redacted(task);
         const auto &components = clean["config"]["pipeline"]["components"];
         const auto &parameters = components[0]["config"]["parameters"];
-        for (auto key : {"botToken", "mode", "retries", "on"})
-            REQUIRE(parameters[key].asString() == "***");
+        for (auto key : {"botToken", "mode", "retries", "on"}) REQUIRE(parameters[key].asString() == "***");
         REQUIRE(parameters["list"][0].asString() == "***");
         REQUIRE(parameters["list"][1]["deep"].asString() == "***");
         REQUIRE(parameters["none"].isNull());
-        REQUIRE(components[1]["config"]["credential"]["url"].asString() ==
+        REQUIRE(components[1]["config"]["credential"]["url"].asString() == "***");
+        REQUIRE(components[1]["config"]["credential"]["scopes"][0].asString() == "***");
+        REQUIRE(clean["taskOptions"]["config"]["pipeline"]["components"][0]["config"]["include"][0].asString() ==
                 "***");
-        REQUIRE(components[1]["config"]["credential"]["scopes"][0].asString() ==
-                "***");
-        REQUIRE(clean["taskOptions"]["config"]["pipeline"]["components"][0]
-                     ["config"]["include"][0]
-                         .asString() == "***");
         // What a component is stays: its id, provider and wiring, and the
         // pipeline's own fields
         REQUIRE(components[0]["id"].asString() == "s");
@@ -236,20 +231,18 @@ TEST_CASE("egress: no log line carries the token") {
         // No masked value survives anywhere in the text, and the task itself is
         // untouched
         const auto text = clean.stringify(false);
-        for (auto value :
-             {"bot-secret", "polling", "C:/private", "127.0.0.1:1"})
+        for (auto value : {"bot-secret", "polling", "C:/private", "127.0.0.1:1"})
             REQUIRE(text.find(value) == Text::npos);
-        REQUIRE(task["config"]["pipeline"]["components"][0]["config"]
-                    ["parameters"]["botToken"]
-                        .asString() == "bot-secret");
+        REQUIRE(task["config"]["pipeline"]["components"][0]["config"]["parameters"]["botToken"].asString() ==
+                "bot-secret");
     }
 
     SECTION("a .json task file logged at the Job level") {
         auto path = test::testPath() / "egress-task.json";
         write(path, _ts(R"({"paths": {"base": ")", (test::testPath() / "egress-run").gen(),
                         R"("}, "nodeId": "egress-test", "jobs": [],
-                        "config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")", EnvSentinel,
-                        R"("}}, "egress": )", spawnSection().stringify(false), "}"));
+                        "config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")",
+                        EnvSentinel, R"("}}, "egress": )", spawnSection().stringify(false), "}"));
         auto text = logged([&] { (void)task::executeTaskConfigFile(path); });
         REQUIRE(text.find("Job config") != Text::npos);
         REQUIRE(text.find("ROCKETRIDE_OPENAI_KEY") != Text::npos);
@@ -262,11 +255,14 @@ TEST_CASE("egress: no log line carries the token") {
         auto path = test::testPath() / "egress-task-json-trace.json";
         write(path, _ts(R"({"paths": {"base": ")", (test::testPath() / "egress-run").gen(),
                         R"("}, "nodeId": "egress-test", "jobs": [],
-                        "config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")", EnvSentinel,
+                        "config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")",
+                        EnvSentinel,
                         R"("}, "pipeline": {"schema": 2, "source": "s", "components": [
                             {"id": "s", "provider": "rocketride.filesys",
-                             "config": {"include": [")", ConfigSentinel, R"("]}}]}},
-                        "egress": )", spawnSection().stringify(false), "}"));
+                             "config": {"include": [")",
+                        ConfigSentinel, R"("]}}]}},
+                        "egress": )",
+                        spawnSection().stringify(false), "}"));
         auto text = logged([&] {
             auto jsonScope = log::enableLevelScope(Lvl::Json);
             (void)task::executeTaskConfigFile(path);
@@ -290,19 +286,14 @@ TEST_CASE("egress: no log line carries the token") {
         // The monitor is captured because the engine PRINTS its info: a
         // value reaching it is a value on stdout, which outlives the process
         // in a task log or a CI job's output
-        auto capture = new RedactionCaptureMonitor(
-            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
-        rocketride::Ptr<rocketride::monitor::Monitor> mine(
-            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto capture = new RedactionCaptureMonitor(rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(capture, [](rocketride::monitor::Monitor *p) { delete p; });
         auto saved = std::move(::rocketride::config::monitor());
         ::rocketride::config::monitor() = std::move(mine);
-        util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = std::move(saved);
-                            }};
+        util::Guard restore{[] {}, [&] { ::rocketride::config::monitor() = std::move(saved); }};
 
         auto path = test::testPath() / "egress-component-secret.json";
-        write(path, _ts(R"({"paths": {"base": ")",
-                        (test::testPath() / "egress-run").gen(),
+        write(path, _ts(R"({"paths": {"base": ")", (test::testPath() / "egress-run").gen(),
                         R"("}, "nodeId": "egress-test",
                         "taskId": "7f3a1c00-0000-4000-8000-0000000003b7",
                         "type": "configureService",
@@ -340,21 +331,16 @@ TEST_CASE("egress: no log line carries the token") {
         // makes finds nothing in it. getConfig hands back a plain secret now
         // where it used to hand back a sealed one, and this block rides the
         // same printed line
-        auto capture = new RedactionCaptureMonitor(
-            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
-        rocketride::Ptr<rocketride::monitor::Monitor> mine(
-            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto capture = new RedactionCaptureMonitor(rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(capture, [](rocketride::monitor::Monitor *p) { delete p; });
         auto saved = std::move(::rocketride::config::monitor());
         ::rocketride::config::monitor() = std::move(mine);
-        util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = std::move(saved);
-                            }};
+        util::Guard restore{[] {}, [&] { ::rocketride::config::monitor() = std::move(saved); }};
 
         const auto folder = test::testPath() / "egress-configure-service";
         if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
         auto path = test::testPath() / "egress-service-secret.json";
-        write(path, _ts(R"({"paths": {"base": ")",
-                        (test::testPath() / "egress-run").gen(),
+        write(path, _ts(R"({"paths": {"base": ")", (test::testPath() / "egress-run").gen(),
                         R"("}, "nodeId": "egress-test",
                         "taskId": "7f3a1c00-0000-4000-8000-0000000003b8",
                         "type": "configureService",
@@ -371,21 +357,19 @@ TEST_CASE("egress: no log line carries the token") {
         // own block has to be there before its masking means anything
         bool sawServiceBlock = false;
         for (const auto &said : capture->infos)
-            if (said.isObject() && said.isMember("service"))
-                sawServiceBlock = true;
+            if (said.isObject() && said.isMember("service")) sawServiceBlock = true;
         REQUIRE(sawServiceBlock);
 
         // Then: the secret is in none of it
-        for (const auto &said : capture->infos)
-            REQUIRE(said.stringify(false).find(ConfigSentinel) == Text::npos);
+        for (const auto &said : capture->infos) REQUIRE(said.stringify(false).find(ConfigSentinel) == Text::npos);
     }
 
     SECTION("a .task manifest logged at the Job level") {
         config::paths() = test::testPath() / "egress-run";
         auto path = test::testPath() / "egress-manifest.task";
         write(path, _ts(R"({"egress": )", spawnSection().stringify(false),
-                        R"(, "taskOptions": {"config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")",
-                        EnvSentinel, R"("}}, "taskType": "none"}})"));
+                        R"(, "taskOptions": {"config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")", EnvSentinel,
+                        R"("}}, "taskType": "none"}})"));
         auto text = logged([&] { (void)task::executeTaskManifestFile(path); });
         REQUIRE(text.find("Task manifest") != Text::npos);
 
@@ -404,8 +388,7 @@ TEST_CASE("egress: no log line carries the token") {
         launch::reset();
         config::paths() = test::testPath() / "egress-run";
         auto path = test::testPath() / "egress-manifest-line.task";
-        write(path, _ts(R"({"launchLine": 1, "egress": )",
-                        spawnSection().stringify(false),
+        write(path, _ts(R"({"launchLine": 1, "egress": )", spawnSection().stringify(false),
                         R"(, "taskOptions": {"config": {}, "taskType": "none"}})"));
         REQUIRE_ERROR(task::executeTaskManifestFile(path), Ec::InvalidParam,
                       "the task expects a launch line, and this engine was "
@@ -413,8 +396,9 @@ TEST_CASE("egress: no log line carries the token") {
     }
 }
 
-TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
-          "link to anything else is not chosen") {
+TEST_CASE(
+    "egress: a roots bundle reached through a symlink is read, and a "
+    "link to anything else is not chosen") {
     // THIS LIBRARY OPENS EVERY FILE WITH O_NOFOLLOW, so a candidate that
     // is a LINK to a good bundle used to pass the file test and then fail
     // to open: a connection naming a CA was refused although usable roots
@@ -449,8 +433,7 @@ TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
     }
     write(real, "roots\n");
 
-    const auto makeLink = [](const file::Path &target,
-                             const file::Path &at) -> bool {
+    const auto makeLink = [](const file::Path &target, const file::Path &at) -> bool {
 #if ROCKETRIDE_PLAT_WIN
         (void)target;
         (void)at;
@@ -462,8 +445,9 @@ TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
 
     SECTION("a link to a readable bundle is chosen, and resolves to it") {
         if (!makeLink(real, link))
-            SKIP("this platform will not make a symlink here, so the half "
-                 "that needs one cannot be proved");
+            SKIP(
+                "this platform will not make a symlink here, so the half "
+                "that needs one cannot be proved");
 
         file::Path chosen;
         REQUIRE(egress::chooseRootsFile(absent, {link}, chosen));
@@ -477,15 +461,14 @@ TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
     }
 
     SECTION("a link to a directory, and one to nothing, are not chosen") {
-        const bool linked = makeLink(folder, toDir) &&
-                            makeLink(absent, toNothing);
+        const bool linked = makeLink(folder, toDir) && makeLink(absent, toNothing);
         if (!linked)
-            SKIP("this platform will not make a symlink here, so the half "
-                 "that needs one cannot be proved");
+            SKIP(
+                "this platform will not make a symlink here, so the half "
+                "that needs one cannot be proved");
 
         file::Path chosen{"untouched"};
-        REQUIRE_FALSE(egress::chooseRootsFile(absent, {toDir, toNothing},
-                                              chosen));
+        REQUIRE_FALSE(egress::chooseRootsFile(absent, {toDir, toNothing}, chosen));
         REQUIRE(chosen == file::Path{"untouched"});
     }
 
@@ -574,14 +557,13 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside") {
 #else
         const bool windows = false;
 #endif
-        const std::vector<file::Path> expected =
-            windows ? std::vector<file::Path>{}
-                    : std::vector<file::Path>{
-                          file::Path{"/etc/ssl/certs/ca-certificates.crt"},
-                          file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},
-                          file::Path{"/etc/ssl/ca-bundle.pem"},
-                          file::Path{"/etc/ssl/cert.pem"},
-                      };
+        const std::vector<file::Path> expected = windows ? std::vector<file::Path>{}
+                                                         : std::vector<file::Path>{
+                                                               file::Path{"/etc/ssl/certs/ca-certificates.crt"},
+                                                               file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},
+                                                               file::Path{"/etc/ssl/ca-bundle.pem"},
+                                                               file::Path{"/etc/ssl/cert.pem"},
+                                                           };
         REQUIRE(egress::systemRootsCandidates() == expected);
 
         // PUT BACK WHAT WAS THERE, on the failing path too: setting them
@@ -596,21 +578,20 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside") {
             const auto *value = std::getenv(name);
             return value ? std::optional<Text>{Text{value}} : std::optional<Text>{};
         };
-        const auto saved = std::vector<std::pair<Text, std::optional<Text>>>{
-            {"SSL_CERT_FILE", was("SSL_CERT_FILE")},
-            {"CURL_CA_BUNDLE", was("CURL_CA_BUNDLE")}};
+        const auto saved = std::vector<std::pair<Text, std::optional<Text>>>{{"SSL_CERT_FILE", was("SSL_CERT_FILE")},
+                                                                             {"CURL_CA_BUNDLE", was("CURL_CA_BUNDLE")}};
         //  ... and one that was UNSET is put back unset, which an empty
         // string is not: on Linux an empty SSL_CERT_FILE is a value, and
         // a value is what OpenSSL would then read
-        util::Guard restore{[] {}, [&] {
+        util::Guard restore{[] {},
+                            [&] {
                                 for (const auto &[name, was] : saved) {
                                     if (was) {
                                         plat::setEnv(name, *was);
                                         continue;
                                     }
 #if ROCKETRIDE_PLAT_WIN
-                                    ::SetEnvironmentVariableA(name.c_str(),
-                                                              nullptr);
+                                    ::SetEnvironmentVariableA(name.c_str(), nullptr);
 #else
                                     ::unsetenv(name.c_str());
 #endif

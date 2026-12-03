@@ -102,8 +102,7 @@ TEST_CASE("log::Levels") {
         REQUIRE(log::isLevelEnabled("WORK"));
         REQUIRE_FALSE(log::isLevelEnabled("WORK", "WORK", "CONNECTION"));
 
-        SECTION(
-            "Multiple name disable with whitespaces at beginning and/or end") {
+        SECTION("Multiple name disable with whitespaces at beginning and/or end") {
             log::disableLevel(" WORK ", " WORK ", " CONNECTION ");
             REQUIRE_FALSE(log::isLevelEnabled("WORK", "WORK"));
             REQUIRE_FALSE(log::isLevelEnabled("WORK"));

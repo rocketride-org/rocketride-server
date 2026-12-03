@@ -39,9 +39,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
     if (ccode = endpoint.mapPath(entry.url(), m_targetObjectUrl)) return ccode;
 
     // Open a new subobject on the stream
-    if (ccode = global.m_stream->openSubStream(entry, m_targetObjectUrl,
-                                               m_pContext))
-        return ccode;
+    if (ccode = global.m_stream->openSubStream(entry, m_targetObjectUrl, m_pContext)) return ccode;
 
     // And done
     return {};
@@ -55,13 +53,11 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::processStreamData(
-    TAG_OBJECT_STREAM_DATA *pTag) noexcept {
+Error IFilterInstance::processStreamData(TAG_OBJECT_STREAM_DATA *pTag) noexcept {
     // Setup the input data to send
     InputData data = InputData{pTag->data.data, pTag->size};
 
-    if (auto ccode = global.m_stream->tryWriteSubStream(m_pContext, data))
-        return ccode;
+    if (auto ccode = global.m_stream->tryWriteSubStream(m_pContext, data)) return ccode;
 
     return {};
 }
@@ -85,8 +81,7 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
     switch (pTag->tagId) {
         case TAG_OBJECT_STREAM_BEGIN::ID: {
             // Begin a new stream within the object
-            m_isPrimary =
-                isPrimaryDataStream((TAG_OBJECT_STREAM_BEGIN *)(pTag));
+            m_isPrimary = isPrimaryDataStream((TAG_OBJECT_STREAM_BEGIN *)(pTag));
             break;
         }
 

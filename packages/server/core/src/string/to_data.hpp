@@ -26,8 +26,7 @@
 namespace rocketride::string {
 
 template <typename ChrT, typename TraitsT, typename AllocT, typename In>
-inline void __fromData(Str<ChrT, TraitsT, AllocT> &str,
-                       const In &in) noexcept(false) {
+inline void __fromData(Str<ChrT, TraitsT, AllocT> &str, const In &in) noexcept(false) {
     auto byteSize = _fd<memory::PackHdr>(in)->size;
 
     // Strings are always encoded in utf8 when packed
@@ -47,8 +46,7 @@ inline void __fromData(Str<ChrT, TraitsT, AllocT> &str,
 }
 
 template <typename ChrT, typename TraitsT, typename AllocT, typename Out>
-inline void __toData(const Str<ChrT, TraitsT, AllocT> &str,
-                     Out &out) noexcept(false) {
+inline void __toData(const Str<ChrT, TraitsT, AllocT> &str, Out &out) noexcept(false) {
     // Strings are always encoded in utf8 when packed
     if constexpr (sizeof(ChrT) == sizeof(Utf8Chr)) {
         auto byteSize = str.size();

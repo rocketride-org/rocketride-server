@@ -79,11 +79,9 @@ public:
         //  have a memory leek, this will continually  increase over
         //  time so we well get more than 512
         if (auto res = m_env->PushLocalFrame(capacity))
-            return APERRT(Ec::Java, "PushLocalFrame failed with capacity",
-                          capacity, res);
+            return APERRT(Ec::Java, "PushLocalFrame failed with capacity", capacity, res);
 
-        return util::Scope(
-            [this]() noexcept { m_env->PopLocalFrame(nullptr); });
+        return util::Scope([this]() noexcept { m_env->PopLocalFrame(nullptr); });
     }
 
     //-----------------------------------------------------------------
@@ -178,8 +176,7 @@ public:
         // persists even if the class is unloaded. The class reference will be
         // of static duration and will outlive the JVM itself, so don't worry
         // about freeing it.
-        if (auto localClass = m_env->FindClass(name))
-            return reinterpret_cast<jclass>(m_env->NewGlobalRef(localClass));
+        if (auto localClass = m_env->FindClass(name)) return reinterpret_cast<jclass>(m_env->NewGlobalRef(localClass));
 
         APERRT_THROW(Ec::Java, "Failed to find Java class", name);
     }
@@ -194,13 +191,10 @@ public:
     ///	@param[in] signature
     ///		The calling/return signature of the method
     //-----------------------------------------------------------------
-    jmethodID getMethodId(jclass clazz, const char *name,
-                          const char *signature) const noexcept(false) {
-        if (auto methodId = m_env->GetMethodID(clazz, name, signature))
-            return methodId;
+    jmethodID getMethodId(jclass clazz, const char *name, const char *signature) const noexcept(false) {
+        if (auto methodId = m_env->GetMethodID(clazz, name, signature)) return methodId;
 
-        APERRT_THROW(Ec::Java, "Failed to find Java method",
-                     getClassName(clazz), name, signature);
+        APERRT_THROW(Ec::Java, "Failed to find Java method", getClassName(clazz), name, signature);
     }
 
     //-----------------------------------------------------------------
@@ -213,13 +207,10 @@ public:
     ///	@param[in] signature
     ///		The type signature of the field
     //-----------------------------------------------------------------
-    jfieldID getFieldId(jclass clazz, const char *name,
-                        const char *signature) const noexcept(false) {
-        if (auto fieldId = m_env->GetFieldID(clazz, name, signature))
-            return fieldId;
+    jfieldID getFieldId(jclass clazz, const char *name, const char *signature) const noexcept(false) {
+        if (auto fieldId = m_env->GetFieldID(clazz, name, signature)) return fieldId;
 
-        APERRT_THROW(Ec::Java, "Failed to find Java field", getClassName(clazz),
-                     name, signature);
+        APERRT_THROW(Ec::Java, "Failed to find Java field", getClassName(clazz), name, signature);
     }
 
     //-----------------------------------------------------------------
@@ -230,9 +221,7 @@ public:
     ///	@param[in] signature
     ///		The type signature of the constructor
     //-----------------------------------------------------------------
-    jmethodID getConstructorMethodId(jclass clazz,
-                                     const char *signature = "()V") const
-        noexcept(false) {
+    jmethodID getConstructorMethodId(jclass clazz, const char *signature = "()V") const noexcept(false) {
         return getMethodId(clazz, "<init>", signature);
     }
 
@@ -253,8 +242,7 @@ public:
     ///		The java class
     //-----------------------------------------------------------------
     jmethodID getLocalizedMessageId(jclass clazz) const noexcept(false) {
-        return getMethodId(clazz, "getLocalizedMessage",
-                           "()Ljava/lang/String;");
+        return getMethodId(clazz, "getLocalizedMessage", "()Ljava/lang/String;");
     }
 
     //-----------------------------------------------------------------
@@ -267,13 +255,10 @@ public:
     ///	@param[in] signature
     ///		The calling/return signature of the method
     //-----------------------------------------------------------------
-    jmethodID getStaticMethodId(jclass clazz, const char *name,
-                                const char *signature) const noexcept(false) {
-        if (auto methodId = m_env->GetStaticMethodID(clazz, name, signature))
-            return methodId;
+    jmethodID getStaticMethodId(jclass clazz, const char *name, const char *signature) const noexcept(false) {
+        if (auto methodId = m_env->GetStaticMethodID(clazz, name, signature)) return methodId;
 
-        APERRT_THROW(Ec::Java, "Failed to find Java static method",
-                     getClassName(clazz), name, signature);
+        APERRT_THROW(Ec::Java, "Failed to find Java static method", getClassName(clazz), name, signature);
     }
 
     //-----------------------------------------------------------------
@@ -286,13 +271,10 @@ public:
     ///	@param[in] signature
     ///		The signature of the field
     //-----------------------------------------------------------------
-    jfieldID getStaticFieldId(jclass clazz, const char *name,
-                              const char *signature) const noexcept(false) {
-        if (auto fieldId = m_env->GetStaticFieldID(clazz, name, signature))
-            return fieldId;
+    jfieldID getStaticFieldId(jclass clazz, const char *name, const char *signature) const noexcept(false) {
+        if (auto fieldId = m_env->GetStaticFieldID(clazz, name, signature)) return fieldId;
 
-        APERRT_THROW(Ec::Java, "Failed to find Java static field",
-                     getClassName(clazz), name, signature);
+        APERRT_THROW(Ec::Java, "Failed to find Java static field", getClassName(clazz), name, signature);
     }
 
     //-----------------------------------------------------------------
@@ -313,9 +295,7 @@ public:
             return Text{"Java exception"};
         }
         Text message;
-        if (auto msgId = m_env->GetMethodID(throwableClass,
-                                            "getLocalizedMessage",
-                                            "()Ljava/lang/String;")) {
+        if (auto msgId = m_env->GetMethodID(throwableClass, "getLocalizedMessage", "()Ljava/lang/String;")) {
             if (auto jmsg = m_env->CallObjectMethod(exception, msgId)) {
                 message = toText(jmsg);
                 m_env->DeleteLocalRef(jmsg);
@@ -323,8 +303,7 @@ public:
             if (m_env->ExceptionCheck()) m_env->ExceptionClear();
         }
         if (message.empty()) {
-            if (auto toStrId = m_env->GetMethodID(throwableClass, "toString",
-                                                  "()Ljava/lang/String;")) {
+            if (auto toStrId = m_env->GetMethodID(throwableClass, "toString", "()Ljava/lang/String;")) {
                 if (auto jstr = m_env->CallObjectMethod(exception, toStrId)) {
                     message = toText(jstr);
                     m_env->DeleteLocalRef(jstr);
@@ -373,14 +352,12 @@ public:
     ///	@param[in]	message
     ///		The message assocated with the exception (cause/why)
     //-----------------------------------------------------------------
-    void raiseError(const char *exceptionClass, const char *message) const
-        noexcept(false) {
+    void raiseError(const char *exceptionClass, const char *message) const noexcept(false) {
         // Check for a Java exception first
         checkError();
 
         // Throw a new Java exception of the specified class
-        LOGT("Throwing Java exception of class '{}': {}", exceptionClass,
-             message);
+        LOGT("Throwing Java exception of class '{}': {}", exceptionClass, message);
         m_env->ThrowNew(getClass(exceptionClass), message);
     }
 
@@ -390,9 +367,7 @@ public:
     ///	@param[in]	message
     ///		The message assocated with the exception (cause/why)
     //-----------------------------------------------------------------
-    void raiseError(const char *message) const noexcept(false) {
-        raiseError(ExceptionClassName, message);
-    }
+    void raiseError(const char *message) const noexcept(false) { raiseError(ExceptionClassName, message); }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -400,9 +375,7 @@ public:
     ///	@param[in]	message
     ///		The message assocated with the exception (cause/why)
     //-----------------------------------------------------------------
-    void raiseNativeError(const char *message) const noexcept(false) {
-        raiseError(NativeErrorClassName, message);
-    }
+    void raiseNativeError(const char *message) const noexcept(false) { raiseError(NativeErrorClassName, message); }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -445,8 +418,7 @@ public:
     ///		The arguments
     //-----------------------------------------------------------------
     template <typename T>
-    T invokeStaticMethodV(jclass clazz, jmethodID methodId,
-                          va_list vargs) const noexcept {
+    T invokeStaticMethodV(jclass clazz, jmethodID methodId, va_list vargs) const noexcept {
         if constexpr (traits::IsSameTypeV<T, jboolean>)
             return m_env->CallStaticBooleanMethodV(clazz, methodId, vargs);
         else if constexpr (traits::IsSameTypeV<T, jbyte>)
@@ -466,8 +438,7 @@ public:
         else if constexpr (traits::IsSameTypeV<T, void>)
             return m_env->CallStaticVoidMethodV(clazz, methodId, vargs);
         else
-            return jCast<T>(
-                m_env->CallStaticObjectMethodV(clazz, methodId, vargs));
+            return jCast<T>(m_env->CallStaticObjectMethodV(clazz, methodId, vargs));
     }
 
     //-----------------------------------------------------------------
@@ -481,8 +452,7 @@ public:
     ///		The arguments
     //-----------------------------------------------------------------
     template <typename T>
-    T invokeStaticMethod(jclass clazz, jmethodID methodId, ...) const
-        noexcept(false) {
+    T invokeStaticMethod(jclass clazz, jmethodID methodId, ...) const noexcept(false) {
         va_list vargs;
         va_start(vargs, methodId);
         auto res = invokeStaticMethodV<T>(clazz, methodId, vargs);
@@ -503,8 +473,7 @@ public:
     ///	@param[in]	...
     ///		The arguments
     //-----------------------------------------------------------------
-    void invokeStaticMethod(jclass clazz, jmethodID methodId, ...) const
-        noexcept(false) {
+    void invokeStaticMethod(jclass clazz, jmethodID methodId, ...) const noexcept(false) {
         va_list vargs;
         va_start(vargs, methodId);
         invokeStaticMethodV<void>(clazz, methodId, vargs);
@@ -524,8 +493,7 @@ public:
     ///		The arguments
     //-----------------------------------------------------------------
     template <typename T>
-    T invokeObjectMethodV(jobject object, jmethodID methodId,
-                          va_list vargs) const noexcept {
+    T invokeObjectMethodV(jobject object, jmethodID methodId, va_list vargs) const noexcept {
         if constexpr (traits::IsSameTypeV<T, jboolean>)
             return m_env->CallBooleanMethodV(object, methodId, vargs);
         else if constexpr (traits::IsSameTypeV<T, jbyte>)
@@ -559,8 +527,7 @@ public:
     ///		The arguments
     //-----------------------------------------------------------------
     template <typename T>
-    T invokeObjectMethod(jobject object, jmethodID methodId, ...) const
-        noexcept(false) {
+    T invokeObjectMethod(jobject object, jmethodID methodId, ...) const noexcept(false) {
         va_list vargs;
         va_start(vargs, methodId);
         auto res = invokeObjectMethodV<T>(object, methodId, vargs);
@@ -580,8 +547,7 @@ public:
     ///	@param[in]	vargs
     ///		The arguments
     //-----------------------------------------------------------------
-    void invokeObjectMethod(jobject object, jmethodID methodId, ...) const
-        noexcept(false) {
+    void invokeObjectMethod(jobject object, jmethodID methodId, ...) const noexcept(false) {
         va_list vargs;
         va_start(vargs, methodId);
         invokeObjectMethodV<void>(object, methodId, vargs);
@@ -631,8 +597,7 @@ public:
     ///		Value to set
     //-----------------------------------------------------------------
     template <typename T>
-    void setStaticField(jclass clazz, jfieldID fieldId,
-                        const T &value) const noexcept {
+    void setStaticField(jclass clazz, jfieldID fieldId, const T &value) const noexcept {
         if constexpr (traits::IsSameTypeV<T, jboolean>)
             m_env->SetStaticBooleanField(clazz, fieldId, value);
         else if constexpr (traits::IsSameTypeV<T, jbyte>)
@@ -695,10 +660,8 @@ public:
     ///	@param[in]	fieldId
     ///		The field id to set
     //-----------------------------------------------------------------
-    std::vector<Text> getObjectStringArray(jobject object,
-                                           jfieldID fieldId) const noexcept {
-        auto jArray =
-            reinterpret_cast<jobjectArray>(m_env->GetObjectField(object, fieldId));
+    std::vector<Text> getObjectStringArray(jobject object, jfieldID fieldId) const noexcept {
+        auto jArray = reinterpret_cast<jobjectArray>(m_env->GetObjectField(object, fieldId));
         const auto jArrayLength = getArrayLength(jArray);
         std::vector<Text> res;
         for (size_t i = 0; i < jArrayLength; ++i) {
@@ -718,8 +681,7 @@ public:
     ///		Value to set
     //-----------------------------------------------------------------
     template <typename T>
-    void setObjectField(jobject object, jfieldID fieldId,
-                        const T &value) const noexcept {
+    void setObjectField(jobject object, jfieldID fieldId, const T &value) const noexcept {
         if constexpr (traits::IsSameTypeV<T, jboolean>)
             m_env->SetBooleanField(object, fieldId, value);
         else if constexpr (traits::IsSameTypeV<T, jbyte>)
@@ -754,8 +716,7 @@ public:
     ///	@param[in]	...
     ///		Arguments to the constructor
     //-----------------------------------------------------------------
-    jobject createObject(jclass clazz, jmethodID constructorMethodId, ...) const
-        noexcept(false) {
+    jobject createObject(jclass clazz, jmethodID constructorMethodId, ...) const noexcept(false) {
         va_list vargs;
         va_start(vargs, constructorMethodId);
         auto result = m_env->NewObjectV(clazz, constructorMethodId, vargs);
@@ -788,14 +749,12 @@ public:
     //-----------------------------------------------------------------
     jobjectArray createStringArray(TextVector &strings) const noexcept {
         // Create a string array
-        auto jArray = m_env->NewObjectArray(
-            (jsize)strings.size(), m_env->FindClass("java/lang/String"),
-            m_env->NewStringUTF(""));
+        auto jArray =
+            m_env->NewObjectArray((jsize)strings.size(), m_env->FindClass("java/lang/String"), m_env->NewStringUTF(""));
 
         // Set all the members
         for (auto index = 0; index < strings.size(); index++) {
-            m_env->SetObjectArrayElement(jArray, index,
-                                         m_env->NewStringUTF(strings[index]));
+            m_env->SetObjectArrayElement(jArray, index, m_env->NewStringUTF(strings[index]));
         }
 
         // and return it
@@ -808,9 +767,7 @@ public:
     ///	@param[in]	object
     ///		The object to get the class from
     //-----------------------------------------------------------------
-    jclass getObjectClass(jobject object) const noexcept {
-        return m_env->GetObjectClass(object);
-    }
+    jclass getObjectClass(jobject object) const noexcept { return m_env->GetObjectClass(object); }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -823,9 +780,7 @@ public:
         // anticipated; ignore them
         try {
             if (auto classObj = getObjectClass(clazz))
-                return invokeObjectMethod<Text>(
-                    clazz,
-                    getMethodId(classObj, "getName", "()Ljava/lang/String;"));
+                return invokeObjectMethod<Text>(clazz, getMethodId(classObj, "getName", "()Ljava/lang/String;"));
         } catch (...) {
         }
 
@@ -838,9 +793,7 @@ public:
     ///	@param[in]	array
     ///		The array to get the length from
     //-----------------------------------------------------------------
-    size_t getArrayLength(jarray array) const noexcept {
-        return m_env->GetArrayLength(array);
-    }
+    size_t getArrayLength(jarray array) const noexcept { return m_env->GetArrayLength(array); }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -852,8 +805,7 @@ public:
     //-----------------------------------------------------------------
     template <typename T = jobject>
     T getObjectArrayElement(jobjectArray array, size_t index) const noexcept {
-        return jCast<T>(
-            m_env->GetObjectArrayElement(array, static_cast<jsize>(index)));
+        return jCast<T>(m_env->GetObjectArrayElement(array, static_cast<jsize>(index)));
     }
 
     //-----------------------------------------------------------------
@@ -863,9 +815,7 @@ public:
     ///	@param[in]	supress
     ///		Supress log output of exceptions or not
     //-----------------------------------------------------------------
-    void supressExceptionDisplay(bool supress) {
-        m_supressExceptionDisplay = supress;
-    }
+    void supressExceptionDisplay(bool supress) { m_supressExceptionDisplay = supress; }
 
 protected:
     //-----------------------------------------------------------------

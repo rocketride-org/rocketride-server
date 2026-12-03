@@ -56,8 +56,7 @@ namespace rocketride::store::filter::filesys::base {
 template <log::Lvl LvlT>
 Error IBaseSysInstance<LvlT>::beginFilterInstance() noexcept {
     // Get the parameters
-    if (auto ccode = endpoint->config.parameters.lookupAssign<bool>(
-            "enableSecurity", opCommon.m_processSecurity))
+    if (auto ccode = endpoint->config.parameters.lookupAssign<bool>("enableSecurity", opCommon.m_processSecurity))
         return ccode;
 
     // Call the parent
@@ -77,9 +76,8 @@ Error IBaseSysInstance<LvlT>::beginFilterInstance() noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::sendTagMetadata(
-    ServicePipe &target, const TAG_OBJECT_METADATA::FLAGS metadataFlags,
-    const WIN32_FIND_DATAW &findInfo, Entry &object) noexcept {
+Error IBaseSysInstance<LvlT>::sendTagMetadata(ServicePipe &target, const TAG_OBJECT_METADATA::FLAGS metadataFlags,
+                                              const WIN32_FIND_DATAW &findInfo, Entry &object) noexcept {
     Error ccode;
 
     // Get the internal tag buffer
@@ -98,15 +96,11 @@ Error IBaseSysInstance<LvlT>::sendTagMetadata(
     json::Value data;
     data["flags"] = metadataFlags;
     data["url"] = (TextView)object.url();
-    data["isContainer"] =
-        findInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? true : false;
+    data["isContainer"] = findInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? true : false;
     data["size"] = size;
-    data["createTime"] =
-        time::toTimeT(_tr<time::SystemStamp>(findInfo.ftCreationTime));
-    data["modifyTime"] =
-        time::toTimeT(_tr<time::SystemStamp>(findInfo.ftLastWriteTime));
-    data["accessTime"] =
-        time::toTimeT(_tr<time::SystemStamp>(findInfo.ftLastAccessTime));
+    data["createTime"] = time::toTimeT(_tr<time::SystemStamp>(findInfo.ftCreationTime));
+    data["modifyTime"] = time::toTimeT(_tr<time::SystemStamp>(findInfo.ftLastWriteTime));
+    data["accessTime"] = time::toTimeT(_tr<time::SystemStamp>(findInfo.ftLastAccessTime));
     data["windows"] = windows;
 
     // Stringify the json object
@@ -114,8 +108,7 @@ Error IBaseSysInstance<LvlT>::sendTagMetadata(
 
     // Build the tag
     const auto pMetadata =
-        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
-            ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
     // Write it out
     return pDown->sendTag(target, pMetadata);
@@ -138,9 +131,8 @@ Error IBaseSysInstance<LvlT>::sendTagMetadata(
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::renderStandardFile(
-    ServicePipe &target, const Text &osPath, const WIN32_FIND_DATAW &findInfo,
-    Entry &object) noexcept {
+Error IBaseSysInstance<LvlT>::renderStandardFile(ServicePipe &target, const Text &osPath,
+                                                 const WIN32_FIND_DATAW &findInfo, Entry &object) noexcept {
     HANDLE hFile = INVALID_HANDLE_VALUE;
     void *pContext = nullptr;
     Error ccode;
@@ -153,17 +145,14 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
     // This internal read file function will use the BackupRead function
     // to read from the file and place data in the given buffer
     //
-    const auto readFile =
-        localfcn(void *pBuffer, Dword size, Dword &sizeRead)->Error {
+    const auto readFile = localfcn(void *pBuffer, Dword size, Dword &sizeRead)->Error {
         // Read it
         DWORD bytesRead = 0;
-        bool bStatus = BackupRead(hFile, (BYTE *)pBuffer, size, &bytesRead,
-                                  false, opCommon.m_processSecurity, &pContext);
+        bool bStatus =
+            BackupRead(hFile, (BYTE *)pBuffer, size, &bytesRead, false, opCommon.m_processSecurity, &pContext);
 
         // If we failed...
-        if (!bStatus)
-            return object.completionCode(
-                APERR(GetLastError(), "Cannot read from stream"));
+        if (!bStatus) return object.completionCode(APERR(GetLastError(), "Cannot read from stream"));
 
         // If this is the end of stream signal...
         if (!bytesRead) {
@@ -174,9 +163,8 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
         // If we got what we wanted, then done
         if (size != bytesRead)
             // Generate the message
-            return object.completionCode(APERR(
-                Ec::End, "Sync error, size expected was {}, but only got {}",
-                size, bytesRead));
+            return object.completionCode(
+                APERR(Ec::End, "Sync error, size expected was {}, but only got {}", size, bytesRead));
 
         // All good
         sizeRead = bytesRead;
@@ -201,32 +189,27 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
         // 	dwAccessMode |= ACCESS_SYSTEM_SECURITY;
         // }
 
-        dwFlagsAndAttributes = FILE_FLAG_BACKUP_SEMANTICS |
-                               FILE_FLAG_OPEN_NO_RECALL |
-                               FILE_FLAG_SEQUENTIAL_SCAN;
+        dwFlagsAndAttributes = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN;
 
         // If this is a reparse point
         if (findInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
             // If it is a junction or symbolic link, backup link not the target
             // data. For more info, see note "<Hard Link, Junctions, and
             // Symbolic links>" at the beginning of this file.
-            if (findInfo.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK ||
-                findInfo.dwReserved0 == IO_REPARSE_TAG_WCI ||
-                findInfo.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT ||
-                findInfo.dwReserved0 == IO_REPARSE_TAG_SYMLINK) {
+            if (findInfo.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK || findInfo.dwReserved0 == IO_REPARSE_TAG_WCI ||
+                findInfo.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT || findInfo.dwReserved0 == IO_REPARSE_TAG_SYMLINK) {
                 dwFlagsAndAttributes |= FILE_FLAG_OPEN_REPARSE_POINT;
             }
         }
 
         // Open the file
-        hFile = CreateFileW(osPath, dwAccessMode, FILE_SHARE_READ, nullptr,
-                            OPEN_EXISTING, dwFlagsAndAttributes, nullptr);
+        hFile =
+            CreateFileW(osPath, dwAccessMode, FILE_SHARE_READ, nullptr, OPEN_EXISTING, dwFlagsAndAttributes, nullptr);
 
         // If we could not open the file
         if (hFile == INVALID_HANDLE_VALUE)
             // Get the last error code
-            return object.completionCode(
-                APERR(GetLastError(), "Could not open"));
+            return object.completionCode(APERR(GetLastError(), "Could not open"));
         return {};
     };
 
@@ -236,9 +219,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
     // that needs to be read from the stream
     //
     const auto sendTagBeginStream =
-        localfcn(TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE & type, Qword & dataSize,
-                 bool &bComplete)
-            ->Error {
+        localfcn(TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE & type, Qword & dataSize, bool &bComplete)->Error {
         // Temporarily use the tag buffer - it is big and
         // can hold the entire stream name while we work on it
         auto pStreamHeader = (WIN32_STREAM_ID *)pTagBuffer;
@@ -254,8 +235,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
         size = offsetof(WIN32_STREAM_ID, cStreamName);
 
         // Read the next WIN32_STREAM_ID header
-        if (ccode = readFile(pStreamHeader, size, sizeRead))
-            return object.completionCode(ccode);
+        if (ccode = readFile(pStreamHeader, size, sizeRead)) return object.completionCode(ccode);
 
         // sizeRead set to 0, this is the end signal
         if (!sizeRead) {
@@ -266,18 +246,15 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
         // We now have the header, read the stream name if it exists
         if (pStreamHeader->dwStreamNameSize) {
             // Read it
-            if (ccode = readFile(pStreamHeader->cStreamName,
-                                 pStreamHeader->dwStreamNameSize, sizeRead))
+            if (ccode = readFile(pStreamHeader->cStreamName, pStreamHeader->dwStreamNameSize, sizeRead))
                 return object.completionCode(ccode);
         }
 
         // Null terminate it
-        pStreamHeader->cStreamName[pStreamHeader->dwStreamNameSize /
-                                   sizeof(pStreamHeader->cStreamName[0])] = 0;
+        pStreamHeader->cStreamName[pStreamHeader->dwStreamNameSize / sizeof(pStreamHeader->cStreamName[0])] = 0;
 
         // Grab the suff we need out of the header
-        auto streamType =
-            (TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE)pStreamHeader->dwStreamId;
+        auto streamType = (TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE)pStreamHeader->dwStreamId;
         auto streamAttributes = pStreamHeader->dwStreamAttributes;
         // Since we want to know the size of the file in disk we should use
         // findInfo size since pStreamHeader->Size.QuadPart reports the size of
@@ -287,20 +264,17 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
         // lower 32 bits of the file size respectively. By combining these two
         // integers, we can calculate file sizes up to 2 ^ 64 bytes, which is
         // the maximum valid size in the Windows file system.
-        auto streamSize = (Qword)findInfo.nFileSizeLow +
-                          ((Qword)findInfo.nFileSizeHigh << 32);
+        auto streamSize = (Qword)findInfo.nFileSizeLow + ((Qword)findInfo.nFileSizeHigh << 32);
         auto streamName = Text(pStreamHeader->cStreamName);
         auto streamOffset = (Qword)0;
 
         // Setup the default stream begin tag
-        const auto pStreamBeginTag = TAG_OBJECT_STREAM_BEGIN::build(
-            pTagBuffer, streamType, streamAttributes, &streamName);
+        const auto pStreamBeginTag =
+            TAG_OBJECT_STREAM_BEGIN::build(pTagBuffer, streamType, streamAttributes, &streamName);
 
-        if (streamType ==
-            TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK) {
+        if (streamType == TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK) {
             // Read the offset from the stream
-            if (ccode = readFile(&streamOffset, sizeof(Qword), sizeRead))
-                return object.completionCode(ccode);
+            if (ccode = readFile(&streamOffset, sizeof(Qword), sizeRead)) return object.completionCode(ccode);
 
             // Less data to read now
             streamSize -= sizeof(Qword);
@@ -311,9 +285,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
         pStreamBeginTag->setStreamOffset(streamOffset);
 
         // Write it
-        if ((ccode = pDown->sendTag(target, pStreamBeginTag)) ||
-            object.objectFailed())
-            return ccode;
+        if ((ccode = pDown->sendTag(target, pStreamBeginTag)) || object.objectFailed()) return ccode;
 
         // Return the data size
         type = streamType;
@@ -324,10 +296,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
     //
     // Renders normal, non-sparse data
     //
-    const auto renderStreamData =
-        localfcn(TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE streamType,
-                 Qword streamSize)
-            ->Error {
+    const auto renderStreamData = localfcn(TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE streamType, Qword streamSize)->Error {
         Qword offset;
         Dword sizeRead;
         Dword size;
@@ -345,15 +314,12 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
             const auto pDataTag = TAG_OBJECT_STREAM_DATA::build(pTagBuffer);
 
             // Read the data and set the size we read
-            if (ccode = readFile(pDataTag->data.data, size, sizeRead))
-                return object.completionCode(ccode);
+            if (ccode = readFile(pDataTag->data.data, size, sizeRead)) return object.completionCode(ccode);
 
             pDataTag->setDataSize(sizeRead);
 
             // Write the data stream
-            if ((ccode = pDown->sendTag(target, pDataTag)) ||
-                object.objectFailed())
-                return ccode;
+            if ((ccode = pDown->sendTag(target, pDataTag)) || object.objectFailed()) return ccode;
 
             // Update the data offset
             offset += sizeRead;
@@ -388,9 +354,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
         if (ccode = openFile()) break;
 
         // Store file metadata
-        if ((ccode =
-                 sendTagMetadata(target, TAG_OBJECT_METADATA::FLAGS::WINSTREAM,
-                                 findInfo, object)) ||
+        if ((ccode = sendTagMetadata(target, TAG_OBJECT_METADATA::FLAGS::WINSTREAM, findInfo, object)) ||
             object.objectFailed())
             break;
 
@@ -400,17 +364,13 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
         bool bComplete;
 
         // Read the WIN32 header and output a BEGIN_STREAM tag
-        if ((ccode = sendTagBeginStream(streamType, streamSize, bComplete)) ||
-            object.objectFailed())
-            break;
+        if ((ccode = sendTagBeginStream(streamType, streamSize, bComplete)) || object.objectFailed()) break;
 
         // If we have no more stream headers... done
         if (bComplete) break;
 
         // Just output the data associated with the stream
-        if ((ccode = renderStreamData(streamType, streamSize)) ||
-            object.objectFailed())
-            break;
+        if ((ccode = renderStreamData(streamType, streamSize)) || object.objectFailed()) break;
 
         // Output the end stream tag
         if ((ccode = sendTagEndStream()) || object.objectFailed()) break;
@@ -445,8 +405,7 @@ Error IBaseSysInstance<LvlT>::renderStandardFile(
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::renderEncryptedData(PBYTE pbData,
-                                                  ULONG ulLength) noexcept {
+Error IBaseSysInstance<LvlT>::renderEncryptedData(PBYTE pbData, ULONG ulLength) noexcept {
     // Define the function to actually render the data
     auto render = localfcn()->Error {
         Error ccode;
@@ -465,16 +424,14 @@ Error IBaseSysInstance<LvlT>::renderEncryptedData(PBYTE pbData,
             if (ccode = getTagBuffer(&pTagBuffer)) return ccode;
 
             // Setup the tag
-            const auto pEncrypted =
-                TAG_OBJECT_STREAM_ENCRYPTED::build(pTagBuffer, curSize);
+            const auto pEncrypted = TAG_OBJECT_STREAM_ENCRYPTED::build(pTagBuffer, curSize);
 
             // Copy over the data
             memcpy(pEncrypted->data.data, &pbData[offset], curSize);
 
             // Write the data stream - return just the error code, but we
             // will be preserving the message in pContext->objCode
-            if (ccode = pDown->sendTag(opSource.m_target, pEncrypted))
-                return ccode;
+            if (ccode = pDown->sendTag(opSource.m_target, pEncrypted)) return ccode;
 
             // Update offset and remaining
             offset += curSize;
@@ -505,9 +462,7 @@ Error IBaseSysInstance<LvlT>::renderEncryptedData(PBYTE pbData,
 ///		through to the caller)
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-static DWORD WINAPI renderEncryptedDataCallback(PBYTE pbData,
-                                                PVOID pvCallbackContext,
-                                                ULONG ulLength) noexcept {
+static DWORD WINAPI renderEncryptedDataCallback(PBYTE pbData, PVOID pvCallbackContext, ULONG ulLength) noexcept {
     Error ccode;
 
     // We sent over our this pointer
@@ -537,9 +492,8 @@ static DWORD WINAPI renderEncryptedDataCallback(PBYTE pbData,
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::renderEncryptedFile(
-    ServicePipe &target, const Text &osPath, const WIN32_FIND_DATAW &findInfo,
-    Entry &object) noexcept {
+Error IBaseSysInstance<LvlT>::renderEncryptedFile(ServicePipe &target, const Text &osPath,
+                                                  const WIN32_FIND_DATAW &findInfo, Entry &object) noexcept {
     TAG_OBJECT_STREAM_BEGIN *pStreamBegin;
     void *pSystemContext = nullptr;
     Text streamName = "";
@@ -554,31 +508,24 @@ Error IBaseSysInstance<LvlT>::renderEncryptedFile(
     ULONG flags = 0;
 
     // Store the objects metadata
-    if ((ccode =
-             sendTagMetadata(target, TAG_OBJECT_METADATA::FLAGS::WINENCRYPTED,
-                             findInfo, object)) ||
+    if ((ccode = sendTagMetadata(target, TAG_OBJECT_METADATA::FLAGS::WINENCRYPTED, findInfo, object)) ||
         object.objectFailed())
         goto done;
 
     // Open the file
-    if (OpenEncryptedFileRawW(osPath, flags, &opCommon.m_pContext) !=
-        ERROR_SUCCESS) {
+    if (OpenEncryptedFileRawW(osPath, flags, &opCommon.m_pContext) != ERROR_SUCCESS) {
         // The object itself failed, not the job
-        ccode = object.completionCode(
-            APERR(GetLastError(), "Unable to open encrypted file"));
+        ccode = object.completionCode(APERR(GetLastError(), "Unable to open encrypted file"));
         goto done;
     }
 
     // Write the stream begin tag
-    pStreamBegin = TAG_OBJECT_STREAM_BEGIN::build(
-        pTagBuffer, TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA, 0,
-        &streamName);
-    if ((ccode = pDown->sendTag(target, pStreamBegin)) || object.objectFailed())
-        goto done;
+    pStreamBegin =
+        TAG_OBJECT_STREAM_BEGIN::build(pTagBuffer, TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA, 0, &streamName);
+    if ((ccode = pDown->sendTag(target, pStreamBegin)) || object.objectFailed()) goto done;
 
     // Start reading data
-    status = ReadEncryptedFileRaw(renderEncryptedDataCallback<LvlT>, this,
-                                  opCommon.m_pContext);
+    status = ReadEncryptedFileRaw(renderEncryptedDataCallback<LvlT>, this, opCommon.m_pContext);
 
     // Did it fail?
     if (status == ERROR_SUCCESS) {
@@ -592,8 +539,7 @@ Error IBaseSysInstance<LvlT>::renderEncryptedFile(
         // If the call itself failed
         if (!ccode) {
             // Get the last error code
-            ccode = object.completionCode(
-                APERR(GetLastError(), "Unable to read encrypted file"));
+            ccode = object.completionCode(APERR(GetLastError(), "Unable to read encrypted file"));
         }
     }
 
@@ -619,8 +565,7 @@ done:
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target,
-                                           Entry &object) noexcept {
+Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target, Entry &object) noexcept {
     // Native stream format - read the file and render it into tags
     WIN32_FIND_DATAW findInfo;
     Error ccode;
@@ -650,9 +595,7 @@ Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target,
     // Restore access time after all readings
     auto restoreGuard = util::Guard{[&]() {
         // Only do this if there is an actual access time
-        if (!findInfo.ftLastAccessTime.dwLowDateTime &&
-            !findInfo.ftLastAccessTime.dwHighDateTime)
-            return;
+        if (!findInfo.ftLastAccessTime.dwLowDateTime && !findInfo.ftLastAccessTime.dwHighDateTime) return;
 
         DWORD dwAccessMode;
         DWORD dwFlagsAndAttributes;
@@ -660,27 +603,22 @@ Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target,
         // Setup the access mode, flags and attributes for the store operation
         dwAccessMode = FILE_WRITE_ATTRIBUTES | FILE_GENERIC_READ | READ_CONTROL;
 
-        dwFlagsAndAttributes = FILE_FLAG_BACKUP_SEMANTICS |
-                               FILE_FLAG_OPEN_NO_RECALL |
-                               FILE_FLAG_SEQUENTIAL_SCAN;
+        dwFlagsAndAttributes = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN;
 
         // If this is a reparse point
         if (findInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
             // If it is a junction or symbolic link, backup link not the target
             // data. For more info, see note "<Hard Link, Junctions, and
             // Symbolic links>" at the beginning of this file.
-            if (findInfo.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK ||
-                findInfo.dwReserved0 == IO_REPARSE_TAG_WCI ||
-                findInfo.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT ||
-                findInfo.dwReserved0 == IO_REPARSE_TAG_SYMLINK) {
+            if (findInfo.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK || findInfo.dwReserved0 == IO_REPARSE_TAG_WCI ||
+                findInfo.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT || findInfo.dwReserved0 == IO_REPARSE_TAG_SYMLINK) {
                 dwFlagsAndAttributes |= FILE_FLAG_OPEN_REPARSE_POINT;
             }
         }
 
         // Open the file
         auto fHandle =
-            CreateFileW(osPath, dwAccessMode, FILE_SHARE_READ, nullptr,
-                        OPEN_EXISTING, dwFlagsAndAttributes, nullptr);
+            CreateFileW(osPath, dwAccessMode, FILE_SHARE_READ, nullptr, OPEN_EXISTING, dwFlagsAndAttributes, nullptr);
 
         // If we have it open
         if (fHandle != INVALID_HANDLE_VALUE) {
@@ -693,8 +631,7 @@ Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target,
     }};
 
     // Output the begin tag
-    if ((ccode = sendTagBeginObject(target)) || object.objectFailed())
-        goto done;
+    if ((ccode = sendTagBeginObject(target)) || object.objectFailed()) goto done;
 
     // We need to store an object, but it may be of a type that we have to
     // process with a special set of APIs. We need to determine this now
@@ -712,8 +649,7 @@ Error IBaseSysInstance<LvlT>::renderObject(ServicePipe &target,
     if (ccode || object.objectFailed()) goto done;
 
     // Output the end tag
-    if ((ccode = sendTagEndObject(target, ccode)) || object.objectFailed())
-        goto done;
+    if ((ccode = sendTagEndObject(target, ccode)) || object.objectFailed()) goto done;
 
 done:
     // Now, if it was the object that failed, then return the no error since

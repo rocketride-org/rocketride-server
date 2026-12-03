@@ -63,14 +63,11 @@ TEST_CASE("store::Services") {
         for (const auto &name : schema["services"].getMemberNames()) {
             const auto &service = schema["services"][name];
             REQUIRE(service["params"].isArray());
-            for (const auto &descriptor : service["params"])
-                REQUIRE(descriptor["tool"].isBool());
+            for (const auto &descriptor : service["params"]) REQUIRE(descriptor["tool"].isBool());
             for (const auto &property : service["properties"]) {
                 REQUIRE_FALSE(property.isMember("param"));
                 REQUIRE_FALSE(property.isMember("tool"));
-                if (!property.isMember("properties") ||
-                    property.isMember("enum"))
-                    REQUIRE(property["path"].isString());
+                if (!property.isMember("properties") || property.isMember("enum")) REQUIRE(property["path"].isString());
             }
         }
     }
@@ -84,8 +81,8 @@ namespace {
 
 // Resolves a fixture service definition, returning the whole definition
 // (schema plus the secure parameter registrations)
-ErrorOr<IServices::ServiceDefinition> resolveDefinition(
-    const json::Value &definition, uint32_t capabilities = 0) noexcept {
+ErrorOr<IServices::ServiceDefinition> resolveDefinition(const json::Value &definition,
+                                                        uint32_t capabilities = 0) noexcept {
     IServices::ServiceDefinition def;
     def.definitionPath = file::Path{"fixture/services.json"};
     def.serviceDefinition = definition;
@@ -95,8 +92,7 @@ ErrorOr<IServices::ServiceDefinition> resolveDefinition(
 }
 
 // Resolves a fixture service definition into its schema
-ErrorOr<json::Value> resolveFixture(const json::Value &definition,
-                                    uint32_t capabilities = 0) noexcept {
+ErrorOr<json::Value> resolveFixture(const json::Value &definition, uint32_t capabilities = 0) noexcept {
     auto def = resolveDefinition(definition, capabilities);
     if (!def) return def.ccode();
     return def->serviceSchema;
@@ -104,13 +100,10 @@ ErrorOr<json::Value> resolveFixture(const json::Value &definition,
 
 // Collects every "path" in a resolved properties tree, recursing into
 // groups, selector branches and array items
-void collectPaths(const json::Value &properties,
-                  std::vector<Text> &paths) noexcept {
+void collectPaths(const json::Value &properties, std::vector<Text> &paths) noexcept {
     for (const auto &property : properties) {
-        if (property.isMember("path"))
-            paths.push_back(property["path"].asString());
-        if (property.isMember("properties"))
-            collectPaths(property["properties"], paths);
+        if (property.isMember("path")) paths.push_back(property["path"].asString());
+        if (property.isMember("properties")) collectPaths(property["properties"], paths);
         if (property.isMember("item")) {
             json::Value items(json::arrayValue);
             items.append(property["item"]);
@@ -135,8 +128,7 @@ bool hasPath(const std::vector<Text> &paths, TextView path) noexcept {
 }
 
 // Wraps a "properties" array into a minimal service definition
-json::Value fixture(const json::Value &propertyDefinitions,
-                    const json::Value &properties) noexcept {
+json::Value fixture(const json::Value &propertyDefinitions, const json::Value &properties) noexcept {
     json::Value def;
     def["title"] = "Fixture";
     def["protocol"] = "fixture://";
@@ -205,8 +197,7 @@ TEST_CASE("store::Services::paths") {
         "gw.orgUnit": { "type": "string", "title": "Org unit" }
     })"_json;
 
-    const auto properties =
-        R"(["type", "gw.authType", "gw.maxResults"])"_json;
+    const auto properties = R"(["type", "gw.authType", "gw.maxResults"])"_json;
 
     auto schema = resolveFixture(fixture(definitions, properties));
     REQUIRE_NO_ERROR(schema);
@@ -260,8 +251,7 @@ TEST_CASE("store::Services::paths") {
         const auto &maxResults = params[1];
         REQUIRE(maxResults["field"] == "maxResults");
         REQUIRE(maxResults["type"] == "integer");
-        REQUIRE(maxResults["description"] ==
-                "Upper bound on results per call.");
+        REQUIRE(maxResults["description"] == "Upper bound on results per call.");
         REQUIRE(maxResults["default"] == 100);
         REQUIRE(maxResults["minimum"] == 1);
         REQUIRE(maxResults["maximum"] == 500);
@@ -271,8 +261,7 @@ TEST_CASE("store::Services::paths") {
         // The flag never reaches the schema - also not on the hoisted
         // copy placed into each branch
         for (const auto &branch : {"service", "user"})
-            for (const auto &property :
-                 (*schema)["properties"][1]["enum"][branch]["properties"])
+            for (const auto &property : (*schema)["properties"][1]["enum"][branch]["properties"])
                 REQUIRE_FALSE(property.isMember("param"));
         REQUIRE_FALSE((*schema)["properties"][2].isMember("param"));
     }
@@ -281,12 +270,9 @@ TEST_CASE("store::Services::paths") {
         REQUIRE((*schema)["capabilities"].isUInt());
         REQUIRE((*schema)["capabilities"].asUInt() == 0u);
 
-        auto flagged = resolveFixture(
-            fixture(definitions, properties),
-            url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL);
+        auto flagged = resolveFixture(fixture(definitions, properties), url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL);
         REQUIRE_NO_ERROR(flagged);
-        REQUIRE(((*flagged)["capabilities"].asUInt() &
-                 url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL) != 0);
+        REQUIRE(((*flagged)["capabilities"].asUInt() & url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL) != 0);
     }
 }
 
@@ -345,76 +331,59 @@ TEST_CASE("store::Services::paramErrors") {
     })"_json;
 
     SECTION("inside an array item") {
-        auto schema = resolveFixture(fixture(
-            definitions,
-            R"([{ "name": "list", "type": "array", "item": "fx.item" }])"_json));
+        auto schema =
+            resolveFixture(fixture(definitions, R"([{ "name": "list", "type": "array", "item": "fx.item" }])"_json));
         REQUIRE_ERROR(schema, Ec::InvalidParam, "\"param\" on property item in");
-        REQUIRE(schema.ccode().message().contains(
-            "is not allowed inside an array item"));
+        REQUIRE(schema.ccode().message().contains("is not allowed inside an array item"));
     }
 
     SECTION("inside a selector branch inside an array item") {
         // The branch does not lift the item rule: the leaf is still per element
-        auto schema = resolveFixture(fixture(
-            definitions,
-            R"([{ "name": "list", "type": "array", "item": "fx.mode" }])"_json));
+        auto schema =
+            resolveFixture(fixture(definitions, R"([{ "name": "list", "type": "array", "item": "fx.mode" }])"_json));
         REQUIRE_ERROR(schema, Ec::InvalidParam, "\"param\" on property item in");
-        REQUIRE(schema.ccode().message().contains(
-            "is not allowed inside an array item"));
+        REQUIRE(schema.ccode().message().contains("is not allowed inside an array item"));
     }
 
     SECTION("on a constant") {
-        auto schema = resolveFixture(
-            fixture(definitions, R"([{ "base": "type", "param": true }])"_json));
-        REQUIRE_ERROR(schema, Ec::InvalidParam,
-                      "is not allowed on a constant property");
+        auto schema = resolveFixture(fixture(definitions, R"([{ "base": "type", "param": true }])"_json));
+        REQUIRE_ERROR(schema, Ec::InvalidParam, "is not allowed on a constant property");
     }
 
     SECTION("on oauth2 and upload") {
         auto login = resolveFixture(fixture(definitions, R"(["fx.login"])"_json));
-        REQUIRE_ERROR(login, Ec::InvalidParam,
-                      "is not allowed on a oauth2 property");
+        REQUIRE_ERROR(login, Ec::InvalidParam, "is not allowed on a oauth2 property");
 
         auto file = resolveFixture(fixture(definitions, R"(["fx.file"])"_json));
-        REQUIRE_ERROR(file, Ec::InvalidParam,
-                      "is not allowed on a upload property");
+        REQUIRE_ERROR(file, Ec::InvalidParam, "is not allowed on a upload property");
     }
 
     SECTION("a {base, ...} override adding secret or env is seen") {
-        auto secret = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.secret", "param": true }])"_json));
-        REQUIRE_ERROR(secret, Ec::InvalidParam,
-                      "is not allowed on a secret property");
+        auto secret = resolveFixture(fixture(definitions, R"([{ "base": "fx.secret", "param": true }])"_json));
+        REQUIRE_ERROR(secret, Ec::InvalidParam, "is not allowed on a secret property");
 
-        auto env = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.env", "param": true }])"_json));
-        REQUIRE_ERROR(env, Ec::InvalidParam,
-                      "is not allowed on an env-backed property");
+        auto env = resolveFixture(fixture(definitions, R"([{ "base": "fx.env", "param": true }])"_json));
+        REQUIRE_ERROR(env, Ec::InvalidParam, "is not allowed on an env-backed property");
 
         // ... and the reverse: a plain base gaining param through the
         // override, plus env through the same override
-        auto both = resolveFixture(fixture(
-            definitions,
-            R"([{ "base": "fx.plain", "param": true, "env": "ROCKETRIDE_FX" }])"_json));
-        REQUIRE_ERROR(both, Ec::InvalidParam,
-                      "is not allowed on an env-backed property");
+        auto both = resolveFixture(
+            fixture(definitions, R"([{ "base": "fx.plain", "param": true, "env": "ROCKETRIDE_FX" }])"_json));
+        REQUIRE_ERROR(both, Ec::InvalidParam, "is not allowed on an env-backed property");
     }
 
     SECTION("on a group, naming the property") {
         auto group = resolveFixture(fixture(definitions, R"(["fx.group"])"_json));
         REQUIRE_ERROR(group, Ec::InvalidParam, "\"param\" on property group in");
-        REQUIRE(group.ccode().message().contains(
-            "is not allowed on a group; flag its leaves instead"));
+        REQUIRE(group.ccode().message().contains("is not allowed on a group; flag its leaves instead"));
     }
 
     SECTION("a non-boolean flag") {
-        auto schema = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.plain", "param": "yes" }])"_json));
+        auto schema = resolveFixture(fixture(definitions, R"([{ "base": "fx.plain", "param": "yes" }])"_json));
         REQUIRE_ERROR(schema, Ec::InvalidParam, "must be a boolean");
 
-        auto tool = resolveFixture(fixture(
-            definitions,
-            R"([{ "base": "fx.plain", "param": true, "tool": "no" }])"_json));
+        auto tool =
+            resolveFixture(fixture(definitions, R"([{ "base": "fx.plain", "param": true, "tool": "no" }])"_json));
         REQUIRE_ERROR(tool, Ec::InvalidParam, "\"tool\" on property plain in");
         REQUIRE(tool.ccode().message().contains("must be a boolean"));
     }
@@ -423,32 +392,23 @@ TEST_CASE("store::Services::paramErrors") {
         // Only false says anything: a secret that keeps its whitespace
         for (const auto *trim : {"true", "\"false\"", "0", "null"}) {
             auto schema = resolveFixture(
-                fixture(definitions,
-                        json::parse(_ts(R"([{ "base": "fx.plain", "trim": )",
-                                        trim, " }]"))
-                            .value()));
-            REQUIRE_ERROR(schema, Ec::InvalidParam,
-                          "\"trim\" on property plain in");
-            REQUIRE(schema.ccode().message().contains(
-                "may only be false: only \"trim\": false is meaningful"));
+                fixture(definitions, json::parse(_ts(R"([{ "base": "fx.plain", "trim": )", trim, " }]")).value()));
+            REQUIRE_ERROR(schema, Ec::InvalidParam, "\"trim\" on property plain in");
+            REQUIRE(schema.ccode().message().contains("may only be false: only \"trim\": false is meaningful"));
         }
 
         // false loads, and rides into the schema for the proxy to read
-        auto kept = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.plain", "trim": false }])"_json));
+        auto kept = resolveFixture(fixture(definitions, R"([{ "base": "fx.plain", "trim": false }])"_json));
         REQUIRE_NO_ERROR(kept);
     }
 
     SECTION("tool: true without param: true") {
-        auto bare = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.plain", "tool": true }])"_json));
-        REQUIRE_ERROR(bare, Ec::InvalidParam,
-                      "\"tool\": true on property plain in");
+        auto bare = resolveFixture(fixture(definitions, R"([{ "base": "fx.plain", "tool": true }])"_json));
+        REQUIRE_ERROR(bare, Ec::InvalidParam, "\"tool\": true on property plain in");
         REQUIRE(bare.ccode().message().contains("requires \"param\": true"));
 
-        auto off = resolveFixture(fixture(
-            definitions,
-            R"([{ "base": "fx.plain", "param": false, "tool": true }])"_json));
+        auto off =
+            resolveFixture(fixture(definitions, R"([{ "base": "fx.plain", "param": false, "tool": true }])"_json));
         REQUIRE_ERROR(off, Ec::InvalidParam, "requires \"param\": true");
     }
 }
@@ -493,16 +453,14 @@ TEST_CASE("store::Services::paramEligibility") {
         REQUIRE(params[1]["tool"] == true);
 
         // The flags never reach the branch's resolved leaves
-        for (const auto &property :
-             (*schema)["properties"][0]["enum"]["a"]["properties"]) {
+        for (const auto &property : (*schema)["properties"][0]["enum"]["a"]["properties"]) {
             REQUIRE_FALSE(property.isMember("param"));
             REQUIRE_FALSE(property.isMember("tool"));
         }
     }
 
     SECTION("a selector is a param; its enum lists the branch names") {
-        auto schema = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.mode", "param": true }])"_json));
+        auto schema = resolveFixture(fixture(definitions, R"([{ "base": "fx.mode", "param": true }])"_json));
         REQUIRE_NO_ERROR(schema);
 
         const auto &params = (*schema)["params"];
@@ -520,9 +478,8 @@ TEST_CASE("store::Services::paramEligibility") {
     }
 
     SECTION("a whole array is a param; its descriptor carries the item") {
-        auto schema = resolveFixture(fixture(
-            definitions,
-            R"([{ "name": "frames", "type": "array", "title": "Frames",
+        auto schema = resolveFixture(fixture(definitions,
+                                             R"([{ "name": "frames", "type": "array", "title": "Frames",
                   "item": "fx.frame", "param": true }])"_json));
         REQUIRE_NO_ERROR(schema);
 
@@ -542,8 +499,7 @@ TEST_CASE("store::Services::paramEligibility") {
     }
 
     SECTION("a plain enum (no property sets) may be a param") {
-        auto schema = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.choice", "param": true }])"_json));
+        auto schema = resolveFixture(fixture(definitions, R"([{ "base": "fx.choice", "param": true }])"_json));
         REQUIRE_NO_ERROR(schema);
         REQUIRE((*schema)["params"].size() == 1u);
         REQUIRE((*schema)["params"][0]["field"] == "choice");
@@ -551,9 +507,8 @@ TEST_CASE("store::Services::paramEligibility") {
     }
 
     SECTION("tool: false narrows a param to callers; it is stripped") {
-        auto schema = resolveFixture(fixture(
-            definitions,
-            R"([{ "base": "fx.plain", "param": true, "tool": false }])"_json));
+        auto schema =
+            resolveFixture(fixture(definitions, R"([{ "base": "fx.plain", "param": true, "tool": false }])"_json));
         REQUIRE_NO_ERROR(schema);
         REQUIRE((*schema)["params"].size() == 1u);
         REQUIRE((*schema)["params"][0]["tool"] == false);
@@ -562,8 +517,7 @@ TEST_CASE("store::Services::paramEligibility") {
     }
 
     SECTION("tool: false without param adds nothing; it is stripped") {
-        auto schema = resolveFixture(fixture(
-            definitions, R"([{ "base": "fx.plain", "tool": false }])"_json));
+        auto schema = resolveFixture(fixture(definitions, R"([{ "base": "fx.plain", "tool": false }])"_json));
         REQUIRE_NO_ERROR(schema);
         REQUIRE((*schema)["params"].size() == 0u);
         REQUIRE_FALSE((*schema)["properties"][0].isMember("tool"));
@@ -588,22 +542,19 @@ TEST_CASE("store::Services::levelNamespace") {
     })"_json;
 
     SECTION("a root leaf colliding with a branch name") {
-        auto schema = resolveFixture(
-            fixture(definitions, R"(["fx.mode", "fx.cloud"])"_json));
+        auto schema = resolveFixture(fixture(definitions, R"(["fx.mode", "fx.cloud"])"_json));
         REQUIRE_ERROR(schema, Ec::InvalidParam, "Duplicate property name cloud");
     }
 
     SECTION("a root leaf colliding with a hoisted leaf") {
-        auto schema = resolveFixture(
-            fixture(definitions, R"(["fx.mode", "fx.host"])"_json));
+        auto schema = resolveFixture(fixture(definitions, R"(["fx.mode", "fx.host"])"_json));
         REQUIRE_ERROR(schema, Ec::InvalidParam, "Duplicate property name host");
     }
 
     SECTION("per-branch definitions sharing a short name are not hoisted") {
         auto perBranch = definitions;
         perBranch["fx.cloudHost"] = R"({ "base": "fx.host", "name": "host" })"_json;
-        perBranch["fx.mode"]["enum"]["cloud"]["properties"] =
-            R"(["fx.cloudHost"])"_json;
+        perBranch["fx.mode"]["enum"]["cloud"]["properties"] = R"(["fx.cloudHost"])"_json;
 
         auto schema = resolveFixture(fixture(perBranch, R"(["fx.mode"])"_json));
         REQUIRE_NO_ERROR(schema);
@@ -641,8 +592,7 @@ TEST_CASE("store::Services::flaggedPaths") {
         "fx.plain": { "type": "string", "title": "Plain" }
     })"_json;
 
-    auto def = resolveDefinition(
-        fixture(definitions, R"(["fx.token", "fx.mode", "fx.plain"])"_json));
+    auto def = resolveDefinition(fixture(definitions, R"(["fx.token", "fx.mode", "fx.plain"])"_json));
     REQUIRE_NO_ERROR(def);
     const auto &secure = def->flaggedPaths;
 
@@ -663,12 +613,10 @@ TEST_CASE("store::Services::flaggedPaths") {
         const auto itemDefs = R"({
             "fx.key": { "type": "string", "title": "Key", "secret": true }
         })"_json;
-        auto schema = resolveFixture(fixture(
-            itemDefs,
-            R"([{ "name": "keys", "type": "array", "item": "fx.key" }])"_json));
+        auto schema =
+            resolveFixture(fixture(itemDefs, R"([{ "name": "keys", "type": "array", "item": "fx.key" }])"_json));
         REQUIRE_ERROR(schema, Ec::InvalidParam, "\"secret\" on property key in");
-        REQUIRE(schema.ccode().message().contains(
-            "is not allowed inside an array item"));
+        REQUIRE(schema.ccode().message().contains("is not allowed inside an array item"));
     }
 
     SECTION("a secret in a selector branch inside an array item is a load error") {
@@ -685,12 +633,10 @@ TEST_CASE("store::Services::flaggedPaths") {
             },
             "fx.key": { "type": "string", "title": "Key", "secret": true }
         })"_json;
-        auto schema = resolveFixture(fixture(
-            itemDefs,
-            R"([{ "name": "targets", "type": "array", "item": "fx.kind" }])"_json));
+        auto schema =
+            resolveFixture(fixture(itemDefs, R"([{ "name": "targets", "type": "array", "item": "fx.kind" }])"_json));
         REQUIRE_ERROR(schema, Ec::InvalidParam, "\"secret\" on property key in");
-        REQUIRE(schema.ccode().message().contains(
-            "is not allowed inside an array item"));
+        REQUIRE(schema.ccode().message().contains("is not allowed inside an array item"));
     }
 
     SECTION("a hoisted readonly leaf is registered once, at the hoisted path") {
@@ -707,8 +653,7 @@ TEST_CASE("store::Services::flaggedPaths") {
     }
 
     SECTION("a {base, ...} override adding secret is registered") {
-        auto overridden = resolveDefinition(fixture(
-            definitions, R"([{ "base": "fx.plain", "secret": true }])"_json));
+        auto overridden = resolveDefinition(fixture(definitions, R"([{ "base": "fx.plain", "secret": true }])"_json));
         REQUIRE_NO_ERROR(overridden);
         REQUIRE(overridden->flaggedPaths.at("plain") == PARAM_TYPE::SECURE);
     }
@@ -786,7 +731,9 @@ TEST_CASE("store::Services::credentials") {
         CHECK(block["properties"][3]["secret"] == true);
     }
 
-    SECTION("a group, or a selector other than credentialMode whose branches hold fields, among its fields is a load error") {
+    SECTION(
+        "a group, or a selector other than credentialMode whose branches hold fields, among its fields is a load "
+        "error") {
         // The node reads each field by its short name and the server reads
         // the form's top level and its credentialMode selector's modes only:
         // a field anywhere else would be one neither saw
@@ -814,8 +761,7 @@ TEST_CASE("store::Services::credentials") {
         // The same in the node's own properties list
         for (const auto *entries : {"[5]", "[true]", "[[\"fx.url\"]]"}) {
             INFO(entries);
-            REQUIRE_ERROR(resolveFixture(fixture(definitions, json::parse(entries).value())),
-                          Ec::InvalidParam,
+            REQUIRE_ERROR(resolveFixture(fixture(definitions, json::parse(entries).value())), Ec::InvalidParam,
                           "A property entry is neither a field name nor an object");
         }
     }
@@ -838,22 +784,19 @@ TEST_CASE("store::Services::credentials") {
         flagged["propertyDefinitions"]["fx.user"]["param"] = true;
         auto refused = resolveFixture(flagged);
         REQUIRE_ERROR(refused, Ec::InvalidParam, "\"param\" on property user in");
-        REQUIRE(refused.ccode().message().contains(
-            "is not allowed on a credential's field"));
+        REQUIRE(refused.ccode().message().contains("is not allowed on a credential's field"));
     }
 
     SECTION("a field no definition names is a load error") {
         auto unknown = declared;
         unknown["credentials"]["properties"].append("fx.nosuch");
-        REQUIRE_ERROR(resolveFixture(unknown), Ec::InvalidName,
-                      "Field name fx.nosuch was not found in");
+        REQUIRE_ERROR(resolveFixture(unknown), Ec::InvalidName, "Field name fx.nosuch was not found in");
     }
 
     SECTION("its names are unique among themselves") {
         auto twice = declared;
         twice["credentials"]["properties"].append("fx.url");
-        REQUIRE_ERROR(resolveFixture(twice), Ec::InvalidParam,
-                      "Duplicate property name url in");
+        REQUIRE_ERROR(resolveFixture(twice), Ec::InvalidParam, "Duplicate property name url in");
     }
 }
 
@@ -865,14 +808,10 @@ TEST_CASE("store::Services::credentials") {
 namespace {
 
 // The error, if any, as text
-Text refusal(const Error &ccode) {
-    return ccode ? Text{ccode.message()} : Text{};
-}
+Text refusal(const Error &ccode) { return ccode ? Text{ccode.message()} : Text{}; }
 
 // Writes a fixture directory: file path (relative) -> its JSON text
-file::Path writeFixture(
-    const char *name,
-    std::initializer_list<std::pair<const char *, TextView>> files) {
+file::Path writeFixture(const char *name, std::initializer_list<std::pair<const char *, TextView>> files) {
     const auto root = test::testPath() / name;
     for (const auto &[relative, text] : files) {
         const auto path = root / relative;
@@ -887,8 +826,7 @@ file::Path writeFixture(
 // A node's services.json whose credentials block is the given JSON text,
 // with the fixture fields fxf.url (required), fxf.key and fxf.region
 Text formNode(const char *protocol, const char *title, const char *block) {
-    return _ts(R"js({ "protocol": ")js", protocol, R"js(://", "title": ")js",
-               title, R"js(", "properties": [],
+    return _ts(R"js({ "protocol": ")js", protocol, R"js(://", "title": ")js", title, R"js(", "properties": [],
         "propertyDefinitions": {
             "fxf.url": { "type": "string", "title": "URL", "required": true },
             "fxf.key": { "type": "string", "title": "Key" },
@@ -905,10 +843,9 @@ void buildLoadedSchemas() {
     auto schemas = IServices::getServiceSchemas(true);
     REQUIRE_NO_ERROR(schemas);
     for (const auto &name : (*schemas)["services"].getMemberNames()) {
-        auto def = IServices::getServiceDefinition((Text) name);
+        auto def = IServices::getServiceDefinition((Text)name);
         REQUIRE(def);
-        if (!(*def)->serviceSchema.isMember("params"))
-            REQUIRE_NO_ERROR(IServices::buildSchema(**def));
+        if (!(*def)->serviceSchema.isMember("params")) REQUIRE_NO_ERROR(IServices::buildSchema(**def));
     }
 }
 
@@ -937,19 +874,17 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(qdrant["type"] == "qdrant");
         CHECK(qdrant["label"].isString());
         CHECK(qdrant["properties"].isArray());
-        for (const auto *gone : {"origin", "auth", "allow", "deny", "tls",
-                                 "clientBase", "usage", "protocol", "tiers"})
+        for (const auto *gone : {"origin", "auth", "allow", "deny", "tls", "clientBase", "usage", "protocol", "tiers"})
             CHECK_FALSE(qdrant.isMember(gone));
     }
 
     SECTION(
         "a node's own form: specifiers with base, the label from the node's "
         "title") {
-        const auto root = writeFixture(
-            "credential-forms-own",
-            {{"fx_own/services.json",
-              formNode("fxownnode", "Fx Own",
-                       R"js({ "type": "fxown", "properties": ["fxf.url",
+        const auto root =
+            writeFixture("credential-forms-own",
+                         {{"fx_own/services.json", formNode("fxownnode", "Fx Own",
+                                                            R"js({ "type": "fxown", "properties": ["fxf.url",
                            { "base": "fxf.key", "secret": true, "trim": false }] })js")}});
         loadFixture(root);
         const auto types = credentialTypes();
@@ -968,10 +903,9 @@ TEST_CASE("store::Services::credentialTypes") {
     SECTION("two nodes declaring the same form of one type register it once, and each node's schema carries it") {
         const auto form = R"js({ "type": "fxsame", "label": "Fx Same", "description": "Shared.",
             "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
-        const auto root = writeFixture(
-            "credential-forms-same",
-            {{"fx_a/services.json", formNode("fxsamea", "Fx A", form)},
-             {"fx_b/services.json", formNode("fxsameb", "Fx B", form)}});
+        const auto root =
+            writeFixture("credential-forms-same", {{"fx_a/services.json", formNode("fxsamea", "Fx A", form)},
+                                                   {"fx_b/services.json", formNode("fxsameb", "Fx B", form)}});
         loadFixture(root);
         const auto same = credentialTypes()["fxsame"];
         CHECK(same["label"] == "Fx Same");
@@ -979,7 +913,7 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE(same["properties"].size() == 2u);
         for (const auto *service : {"fxsamea", "fxsameb"}) {
             INFO(service);
-            auto def = IServices::getServiceDefinition((Text) service);
+            auto def = IServices::getServiceDefinition((Text)service);
             REQUIRE(def);
             auto carried = (*def)->serviceSchema["credentials"];
             carried.removeMember("scopes");
@@ -987,7 +921,8 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
-    SECTION("two nodes' forms of one type that differ in any way are refused, naming both and how, and nothing registers") {
+    SECTION(
+        "two nodes' forms of one type that differ in any way are refused, naming both and how, and nothing registers") {
         // Nothing is merged: a field one form has and the other lacks, the
         // same fields in another order, another label, another description,
         // a credential mode defined another way
@@ -1015,7 +950,8 @@ TEST_CASE("store::Services::credentialTypes") {
             {"label-from-title", R"js({ "type": "fxdiff", "properties": ["fxf.url"] })js",
              R"js({ "type": "fxdiff", "properties": ["fxf.url"] })js", "its label differs", nullptr},
             {"description", R"js({ "type": "fxdiff", "label": "L", "description": "D", "properties": ["fxf.url"] })js",
-             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js", "its description differs", nullptr},
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js", "its description differs",
+             nullptr},
             // A credential mode holding another field: the selector is defined differently
             {"mode-field",
              R"js({ "type": "fxdiff", "label": "L", "properties": [{ "name": "credentialMode", "type": "string",
@@ -1040,10 +976,9 @@ TEST_CASE("store::Services::credentialTypes") {
              "it defines the field \"credentialMode\" differently", nullptr}};
         for (const auto &one : cases) {
             INFO(one.name);
-            const auto root = writeFixture(
-                _ts("credential-forms-differ-", one.name).c_str(),
-                {{"fx_da/services.json", formNode("fxdiffa", "Fx DA", one.a)},
-                 {"fx_db/services.json", formNode("fxdiffb", "Fx DB", one.b)}});
+            const auto root = writeFixture(_ts("credential-forms-differ-", one.name).c_str(),
+                                           {{"fx_da/services.json", formNode("fxdiffa", "Fx DA", one.a)},
+                                            {"fx_db/services.json", formNode("fxdiffb", "Fx DB", one.b)}});
             const auto ccode = IServices::loadServices(root, (Text) "*");
             REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxdiff is declared one way in");
             CHECK(refusal(ccode).contains(one.how));
@@ -1053,7 +988,8 @@ TEST_CASE("store::Services::credentialTypes") {
                 const auto at = text.find(one.how);
                 REQUIRE(at != Text::npos);
                 // Up to the closing parenthesis: the holder's path alone
-                const Text named{text.substr(at + std::strlen(one.how), text.find(')', at) - at - std::strlen(one.how))};
+                const Text named{
+                    text.substr(at + std::strlen(one.how), text.find(')', at) - at - std::strlen(one.how))};
                 CHECK(named.contains(one.holder));
                 CHECK_FALSE(named.contains(Text{one.holder} == "fx_da" ? "fx_db" : "fx_da"));
             }
@@ -1068,18 +1004,15 @@ TEST_CASE("store::Services::credentialTypes") {
     SECTION(
         "a field two forms define differently is refused, naming both, and "
         "nothing registers") {
-        const auto root = writeFixture(
-            "credential-forms-conflict",
-            {{"fx_a/services.json",
-              formNode("fxconfa", "Fx A",
-                       R"js({ "type": "fxconflict", "properties": ["fxf.url"] })js")},
-             {"fx_b/services.json",
-              formNode("fxconfb", "Fx B",
-                       R"js({ "type": "fxconflict",
+        const auto root =
+            writeFixture("credential-forms-conflict",
+                         {{"fx_a/services.json",
+                           formNode("fxconfa", "Fx A", R"js({ "type": "fxconflict", "properties": ["fxf.url"] })js")},
+                          {"fx_b/services.json", formNode("fxconfb", "Fx B",
+                                                          R"js({ "type": "fxconflict",
                            "properties": [{ "base": "fxf.url", "title": "Address" }] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "The credential type fxconflict is declared one way in");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxconflict is declared one way in");
         CHECK(refusal(ccode).contains("it defines the field \"url\" differently"));
         CHECK(refusal(ccode).contains("fx_a"));
         CHECK(refusal(ccode).contains("fx_b"));
@@ -1089,17 +1022,17 @@ TEST_CASE("store::Services::credentialTypes") {
 
     SECTION("two forms whose credential mode lists the same fields in another order are refused") {
         // A mode's fields are part of how the selector is defined, compared in order
-        const auto root = writeFixture(
-            "credential-forms-mode-order",
-            {{"fx_a/services.json",
-              formNode("fxmodeordera", "Fx A",
-                       R"js({ "type": "fxmodeorder", "label": "Fx Mode Order", "properties": ["fxf.url",
+        const auto root =
+            writeFixture("credential-forms-mode-order",
+                         {{"fx_a/services.json",
+                           formNode("fxmodeordera", "Fx A",
+                                    R"js({ "type": "fxmodeorder", "label": "Fx Mode Order", "properties": ["fxf.url",
                            { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "pair",
                              "enum": { "pair": { "title": "Key pair", "properties": ["fxf.key", "fxf.region"] },
                                        "open": { "title": "Open", "properties": [] } } }] })js")},
-             {"fx_b/services.json",
-              formNode("fxmodeorderb", "Fx B",
-                       R"js({ "type": "fxmodeorder", "label": "Fx Mode Order", "properties": ["fxf.url",
+                          {"fx_b/services.json",
+                           formNode("fxmodeorderb", "Fx B",
+                                    R"js({ "type": "fxmodeorder", "label": "Fx Mode Order", "properties": ["fxf.url",
                            { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "pair",
                              "enum": { "pair": { "title": "Key pair", "properties": ["fxf.region", "fxf.key"] },
                                        "open": { "title": "Open", "properties": [] } } }] })js")}});
@@ -1116,13 +1049,10 @@ TEST_CASE("store::Services::credentialTypes") {
             const char *refused;
         };
         const std::vector<Case> cases{
-            {"proxy-member",
-             R"js({ "type": "fxbad", "properties": ["fxf.url"], "origin": "$url" })js",
+            {"proxy-member", R"js({ "type": "fxbad", "properties": ["fxf.url"], "origin": "$url" })js",
              "has the unknown member \"origin\""},
-            {"no-properties", R"js({ "type": "fxbad", "label": "Bad" })js",
-             "has no \"properties\""},
-            {"label-not-text",
-             R"js({ "type": "fxbad", "label": 5, "properties": ["fxf.url"] })js",
+            {"no-properties", R"js({ "type": "fxbad", "label": "Bad" })js", "has no \"properties\""},
+            {"label-not-text", R"js({ "type": "fxbad", "label": 5, "properties": ["fxf.url"] })js",
              "has a \"label\" that is not non-empty text"},
             // "oneOf" is gone: a connection that logs in more than one way states it in its credentialMode
             {"oneof-unknown-member",
@@ -1184,9 +1114,8 @@ TEST_CASE("store::Services::credentialTypes") {
              "has a \"scopes\" field that is not a list of names"}};
         for (const auto &one : cases) {
             INFO(one.name);
-            const auto root = writeFixture(
-                _ts("credential-forms-rule-", one.name).c_str(),
-                {{"fx_bad/services.json", formNode("fxbadnode", "Fx Bad", one.block)}});
+            const auto root = writeFixture(_ts("credential-forms-rule-", one.name).c_str(),
+                                           {{"fx_bad/services.json", formNode("fxbadnode", "Fx Bad", one.block)}});
             const auto ccode = IServices::loadServices(root, (Text) "*");
             REQUIRE(ccode);
             CHECK(refusal(ccode).contains(one.refused));
@@ -1196,13 +1125,12 @@ TEST_CASE("store::Services::credentialTypes") {
 
     SECTION("a node's local definition is laid over the global one, not in place of it") {
         // The node overrides only fxg.host's title: the global type and required flag stay
-        const auto root = writeFixture(
-            "credential-forms-overlay",
-            {{"core/services.fields.json",
-              R"js({ "propertyDefinitions": {
+        const auto root = writeFixture("credential-forms-overlay",
+                                       {{"core/services.fields.json",
+                                         R"js({ "propertyDefinitions": {
                    "fxg.host": { "type": "string", "title": "Host", "required": true } } })js"},
-             {"fx_o/services.json",
-              R"js({ "protocol": "fxoverlay://", "title": "Fx Overlay", "properties": [],
+                                        {"fx_o/services.json",
+                                         R"js({ "protocol": "fxoverlay://", "title": "Fx Overlay", "properties": [],
                    "propertyDefinitions": { "fxg.host": { "title": "Server" } },
                    "credentials": { "type": "fxoverlay", "properties": ["fxg.host"] } })js"}});
         loadFixture(root);
@@ -1217,11 +1145,9 @@ TEST_CASE("store::Services::credentialTypes") {
         const auto root = writeFixture(
             "credential-forms-secret-conflict",
             {{"fx_sa/services.json",
-              formNode("fxsca", "Fx A",
-                       R"js({ "type": "fxsecretconflict", "properties": ["fxf.url", "fxf.key"] })js")},
-             {"fx_sb/services.json",
-              formNode("fxscb", "Fx B",
-                       R"js({ "type": "fxsecretconflict",
+              formNode("fxsca", "Fx A", R"js({ "type": "fxsecretconflict", "properties": ["fxf.url", "fxf.key"] })js")},
+             {"fx_sb/services.json", formNode("fxscb", "Fx B",
+                                              R"js({ "type": "fxsecretconflict",
                            "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE(ccode);
@@ -1235,8 +1161,7 @@ TEST_CASE("store::Services::credentialTypes") {
         // A number in the list: a refusal, never a throw out of loadServices
         const auto root = writeFixture(
             "credential-forms-number",
-            {{"fx_n/services.json",
-              formNode("fxnumber", "Fx N", R"js({ "type": "fxnumber", "properties": [5] })js")}});
+            {{"fx_n/services.json", formNode("fxnumber", "Fx N", R"js({ "type": "fxnumber", "properties": [5] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         // Refused as the file is parsed, naming the node by its protocol
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credentials block of fxnumber://");
@@ -1286,15 +1211,16 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(credentialTypes().isMember("fxmoderequired"));
     }
 
-    SECTION("a form's credentialMode selector loads: each mode's own fields at <mode>.<name>, a field every mode lists at its name") {
+    SECTION(
+        "a form's credentialMode selector loads: each mode's own fields at <mode>.<name>, a field every mode lists at "
+        "its name") {
         // The url every mode shares beside the selector; the token mode's
         // key and the pair mode's two keys are each the mode's own; the
         // region both list identically is hoisted, and taken
         const auto root = writeFixture(
             "credential-forms-modes",
-            {{"fx_md/services.json",
-              formNode("fxmodesnode", "Fx Modes",
-                       R"js({ "type": "fxmodes", "label": "Fx Modes", "properties": ["fxf.url",
+            {{"fx_md/services.json", formNode("fxmodesnode", "Fx Modes",
+                                              R"js({ "type": "fxmodes", "label": "Fx Modes", "properties": ["fxf.url",
                            { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "token",
                              "enum": {
                                  "token": { "title": "Token",
@@ -1383,37 +1309,33 @@ TEST_CASE("store::Services::credentialTypes") {
     SECTION(
         "the walk: a node referencing a type no node declares is refused "
         "before anything registers") {
-        const auto root = writeFixture(
-            "credential-forms-dangling",
-            {{"fx_a/services.json",
-              formNode("fxrefa", "Fx A",
-                       R"js({ "type": "fxdeclared", "properties": ["fxf.url"] })js")},
-             {"fx_b/services.json",
-              R"js({ "protocol": "fxrefb://", "properties": [],
+        const auto root =
+            writeFixture("credential-forms-dangling",
+                         {{"fx_a/services.json",
+                           formNode("fxrefa", "Fx A", R"js({ "type": "fxdeclared", "properties": ["fxf.url"] })js")},
+                          {"fx_b/services.json",
+                           R"js({ "protocol": "fxrefb://", "properties": [],
                    "credentials": { "type": "fxnone" } })js"}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "references the type fxnone which no node declares");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "references the type fxnone which no node declares");
         CHECK(refusal(ccode).contains("fx_b"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrefa"));
         CHECK_FALSE(credentialTypes().isMember("fxdeclared"));
     }
 
     SECTION("the walk: an unknown member of a property definition file") {
-        const auto root = writeFixture(
-            "credential-types-unknown",
-            {{"core/services.extra.json",
-              R"js({ "propertyDefinitions": {}, "bogus": {} })js"}});
+        const auto root =
+            writeFixture("credential-types-unknown",
+                         {{"core/services.extra.json", R"js({ "propertyDefinitions": {}, "bogus": {} })js"}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE_ERROR(ccode, Ec::InvalidJson, "Unknown member bogus");
         CHECK(refusal(ccode).contains("services.extra.json"));
     }
 
     SECTION("the walk: a property definition file declares no credential types") {
-        const auto root = writeFixture(
-            "credential-types-other-file",
-            {{"extra/services.mine.json",
-              R"js({ "credentials": { "fxelse": { "label": "Else",
+        const auto root =
+            writeFixture("credential-types-other-file", {{"extra/services.mine.json",
+                                                          R"js({ "credentials": { "fxelse": { "label": "Else",
                    "properties": ["credential.apikey"] } } })js"}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE_ERROR(ccode, Ec::InvalidJson, "Unknown member credentials");
@@ -1449,13 +1371,11 @@ TEST_CASE("store::Services::credentialTypes") {
         const auto a = R"js({ "type": "%s", "label": "Fx Cmp", "description": "Shared.",
             "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
         const auto b = R"js({ "type": "%s", "label": "Fx Cmp", "properties": ["fxf.url", "fxf.region"] })js";
-        const auto block = [](const char *form, const char *type) {
-            return typedForm(form, type);
-        };
-        const auto root = writeFixture(
-            "credential-forms-walked",
-            {{"fx_wa/services.json", formNode("fxcmpa", "Fx Cmp", block(a, "fxwalked").c_str())},
-             {"fx_wb/services.json", formNode("fxcmpb", "Fx Cmp B", block(a, "fxwalked").c_str())}});
+        const auto block = [](const char *form, const char *type) { return typedForm(form, type); };
+        const auto root =
+            writeFixture("credential-forms-walked",
+                         {{"fx_wa/services.json", formNode("fxcmpa", "Fx Cmp", block(a, "fxwalked").c_str())},
+                          {"fx_wb/services.json", formNode("fxcmpb", "Fx Cmp B", block(a, "fxwalked").c_str())}});
         loadFixture(root);
         const auto walked = credentialTypes()["fxwalked"];
         REQUIRE(walked["properties"].size() == 2u);
@@ -1471,7 +1391,7 @@ TEST_CASE("store::Services::credentialTypes") {
             // Each service of the type carries the type as the call settled it
             for (const auto *service : {"fxcalla", "fxcallb"}) {
                 INFO(service);
-                auto def = IServices::getServiceDefinition((Text) service);
+                auto def = IServices::getServiceDefinition((Text)service);
                 REQUIRE(def);
                 auto carried = (*def)->serviceSchema["credentials"];
                 carried.removeMember("scopes");
@@ -1480,10 +1400,10 @@ TEST_CASE("store::Services::credentialTypes") {
         }
 
         // Two forms that differ are refused by a call as a walk refuses them, in words alike
-        const auto walkedApart = writeFixture(
-            "credential-forms-walked-apart",
-            {{"fx_wpa/services.json", formNode("fxapa", "Fx Cmp", block(a, "fxapart").c_str())},
-             {"fx_wpb/services.json", formNode("fxapb", "Fx Cmp B", block(b, "fxapart").c_str())}});
+        const auto walkedApart =
+            writeFixture("credential-forms-walked-apart",
+                         {{"fx_wpa/services.json", formNode("fxapa", "Fx Cmp", block(a, "fxapart").c_str())},
+                          {"fx_wpb/services.json", formNode("fxapb", "Fx Cmp B", block(b, "fxapart").c_str())}});
         const auto walk = IServices::loadServices(walkedApart, (Text) "*");
         REQUIRE(walk);
         auto call = IServices::withCustomServices(
@@ -1501,7 +1421,8 @@ TEST_CASE("store::Services::credentialTypes") {
     SECTION("a call's custom services keep the form the engine's own nodes declare for their type") {
         // Registered: a node the engine carries (an installed server's C++
         // node, or a folder of this release unpacked and walked)
-        const auto key = R"js({ "type": "%s", "label": "Fx Mix", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto key =
+            R"js({ "type": "%s", "label": "Fx Mix", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
         const auto region = R"js({ "type": "%s", "label": "Fx Mix", "properties": ["fxf.url", "fxf.region"] })js";
         const auto carried = writeFixture(
             "credential-forms-mixed",
@@ -1519,7 +1440,7 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(credentialTypes()["fxmixed"] == registered);
             for (const auto *service : {"fxmixa", "fxmixb"}) {
                 INFO(service);
-                auto def = IServices::getServiceDefinition((Text) service);
+                auto def = IServices::getServiceDefinition((Text)service);
                 REQUIRE(def);
                 auto carriedForm = (*def)->serviceSchema["credentials"];
                 carriedForm.removeMember("scopes");
@@ -1557,7 +1478,9 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(credentialTypes()["fxmixed"] == registered);
     }
 
-    SECTION("a call's form that differs from the registered one only in its description or a mode's title is refused; an equal call right after is taken") {
+    SECTION(
+        "a call's form that differs from the registered one only in its description or a mode's title is refused; an "
+        "equal call right after is taken") {
         const auto form = R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.url",
             { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "token", "enum": {
                 "token": { "title": "Token", "properties": ["fxf.key"] },
@@ -1568,9 +1491,9 @@ TEST_CASE("store::Services::credentialTypes") {
         const auto registered = credentialTypes()["fxdsc"];
 
         // Only the description differs
-        auto described = IServices::withCustomServices(customList({customForm(
-            "fxdsccall", "Fx Dsc Call",
-            R"js({ "type": "fxdsc", "label": "Fx Dsc", "description": "Another.", "properties": ["fxf.url",
+        auto described = IServices::withCustomServices(customList(
+            {customForm("fxdsccall", "Fx Dsc Call",
+                        R"js({ "type": "fxdsc", "label": "Fx Dsc", "description": "Another.", "properties": ["fxf.url",
                 { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "token", "enum": {
                     "token": { "title": "Token", "properties": ["fxf.key"] },
                     "place": { "title": "Place", "properties": ["fxf.region"] } } }] })js")}));
@@ -1578,9 +1501,9 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(refusal(described.ccode()).contains("its description differs"));
 
         // Only a mode's title differs
-        auto retitled = IServices::withCustomServices(customList({customForm(
-            "fxdsccall", "Fx Dsc Call",
-            R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.url",
+        auto retitled = IServices::withCustomServices(
+            customList({customForm("fxdsccall", "Fx Dsc Call",
+                                   R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.url",
                 { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "token", "enum": {
                     "token": { "title": "Token", "properties": ["fxf.key"] },
                     "place": { "title": "Region", "properties": ["fxf.region"] } } }] })js")}));
@@ -1599,8 +1522,7 @@ TEST_CASE("store::Services::credentialTypes") {
     SECTION("a field two declarers define differently refuses the call, naming it") {
         const auto root = writeFixture(
             "credential-forms-conflict-call",
-            {{"fx_ccr/services.json",
-              formNode("fxccreg", "Fx CC", R"js({ "type": "fxccall", "properties": ["fxf.url",
+            {{"fx_ccr/services.json", formNode("fxccreg", "Fx CC", R"js({ "type": "fxccall", "properties": ["fxf.url",
                   { "base": "fxf.key", "secret": true }] })js")}});
         loadFixture(root);
 
@@ -1674,18 +1596,17 @@ TEST_CASE("store::Services::credentialTypes") {
     }
 
     SECTION("a load of named folders walks the core and those folders, and no other folder beside them") {
-        const auto node = [](const char *protocol, const char *block) {
-            return formNode(protocol, "Fx Named", block);
-        };
-        const auto secret = R"js({ "type": "fxnamed", "label": "Fx Named", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
-        const auto root = writeFixture(
-            "named-folders",
-            {{"fx_mine/services.json", node("fxnamedmine", secret)},
-             // Another run's folder: its key is not secret, which would refuse the walk were it read
-             {"fx_other/services.json",
-              node("fxnamedother", R"js({ "type": "fxnamed", "properties": ["fxf.url", "fxf.key"] })js")},
-             // And one whose definition is not JSON at all
-             {"fx_broken/services.json", "{ not json"}});
+        const auto node = [](const char *protocol, const char *block) { return formNode(protocol, "Fx Named", block); };
+        const auto secret =
+            R"js({ "type": "fxnamed", "label": "Fx Named", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto root =
+            writeFixture("named-folders",
+                         {{"fx_mine/services.json", node("fxnamedmine", secret)},
+                          // Another run's folder: its key is not secret, which would refuse the walk were it read
+                          {"fx_other/services.json",
+                           node("fxnamedother", R"js({ "type": "fxnamed", "properties": ["fxf.url", "fxf.key"] })js")},
+                          // And one whose definition is not JSON at all
+                          {"fx_broken/services.json", "{ not json"}});
 
         // The folder named, one that is not there, and none of the others
         REQUIRE_NO_ERROR(IServices::loadNodeFolders(root, {(Text) "fx_mine", (Text) "fx_absent"}));
@@ -1695,9 +1616,8 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(credentialTypes()["fxnamed"]["properties"][1]["secret"] == true);
 
         // No folder named: nothing of the directory is read but its core
-        const auto none = writeFixture(
-            "named-folders-none",
-            {{"fx_unnamed/services.json", node("fxnamedunnamed", secret)}});
+        const auto none =
+            writeFixture("named-folders-none", {{"fx_unnamed/services.json", node("fxnamedunnamed", secret)}});
         REQUIRE_NO_ERROR(IServices::loadNodeFolders(none, {}));
         buildLoadedSchemas();
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxnamedunnamed"));
@@ -1705,8 +1625,7 @@ TEST_CASE("store::Services::credentialTypes") {
         // A name is a folder name, never a path out of the directory
         for (const auto *name : {"../fx_mine", "a/b", "a\\b", "..", ".", ""}) {
             INFO(name);
-            REQUIRE_ERROR(IServices::loadNodeFolders(root, {(Text)name}), Ec::InvalidParam,
-                          "Not a node folder name");
+            REQUIRE_ERROR(IServices::loadNodeFolders(root, {(Text)name}), Ec::InvalidParam, "Not a node folder name");
         }
     }
 
@@ -1722,15 +1641,13 @@ TEST_CASE("store::Services::credentialTypes") {
                  {"fx_lo/services.json",
                   formNode(node.c_str(), "Fx Lo", R"js({ "type": "fxlotype", "properties": ["fxf.url"] })js")}});
             loadFixture(root);
-            CHECK(IServices::getServiceDefinition((Text) node));
+            CHECK(IServices::getServiceDefinition((Text)node));
         }
     }
 
     SECTION("leftover retired 3.6 core files are ignored by name in loadServices and loadNodeFolders") {
-        const char *retired[] = {"core/services.all.json",
-                                 "core/services.common.remote.json"};
-        const char *payloads[] = {R"js({ "fields": { "x": {} } })js",
-                                  R"js({ truncated)js"};
+        const char *retired[] = {"core/services.all.json", "core/services.common.remote.json"};
+        const char *payloads[] = {R"js({ "fields": { "x": {} } })js", R"js({ truncated)js"};
         int at = 0;
         for (const auto *file : retired) {
             for (const auto *payload : payloads) {
@@ -1741,10 +1658,9 @@ TEST_CASE("store::Services::credentialTypes") {
                     _ts("retired-core-leftover-", at++).c_str(),
                     {{file, payload},
                      {"fx_ret/services.json",
-                      formNode(node.c_str(), "Fx Ret",
-                               R"js({ "type": "fxrettype", "properties": ["fxf.url"] })js")}});
+                      formNode(node.c_str(), "Fx Ret", R"js({ "type": "fxrettype", "properties": ["fxf.url"] })js")}});
                 loadFixture(root);
-                CHECK(IServices::getServiceDefinition((Text) node));
+                CHECK(IServices::getServiceDefinition((Text)node));
                 REQUIRE_NO_ERROR(IServices::loadNodeFolders(root, {}));
             }
         }
@@ -1752,10 +1668,9 @@ TEST_CASE("store::Services::credentialTypes") {
 
     SECTION("a property definition that is not an object is refused, naming it, never read") {
         // In a form, through a walk: the walk is refused, the engine does not stop
-        const auto root = writeFixture(
-            "credential-forms-not-object",
-            {{"fx_no/services.json",
-              R"js({ "protocol": "fxnotobject://", "title": "Fx No", "properties": [],
+        const auto root = writeFixture("credential-forms-not-object",
+                                       {{"fx_no/services.json",
+                                         R"js({ "protocol": "fxnotobject://", "title": "Fx No", "properties": [],
                    "propertyDefinitions": { "fxn.k": 5 },
                    "credentials": { "type": "fxnotobject", "properties": ["fxn.k"] } })js"}});
         REQUIRE_ERROR(IServices::loadServices(root, (Text) "*"), Ec::InvalidParam,
@@ -1765,56 +1680,55 @@ TEST_CASE("store::Services::credentialTypes") {
         // In a service's own properties, by name and as a base
         for (const auto *properties : {R"js(["fxn.k"])js", R"js([{ "base": "fxn.k" }])js"}) {
             INFO(properties);
-            for (const auto *definition : {R"js({ "fxn.k": 5 })js", R"js({ "fxn.k": "text" })js",
-                                           R"js({ "fxn.k": [1] })js"}) {
+            for (const auto *definition :
+                 {R"js({ "fxn.k": 5 })js", R"js({ "fxn.k": "text" })js", R"js({ "fxn.k": [1] })js"}) {
                 INFO(definition);
-                REQUIRE_ERROR(resolveFixture(fixture(json::parse(definition).value(),
-                                                     json::parse(properties).value())),
+                REQUIRE_ERROR(resolveFixture(fixture(json::parse(definition).value(), json::parse(properties).value())),
                               Ec::InvalidParam, "is not an object");
             }
         }
     }
 
-    SECTION("one declarer of a type, walked or in a call, settles it as the full set does when their forms are the same") {
+    SECTION(
+        "one declarer of a type, walked or in a call, settles it as the full set does when their forms are the same") {
         // A task engine walks only the nodes placed so far: one declarer of a
         // type the server's call settles over all of them
-        const auto form = R"js({ "type": "%s", "label": "Fx One", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto form =
+            R"js({ "type": "%s", "label": "Fx One", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
         const auto block = [&](const char *type) { return typedForm(form, type); };
-        const auto one = writeFixture(
-            "credential-forms-one",
-            {{"fx_one/services.json", formNode("fxonea", "Fx One", block("fxone").c_str())}});
+        const auto one = writeFixture("credential-forms-one",
+                                      {{"fx_one/services.json", formNode("fxonea", "Fx One", block("fxone").c_str())}});
         loadFixture(one);
-        const auto all = writeFixture(
-            "credential-forms-all",
-            {{"fx_alla/services.json", formNode("fxalla", "Fx One", block("fxall").c_str())},
-             {"fx_allb/services.json", formNode("fxallb", "Fx One B", block("fxall").c_str())},
-             {"fx_allc/services.json", formNode("fxallc", "Fx One C", block("fxall").c_str())}});
+        const auto all =
+            writeFixture("credential-forms-all",
+                         {{"fx_alla/services.json", formNode("fxalla", "Fx One", block("fxall").c_str())},
+                          {"fx_allb/services.json", formNode("fxallb", "Fx One B", block("fxall").c_str())},
+                          {"fx_allc/services.json", formNode("fxallc", "Fx One C", block("fxall").c_str())}});
         loadFixture(all);
         const auto full = credentialTypes()["fxall"];
         CHECK(renamed(credentialTypes()["fxone"], "fxall") == full);
 
-        auto scope = IServices::withCustomServices(
-            customList({customForm("fxonecall", "Fx One", block("fxonetype").c_str())}));
+        auto scope =
+            IServices::withCustomServices(customList({customForm("fxonecall", "Fx One", block("fxonetype").c_str())}));
         REQUIRE_NO_ERROR(scope);
         CHECK(renamed(credentialTypes()["fxonetype"], "fxall") == full);
     }
 
-    SECTION("the server's own nodes still refuse the start: a conflict between them, or a form entry that is not text") {
+    SECTION(
+        "the server's own nodes still refuse the start: a conflict between them, or a form entry that is not text") {
         const auto conflict = writeFixture(
             "credential-forms-own-conflict",
-            {{"fx_oca/services.json",
-              formNode("fxownca", "Fx OCA", R"js({ "type": "fxownconf", "properties": [
+            {{"fx_oca/services.json", formNode("fxownca", "Fx OCA", R"js({ "type": "fxownconf", "properties": [
                   { "base": "fxf.key", "secret": true }] })js")},
              {"fx_ocb/services.json",
               formNode("fxowncb", "Fx OCB", R"js({ "type": "fxownconf", "properties": ["fxf.key"] })js")}});
-        REQUIRE_ERROR(IServices::loadServices(conflict, (Text) "*"), Ec::InvalidParam,
-                      "defines the field \"key\"");
+        REQUIRE_ERROR(IServices::loadServices(conflict, (Text) "*"), Ec::InvalidParam, "defines the field \"key\"");
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxownca"));
 
-        const auto entry = writeFixture(
-            "credential-forms-own-entry",
-            {{"fx_oe/services.json",
-              formNode("fxownentry", "Fx OE", R"js({ "type": "fxownentry", "properties": [5] })js")}});
+        const auto entry =
+            writeFixture("credential-forms-own-entry",
+                         {{"fx_oe/services.json",
+                           formNode("fxownentry", "Fx OE", R"js({ "type": "fxownentry", "properties": [5] })js")}});
         const auto refused = IServices::loadServices(entry, (Text) "*");
         CHECK(static_cast<bool>(refused));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxownentry"));
@@ -1845,16 +1759,16 @@ TEST_CASE("store::Services::credentialBlocks") {
     REQUIRE(credentialTypes().isMember("qdrant"));
 
     SECTION("a block names a type of 1 to 64 lowercase letters, digits or _") {
-        for (const auto *block : {R"js({ "scopes": [] })js", R"js({ "type": "Qdrant" })js",
-                                  R"js({ "type": 7 })js", R"js({ "type": "" })js"}) {
+        for (const auto *block : {R"js({ "scopes": [] })js", R"js({ "type": "Qdrant" })js", R"js({ "type": 7 })js",
+                                  R"js({ "type": "" })js"}) {
             INFO(block);
             REQUIRE_ERROR(resolveFixture(blockNode(block)), Ec::InvalidParam,
                           "names no \"type\" of 1 to 64 lowercase letters, digits or _");
         }
-        REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "qdrant", "bogus": 1 })js")),
-                      Ec::InvalidParam, "has the unknown member \"bogus\"");
-        REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "fixture_none" })js")),
-                      Ec::InvalidParam, "references the type fixture_none");
+        REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "qdrant", "bogus": 1 })js")), Ec::InvalidParam,
+                      "has the unknown member \"bogus\"");
+        REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "fixture_none" })js")), Ec::InvalidParam,
+                      "references the type fixture_none");
     }
 
     SECTION("a node's needs names what it needs of its database") {
@@ -1873,8 +1787,8 @@ TEST_CASE("store::Services::credentialBlocks") {
     }
 
     SECTION("a node's matches pairs a connection field with a config path") {
-        REQUIRE_NO_ERROR(resolveFixture(
-            blockNode(R"js({ "type": "qdrant", "matches": { "url": "parameters.url" } })js")));
+        REQUIRE_NO_ERROR(
+            resolveFixture(blockNode(R"js({ "type": "qdrant", "matches": { "url": "parameters.url" } })js")));
         for (const auto *block : {
                  R"js({ "type": "qdrant", "matches": "url" })js",
                  R"js({ "type": "qdrant", "matches": {} })js",
@@ -1977,10 +1891,10 @@ TEST_CASE("store::Services::oneFilePerType") {
     };
 
     SECTION("two files defining one type stop the load, naming both, and nothing registers") {
-        const auto root = writeFixture("one-file-per-type-twice",
-                                       {{"fx_first/services.json", plainNode("fxtwice", "Fx First")},
-                                        {"fx_other/services.json", plainNode("fxtwiceother", "Fx Other")},
-                                        {"fx_second/services.json", plainNode("fxtwice", "Fx Second")}});
+        const auto root =
+            writeFixture("one-file-per-type-twice", {{"fx_first/services.json", plainNode("fxtwice", "Fx First")},
+                                                     {"fx_other/services.json", plainNode("fxtwiceother", "Fx Other")},
+                                                     {"fx_second/services.json", plainNode("fxtwice", "Fx Second")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "The node type fxtwice is defined in");
         CHECK(refusal(ccode).contains("fx_first"));
@@ -1992,9 +1906,9 @@ TEST_CASE("store::Services::oneFilePerType") {
     }
 
     SECTION("a type is one type in any letter case") {
-        const auto root = writeFixture("one-file-per-type-case",
-                                       {{"fx_lower/services.json", plainNode("fxcased", "Fx Lower")},
-                                        {"fx_upper/services.json", plainNode("FxCased", "Fx Upper")}});
+        const auto root =
+            writeFixture("one-file-per-type-case", {{"fx_lower/services.json", plainNode("fxcased", "Fx Lower")},
+                                                    {"fx_upper/services.json", plainNode("FxCased", "Fx Upper")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "is defined in");
         CHECK(refusal(ccode).contains("fx_lower"));
@@ -2003,9 +1917,9 @@ TEST_CASE("store::Services::oneFilePerType") {
     }
 
     SECTION("one file per type loads as before") {
-        const auto root = writeFixture("one-file-per-type-once",
-                                       {{"fx_a/services.json", plainNode("fxoncea", "Fx A")},
-                                        {"fx_b/services.json", plainNode("fxonceb", "Fx B")}});
+        const auto root =
+            writeFixture("one-file-per-type-once", {{"fx_a/services.json", plainNode("fxoncea", "Fx A")},
+                                                    {"fx_b/services.json", plainNode("fxonceb", "Fx B")}});
         loadFixture(root);
         CHECK(IServices::getServiceDefinition((Text) "fxoncea"));
         CHECK(IServices::getServiceDefinition((Text) "fxonceb"));
@@ -2014,25 +1928,20 @@ TEST_CASE("store::Services::oneFilePerType") {
 
 TEST_CASE("store::Services::aliasCycles") {
     SECTION("a self-referencing alias") {
-        auto schema = resolveFixture(fixture(
-            R"({ "fx.self": { "base": "fx.self", "title": "Self" } })"_json,
-            R"(["fx.self"])"_json));
-        REQUIRE_ERROR(schema, Ec::InvalidParam,
-                      "Property alias fx.self refers back to itself in");
+        auto schema = resolveFixture(
+            fixture(R"({ "fx.self": { "base": "fx.self", "title": "Self" } })"_json, R"(["fx.self"])"_json));
+        REQUIRE_ERROR(schema, Ec::InvalidParam, "Property alias fx.self refers back to itself in");
     }
 
     SECTION("a mutual alias cycle") {
-        auto schema = resolveFixture(fixture(
-            R"({ "fx.a": { "base": "fx.b" }, "fx.b": { "base": "fx.a" } })"_json,
-            R"(["fx.a"])"_json));
-        REQUIRE_ERROR(schema, Ec::InvalidParam,
-                      "Property alias fx.a refers back to itself in");
+        auto schema = resolveFixture(
+            fixture(R"({ "fx.a": { "base": "fx.b" }, "fx.b": { "base": "fx.a" } })"_json, R"(["fx.a"])"_json));
+        REQUIRE_ERROR(schema, Ec::InvalidParam, "Property alias fx.a refers back to itself in");
     }
 
     SECTION("a cycle reached through an inline {base, ...} specifier") {
-        auto schema = resolveFixture(fixture(
-            R"({ "fx.a": { "base": "fx.b" }, "fx.b": { "base": "fx.a" } })"_json,
-            R"([{ "base": "fx.a", "title": "Inline" }])"_json));
+        auto schema = resolveFixture(fixture(R"({ "fx.a": { "base": "fx.b" }, "fx.b": { "base": "fx.a" } })"_json,
+                                             R"([{ "base": "fx.a", "title": "Inline" }])"_json));
         REQUIRE_ERROR(schema, Ec::InvalidParam, "refers back to itself in");
     }
 
@@ -2062,8 +1971,7 @@ TEST_CASE("store::Services::oldFormat") {
     const file::Path path{"nodes/fixture/services.json"};
 
     SECTION("a property definition file declaring fields") {
-        const auto ccode =
-            IServices::requireNewFormat(R"({ "fields": {} })"_json, path);
+        const auto ccode = IServices::requireNewFormat(R"({ "fields": {} })"_json, path);
         REQUIRE_ERROR(ccode, Ec::InvalidJson,
                       "Old-format property definitions (\"fields\") are not "
                       "supported - declare \"propertyDefinitions\" in");
@@ -2071,8 +1979,8 @@ TEST_CASE("store::Services::oldFormat") {
     }
 
     SECTION("a service definition declaring shape") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "fields": {}, "shape": [] })"_json, path);
+        const auto ccode =
+            IServices::requireNewFormat(R"({ "protocol": "fx://", "fields": {}, "shape": [] })"_json, path);
         REQUIRE_ERROR(ccode, Ec::InvalidJson,
                       "Old-format service definition (\"shape\") is not "
                       "supported - declare \"properties\" in");
@@ -2080,54 +1988,42 @@ TEST_CASE("store::Services::oldFormat") {
     }
 
     SECTION("a service definition with no properties at all") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "protocol": "fx://" })"_json, path);
+        const auto ccode = IServices::requireNewFormat(R"({ "protocol": "fx://" })"_json, path);
         REQUIRE_ERROR(ccode, Ec::InvalidJson, "declare \"properties\" in");
         REQUIRE(ccode.message().contains("services.json"));
     }
 
     SECTION("the new format loads") {
-        REQUIRE_NO_ERROR(IServices::requireNewFormat(
-            R"({ "propertyDefinitions": {} })"_json, path));
-        REQUIRE_NO_ERROR(
-            IServices::requireNewFormat(R"({ "credentials": {} })"_json, path));
-        REQUIRE_NO_ERROR(IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "properties": [] })"_json, path));
+        REQUIRE_NO_ERROR(IServices::requireNewFormat(R"({ "propertyDefinitions": {} })"_json, path));
+        REQUIRE_NO_ERROR(IServices::requireNewFormat(R"({ "credentials": {} })"_json, path));
+        REQUIRE_NO_ERROR(IServices::requireNewFormat(R"({ "protocol": "fx://", "properties": [] })"_json, path));
     }
 
     SECTION("leftover fields alongside properties is rejected") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "properties": [], "fields": {} })"_json,
-            path);
-        REQUIRE_ERROR(ccode, Ec::InvalidJson,
-                      "Old-format \"fields\" is not supported");
+        const auto ccode =
+            IServices::requireNewFormat(R"({ "protocol": "fx://", "properties": [], "fields": {} })"_json, path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson, "Old-format \"fields\" is not supported");
         REQUIRE(ccode.message().contains("propertyDefinitions"));
         REQUIRE(ccode.message().contains("services.json"));
     }
 
     SECTION("leftover shape alongside properties is rejected") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "properties": [], "shape": [] })"_json,
-            path);
-        REQUIRE_ERROR(ccode, Ec::InvalidJson,
-                      "Old-format \"shape\" is not supported");
+        const auto ccode =
+            IServices::requireNewFormat(R"({ "protocol": "fx://", "properties": [], "shape": [] })"_json, path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson, "Old-format \"shape\" is not supported");
         REQUIRE(ccode.message().contains("services.json"));
     }
 
     SECTION("leftover preconfig alongside properties is rejected") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "protocol": "fx://", "properties": [], "preconfig": {} })"_json,
-            path);
-        REQUIRE_ERROR(ccode, Ec::InvalidJson,
-                      "Old-format \"preconfig\" is not supported");
+        const auto ccode =
+            IServices::requireNewFormat(R"({ "protocol": "fx://", "properties": [], "preconfig": {} })"_json, path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson, "Old-format \"preconfig\" is not supported");
         REQUIRE(ccode.message().contains("services.json"));
     }
 
     SECTION("leftover fields alongside propertyDefinitions is rejected") {
-        const auto ccode = IServices::requireNewFormat(
-            R"({ "propertyDefinitions": {}, "fields": {} })"_json, path);
-        REQUIRE_ERROR(ccode, Ec::InvalidJson,
-                      "Old-format \"fields\" is not supported");
+        const auto ccode = IServices::requireNewFormat(R"({ "propertyDefinitions": {}, "fields": {} })"_json, path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson, "Old-format \"fields\" is not supported");
         REQUIRE(ccode.message().contains("propertyDefinitions"));
     }
 
@@ -2153,8 +2049,7 @@ TEST_CASE("store::Services::oldFormat") {
         }])"_json;
         auto scope = IServices::withCustomServices(defs);
         REQUIRE(!scope);
-        REQUIRE_ERROR(scope.ccode(), Ec::InvalidJson,
-                      "Old-format preconfig enum reference");
+        REQUIRE_ERROR(scope.ccode(), Ec::InvalidJson, "Old-format preconfig enum reference");
         REQUIRE(scope.ccode().message().contains("*>preconfig.profiles.*.title"));
     }
 }
@@ -2170,9 +2065,7 @@ TEST_CASE("store::Services::oldFormatFailsLoad") {
     if (!file::exists(nodeDir)) REQUIRE_NO_ERROR(file::mkdir(nodeDir));
 
     const auto definition = nodeDir / "services.json";
-    REQUIRE_NO_ERROR(file::put(
-        definition,
-        R"({ "protocol": "stale://", "fields": {}, "shape": [] })"_tv));
+    REQUIRE_NO_ERROR(file::put(definition, R"({ "protocol": "stale://", "fields": {}, "shape": [] })"_tv));
 
     const auto ccode = IServices::loadServices(root, (Text) "*");
     REQUIRE_ERROR(ccode, Ec::InvalidJson,
@@ -2194,9 +2087,8 @@ TEST_CASE("store::Services::retiredMultitenantCapability") {
     if (!file::exists(nodeDir)) REQUIRE_NO_ERROR(file::mkdir(nodeDir));
 
     const auto definition = nodeDir / "services.json";
-    REQUIRE_NO_ERROR(file::put(
-        definition,
-        R"({
+    REQUIRE_NO_ERROR(file::put(definition,
+                               R"({
             "title": "MT Node",
             "protocol": "mt_node://",
             "classType": ["text"],
@@ -2211,8 +2103,7 @@ TEST_CASE("store::Services::retiredMultitenantCapability") {
         })"_tv));
 
     const auto ccode = IServices::loadServices(root, (Text) "*");
-    REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                  "The \"multitenant\" capability is retired");
+    REQUIRE_ERROR(ccode, Ec::InvalidParam, "The \"multitenant\" capability is retired");
     REQUIRE(ccode.message().contains("share by shape"));
     REQUIRE(ccode.message().contains("mt_node"));
     REQUIRE(ccode.message().contains("services.json"));
@@ -2233,8 +2124,7 @@ TEST_CASE("store::Services::custom") {
         REQUIRE_FALSE(IServices::getServiceDefinition("custom_a"));
 
         {
-            auto scope = IServices::withCustomServices(
-                customList({customNode("custom_a")}));
+            auto scope = IServices::withCustomServices(customList({customNode("custom_a")}));
             REQUIRE_NO_ERROR(scope);
 
             auto def = IServices::getServiceDefinition("custom_a");
@@ -2247,8 +2137,7 @@ TEST_CASE("store::Services::custom") {
             auto schemas = IServices::getServiceSchemas();
             REQUIRE_NO_ERROR(schemas);
             CHECK((*schemas)["services"].isMember("custom_a"));
-            CHECK((*schemas)["services"]["custom_a"]["icon"].asString() ==
-                  "data:image/svg+xml;base64,PHN2Zy8+");
+            CHECK((*schemas)["services"]["custom_a"]["icon"].asString() == "data:image/svg+xml;base64,PHN2Zy8+");
         }
 
         REQUIRE_FALSE(IServices::getServiceDefinition("custom_a"));
@@ -2259,8 +2148,7 @@ TEST_CASE("store::Services::custom") {
 
         // Nothing is registered for it either
         const auto names = Factory::getFactories("iFilterGlobal");
-        REQUIRE(std::find(names.begin(), names.end(), iTextView{"custom_a"}) ==
-                names.end());
+        REQUIRE(std::find(names.begin(), names.end(), iTextView{"custom_a"}) == names.end());
 
         // A registered node is not a custom one
         CHECK_FALSE(IServices::isCustomService(registeredType()));
@@ -2272,8 +2160,7 @@ TEST_CASE("store::Services::custom") {
     SECTION("custom services: an internal one is listed only when asked for") {
         auto hidden = customNode("custom_internal");
         hidden["capabilities"].append("internal");
-        auto scope = IServices::withCustomServices(
-            customList({hidden, customNode("custom_shown")}));
+        auto scope = IServices::withCustomServices(customList({hidden, customNode("custom_shown")}));
         REQUIRE_NO_ERROR(scope);
 
         auto shown = IServices::getServiceSchemas();
@@ -2288,8 +2175,7 @@ TEST_CASE("store::Services::custom") {
         const auto &service = (*all)["services"]["custom_internal"];
         CHECK(service["properties"].isArray());
         CHECK(service["params"].isArray());
-        CHECK((service["capabilities"].asUInt() &
-               url::UrlConfig::PROTOCOL_CAPS::INTERNAL) != 0);
+        CHECK((service["capabilities"].asUInt() & url::UrlConfig::PROTOCOL_CAPS::INTERNAL) != 0);
     }
 
     // How work reaches a source rides the listing as declared; a service
@@ -2297,16 +2183,13 @@ TEST_CASE("store::Services::custom") {
     SECTION("custom services: sourceKind rides the listing") {
         auto source = customNode("custom_src");
         source["sourceKind"] = "listener";
-        auto scope = IServices::withCustomServices(
-            customList({source, customNode("custom_plain")}));
+        auto scope = IServices::withCustomServices(customList({source, customNode("custom_plain")}));
         REQUIRE_NO_ERROR(scope);
 
         auto schemas = IServices::getServiceSchemas();
         REQUIRE_NO_ERROR(schemas);
-        CHECK((*schemas)["services"]["custom_src"]["sourceKind"].asString() ==
-              "listener");
-        CHECK_FALSE(
-            (*schemas)["services"]["custom_plain"].isMember("sourceKind"));
+        CHECK((*schemas)["services"]["custom_src"]["sourceKind"].asString() == "listener");
+        CHECK_FALSE((*schemas)["services"]["custom_plain"].isMember("sourceKind"));
     }
 
     // A node's credential rides the listing with its fields resolved, so a
@@ -2325,8 +2208,7 @@ TEST_CASE("store::Services::custom") {
         })"_json;
         auto referencing = customNode("custom_ref");
         referencing["credentials"] = R"({ "type": "qdrant" })"_json;
-        auto scope = IServices::withCustomServices(
-            customList({declared, referencing, customNode("custom_nocred")}));
+        auto scope = IServices::withCustomServices(customList({declared, referencing, customNode("custom_nocred")}));
         REQUIRE_NO_ERROR(scope);
 
         auto schemas = IServices::getServiceSchemas();
@@ -2334,25 +2216,21 @@ TEST_CASE("store::Services::custom") {
         const auto &block = (*schemas)["services"]["custom_cred"]["credentials"];
         CHECK(block["type"] == "fixture");
         CHECK(block["label"] == "Fixture");
-        CHECK((*schemas)["services"]["custom_ref"]["credentials"]["label"] ==
-              "Qdrant");
+        CHECK((*schemas)["services"]["custom_ref"]["credentials"]["label"] == "Qdrant");
         REQUIRE(block["properties"].size() == 2u);
         CHECK(block["properties"][0]["path"] == "url");
         CHECK(block["properties"][0]["title"] == "Server");
         CHECK(block["properties"][1]["path"] == "apikey");
         CHECK(block["properties"][1]["secret"] == true);
-        CHECK_FALSE(
-            (*schemas)["services"]["custom_nocred"].isMember("credentials"));
+        CHECK_FALSE((*schemas)["services"]["custom_nocred"].isMember("credentials"));
     }
 
     SECTION("custom services: nest") {
-        auto outer = IServices::withCustomServices(
-            customList({customNode("custom_outer")}));
+        auto outer = IServices::withCustomServices(customList({customNode("custom_outer")}));
         REQUIRE_NO_ERROR(outer);
 
         {
-            auto inner = IServices::withCustomServices(
-                customList({customNode("custom_inner")}));
+            auto inner = IServices::withCustomServices(customList({customNode("custom_inner")}));
             REQUIRE_NO_ERROR(inner);
             CHECK(IServices::getServiceDefinition("custom_inner"));
 
@@ -2398,26 +2276,22 @@ TEST_CASE("store::Services::custom") {
         deep["extra"] = nest(100);
         auto deepJson = IServices::withCustomServices(customList({deep}));
         REQUIRE_FALSE(deepJson);
-        CHECK(std::string{deepJson.ccode().message()}.find(
-                  "nests deeper than 64 levels") != std::string::npos);
+        CHECK(std::string{deepJson.ccode().message()}.find("nests deeper than 64 levels") != std::string::npos);
 
         // Flat property definitions that chain through references: each
         // group lists the next, no cycle, 100 expansions deep
         auto chain = customNode("custom_chain");
         for (int level = 0; level < 100; level++) {
-            auto &group =
-                chain["propertyDefinitions"][_ts("custom_chain.g", level)];
+            auto &group = chain["propertyDefinitions"][_ts("custom_chain.g", level)];
             group["name"] = _ts("g", level);
             group["properties"].append(_ts("custom_chain.g", level + 1));
         }
-        chain["propertyDefinitions"]["custom_chain.g100"] =
-            R"({"type": "string"})"_json;
+        chain["propertyDefinitions"]["custom_chain.g100"] = R"({"type": "string"})"_json;
         chain["properties"].append("custom_chain.g0");
 
         auto deepChain = IServices::withCustomServices(customList({chain}));
         REQUIRE_FALSE(deepChain);
-        CHECK(std::string{deepChain.ccode().message()}.find(
-                  "nest deeper than 64 levels") != std::string::npos);
+        CHECK(std::string{deepChain.ccode().message()}.find("nest deeper than 64 levels") != std::string::npos);
         CHECK_FALSE(IServices::getServiceDefinition("custom_chain"));
     }
 
@@ -2441,8 +2315,7 @@ TEST_CASE("store::Services::custom") {
             },
             "custom_pm.host": { "type": "string", "title": "Host" }
         })"_json;
-        node["properties"] =
-            R"(["custom_pm.size", "custom_pm.apikey", "custom_pm.mode"])"_json;
+        node["properties"] = R"(["custom_pm.size", "custom_pm.apikey", "custom_pm.mode"])"_json;
 
         auto scope = IServices::withCustomServices(customList({node}));
         REQUIRE_NO_ERROR(scope);
@@ -2455,8 +2328,7 @@ TEST_CASE("store::Services::custom") {
         CHECK(schema["params"][0]["maximum"] == 8);
         CHECK(schema["properties"][0]["path"] == "size");
         CHECK_FALSE(schema["properties"][0].isMember("param"));
-        CHECK((schema["capabilities"].asUInt() &
-               url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL) != 0);
+        CHECK((schema["capabilities"].asUInt() & url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL) != 0);
 
         // The leaf listed in both branches is hoisted to the root
         const auto &cloud = schema["properties"][2]["enum"]["cloud"];
@@ -2511,8 +2383,7 @@ TEST_CASE("store::Services::custom") {
 
         // A group that lists itself
         auto loop = customNode("custom_k");
-        loop["propertyDefinitions"]["custom_k.loop"] =
-            R"({"name": "loop", "properties": ["custom_k.loop"]})"_json;
+        loop["propertyDefinitions"]["custom_k.loop"] = R"({"name": "loop", "properties": ["custom_k.loop"]})"_json;
         loop["properties"].append("custom_k.loop");
 
         // A selector whose only branch lists the selector
@@ -2525,10 +2396,8 @@ TEST_CASE("store::Services::custom") {
 
         // Two aliases of each other
         auto pingPong = customNode("custom_m");
-        pingPong["propertyDefinitions"]["custom_m.a"] =
-            R"({"base": "custom_m.b"})"_json;
-        pingPong["propertyDefinitions"]["custom_m.b"] =
-            R"({"base": "custom_m.a"})"_json;
+        pingPong["propertyDefinitions"]["custom_m.a"] = R"({"base": "custom_m.b"})"_json;
+        pingPong["propertyDefinitions"]["custom_m.b"] = R"({"base": "custom_m.a"})"_json;
         pingPong["properties"].append("custom_m.a");
 
         // A property definition that is not an object
@@ -2560,8 +2429,7 @@ TEST_CASE("store::Services::custom") {
         auto badInputLane = customNode("custom_v");
         badInputLane["input"] = customList({R"({"lane": {}})"_json});
         auto badOutput = customNode("custom_w");
-        badOutput["input"] =
-            customList({R"({"lane": "text", "output": "text"})"_json});
+        badOutput["input"] = customList({R"({"lane": "text", "output": "text"})"_json});
         auto badTile = customNode("custom_x");
         badTile["tile"] = customList({R"({})"_json});
         // A source kind is one of three words
@@ -2571,8 +2439,7 @@ TEST_CASE("store::Services::custom") {
         badKindType["sourceKind"] = R"({})"_json;
         // A credential is one object naming its fields
         auto badCredentials = customNode("custom_cr");
-        badCredentials["credentials"] =
-            customList({R"({"type": "x", "properties": []})"_json});
+        badCredentials["credentials"] = customList({R"({"type": "x", "properties": []})"_json});
         auto badCredentialFields = customNode("custom_cf");
         badCredentialFields["credentials"] = R"({
             "type": "x", "label": "X", "properties": [{"name": "url"}],
@@ -2592,8 +2459,7 @@ TEST_CASE("store::Services::custom") {
                 group["properties"].append(ref);
             }
         }
-        fanOut["propertyDefinitions"]["custom_r.f15"] =
-            R"({"type": "string"})"_json;
+        fanOut["propertyDefinitions"]["custom_r.f15"] = R"({"type": "string"})"_json;
         fanOut["properties"].append("custom_r.f0");
 
         // A big property listed many times: few references, a large copy
@@ -2601,8 +2467,7 @@ TEST_CASE("store::Services::custom") {
         auto heavy = customNode("custom_y");
         auto &big = heavy["propertyDefinitions"]["custom_y.big"];
         big["type"] = "string";
-        for (int value = 0; value < 1000; value++)
-            big["enum"].append(_ts("v", value));
+        for (int value = 0; value < 1000; value++) big["enum"].append(_ts("v", value));
         for (int copy = 0; copy < 1000; copy++) {
             json::Value ref;
             ref["base"] = "custom_y.big";
@@ -2618,8 +2483,7 @@ TEST_CASE("store::Services::custom") {
             auto def = customNode(name.c_str());
             auto &field = def["propertyDefinitions"][_ts(name, ".big")];
             field["type"] = "string";
-            for (int value = 0; value < 1000; value++)
-                field["enum"].append(_ts("v", value));
+            for (int value = 0; value < 1000; value++) field["enum"].append(_ts("v", value));
             for (int ref = 0; ref < 60; ref++) {
                 json::Value spec;
                 spec["base"] = _ts(name, ".big");
@@ -2662,52 +2526,44 @@ TEST_CASE("store::Services::custom") {
             customList({heavy}),
             many,
         };
-        for (const auto &custom : refused)
-            REQUIRE_FALSE(IServices::withCustomServices(custom));
+        for (const auto &custom : refused) REQUIRE_FALSE(IServices::withCustomServices(custom));
 
         // ":" names no logical type: refused before anything reads one
         auto colon = IServices::withCustomServices(customList({colonOnly}));
         REQUIRE_FALSE(colon);
-        CHECK(std::string{colon.ccode().message()}.find("No logical type") !=
-              std::string::npos);
+        CHECK(std::string{colon.ccode().message()}.find("No logical type") != std::string::npos);
 
         // The old format names what to declare instead
         auto old = IServices::withCustomServices(customList({oldFormat}));
         REQUIRE_FALSE(old);
-        CHECK(std::string{old.ccode().message()}.find(
-                  "declare \"properties\"") != std::string::npos);
+        CHECK(std::string{old.ccode().message()}.find("declare \"properties\"") != std::string::npos);
 
         // A malformed credential is named
-        for (const auto &custom :
-             {customList({badCredentials}), customList({badCredentialFields})}) {
+        for (const auto &custom : {customList({badCredentials}), customList({badCredentialFields})}) {
             auto credential = IServices::withCustomServices(custom);
             REQUIRE_FALSE(credential);
-            CHECK(std::string{credential.ccode().message()}.find(
-                      "The credentials block of") != std::string::npos);
+            CHECK(std::string{credential.ccode().message()}.find("The credentials block of") != std::string::npos);
         }
 
         // A property inside its own expansion is named
         for (const auto &custom : {customList({loop}), customList({branchLoop})}) {
             auto cycle = IServices::withCustomServices(custom);
             REQUIRE_FALSE(cycle);
-            CHECK(std::string{cycle.ccode().message()}.find(
-                      "contains itself") != std::string::npos);
+            CHECK(std::string{cycle.ccode().message()}.find("contains itself") != std::string::npos);
         }
 
         // The budget names the definition that went past it
         for (const auto &custom : {customList({fanOut}), customList({heavy})}) {
             auto expanded = IServices::withCustomServices(custom);
             REQUIRE_FALSE(expanded);
-            CHECK(std::string{expanded.ccode().message()}.find(
-                      "expand to more than") != std::string::npos);
+            CHECK(std::string{expanded.ccode().message()}.find("expand to more than") != std::string::npos);
         }
 
         // One of them alone is accepted; the call's budget names the list
         REQUIRE(IServices::withCustomServices(customList({many[0]})));
         auto together = IServices::withCustomServices(many);
         REQUIRE_FALSE(together);
-        CHECK(std::string{together.ccode().message()}.find(
-                  "expand to more than 1000000 JSON values together") !=
+        CHECK(std::string{together.ccode().message()}.find("expand to more than 1000000 JSON values together") !=
               std::string::npos);
 
         // The forms a call settles count toward the same budget: twelve
@@ -2720,8 +2576,7 @@ TEST_CASE("store::Services::custom") {
             auto def = customNode(name.c_str());
             auto &field = def["propertyDefinitions"][_ts(name, ".big")];
             field["type"] = "string";
-            for (int value = 0; value < 1000; value++)
-                field["enum"].append(_ts("v", value));
+            for (int value = 0; value < 1000; value++) field["enum"].append(_ts("v", value));
             json::Value block;
             block["type"] = _ts("fxformmany", copy);
             for (int ref = 0; ref < 60; ref++) {
@@ -2736,8 +2591,7 @@ TEST_CASE("store::Services::custom") {
         REQUIRE(IServices::withCustomServices(customList({forms[0]})));
         auto formsTogether = IServices::withCustomServices(forms);
         REQUIRE_FALSE(formsTogether);
-        CHECK(std::string{formsTogether.ccode().message()}.find(
-                  "expand to more than 1000000 JSON values together") !=
+        CHECK(std::string{formsTogether.ccode().message()}.find("expand to more than 1000000 JSON values together") !=
               std::string::npos);
 
         // A registered type keeps its own definition
@@ -2748,8 +2602,7 @@ TEST_CASE("store::Services::custom") {
     // The Python surface: the catalogue and validation take the same list
     SECTION("custom services: rocketlib") {
         const auto python = localfcn()->Error {
-            py::module_::import("__main__").attr("custom") =
-                python::pyjson::jsonToDict(customNode("custom_py"));
+            py::module_::import("__main__").attr("custom") = python::pyjson::jsonToDict(customNode("custom_py"));
             py::exec(R"(
 import engLib, rocketlib, json
 assert 'custom_py' in rocketlib.getServiceDefinitions(custom=[custom])['services']
@@ -2919,8 +2772,7 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
             continue;
         }
         for (const auto &[path, kind] : (*def)->flaggedPaths)
-            if (kind == PARAM_TYPE::SECURE)
-                found.push_back(_ts(Text{type}, " ", path));
+            if (kind == PARAM_TYPE::SECURE) found.push_back(_ts(Text{type}, " ", path));
     }
     std::sort(found.begin(), found.end());
 
@@ -2928,8 +2780,7 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
     for (const auto &row : found) WARN(row);
 
     // Named rather than counted, so a failure says which
-    for (const auto &type : unreadable)
-        WARN(_ts("definition did not load: ", type));
+    for (const auto &type : unreadable) WARN(_ts("definition did not load: ", type));
     INFO("services whose definition did not load: " << unreadable.size());
     REQUIRE(unreadable.empty());
 
@@ -2942,15 +2793,12 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
     // cannot drift out of step with the nodes in either
     std::vector<Text> unlisted, stale;
     for (const auto &row : found)
-        if (std::find(allowed.begin(), allowed.end(), row) == allowed.end())
-            unlisted.push_back(row);
+        if (std::find(allowed.begin(), allowed.end(), row) == allowed.end()) unlisted.push_back(row);
     for (const auto &row : allowed)
-        if (std::find(found.begin(), found.end(), row) == found.end())
-            stale.push_back(row);
+        if (std::find(found.begin(), found.end(), row) == found.end()) stale.push_back(row);
 
-    INFO("secret fields declared: " << found.size() << ", not on the list: "
-                                    << unlisted.size() << ", listed but gone: "
-                                    << stale.size());
+    INFO("secret fields declared: " << found.size() << ", not on the list: " << unlisted.size()
+                                    << ", listed but gone: " << stale.size());
 
     // A node declares a secret field this list does not name. Nothing moves a
     // declared secret out of a config: it is saved, echoed by validate and
@@ -2988,16 +2836,16 @@ TEST_CASE("store::Services::installedNodesRoot") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::loadServices keeps what is registered") {
     // The two roots, written the way the credential-form fixtures are
-    const auto sources = writeFixture(
-        "two-roots-sources",
-        {{"fx_tworoots/services.json",
-          R"js({ "title": "From the sources", "protocol": "fxtworoots://", "properties": [] })js"}});
-    const auto installed = writeFixture(
-        "two-roots-installed",
-        {{"fx_tworoots/services.json",
-          R"js({ "title": "Installed", "protocol": "fxtworoots://", "properties": [] })js"},
-         {"fx_tworoots_only/services.json",
-          R"js({ "title": "Only installed", "protocol": "fxtworootsonly://", "properties": [] })js"}});
+    const auto sources =
+        writeFixture("two-roots-sources",
+                     {{"fx_tworoots/services.json",
+                       R"js({ "title": "From the sources", "protocol": "fxtworoots://", "properties": [] })js"}});
+    const auto installed =
+        writeFixture("two-roots-installed",
+                     {{"fx_tworoots/services.json",
+                       R"js({ "title": "Installed", "protocol": "fxtworoots://", "properties": [] })js"},
+                      {"fx_tworoots_only/services.json",
+                       R"js({ "title": "Only installed", "protocol": "fxtworootsonly://", "properties": [] })js"}});
 
     REQUIRE_NO_ERROR(IServices::loadServices(sources, (Text) "*"));
     REQUIRE_NO_ERROR(IServices::loadServices(installed, (Text) "*", true));
@@ -3007,8 +2855,7 @@ TEST_CASE("store::Services::loadServices keeps what is registered") {
 
     auto kept = IServices::getServiceDefinition((Text) "fxtworoots");
     REQUIRE(kept);
-    CHECK((*kept)->serviceDefinition["title"].asString() ==
-          "From the sources");
+    CHECK((*kept)->serviceDefinition["title"].asString() == "From the sources");
     auto added = IServices::getServiceDefinition((Text) "fxtworootsonly");
     REQUIRE(added);
     CHECK((*added)->serviceDefinition["title"].asString() == "Only installed");

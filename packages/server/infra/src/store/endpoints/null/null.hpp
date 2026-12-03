@@ -74,9 +74,7 @@ protected:
     //-----------------------------------------------------------------
     // Target mode
     //-----------------------------------------------------------------
-    virtual Error open(Entry &entry) noexcept override {
-        return Parent::open(entry);
-    }
+    virtual Error open(Entry &entry) noexcept override { return Parent::open(entry); }
     virtual Error writeTag(const TAG *pTag) noexcept override { return {}; }
     virtual Error close() noexcept override { return Parent::close(); }
     virtual Error prepareObject(Entry &entry) noexcept override { return {}; }
@@ -84,8 +82,7 @@ protected:
     //-----------------------------------------------------------------
     // Source mode
     //-----------------------------------------------------------------
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override {
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override {
         return APERRT(Ec::InvalidCommand, "Unable to render an object");
     }
 };

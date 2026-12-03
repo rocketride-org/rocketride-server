@@ -36,10 +36,8 @@ namespace rocketride::app::signal {
 
 namespace {
 
-static_assert(std::atomic<bool>::is_always_lock_free,
-              "signalHandler requires lock-free std::atomic<bool>");
-static_assert(std::atomic<int>::is_always_lock_free,
-              "signalHandler requires lock-free std::atomic<int>");
+static_assert(std::atomic<bool>::is_always_lock_free, "signalHandler requires lock-free std::atomic<bool>");
+static_assert(std::atomic<int>::is_always_lock_free, "signalHandler requires lock-free std::atomic<int>");
 
 // Self-pipe carrying caught signal numbers from signalHandler() to listener()
 // (0 is the shutdown sentinel written by deinit()). Kept open for process
@@ -63,15 +61,14 @@ std::atomic<bool> g_fatalInProgress{false};
 std::optional<async::Thread> g_listener;
 
 // List of signals to intercept not including every single one of them
-constexpr std::array SigList = {
-    // Termination request signal
-    SIGTERM,
+constexpr std::array SigList = {// Termination request signal
+                                SIGTERM,
 
-    // Critical signals
-    SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGABRT,
+                                // Critical signals
+                                SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGABRT,
 
-    // Non critical signals
-    SIGINT, SIGQUIT, SIGHUP};
+                                // Non critical signals
+                                SIGINT, SIGQUIT, SIGHUP};
 
 bool isFatalSignal(int sig) noexcept {
     switch (sig) {
@@ -109,7 +106,7 @@ void closePipe(int (&fds)[2]) noexcept {
 // Async-signal-safe: restores SIG_DFL, unblocks sig on this thread, and
 // re-raises it so the process terminates with that signal.
 void restoreDefaultAndReraise(int sig) noexcept {
-    struct sigaction dfl {};
+    struct sigaction dfl{};
     dfl.sa_handler = SIG_DFL;
     sigemptyset(&dfl.sa_mask);
     ::sigaction(sig, &dfl, nullptr);
@@ -156,9 +153,7 @@ void signalHandler(int sig) noexcept {
     // Record only the first fatal signal outside the lossy nonblocking pipe,
     // then poke the pipe to wake listener() if it is sleeping in poll().
     int expected = 0;
-    if (g_fatalSignal.compare_exchange_strong(expected, sig,
-                                              std::memory_order_acq_rel,
-                                              std::memory_order_acquire) &&
+    if (g_fatalSignal.compare_exchange_strong(expected, sig, std::memory_order_acq_rel, std::memory_order_acquire) &&
         g_sigPipe[1] >= 0) {
         const unsigned char b = static_cast<unsigned char>(sig);
         while (::write(g_sigPipe[1], &b, 1) < 0 && errno == EINTR) {
@@ -171,25 +166,19 @@ void signalHandler(int sig) noexcept {
     // Bounded to 5 s if listener() deadlocks before entering dev::fatality(),
     // and extended to 20 s once g_fatalInProgress is set so slow Backtrace()
     // symbolization (e.g. under ASan) or Crashpad dump capture can complete.
-    struct timespec start {}, now {};
+    struct timespec start{}, now{};
     ::clock_gettime(CLOCK_MONOTONIC, &start);
     constexpr int64_t EntryWaitMs = 5000;
     constexpr int64_t FatalityWaitMs = 20000;
     for (;;) {
         if (dev::fatalityFinished().load(std::memory_order_acquire)) break;
         ::clock_gettime(CLOCK_MONOTONIC, &now);
-        const int64_t elapsedMs =
-            (now.tv_sec - start.tv_sec) * 1000 +
-            (now.tv_nsec - start.tv_nsec) / 1'000'000;
-        const int64_t limitMs =
-            g_fatalInProgress.load(std::memory_order_acquire) ? FatalityWaitMs
-                                                              : EntryWaitMs;
+        const int64_t elapsedMs = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1'000'000;
+        const int64_t limitMs = g_fatalInProgress.load(std::memory_order_acquire) ? FatalityWaitMs : EntryWaitMs;
         if (elapsedMs >= limitMs) break;
         const int64_t remainingMs = limitMs - elapsedMs;
         const int64_t sliceMs = remainingMs < 10 ? remainingMs : 10;
-        struct timespec req {
-            0, static_cast<long>(sliceMs * 1'000'000)
-        };
+        struct timespec req{0, static_cast<long>(sliceMs * 1'000'000)};
         ::nanosleep(&req, nullptr);
     }
 
@@ -200,7 +189,7 @@ void signalHandler(int sig) noexcept {
 // Setup all the signal handlers
 void enableHandler() noexcept {
     // Setup sigaction object
-    struct sigaction sigact {};
+    struct sigaction sigact{};
     sigact.sa_handler = signalHandler;
     sigact.sa_flags = 0;
 
@@ -223,10 +212,8 @@ void processSignal(int signal) noexcept {
     if (isFatalSignal(signal)) dev::drainOutputForCrash();
 
     // Log the signal details
-    const Text errorStr =
-        _fmt("Application received system signal: {}: {} ({})",
-             plat::renderSignal(signal), plat::renderSignalDescription(signal),
-             signal);
+    const Text errorStr = _fmt("Application received system signal: {}: {} ({})", plat::renderSignal(signal),
+                               plat::renderSignalDescription(signal), signal);
     LOG(Always, errorStr);
 
     // Handle non-terminal signals

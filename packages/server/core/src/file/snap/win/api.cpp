@@ -33,8 +33,7 @@ ErrorOr<Context> create(bool persist) noexcept {
 }
 
 // Creates a snap context for a specific list of paths
-ErrorOr<Context> create(const std::vector<file::Path> &paths,
-                        bool persist) noexcept {
+ErrorOr<Context> create(const std::vector<file::Path> &paths, bool persist) noexcept {
     Context ctx;
 
     if (paths.empty()) return ctx;
@@ -43,8 +42,7 @@ ErrorOr<Context> create(const std::vector<file::Path> &paths,
     auto &client = ctx.client.emplace();
     if (auto ccode = client.init(persist)) return ccode;
 
-    LOG(Snap, "Creating {} snapshot for paths",
-        persist ? "persistent" : "temporary", _tsd<'\n'>(paths));
+    LOG(Snap, "Creating {} snapshot for paths", persist ? "persistent" : "temporary", _tsd<'\n'>(paths));
 
     // Get all the unique volumes we need to snap
     PathMap pathMap;
@@ -52,12 +50,9 @@ ErrorOr<Context> create(const std::vector<file::Path> &paths,
         // See if we can get its volume
         Path mountPoint;
         auto volume = getVolumeNameFromPath(path, mountPoint);
-        if (!volume)
-            return APERRL(Snap, volume.ccode(),
-                          "Failed to get volume mount path", path);
+        if (!volume) return APERRL(Snap, volume.ccode(), "Failed to get volume mount path", path);
 
-        LOG(Snap, "Mapped volume mount name {} => {} => {}", path, mountPoint,
-            volume);
+        LOG(Snap, "Mapped volume mount name {} => {} => {}", path, mountPoint, volume);
 
         pathMap[std::move(*volume)] = std::move(mountPoint);
     }
@@ -80,9 +75,7 @@ ErrorOr<Context> create(const std::vector<file::Path> &paths,
     for (auto &&[vol, snap] : *snaps) {
         // Locate the original volume
         auto iter = pathMap.find(vol);
-        if (iter == pathMap.end())
-            return APERRL(Snap, Ec::NotFound,
-                          "Failed to locate volume in snapshot set", vol[0]);
+        if (iter == pathMap.end()) return APERRL(Snap, Ec::NotFound, "Failed to locate volume in snapshot set", vol[0]);
 
         ctx.vols[snap] = vol[0];
 
@@ -128,9 +121,7 @@ Error buildMaps(const SnapMap &snaps, VolMap &vols, MountMap &mounts) noexcept {
         VolumeMountPointScanner scanner(vol);
         vols[snap] = vol;
         if (auto ccode = scanner.open())
-            return APERRL(Snap, ccode,
-                          "Failed to scan for mount points on snapshot", vol,
-                          snap);
+            return APERRL(Snap, ccode, "Failed to scan for mount points on snapshot", vol, snap);
         while (auto mount = scanner.next()) {
             LOG(Snap, "Adding mount {} => {}", mount, vol);
             mounts[std::move(*mount)] = vol;
@@ -144,8 +135,7 @@ Path map(const Context &ctx, const Path &path) noexcept {
     if (path.isSnap()) {
         auto snap = path.subpth(0, 3);
         auto volName = ctx.vols.find(snap);
-        ASSERTD_MSG(volName != ctx.vols.end(),
-                    "Request to map missing snap path", snap);
+        ASSERTD_MSG(volName != ctx.vols.end(), "Request to map missing snap path", snap);
 
         for (auto &[mount, vol] : ctx.mounts) {
             if (vol == volName->second) {
@@ -155,8 +145,7 @@ Path map(const Context &ctx, const Path &path) noexcept {
                 return res;
             }
         }
-        dev::fatality(_location, "Request to map missing vol name",
-                      volName->second);
+        dev::fatality(_location, "Request to map missing vol name", volName->second);
     } else {
         // First determine its volume name from its path
         // e.g. s:/text.txt => s:/

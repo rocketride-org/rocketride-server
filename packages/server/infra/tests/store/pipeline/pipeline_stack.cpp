@@ -37,8 +37,7 @@ namespace rocketride::store {
 namespace {
 
 // The providers of a stack in stack order: the shape as a reader sees it
-std::vector<std::string> providersOf(
-    const rocketride::store::PipelineStack &stack) {
+std::vector<std::string> providersOf(const rocketride::store::PipelineStack &stack) {
     std::vector<std::string> out;
     for (const auto &entry : stack.components) out.push_back(entry.provider);
     return out;
@@ -198,10 +197,8 @@ TEST_CASE("store::pipelineStack") {
 
         // The wiring is by stack index: the same rows on both
         for (size_t i = 0; i < first->components.size(); ++i) {
-            REQUIRE(first->components[i].inputs ==
-                    second->components[i].inputs);
-            REQUIRE(first->components[i].controls ==
-                    second->components[i].controls);
+            REQUIRE(first->components[i].inputs == second->components[i].inputs);
+            REQUIRE(first->components[i].controls == second->components[i].controls);
         }
     }
 
@@ -228,8 +225,7 @@ TEST_CASE("store::pipelineStack") {
             for (const auto &entry : stack->components) {
                 if (entry.provider != "rocketride.response_answers") continue;
                 REQUIRE(entry.inputs.size() == 1);
-                REQUIRE(stack->components[entry.inputs[0].first].provider ==
-                        "rocketride.llm_openai");
+                REQUIRE(stack->components[entry.inputs[0].first].provider == "rocketride.llm_openai");
             }
         }
     }
@@ -251,17 +247,14 @@ TEST_CASE("store::pipelineStack") {
     SECTION("controls join by classType then provider") {
         auto stack = computePipelineStack(AGENT, "chat");
         REQUIRE_NO_ERROR(stack);
-        REQUIRE(providersOf(*stack) ==
-                std::vector<std::string>{
-                    "rocketride.chat", "rocketride.agent_crewai",
-                    "rocketride.llm_openai", "rocketride.tool_http",
-                    "rocketride.tool_python"});
+        REQUIRE(providersOf(*stack) == std::vector<std::string>{"rocketride.chat", "rocketride.agent_crewai",
+                                                                "rocketride.llm_openai", "rocketride.tool_http",
+                                                                "rocketride.tool_python"});
         REQUIRE(indexOf(*stack, "orphan") == -1);
 
         // The llm's control edge names the agent by its index
         const auto &brain = stack->components[indexOf(*stack, "brain")];
-        REQUIRE(brain.controls ==
-                std::vector<std::pair<int, std::string>>{{1, "llm"}});
+        REQUIRE(brain.controls == std::vector<std::pair<int, std::string>>{{1, "llm"}});
     }
 
     // The wiring is the shape: another lane is another hash
@@ -344,8 +337,7 @@ TEST_CASE("store::pipelineStack") {
         auto stack = computePipelineStack(renamed, "chat");
         REQUIRE_NO_ERROR(stack);
         REQUIRE(indexOf(*stack, "z") < indexOf(*stack, "a"));
-        REQUIRE(stack->components[indexOf(*stack, "z")].provider ==
-                "rocketride.tool_http");
+        REQUIRE(stack->components[indexOf(*stack, "z")].provider == "rocketride.tool_http");
 
         auto original = computePipelineStack(AGENT, "chat");
         REQUIRE_NO_ERROR(original);
@@ -376,8 +368,7 @@ TEST_CASE("store::pipelineStack") {
         REQUIRE(first->hash == second->hash);
 
         // The agent's own input from the source is kept
-        REQUIRE(second->components[1].inputs ==
-                std::vector<std::pair<int, std::string>>{{0, "questions"}});
+        REQUIRE(second->components[1].inputs == std::vector<std::pair<int, std::string>>{{0, "questions"}});
     }
 
     SECTION("5000-node chain scales sub-quadratically and is invariant to shuffle") {
@@ -399,8 +390,7 @@ TEST_CASE("store::pipelineStack") {
             }
             std::string prev = srcId;
             for (int i = 1; i < N; ++i) {
-                std::string cid = (shuffled ? "n_" : "prompt_") +
-                                  std::to_string(shuffled ? (N - i) : i);
+                std::string cid = (shuffled ? "n_" : "prompt_") + std::to_string(shuffled ? (N - i) : i);
                 json::Value c(json::objectValue);
                 c["id"] = cid.c_str();
                 c["provider"] = "rocketride.prompt";
@@ -424,9 +414,8 @@ TEST_CASE("store::pipelineStack") {
 
         auto start = std::chrono::steady_clock::now();
         auto s1 = computePipelineStack(p1, "chat_1");
-        auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - start)
-                             .count();
+        auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         auto s2 = computePipelineStack(p2, "z_src");
 
         REQUIRE_NO_ERROR(s1);
@@ -471,8 +460,7 @@ TEST_CASE("store::pipelineStack") {
                 json::Value tool(json::objectValue);
                 std::string cid = "c_" + std::to_string(i);
                 tool["id"] = cid.c_str();
-                tool["provider"] =
-                    (i % 2 == 0) ? "rocketride.tool_http" : "rocketride.llm_openai";
+                tool["provider"] = (i % 2 == 0) ? "rocketride.tool_http" : "rocketride.llm_openai";
                 json::Value ctrlArr(json::arrayValue);
                 json::Value edge(json::objectValue);
                 edge["classType"] = (i % 2 == 0) ? "tool" : "llm";
@@ -496,10 +484,8 @@ TEST_CASE("store::pipelineStack") {
         REQUIRE(s1->hash == s2->hash);
         REQUIRE(providersOf(*s1) == providersOf(*s2));
         // All "llm" controls precede all "tool" controls
-        for (int i = 2; i < 2 + K / 2; ++i)
-            REQUIRE(s1->components[i].provider == "rocketride.llm_openai");
-        for (int i = 2 + K / 2; i < K + 2; ++i)
-            REQUIRE(s1->components[i].provider == "rocketride.tool_http");
+        for (int i = 2; i < 2 + K / 2; ++i) REQUIRE(s1->components[i].provider == "rocketride.llm_openai");
+        for (int i = 2 + K / 2; i < K + 2; ++i) REQUIRE(s1->components[i].provider == "rocketride.tool_http");
     }
 
     SECTION("chain with missing source component walks cleanly") {

@@ -53,9 +53,7 @@ TEST_CASE("python::IJson built from a list is an array") {
     py::module_::import("engLib");
 
     // Builds an IJson through the registered Python type, as IJson(x) does
-    const auto build = [](const py::object &from) {
-        return py::type::of<rocketride::python::IJson>()(from);
-    };
+    const auto build = [](const py::object &from) { return py::type::of<rocketride::python::IJson>()(from); };
 
     // The json::Value an IJson built above wraps
     const auto stored = [](py::object &wrapped) -> json::Value & {
@@ -222,8 +220,7 @@ for big in (2**32 + 1, 2**100, -(2**100)):
         // Null stays null when insert index is out of range; 0 promotes it to an array
         json::Value nullVal;
         py::object wrapped = py::cast(rocketride::python::IJson(&nullVal));
-        REQUIRE_THROWS_AS(wrapped.attr("insert")(py::int_(uint64_t{1} << 32), "y"),
-                          py::error_already_set);
+        REQUIRE_THROWS_AS(wrapped.attr("insert")(py::int_(uint64_t{1} << 32), "y"), py::error_already_set);
         REQUIRE(nullVal.isNull());
         wrapped.attr("insert")(0, "ok");
         REQUIRE(nullVal.isArray());
@@ -255,15 +252,13 @@ TEST_CASE("python::pyjson nested lists convert without quadratic deep-copy") {
 
     auto dictStart = std::chrono::steady_clock::now();
     json::Value dictJson = rocketride::python::pyjson::dictToJson(nestedDict);
-    auto dictUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                      std::chrono::steady_clock::now() - dictStart)
-                      .count();
+    auto dictUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - dictStart).count();
 
     auto listStart = std::chrono::steady_clock::now();
     json::Value converted = rocketride::python::pyjson::dictToJson(nestedList);
-    auto listUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                      std::chrono::steady_clock::now() - listStart)
-                      .count();
+    auto listUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - listStart).count();
 
     REQUIRE(dictJson.isObject());
     const json::Value *node = &converted;
@@ -341,9 +336,7 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
     }
 
     SECTION("IJson matches pyjson across int64, uint64, double fallback, and overflow") {
-        const auto build = [](const py::object &from) {
-            return py::type::of<rocketride::python::IJson>()(from);
-        };
+        const auto build = [](const py::object &from) { return py::type::of<rocketride::python::IJson>()(from); };
         const auto stored = [](py::object &wrapped) -> json::Value & {
             return *wrapped.cast<rocketride::python::IJson &>().getJsonValue();
         };
@@ -396,15 +389,13 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
 
     SECTION("pyjson::dictToJson, jsonToDict, and updateJsonValues") {
         py::dict src;
-        src[py::str(nulKey.data(), nulKey.size())] =
-            py::str(multiNul.data(), multiNul.size());
+        src[py::str(nulKey.data(), nulKey.size())] = py::str(multiNul.data(), multiNul.size());
         src["only"] = py::str(onlyNul.data(), onlyNul.size());
 
         json::Value j = rocketride::python::pyjson::dictToJson(src);
         REQUIRE(j.isObject());
         REQUIRE(j[Text(nulKey)].asString().size() == multiNul.size());
-        REQUIRE(std::memcmp(j[Text(nulKey)].asString().data(), multiNul.data(),
-                            multiNul.size()) == 0);
+        REQUIRE(std::memcmp(j[Text(nulKey)].asString().data(), multiNul.data(), multiNul.size()) == 0);
         REQUIRE(j["only"].asString().size() == 1u);
         REQUIRE(j["only"].asString()[0] == '\0');
 
@@ -422,8 +413,7 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
         patch["s"] = py::str(multiNul.data(), multiNul.size());
         rocketride::python::pyjson::updateJsonValues(target, patch);
         REQUIRE(target["s"].asString().size() == multiNul.size());
-        REQUIRE(std::memcmp(target["s"].asString().data(), multiNul.data(),
-                            multiNul.size()) == 0);
+        REQUIRE(std::memcmp(target["s"].asString().data(), multiNul.data(), multiNul.size()) == 0);
     }
 
     SECTION("IJson and Text caster preserve embedded NUL bytes") {
@@ -457,8 +447,7 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
         REQUIRE(iterKeys.contains(pyKey));
         py::list dirKeys = wrapped.attr("__dir__")();
         std::string quotedNulKey = "'" + nulKey + "'";
-        REQUIRE(dirKeys.contains(
-            py::str(quotedNulKey.data(), quotedNulKey.size())));
+        REQUIRE(dirKeys.contains(py::str(quotedNulKey.data(), quotedNulKey.size())));
         py::list items = wrapped.attr("items")();
         bool foundNulItem = false;
         for (const auto &entry : items) {
@@ -484,8 +473,7 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
         REQUIRE(castPy.cast<std::string>() == multiNul);
         Text roundTripped = castPy.cast<Text>();
         REQUIRE(roundTripped.size() == multiNul.size());
-        REQUIRE(std::memcmp(roundTripped.data(), multiNul.data(),
-                            multiNul.size()) == 0);
+        REQUIRE(std::memcmp(roundTripped.data(), multiNul.data(), multiNul.size()) == 0);
     }
 }
 

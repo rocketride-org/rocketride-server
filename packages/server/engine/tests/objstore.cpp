@@ -97,30 +97,26 @@ const Text TestSessionToken = "objstore-node-test-session-token";
 //-------------------------------------------------------------------------
 // The S3 XML the stand-in answers with
 //-------------------------------------------------------------------------
-const Text ListXml =
-    R"(<?xml version="1.0" encoding="UTF-8"?>)"
-    R"(<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">)"
-    R"(<Name>photos</Name><Prefix>2024/</Prefix><KeyCount>2</KeyCount>)"
-    R"(<MaxKeys>1000</MaxKeys><Delimiter>/</Delimiter><IsTruncated>false</IsTruncated>)"
-    R"(<Contents><Key>2024/a.txt</Key><LastModified>2026-01-02T03:04:05.000Z</LastModified>)"
-    R"(<ETag>"e1"</ETag><Size>9</Size><StorageClass>STANDARD</StorageClass></Contents>)"
-    R"(<CommonPrefixes><Prefix>2024/sub/</Prefix></CommonPrefixes></ListBucketResult>)";
+const Text ListXml = R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                     R"(<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">)"
+                     R"(<Name>photos</Name><Prefix>2024/</Prefix><KeyCount>2</KeyCount>)"
+                     R"(<MaxKeys>1000</MaxKeys><Delimiter>/</Delimiter><IsTruncated>false</IsTruncated>)"
+                     R"(<Contents><Key>2024/a.txt</Key><LastModified>2026-01-02T03:04:05.000Z</LastModified>)"
+                     R"(<ETag>"e1"</ETag><Size>9</Size><StorageClass>STANDARD</StorageClass></Contents>)"
+                     R"(<CommonPrefixes><Prefix>2024/sub/</Prefix></CommonPrefixes></ListBucketResult>)";
 
-const Text InitiateXml =
-    R"(<?xml version="1.0" encoding="UTF-8"?>)"
-    R"(<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">)"
-    R"(<Bucket>archive</Bucket><Key>k</Key><UploadId>upload-1</UploadId>)"
-    R"(</InitiateMultipartUploadResult>)";
+const Text InitiateXml = R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                         R"(<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">)"
+                         R"(<Bucket>archive</Bucket><Key>k</Key><UploadId>upload-1</UploadId>)"
+                         R"(</InitiateMultipartUploadResult>)";
 
-const Text CompleteXml =
-    R"(<?xml version="1.0" encoding="UTF-8"?>)"
-    R"(<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">)"
-    R"(<Bucket>archive</Bucket><Key>k</Key><ETag>"done"</ETag>)"
-    R"(</CompleteMultipartUploadResult>)";
+const Text CompleteXml = R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                         R"(<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">)"
+                         R"(<Bucket>archive</Bucket><Key>k</Key><ETag>"done"</ETag>)"
+                         R"(</CompleteMultipartUploadResult>)";
 
-const Text TaggingXml =
-    R"(<?xml version="1.0" encoding="UTF-8"?>)"
-    R"(<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet></TagSet></Tagging>)";
+const Text TaggingXml = R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                        R"(<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet></TagSet></Tagging>)";
 
 const Text ObjectBody = "hello, s3";
 
@@ -129,24 +125,17 @@ const Text ObjectBody = "hello, s3";
 //-------------------------------------------------------------------------
 test::StandInReply s3Reply(const test::StandInRequest &request) {
     const auto params = request.params();
-    const auto xml = std::vector<std::pair<Text, Text>>{
-        {"Content-Type", "application/xml"}};
+    const auto xml = std::vector<std::pair<Text, Text>>{{"Content-Type", "application/xml"}};
 
-    if (request.method == "GET" && params.count("list-type"))
-        return {200, xml, ListXml};
-    if (request.method == "GET" && params.count("tagging"))
-        return {200, xml, TaggingXml};
+    if (request.method == "GET" && params.count("list-type")) return {200, xml, ListXml};
+    if (request.method == "GET" && params.count("tagging")) return {200, xml, TaggingXml};
     if (request.method == "PUT" && params.count("tagging")) return {200};
-    if (request.method == "POST" && params.count("uploads"))
-        return {200, xml, InitiateXml};
+    if (request.method == "POST" && params.count("uploads")) return {200, xml, InitiateXml};
     if (request.method == "PUT" && params.count("partNumber"))
         return {200, {{"ETag", _ts("\"part-", params.at("partNumber"), "\"")}}};
-    if (request.method == "POST" && params.count("uploadId"))
-        return {200, xml, CompleteXml};
+    if (request.method == "POST" && params.count("uploadId")) return {200, xml, CompleteXml};
     if (request.method == "PUT") return {200, {{"ETag", "\"put\""}}};
-    if (request.method == "GET")
-        return {200, {{"Content-Type", "text/plain"}, {"ETag", "\"e1\""}},
-                ObjectBody};
+    if (request.method == "GET") return {200, {{"Content-Type", "text/plain"}, {"ETag", "\"e1\""}}, ObjectBody};
     return {200};
 }
 
@@ -172,12 +161,11 @@ json::Value s3Connection(TextView endpoint, bool withSessionToken = false) {
 // the node, and nothing else: no proxy URL, no label, no token
 //-------------------------------------------------------------------------
 json::Value objstoreService(TextView mode, TextView extra = "{}") {
-    auto service = json::parse(_ts(
-        R"({"type": "rocketride.objstore", "name": "S3", "mode": ")", mode,
-        R"(", "parameters": {}, "buckets": ["photos", "docs"],
+    auto service = json::parse(_ts(R"({"type": "rocketride.objstore", "name": "S3", "mode": ")", mode,
+                                   R"(", "parameters": {}, "buckets": ["photos", "docs"],
             "include": ["photos/2024/*", "docs/*"],
             "credential": {"control": "=control/)",
-        TestControl, R"(", "node": ")", TestNode, R"("}})"));
+                                   TestControl, R"(", "node": ")", TestNode, R"("}})"));
     REQUIRE_NO_ERROR(service);
     auto overrides = json::parse(Text{extra});
     REQUIRE_NO_ERROR(overrides);
@@ -200,11 +188,10 @@ json::Value jobFor(const json::Value &service) {
 // A source endpoint for the service
 //-------------------------------------------------------------------------
 ErrorOr<ServiceEndpoint> sourceEndpoint(const json::Value &job) {
-    return IServiceEndpoint::getSourceEndpoint(
-        {.jobConfig = job,
-         .taskConfig = job["config"],
-         .serviceConfig = job["config"]["service"],
-         .openMode = OPEN_MODE::SOURCE});
+    return IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
+                                                .taskConfig = job["config"],
+                                                .serviceConfig = job["config"]["service"],
+                                                .openMode = OPEN_MODE::SOURCE});
 }
 
 //-------------------------------------------------------------------------
@@ -243,17 +230,14 @@ void requireProvider(const test::StandInRequest &request) {
 
     // Never an aws-chunked body: a checksum is a header or nothing
     REQUIRE(!request.has("x-amz-trailer"));
-    REQUIRE(request.header("content-encoding").find("aws-chunked") ==
-            Text::npos);
+    REQUIRE(request.header("content-encoding").find("aws-chunked") == Text::npos);
 }
 
 //-------------------------------------------------------------------------
 // Whether a request carries a checksum the SDK computed
 //-------------------------------------------------------------------------
 bool hasChecksum(const test::StandInRequest &request) {
-    if (request.has("content-md5") ||
-        request.has("x-amz-sdk-checksum-algorithm"))
-        return true;
+    if (request.has("content-md5") || request.has("x-amz-sdk-checksum-algorithm")) return true;
     for (const auto &[name, value] : request.headers)
         if (name.starts_with("x-amz-checksum-")) return true;
     return false;
@@ -262,9 +246,8 @@ bool hasChecksum(const test::StandInRequest &request) {
 //-------------------------------------------------------------------------
 // The requests of one kind, in arrival order
 //-------------------------------------------------------------------------
-std::vector<test::StandInRequest> requestsWhere(
-    const test::StandInProxy &provider,
-    const std::function<bool(const test::StandInRequest &)> &match) {
+std::vector<test::StandInRequest> requestsWhere(const test::StandInProxy &provider,
+                                                const std::function<bool(const test::StandInRequest &)> &match) {
     std::vector<test::StandInRequest> found;
     for (const auto &request : provider.requests())
         if (match(request)) found.push_back(request);
@@ -300,15 +283,12 @@ bool unverifiedRequest(int port) {
     bool sent = false;
     if (client != test::StandInProxy::NoSocket) boundIo(client);
     if (client != test::StandInProxy::NoSocket &&
-        ::connect(client, reinterpret_cast<sockaddr *>(&address), sizeof(address)) ==
-            0) {
+        ::connect(client, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0) {
         auto ssl = SSL_new(ctx);
         SSL_set_fd(ssl, (int)client);
-        const char request[] =
-            "GET /photos HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        const char request[] = "GET /photos HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         char reply[256];
-        sent = SSL_connect(ssl) == 1 &&
-               SSL_write(ssl, request, (int)sizeof(request) - 1) > 0 &&
+        sent = SSL_connect(ssl) == 1 && SSL_write(ssl, request, (int)sizeof(request) - 1) > 0 &&
                SSL_read(ssl, reply, sizeof(reply)) > 0;
         SSL_shutdown(ssl);
         SSL_free(ssl);
@@ -357,8 +337,7 @@ int closedPort() {
 //-------------------------------------------------------------------------
 Entry objectEntry(TextView path) {
     Url url;
-    REQUIRE_NO_ERROR(
-        Url::toUrl("rocketride.objstore"_itv, rocketride::store::Path{path}, url));
+    REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv, rocketride::store::Path{path}, url));
     Entry entry{url};
     entry.size(ObjectBody.size());
     return entry;
@@ -369,9 +348,7 @@ Entry objectEntry(TextView path) {
 ///		A reply with a status and no body, as a store answers a HEAD and as
 ///		one in front of a store answers anything it will not pass on
 //-------------------------------------------------------------------------
-test::StandInReply statusReply(int status) {
-    return test::StandInReply{status};
-}
+test::StandInReply statusReply(int status) { return test::StandInReply{status}; }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -379,8 +356,7 @@ test::StandInReply statusReply(int status) {
 ///		after the bucket but an optional "/"
 //-------------------------------------------------------------------------
 bool isHeadBucket(const test::StandInRequest &request) {
-    if (request.method != "HEAD" || !request.path.starts_with("/"))
-        return false;
+    if (request.method != "HEAD" || !request.path.starts_with("/")) return false;
     Text rest = request.path.substr(1);
     if (rest.ends_with("/")) rest.pop_back();
     return !rest.empty() && rest.find('/') == Text::npos;
@@ -404,11 +380,10 @@ bool isGetObject(const test::StandInRequest &request) {
 ///		<Code>, which the SDK reads into the error's type
 //-------------------------------------------------------------------------
 test::StandInReply s3Error(int status, TextView code) {
-    return test::StandInReply{
-        status,
-        {{"Content-Type", "application/xml"}},
-        _ts(R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)", code,
-            R"(</Code><Message>)", code, R"(</Message></Error>)")};
+    return test::StandInReply{status,
+                              {{"Content-Type", "application/xml"}},
+                              _ts(R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)", code, R"(</Code><Message>)",
+                                  code, R"(</Message></Error>)")};
 }
 
 //-------------------------------------------------------------------------
@@ -431,12 +406,10 @@ test::StandInProxy::Handler storeReply(test::StandInReply getReply) {
 /// @details
 ///		The GetObjects the stand-in received for an object (bucket/key)
 //-------------------------------------------------------------------------
-std::vector<test::StandInRequest> getObjects(const test::StandInProxy &provider,
-                                             TextView object) {
+std::vector<test::StandInRequest> getObjects(const test::StandInProxy &provider, TextView object) {
     const Text path = _ts("/", object);
-    return requestsWhere(provider, [&](const test::StandInRequest &request) {
-        return isGetObject(request) && request.path == path;
-    });
+    return requestsWhere(
+        provider, [&](const test::StandInRequest &request) { return isGetObject(request) && request.path == path; });
 }
 
 //-------------------------------------------------------------------------
@@ -456,8 +429,7 @@ TEST_CASE("objstore: lists a bucket at the provider, path style") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -496,13 +468,13 @@ TEST_CASE("objstore: lists a bucket at the provider, path style") {
     REQUIRE(served.asked()[0].node == TestNode.c_str());
 }
 
-TEST_CASE("objstore: the root lists the node's buckets, and no ListBuckets "
-          "leaves") {
+TEST_CASE(
+    "objstore: the root lists the node's buckets, and no ListBuckets "
+    "leaves") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -520,84 +492,74 @@ TEST_CASE("objstore: the root lists the node's buckets, and no ListBuckets "
 
     // A bucket the node does not list is refused, never asked for
     rocketride::store::Path other{"private/x"};
-    REQUIRE((*endpoint)->scanObjects(other, [](Entry &) -> Error {
-        return {};
-    }));
+    REQUIRE((*endpoint)->scanObjects(other, [](Entry &) -> Error { return {}; }));
 
     // Nothing left the node: no GET / (ListBuckets), no other bucket
     REQUIRE(provider.requests().empty());
 }
 
-TEST_CASE("objstore: an include path outside its buckets is refused before "
-          "anything leaves") {
+TEST_CASE(
+    "objstore: an include path outside its buckets is refused before "
+    "anything leaves") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     // An include path in a bucket buckets does not list
-    auto outside = jobFor(
-        objstoreService("source", R"({"include": ["private/*"]})"));
+    auto outside = jobFor(objstoreService("source", R"({"include": ["private/*"]})"));
     auto refused = sourceEndpoint(outside);
     REQUIRE(refused.hasCcode());
-    REQUIRE(refused.ccode().message().find(
-                "The include path 'private/*' is in the bucket 'private', "
-                "which is not in buckets") != Text::npos);
+    REQUIRE(refused.ccode().message().find("The include path 'private/*' is in the bucket 'private', "
+                                           "which is not in buckets") != Text::npos);
 
     // A pattern names no bucket
-    auto pattern = jobFor(
-        objstoreService("source", R"({"include": ["*/folder/*"]})"));
+    auto pattern = jobFor(objstoreService("source", R"({"include": ["*/folder/*"]})"));
     refused = sourceEndpoint(pattern);
     REQUIRE(refused.hasCcode());
-    REQUIRE(refused.ccode().message().find(
-                "is in the bucket '*', which is not in buckets") !=
-            Text::npos);
+    REQUIRE(refused.ccode().message().find("is in the bucket '*', which is not in buckets") != Text::npos);
 
     // No buckets listed at all
-    auto none = jobFor(
-        objstoreService("source", R"({"buckets": [], "include": []})"));
+    auto none = jobFor(objstoreService("source", R"({"buckets": [], "include": []})"));
     refused = sourceEndpoint(none);
     REQUIRE(refused.hasCcode());
-    REQUIRE(refused.ccode().message().find("No bucket is listed in buckets") !=
-            Text::npos);
+    REQUIRE(refused.ccode().message().find("No bucket is listed in buckets") != Text::npos);
 
     REQUIRE(provider.requests().empty());
 }
 
-TEST_CASE("objstore: HTTPS_PROXY and HTTP_PROXY in the environment are "
-          "ignored") {
+TEST_CASE(
+    "objstore: HTTPS_PROXY and HTTP_PROXY in the environment are "
+    "ignored") {
     using namespace objstoreTest;
     // THE NODE TALKS TO ITS STORE ITSELF, so a proxy variable in the
     // engine's environment must not take its traffic. The trap answers
     // everything with a 502 it could not have got from the store, and the
     // store's own stand-in answers properly: the scan succeeding, and the
     // trap seeing nothing, is the proof
-    test::StandInProxy trap{[](const test::StandInRequest &) {
-        return test::StandInReply{502, {}, "the environment's proxy"};
-    }};
+    test::StandInProxy trap{
+        [](const test::StandInRequest &) { return test::StandInReply{502, {}, "the environment's proxy"}; }};
     REQUIRE(trap);
     test::EnvironmentProxy environment{trap.url()};
 
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
     rocketride::store::Path path{"photos/2024"};
-    REQUIRE_NO_ERROR(
-        (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
+    REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
 
     REQUIRE_FALSE(provider.requests().empty());
     REQUIRE(trap.requests().empty());
 }
 
-TEST_CASE("objstore: a connection's CA is read, and what it means on this "
-          "platform is said") {
+TEST_CASE(
+    "objstore: a connection's CA is read, and what it means on this "
+    "platform is said") {
     using namespace objstoreTest;
     // WHAT THIS PLATFORM DOES WITH A CA, asserted rather than assumed. On
     // Windows this SDK build ships only the WinHTTP client, where caFile
@@ -622,19 +584,18 @@ TEST_CASE("objstore: a connection's CA is read, and what it means on this "
         auto endpoint = sourceEndpoint(job);
         if (endpoint.hasCcode()) return endpoint.ccode();
         rocketride::store::Path path{"photos/2024"};
-        return (*endpoint)->scanObjects(path,
-                                        [](Entry &) -> Error { return {}; });
+        return (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
     };
 
     SECTION("a CA that cannot be read is refused, wherever it would apply") {
         auto fields = s3Connection(provider.url());
-        fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
-                                  "-----END CERTIFICATE-----\n";
+        fields["caCertificate"] =
+            "-----BEGIN CERTIFICATE-----\nAAAA\n"
+            "-----END CERTIFICATE-----\n";
         const auto refused = open(std::move(fields));
         REQUIRE(refused);
         INFO(refused.message());
-        REQUIRE(refused.message().find("no certificate that could be read") !=
-                Text::npos);
+        REQUIRE(refused.message().find("no certificate that could be read") != Text::npos);
         REQUIRE(provider.requests().empty());
     }
 
@@ -648,8 +609,9 @@ TEST_CASE("objstore: a connection's CA is read, and what it means on this "
         REQUIRE_FALSE(provider.requests().empty());
     }
 
-    SECTION("A STORED OFF SWITCH SAVES NOTHING: the damaged CA is still "
-            "refused") {
+    SECTION(
+        "A STORED OFF SWITCH SAVES NOTHING: the damaged CA is still "
+        "refused") {
         provider.clear();
         auto fields = s3Connection(provider.url());
         // A row saved before the off switch was removed can still carry
@@ -658,21 +620,22 @@ TEST_CASE("objstore: a connection's CA is read, and what it means on this "
         // start - and now nothing reads it, so the certificate below is
         // refused exactly as it would be with no key present
         fields["verifyCertificate"] = false;
-        fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
-                                  "-----END CERTIFICATE-----\n";
+        fields["caCertificate"] =
+            "-----BEGIN CERTIFICATE-----\nAAAA\n"
+            "-----END CERTIFICATE-----\n";
         const auto refused = open(std::move(fields));
         REQUIRE(refused);
         INFO(refused.message());
-        REQUIRE(refused.message().find("CA certificate (optional)")
-                != Text::npos);
+        REQUIRE(refused.message().find("CA certificate (optional)") != Text::npos);
         // AND NO REQUEST WAS MADE: the refusal happens while the client is
         // built, so the store is never reached with trust left unsettled
         REQUIRE(provider.requests().empty());
     }
 }
 
-TEST_CASE("objstore: the credential request names the binding when one is "
-          "current, and is refused without one") {
+TEST_CASE(
+    "objstore: the credential request names the binding when one is "
+    "current, and is refused without one") {
     using namespace objstoreTest;
     // THE OTHER HALF OF THE CREDENTIAL CALL, in the ordinary suite: it
     // needs no store, because
@@ -687,8 +650,7 @@ TEST_CASE("objstore: the credential request names the binding when one is "
     const auto noObject = [](Entry &) -> Error { return {}; };
 
     SECTION("with a binding current, the fetch is served and carries it") {
-        test::CredentialStandIn served{
-            {{ConnectionType, s3Connection(provider.url())}}};
+        test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
         served.requireBinding(true);
 
         auto job = jobFor(objstoreService("source"));
@@ -709,8 +671,7 @@ TEST_CASE("objstore: the credential request names the binding when one is "
     }
 
     SECTION("with none, the fetch is refused and nothing leaves") {
-        test::CredentialStandIn served{
-            {{ConnectionType, s3Connection(provider.url())}}};
+        test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
         served.requireBinding(true);
 
         auto job = jobFor(objstoreService("source"));
@@ -727,8 +688,9 @@ TEST_CASE("objstore: the credential request names the binding when one is "
     }
 }
 
-TEST_CASE("objstore: a credential the node cannot use fails the open, and "
-          "nothing leaves") {
+TEST_CASE(
+    "objstore: a credential the node cannot use fails the open, and "
+    "nothing leaves") {
     using namespace objstoreTest;
     // THE NODE FAILS CLOSED on every answer it cannot build a client
     // from: a refusal, a reply in a shape it does not expect, and no
@@ -746,8 +708,7 @@ TEST_CASE("objstore: a credential the node cannot use fails the open, and "
         // fetches when it first needs a client rather than at the open
         // (the azure node fetches at the open), so the refusal arrives on
         // the first operation
-        test::CredentialStandIn served{
-            {{"other", s3Connection(provider.url())}}};
+        test::CredentialStandIn served{{{"other", s3Connection(provider.url())}}};
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         REQUIRE_NO_ERROR(endpoint);
@@ -760,22 +721,16 @@ TEST_CASE("objstore: a credential the node cannot use fails the open, and "
     }
 
     SECTION("a reply in a shape the node cannot read") {
-        const std::vector<std::pair<const char *, test::CredentialStandIn::Shape>>
-            shapes{
-                {"no fields at all",
-                 test::CredentialStandIn::Shape::NoFields},
-                {"fields that are not an object",
-                 test::CredentialStandIn::Shape::FieldsNotDict},
-                {"fields that hold nothing",
-                 test::CredentialStandIn::Shape::EmptyFields},
-                {"every field of the wrong type",
-                 test::CredentialStandIn::Shape::WrongTypes},
-            };
+        const std::vector<std::pair<const char *, test::CredentialStandIn::Shape>> shapes{
+            {"no fields at all", test::CredentialStandIn::Shape::NoFields},
+            {"fields that are not an object", test::CredentialStandIn::Shape::FieldsNotDict},
+            {"fields that hold nothing", test::CredentialStandIn::Shape::EmptyFields},
+            {"every field of the wrong type", test::CredentialStandIn::Shape::WrongTypes},
+        };
         for (const auto &[what, shape] : shapes) {
             INFO(what);
             provider.clear();
-            test::CredentialStandIn served{
-                {{ConnectionType, s3Connection(provider.url())}}};
+            test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
             served.shape(shape);
 
             auto job = jobFor(objstoreService("source"));
@@ -809,21 +764,22 @@ TEST_CASE("objstore: a credential the node cannot use fails the open, and "
     }
 }
 
-TEST_CASE("objstore: no refusal message carries the connection's key, "
-          "secret or session token") {
+TEST_CASE(
+    "objstore: no refusal message carries the connection's key, "
+    "secret or session token") {
     using namespace objstoreTest;
     // WHAT A PERSON READS MUST NAME FIELDS, NEVER VALUES. Every refusal
     // this suite can provoke is collected and searched for each of the
     // connection's own secrets
     test::StandInProxy provider{[](const test::StandInRequest &) {
-        return test::StandInReply{403, {{"Content-Type", "application/xml"}},
+        return test::StandInReply{403,
+                                  {{"Content-Type", "application/xml"}},
                                   "<?xml version=\"1.0\"?><Error>"
                                   "<Code>SignatureDoesNotMatch</Code>"
                                   "<Message>refused</Message></Error>"};
     }};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url(), true)}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url(), true)}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -833,9 +789,7 @@ TEST_CASE("objstore: no refusal message carries the connection's key, "
 
     std::vector<Text> said;
     rocketride::store::Path path{"photos/2024"};
-    said.push_back((*endpoint)
-                       ->scanObjects(path, [](Entry &) -> Error { return {}; })
-                       .message());
+    said.push_back((*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }).message());
     auto entry = objectEntry("photos/2024/a.txt");
     said.push_back((*pipe)->removeObject(entry).message());
     auto stat = (*pipe)->stat(entry);
@@ -852,8 +806,9 @@ TEST_CASE("objstore: no refusal message carries the connection's key, "
     }
 }
 
-TEST_CASE("objstore: the endpoint's scheme decides whether traffic is "
-          "encrypted, and its case does not") {
+TEST_CASE(
+    "objstore: the endpoint's scheme decides whether traffic is "
+    "encrypted, and its case does not") {
     using namespace objstoreTest;
     // AN ENDPOINT'S SCHEME IS READ WITHOUT CASE. It used to be a literal
     // "https://" prefix test, so an endpoint saved as "HTTPS://host" - which
@@ -884,16 +839,14 @@ TEST_CASE("objstore: the endpoint's scheme decides whether traffic is "
     for (const auto &form : forms) {
         INFO(form.what);
         provider.clear();
-        test::CredentialStandIn served{
-            {{ConnectionType, s3Connection(form.endpoint)}}};
+        test::CredentialStandIn served{{{ConnectionType, s3Connection(form.endpoint)}}};
 
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         REQUIRE_NO_ERROR(endpoint);
 
         rocketride::store::Path path{"photos/2024"};
-        const auto scanned = (*endpoint)->scanObjects(
-            path, [](Entry &) -> Error { return {}; });
+        const auto scanned = (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
 
         if (form.reaches) {
             // Read as http: the plain stand-in answers it
@@ -909,8 +862,9 @@ TEST_CASE("objstore: the endpoint's scheme decides whether traffic is "
     }
 }
 
-TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
-          "path that names no bucket") {
+TEST_CASE(
+    "objstore: an endpoint that names no host is refused, and so is a "
+    "path that names no bucket") {
     using namespace objstoreTest;
     // TWO WAYS TO END UP WITH NOTHING, each of which used to become a
     // request. An endpoint that is only a scheme left the SDK with an
@@ -962,8 +916,7 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
         for (const auto &[where, says] : refusals) {
             INFO(where);
             provider.clear();
-            test::CredentialStandIn served{
-                {{ConnectionType, s3Connection(where)}}};
+            test::CredentialStandIn served{{{ConnectionType, s3Connection(where)}}};
 
             auto job = jobFor(objstoreService("source"));
             auto endpoint = sourceEndpoint(job);
@@ -986,21 +939,15 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
         // host before it - 169.254.169.254 is the cloud metadata address,
         // which is the reason to care
         const std::vector<std::pair<Text, const char *>> bytes{
-            {Text{"http://169.254.169.254"} + Text(1, char{0}) +
-                 Text{".example.com"},
-             "cannot be in an address"},
-            {Text{"http://host"} + Text(1, char{1}) + Text{"name"},
-             "cannot be in an address"},
-            {Text{"http://host"} + Text(1, char{9}) + Text{"name"},
-             "cannot be in an address"},
-            {Text{"http://host"} + Text(1, char{127}) + Text{"name"},
-             "cannot be in an address"},
+            {Text{"http://169.254.169.254"} + Text(1, char{0}) + Text{".example.com"}, "cannot be in an address"},
+            {Text{"http://host"} + Text(1, char{1}) + Text{"name"}, "cannot be in an address"},
+            {Text{"http://host"} + Text(1, char{9}) + Text{"name"}, "cannot be in an address"},
+            {Text{"http://host"} + Text(1, char{127}) + Text{"name"}, "cannot be in an address"},
         };
         for (const auto &[where, says] : bytes) {
             INFO(where.size() << " bytes");
             provider.clear();
-            test::CredentialStandIn served{
-                {{ConnectionType, s3Connection(where)}}};
+            test::CredentialStandIn served{{{ConnectionType, s3Connection(where)}}};
 
             auto job = jobFor(objstoreService("source"));
             auto endpoint = sourceEndpoint(job);
@@ -1024,8 +971,7 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
         const Text plain = provider.url();
         provider.clear();
         {
-            test::CredentialStandIn served{
-                {{ConnectionType, s3Connection(_ts("  ", plain))}}};
+            test::CredentialStandIn served{{{ConnectionType, s3Connection(_ts("  ", plain))}}};
             auto job = jobFor(objstoreService("source"));
             auto endpoint = sourceEndpoint(job);
             REQUIRE_NO_ERROR(endpoint);
@@ -1035,8 +981,7 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
         {
             // An IPv6 literal with a port: nothing listens there, so the
             // scan fails - but it must fail at the STORE, not at the parse
-            test::CredentialStandIn served{
-                {{ConnectionType, s3Connection("http://[::1]:9")}}};
+            test::CredentialStandIn served{{{ConnectionType, s3Connection("http://[::1]:9")}}};
             auto job = jobFor(objstoreService("source"));
             auto endpoint = sourceEndpoint(job);
             REQUIRE_NO_ERROR(endpoint);
@@ -1044,14 +989,12 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
             REQUIRE(failed);
             INFO(failed.message());
             REQUIRE(failed.message().find("names no") == Text::npos);
-            REQUIRE(failed.message().find("could not be reached") !=
-                    Text::npos);
+            REQUIRE(failed.message().find("could not be reached") != Text::npos);
         }
     }
 
     SECTION("a path with no bucket, on every operation that takes one") {
-        test::CredentialStandIn served{
-            {{ConnectionType, s3Connection(provider.url())}}};
+        test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         REQUIRE_NO_ERROR(endpoint);
@@ -1060,8 +1003,7 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
 
         // An entry whose url has no path segment at all
         Url url;
-        REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv,
-                                    rocketride::store::Path{""}, url));
+        REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv, rocketride::store::Path{""}, url));
         Entry empty{url};
 
         auto stat = (*pipe)->stat(empty);
@@ -1082,8 +1024,9 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
     }
 }
 
-TEST_CASE("objstore: one mapping for every call, over status, body and a "
-          "transport failure") {
+TEST_CASE(
+    "objstore: one mapping for every call, over status, body and a "
+    "transport failure") {
     using namespace objstoreTest;
     // THE CODE COMES FROM THE STATUS, for every operation. It used to
     // start at RequestFailed and only ever become OutOfRange, so a 403
@@ -1121,14 +1064,10 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
         INFO(answer.what);
         const Text body{answer.body};
         test::StandInProxy provider{[&](const test::StandInRequest &) {
-            return test::StandInReply{
-                answer.status,
-                {{"Content-Type", "application/xml"}},
-                body};
+            return test::StandInReply{answer.status, {{"Content-Type", "application/xml"}}, body};
         }};
         REQUIRE(provider);
-        test::CredentialStandIn served{
-            {{ConnectionType, s3Connection(provider.url())}}};
+        test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
@@ -1139,8 +1078,7 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
 
         // A LIST
         rocketride::store::Path path{"photos/2024"};
-        const auto list = (*endpoint)->scanObjects(
-            path, [](Entry &) -> Error { return {}; });
+        const auto list = (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
         REQUIRE(list);
         INFO(list.message());
         REQUIRE(list.code() == answer.code);
@@ -1170,11 +1108,10 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
                 "mode": "target", "key": "rocketride.null://Null",
                 "name": "Null", "parameters": {}})")
                                       .value());
-            auto nullTarget = IServiceEndpoint::getTargetEndpoint(
-                {.jobConfig = nullJob,
-                 .taskConfig = nullJob["config"],
-                 .serviceConfig = nullJob["config"]["service"],
-                 .openMode = OPEN_MODE::TARGET});
+            auto nullTarget = IServiceEndpoint::getTargetEndpoint({.jobConfig = nullJob,
+                                                                   .taskConfig = nullJob["config"],
+                                                                   .serviceConfig = nullJob["config"]["service"],
+                                                                   .openMode = OPEN_MODE::TARGET});
             REQUIRE_NO_ERROR(nullTarget);
             auto nullPipe = (*nullTarget)->getPipe();
             REQUIRE_NO_ERROR(nullPipe);
@@ -1201,16 +1138,14 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
         // completion code, and the call returns success), which is its own
         // design and not this PR's; what this asserts is the CODE that
         // design carries, from the same mapping as every other call
-        auto target = objstoreService(
-            "target",
-            R"({"parameters": {"storePath": "archive"},
+        auto target = objstoreService("target",
+                                      R"({"parameters": {"storePath": "archive"},
                 "buckets": ["archive"], "include": []})");
         auto targetJob = jobFor(target);
-        auto targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = targetJob,
-             .taskConfig = targetJob["config"],
-             .serviceConfig = targetJob["config"]["service"],
-             .openMode = OPEN_MODE::TARGET});
+        auto targetEndpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = targetJob,
+                                                                   .taskConfig = targetJob["config"],
+                                                                   .serviceConfig = targetJob["config"]["service"],
+                                                                   .openMode = OPEN_MODE::TARGET});
         REQUIRE_NO_ERROR(targetEndpoint);
         auto targetPipe = (*targetEndpoint)->getPipe();
         REQUIRE_NO_ERROR(targetPipe);
@@ -1224,8 +1159,9 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
     }
 }
 
-TEST_CASE("objstore: every operation that names a bucket refuses one the node "
-          "does not list, and sends nothing") {
+TEST_CASE(
+    "objstore: every operation that names a bucket refuses one the node "
+    "does not list, and sends nothing") {
     using namespace objstoreTest;
     // THE CHECK IS PER OPERATION, not only on the paths that produce
     // entries. The scan and the include paths were already refused; a stat,
@@ -1239,8 +1175,7 @@ TEST_CASE("objstore: every operation that names a bucket refuses one the node "
     // recorded NO request
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -1255,8 +1190,7 @@ TEST_CASE("objstore: every operation that names a bucket refuses one the node "
         auto refused = (*pipe)->stat(outside);
         REQUIRE(refused.hasCcode());
         INFO(refused.ccode().message());
-        REQUIRE(refused.ccode().message().find("'private' is not in buckets") !=
-                Text::npos);
+        REQUIRE(refused.ccode().message().find("'private' is not in buckets") != Text::npos);
     }
 
     SECTION("a read") {
@@ -1266,11 +1200,10 @@ TEST_CASE("objstore: every operation that names a bucket refuses one the node "
             "mode": "target", "key": "rocketride.null://Null", "name": "Null",
             "parameters": {}})")
                                   .value());
-        auto target = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = nullJob,
-             .taskConfig = nullJob["config"],
-             .serviceConfig = nullJob["config"]["service"],
-             .openMode = OPEN_MODE::TARGET});
+        auto target = IServiceEndpoint::getTargetEndpoint({.jobConfig = nullJob,
+                                                           .taskConfig = nullJob["config"],
+                                                           .serviceConfig = nullJob["config"]["service"],
+                                                           .openMode = OPEN_MODE::TARGET});
         REQUIRE_NO_ERROR(target);
         auto targetPipe = (*target)->getPipe();
         REQUIRE_NO_ERROR(targetPipe);
@@ -1278,34 +1211,29 @@ TEST_CASE("objstore: every operation that names a bucket refuses one the node "
         const auto refused = (*pipe)->renderObject(*targetPipe, outside);
         REQUIRE(refused);
         INFO(refused.message());
-        REQUIRE(refused.message().find("'private' is not in buckets") !=
-                Text::npos);
+        REQUIRE(refused.message().find("'private' is not in buckets") != Text::npos);
     }
 
     SECTION("a remove") {
         const auto refused = (*pipe)->removeObject(outside);
         REQUIRE(refused);
         INFO(refused.message());
-        REQUIRE(refused.message().find("'private' is not in buckets") !=
-                Text::npos);
+        REQUIRE(refused.message().find("'private' is not in buckets") != Text::npos);
     }
 
     SECTION("a change check") {
         auto refused = (*pipe)->checkChanged(outside);
         REQUIRE(refused);
         INFO(refused.message());
-        REQUIRE(refused.message().find("'private' is not in buckets") !=
-                Text::npos);
+        REQUIRE(refused.message().find("'private' is not in buckets") != Text::npos);
     }
 
     SECTION("a scan") {
         rocketride::store::Path path{"private"};
-        const auto refused =
-            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
+        const auto refused = (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
         REQUIRE(refused);
         INFO(refused.message());
-        REQUIRE(refused.message().find("'private' is not in buckets") !=
-                Text::npos);
+        REQUIRE(refused.message().find("'private' is not in buckets") != Text::npos);
     }
 
     // NOTHING LEFT, in every section
@@ -1328,13 +1256,12 @@ TEST_CASE(
     // reads them (#3844) and there is no proxy to send them
     using namespace objstoreTest;
     test::StandInProxy provider{[](const test::StandInRequest &) {
-        return test::StandInReply{
-            403,
-            {{"Content-Type", "application/xml"}},
-            R"(<?xml version="1.0" encoding="UTF-8"?><Error>)"
-            R"(<Code>SignatureDoesNotMatch</Code>)"
-            R"(<Message>The request signature we calculated does not match)"
-            R"(</Message></Error>)"};
+        return test::StandInReply{403,
+                                  {{"Content-Type", "application/xml"}},
+                                  R"(<?xml version="1.0" encoding="UTF-8"?><Error>)"
+                                  R"(<Code>SignatureDoesNotMatch</Code>)"
+                                  R"(<Message>The request signature we calculated does not match)"
+                                  R"(</Message></Error>)"};
     }};
     REQUIRE(provider);
 
@@ -1342,18 +1269,15 @@ TEST_CASE(
 
     // The store's own refusal of the signature
     {
-        test::CredentialStandIn served{
-            {{ConnectionType, s3Connection(provider.url())}}};
+        test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         REQUIRE_NO_ERROR(endpoint);
         rocketride::store::Path path{"docs"};
         auto signature = (*endpoint)->scanObjects(path, noObject);
         REQUIRE(signature);
-        REQUIRE(signature.message().find("SignatureDoesNotMatch") !=
-                Text::npos);
-        REQUIRE(signature.message().find("access key and secret") !=
-                Text::npos);
+        REQUIRE(signature.message().find("SignatureDoesNotMatch") != Text::npos);
+        REQUIRE(signature.message().find("access key and secret") != Text::npos);
         REQUIRE(signature.message().find("its region") != Text::npos);
         REQUIRE(signature.message().find("InvalidSecretKey") == Text::npos);
         REQUIRE(provider.requests().size() == 1);
@@ -1364,9 +1288,7 @@ TEST_CASE(
     // status. A second stand-in, because the endpoint a connection serves
     // is read once per client
     {
-        test::CredentialStandIn silent{
-            {{ConnectionType,
-              s3Connection(_ts("http://127.0.0.1:", closedPort()))}}};
+        test::CredentialStandIn silent{{{ConnectionType, s3Connection(_ts("http://127.0.0.1:", closedPort()))}}};
         auto deadJob = jobFor(objstoreService("source"));
         auto deadEndpoint = sourceEndpoint(deadJob);
         REQUIRE_NO_ERROR(deadEndpoint);
@@ -1380,27 +1302,24 @@ TEST_CASE(
         REQUIRE(unreachable.code() == Ec::RequestFailed);
         REQUIRE(unreachable.message().find("The S3 store could not be "
                                            "reached") != Text::npos);
-        REQUIRE(unreachable.message().find("For a store behind a private CA") !=
-                Text::npos);
+        REQUIRE(unreachable.message().find("For a store behind a private CA") != Text::npos);
         // AND NOT THE OFF SWITCH, which the advice named until this
         // release: it is gone, so the sentence says so rather than
         // sending a person to a field that is no longer there
-        REQUIRE(unreachable.message().find("Verify the store's certificate") ==
-                Text::npos);
-        REQUIRE(unreachable.message().find(
-                    "verification can no longer be turned off") != Text::npos);
+        REQUIRE(unreachable.message().find("Verify the store's certificate") == Text::npos);
+        REQUIRE(unreachable.message().find("verification can no longer be turned off") != Text::npos);
     }
 }
 
-TEST_CASE("objstore: gets an object from the provider, its session token "
-          "signed in") {
+TEST_CASE(
+    "objstore: gets an object from the provider, its session token "
+    "signed in") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
     // This connection carries a session token, so the request must too:
     // temporary keys are useless without it
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url(), true)}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url(), true)}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -1411,18 +1330,14 @@ TEST_CASE("objstore: gets an object from the provider, its session token "
     targetJob["taskId"] = job["taskId"];
     targetJob["config"] = json::ValueType::objectValue;
     auto target = IServiceEndpoint::getTargetEndpoint(
-        {.jobConfig = targetJob,
-         .taskConfig = targetJob["config"],
-         .openMode = OPEN_MODE::TARGET});
+        {.jobConfig = targetJob, .taskConfig = targetJob["config"], .openMode = OPEN_MODE::TARGET});
     REQUIRE_NO_ERROR(target);
 
     // The key travels as written, under /<bucket>. (The leading-slash
     // MUST is proved by the list test's prefix: the SDK drops an empty path
     // segment itself, so a GET passed on the old code too)
     Url url;
-    REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv,
-                                rocketride::store::Path{"photos/2024/a.txt"},
-                                url));
+    REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv, rocketride::store::Path{"photos/2024/a.txt"}, url));
     Entry entry{url};
     entry.size(ObjectBody.size());
 
@@ -1437,9 +1352,7 @@ TEST_CASE("objstore: gets an object from the provider, its session token "
     (*endpoint)->putPipe(*sourcePipe);
     REQUIRE(!entry.objectFailed());
 
-    auto gets = requestsWhere(provider, [](const test::StandInRequest &r) {
-        return r.method == "GET";
-    });
+    auto gets = requestsWhere(provider, [](const test::StandInRequest &r) { return r.method == "GET"; });
     REQUIRE(gets.size() == 1);
     requireProvider(gets[0]);
     REQUIRE(gets[0].path == "/photos/2024/a.txt");
@@ -1453,13 +1366,11 @@ TEST_CASE("objstore: puts and tags an object at the provider") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     // A target endpoint storing into the bucket archive
-    auto service = objstoreService(
-        "target",
-        R"({"parameters": {"storePath": "archive"}, "buckets": ["archive"],
+    auto service = objstoreService("target",
+                                   R"({"parameters": {"storePath": "archive"}, "buckets": ["archive"],
             "include": []})");
     json::Value config;
     config["config"]["service"] = service;
@@ -1477,9 +1388,8 @@ TEST_CASE("objstore: puts and tags an object at the provider") {
     for (const auto &request : provider.requests()) requireProvider(request);
 
     // One PutObject: a plain body, exactly the object, with no checksum
-    auto puts = requestsWhere(provider, [](const test::StandInRequest &r) {
-        return r.method == "PUT" && !r.params().count("tagging");
-    });
+    auto puts = requestsWhere(
+        provider, [](const test::StandInRequest &r) { return r.method == "PUT" && !r.params().count("tagging"); });
     REQUIRE(puts.size() == 1);
     REQUIRE(puts[0].path.starts_with("/archive/"));
     REQUIRE(puts[0].path.ends_with("report.txt"));
@@ -1488,13 +1398,11 @@ TEST_CASE("objstore: puts and tags an object at the provider") {
 
     // Its tags read, then written. PutObjectTagging requires a checksum:
     // sent as a header over the plain XML body, never in a trailer
-    auto tagReads = requestsWhere(provider, [](const test::StandInRequest &r) {
-        return r.method == "GET" && r.params().count("tagging");
-    });
+    auto tagReads = requestsWhere(
+        provider, [](const test::StandInRequest &r) { return r.method == "GET" && r.params().count("tagging"); });
     REQUIRE(tagReads.size() == 1);
-    auto tagWrites = requestsWhere(provider, [](const test::StandInRequest &r) {
-        return r.method == "PUT" && r.params().count("tagging");
-    });
+    auto tagWrites = requestsWhere(
+        provider, [](const test::StandInRequest &r) { return r.method == "PUT" && r.params().count("tagging"); });
     REQUIRE(tagWrites.size() == 1);
     REQUIRE(tagWrites[0].path == puts[0].path);
     REQUIRE(tagWrites[0].body.find("<Tagging") != Text::npos);
@@ -1505,12 +1413,10 @@ TEST_CASE("objstore: a multipart upload to the provider") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
-    auto service = objstoreService(
-        "target",
-        R"({"parameters": {"storePath": "archive"}, "buckets": ["archive"],
+    auto service = objstoreService("target",
+                                   R"({"parameters": {"storePath": "archive"}, "buckets": ["archive"],
             "include": []})");
     json::Value config;
     config["config"]["service"] = service;
@@ -1536,15 +1442,13 @@ TEST_CASE("objstore: a multipart upload to the provider") {
     for (const auto &request : provider.requests()) requireProvider(request);
 
     // Started, two parts, completed
-    auto starts = requestsWhere(provider, [](const test::StandInRequest &r) {
-        return r.method == "POST" && r.params().count("uploads");
-    });
+    auto starts = requestsWhere(
+        provider, [](const test::StandInRequest &r) { return r.method == "POST" && r.params().count("uploads"); });
     REQUIRE(starts.size() == 1);
     REQUIRE(starts[0].path.starts_with("/archive/"));
 
-    auto parts = requestsWhere(provider, [](const test::StandInRequest &r) {
-        return r.method == "PUT" && r.params().count("partNumber");
-    });
+    auto parts = requestsWhere(
+        provider, [](const test::StandInRequest &r) { return r.method == "PUT" && r.params().count("partNumber"); });
     REQUIRE(parts.size() == 2);
     REQUIRE(parts[0].params()["partNumber"] == "1");
     REQUIRE(parts[0].params()["uploadId"] == "upload-1");
@@ -1557,9 +1461,8 @@ TEST_CASE("objstore: a multipart upload to the provider") {
         REQUIRE(!hasChecksum(part));
     }
 
-    auto completes = requestsWhere(provider, [](const test::StandInRequest &r) {
-        return r.method == "POST" && r.params().count("uploadId");
-    });
+    auto completes = requestsWhere(
+        provider, [](const test::StandInRequest &r) { return r.method == "POST" && r.params().count("uploadId"); });
     REQUIRE(completes.size() == 1);
     REQUIRE(completes[0].params()["uploadId"] == "upload-1");
     REQUIRE(completes[0].body.find("<PartNumber>1</PartNumber>") != Text::npos);
@@ -1575,16 +1478,13 @@ TEST_CASE("objstore: the store's TLS is verified") {
     // The store over TLS, with a certificate nobody trusts, and a
     // connection that names no CA of its own and asks for verification (the
     // field's default)
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(tls.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(tls.url())}}};
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
     rocketride::store::Path path{"photos"};
-    REQUIRE((*endpoint)->scanObjects(path, [](Entry &) -> Error {
-        return {};
-    }));
+    REQUIRE((*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
 
     // The client reached the listener and refused its certificate: a
     // handshake began, and no request was ever sent
@@ -1598,8 +1498,9 @@ TEST_CASE("objstore: the store's TLS is verified") {
     REQUIRE(tls.requests() == 1);
 }
 
-TEST_CASE("objstore: a connection that still holds the off switch meets a "
-          "store the engine does not trust") {
+TEST_CASE(
+    "objstore: a connection that still holds the off switch meets a "
+    "store the engine does not trust") {
     using namespace objstoreTest;
     // THE STORED KEY, END TO END. A row saved before the off switch was
     // removed still carries `verifyCertificate: false`, because a served
@@ -1624,9 +1525,7 @@ TEST_CASE("objstore: a connection that still holds the off switch meets a "
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         if (endpoint.hasCcode()) return endpoint.ccode();
-        return (*endpoint)->scanObjects(path, [](Entry &) -> Error {
-            return {};
-        });
+        return (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
     };
 
     SECTION("the off switch turns nothing off any more") {
@@ -1647,14 +1546,11 @@ TEST_CASE("objstore: a connection that still holds the off switch meets a "
         // advice has to say the switch is gone and name the field that
         // works instead - which differs by platform for this node
         REQUIRE(refused.message().find("could not be reached") != Text::npos);
-        REQUIRE(refused.message().find(
-                    "verification can no longer be turned off") != Text::npos);
+        REQUIRE(refused.message().find("verification can no longer be turned off") != Text::npos);
 #if ROCKETRIDE_PLAT_WIN
-        REQUIRE(refused.message().find("Windows certificate store")
-                != Text::npos);
+        REQUIRE(refused.message().find("Windows certificate store") != Text::npos);
 #else
-        REQUIRE(refused.message().find("CA certificate (optional)")
-                != Text::npos);
+        REQUIRE(refused.message().find("CA certificate (optional)") != Text::npos);
 #endif
     }
 
@@ -1673,8 +1569,7 @@ TEST_CASE("objstore: a connection that still holds the off switch meets a "
         // the off switch, not something this change took away
         REQUIRE(answered);
         INFO(answered.message());
-        REQUIRE(answered.message().find("Windows certificate store")
-                != Text::npos);
+        REQUIRE(answered.message().find("Windows certificate store") != Text::npos);
         REQUIRE(tls.requests() == 0);
 #else
         // ELSEWHERE: the CA is trusted BESIDE the engine's roots and the
@@ -1686,13 +1581,13 @@ TEST_CASE("objstore: a connection that still holds the off switch meets a "
     }
 }
 
-TEST_CASE("objstore: stat calls an object deleted only on the store's own "
-          "404") {
+TEST_CASE(
+    "objstore: stat calls an object deleted only on the store's own "
+    "404") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -1724,8 +1619,7 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     auto afterDelete = objectEntry("docs/e.txt");
     result = (*pipe)->stat(afterDelete);
     REQUIRE(result.hasCcode());
-    REQUIRE(result.ccode().message().find("'docs' was not found") !=
-            Text::npos);
+    REQUIRE(result.ccode().message().find("'docs' was not found") != Text::npos);
 
     // The same bare 404 in a bucket that is gone: an error, never every
     // object in it deleted, asked for each object
@@ -1734,8 +1628,7 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
         auto inMissing = objectEntry(name);
         result = (*pipe)->stat(inMissing);
         REQUIRE(result.hasCcode());
-        REQUIRE(result.ccode().message().find("'photos' was not found") !=
-                Text::npos);
+        REQUIRE(result.ccode().message().find("'photos' was not found") != Text::npos);
         REQUIRE(getObjects(provider, name).size() == 1);
     }
 
@@ -1748,9 +1641,7 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     // store's 5xx
     for (const auto status : {404, 400, 401, 403, 503}) {
         INFO(_ts("HTTP ", status).c_str());
-        provider.reply([status](const test::StandInRequest &) {
-            return statusReply(status);
-        });
+        provider.reply([status](const test::StandInRequest &) { return statusReply(status); });
         result = (*pipe)->stat(entry);
         REQUIRE(result.hasCcode());
     }
@@ -1765,9 +1656,7 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     // No response at all: an error too. The connection's endpoint is a
     // port nothing listens on, served by a stand-in of its own
     {
-        test::CredentialStandIn silent{
-            {{ConnectionType,
-              s3Connection(_ts("http://127.0.0.1:", closedPort()))}}};
+        test::CredentialStandIn silent{{{ConnectionType, s3Connection(_ts("http://127.0.0.1:", closedPort()))}}};
         auto deadJob = jobFor(objstoreService("source"));
         auto deadEndpoint = sourceEndpoint(deadJob);
         REQUIRE_NO_ERROR(deadEndpoint);
@@ -1790,8 +1679,7 @@ TEST_CASE(
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -1811,12 +1699,11 @@ TEST_CASE(
     };
 
     SECTION("206, its first byte: there, not deleted") {
-        provider.reply(storeReply(test::StandInReply{
-            206,
-            {{"Content-Type", "text/plain"},
-             {"ETag", "\"e1\""},
-             {"Content-Range", _ts("bytes 0-0/", ObjectBody.size())}},
-            ObjectBody.substr(0, 1)}));
+        provider.reply(storeReply(test::StandInReply{206,
+                                                     {{"Content-Type", "text/plain"},
+                                                      {"ETag", "\"e1\""},
+                                                      {"Content-Range", _ts("bytes 0-0/", ObjectBody.size())}},
+                                                     ObjectBody.substr(0, 1)}));
         auto result = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(result);
         REQUIRE(result.value() == false);
@@ -1843,16 +1730,14 @@ TEST_CASE(
         provider.reply(storeReply(s3Error(404, "NoSuchBucket")));
         auto result = (*pipe)->stat(entry);
         REQUIRE(result.hasCcode());
-        REQUIRE(result.ccode().message().find("'docs' was not found") !=
-                Text::npos);
+        REQUIRE(result.ccode().message().find("'docs' was not found") != Text::npos);
         requireOneRangedGet();
     }
 
     SECTION("another answer: an error, never a deletion") {
         // The store's own refusal, and a 404 that names nothing (no body,
         // so it comes from something in front of the store)
-        for (const auto &reply :
-             {s3Error(403, "AccessDenied"), statusReply(404)}) {
+        for (const auto &reply : {s3Error(403, "AccessDenied"), statusReply(404)}) {
             INFO(_ts("HTTP ", reply.status, " ", reply.body).c_str());
             provider.clear();
             provider.reply(storeReply(reply));
@@ -1867,12 +1752,9 @@ TEST_CASE(
 
 TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
     using namespace objstoreTest;
-    test::StandInProxy provider{[](const test::StandInRequest &) {
-        return s3Error(403, "AccessDenied");
-    }};
+    test::StandInProxy provider{[](const test::StandInRequest &) { return s3Error(403, "AccessDenied"); }};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -1902,24 +1784,20 @@ TEST_CASE("objstore: a target's store bucket must be in buckets") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     for (const auto *buckets : {R"([])", R"(["other"])"}) {
         INFO("buckets " << buckets);
         auto service = objstoreService(
-            "target",
-            _ts(R"({"parameters": {"storePath": "archive"}, "buckets": )",
-                buckets, R"(, "include": []})"));
+            "target", _ts(R"({"parameters": {"storePath": "archive"}, "buckets": )", buckets, R"(, "include": []})"));
         json::Value config;
         config["config"]["service"] = service;
         test::IFilterTest filter({}, config);
         auto ccode = filter.connect(OPEN_MODE::TARGET);
         REQUIRE(ccode);
-        REQUIRE(ccode.message().find(
-                    "The store path is in the bucket 'archive', which is not "
-                    "in buckets: list it there, and in the node's S3 "
-                    "connection") != Text::npos);
+        REQUIRE(ccode.message().find("The store path is in the bucket 'archive', which is not "
+                                     "in buckets: list it there, and in the node's S3 "
+                                     "connection") != Text::npos);
     }
     REQUIRE(provider.requests().empty());
 }
@@ -1931,34 +1809,28 @@ TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto validate = [&](TextView type, TextView bucket) {
-        auto job = jobFor(objstoreService(
-            "source",
-            _ts(R"({"type": ")", type, R"(", "buckets": [")", bucket,
-                R"("], "include": [")", bucket, R"(/*"]})")));
+        auto job = jobFor(objstoreService("source", _ts(R"({"type": ")", type, R"(", "buckets": [")", bucket,
+                                                        R"("], "include": [")", bucket, R"(/*"]})")));
         auto endpoint = sourceEndpoint(job);
         REQUIRE_NO_ERROR(endpoint);
         return (*endpoint)->validateConfig(true);
     };
 
-    for (const auto *bucket :
-         {"logs with space", "logs+2024", "l@gs", "logs#x", "café"}) {
+    for (const auto *bucket : {"logs with space", "logs+2024", "l@gs", "logs#x", "café"}) {
         INFO("aws bucket " << bucket);
         auto ccode = validate("rocketride.aws", bucket);
         REQUIRE(ccode);
         REQUIRE(ccode.message().find("can only hold letters, numbers, "
-                                     "periods, hyphens and underscores") !=
-                Text::npos);
+                                     "periods, hyphens and underscores") != Text::npos);
     }
 
     // Today's names, the legacy ones (capitals, underscores, up to 255),
     // and an S3-compatible store's own name
     for (const auto &bucket :
-         std::vector<Text>{"my.logs-2024", "ab", "My_Legacy.Bucket", "a..b",
-                           "192.168.5.4", Text(255, 'a')}) {
+         std::vector<Text>{"my.logs-2024", "ab", "My_Legacy.Bucket", "a..b", "192.168.5.4", Text(255, 'a')}) {
         INFO("aws bucket " << bucket);
         REQUIRE_NO_ERROR(validate("rocketride.aws", bucket));
     }
@@ -1970,11 +1842,9 @@ TEST_CASE(
     "objstore: a change check's failure drops the client, and its result is "
     "read once") {
     using namespace objstoreTest;
-    test::StandInProxy provider{
-        [](const test::StandInRequest &) { return statusReply(403); }};
+    test::StandInProxy provider{[](const test::StandInRequest &) { return statusReply(403); }};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
@@ -1992,8 +1862,7 @@ TEST_CASE(
     REQUIRE(ccode);
     INFO(ccode.message());
     REQUIRE(ccode.code() == Ec::NoPermissions);
-    REQUIRE(ccode.message().find("refused this request (HTTP 403)") !=
-            Text::npos);
+    REQUIRE(ccode.message().find("refused this request (HTTP 403)") != Text::npos);
     REQUIRE(ccode.message().find("permissions on this bucket") != Text::npos);
 
     // The next call makes its client again; an object of the same size and
@@ -2003,9 +1872,7 @@ TEST_CASE(
     provider.reply([](const test::StandInRequest &) {
         return test::StandInReply{
             200,
-            {{"Content-Type", "text/plain"},
-             {"ETag", "\"e1\""},
-             {"Last-Modified", "Wed, 02 Dec 2026 10:00:00 GMT"}},
+            {{"Content-Type", "text/plain"}, {"ETag", "\"e1\""}, {"Last-Modified", "Wed, 02 Dec 2026 10:00:00 GMT"}},
             ObjectBody};
     });
     entry.size(ObjectBody.size());
@@ -2022,13 +1889,11 @@ namespace objstoreTest {
 /// @details
 ///		Every object under a path, as bucket/key, its folders walked
 //-------------------------------------------------------------------------
-void objectsUnder(ServiceEndpoint &endpoint, const Text &path,
-                  std::vector<Text> &found) {
+void objectsUnder(ServiceEndpoint &endpoint, const Text &path, std::vector<Text> &found) {
     std::vector<Text> folders;
     rocketride::store::Path where{path};
     REQUIRE_NO_ERROR(endpoint->scanObjects(where, [&](Entry &entry) -> Error {
-        (entry.isContainer() ? folders : found)
-            .push_back(_ts(path, "/", entry.name()));
+        (entry.isContainer() ? folders : found).push_back(_ts(path, "/", entry.name()));
         return {};
     }));
     for (const auto &folder : folders) objectsUnder(endpoint, folder, found);
@@ -2042,8 +1907,7 @@ namespace objstoreTest {
 // ae8ec0dd78 (getConfigSubKey), over the inputs it read: its parameters
 // group's url and access key, and a target's store path
 //-------------------------------------------------------------------------
-Text oldEndpointKey(SERVICE_MODE serviceMode, TextView url,
-                    TextView accessKey, TextView storePath) {
+Text oldEndpointKey(SERVICE_MODE serviceMode, TextView url, TextView accessKey, TextView storePath) {
     Text key;
     if (serviceMode == SERVICE_MODE::SOURCE) {
         key = _ts(url, "/", accessKey);
@@ -2059,8 +1923,7 @@ Text oldEndpointKey(SERVICE_MODE serviceMode, TextView url,
 // server's fill give each case's stateKey
 //-------------------------------------------------------------------------
 json::Value stateKeyCases() {
-    auto contents = file::fetchString(app::execDir() / "datasets" /
-                                      "state_key_cases.json");
+    auto contents = file::fetchString(app::execDir() / "datasets" / "state_key_cases.json");
     REQUIRE(contents);
     auto table = json::parse(*contents);
     REQUIRE_NO_ERROR(table);
@@ -2071,23 +1934,19 @@ json::Value stateKeyCases() {
 // The endpoint key a node of the service makes: a source over its buckets,
 // or a target writing to storePath
 //-------------------------------------------------------------------------
-Text endpointKeyOf(TextView service, bool target,
-                   const json::Value &stateKey) {
-    auto config = objstoreService(
-        target ? "target" : "source",
-        target ? R"({"parameters": {"storePath": "archive/2024"},
+Text endpointKeyOf(TextView service, bool target, const json::Value &stateKey) {
+    auto config =
+        objstoreService(target ? "target" : "source", target ? R"({"parameters": {"storePath": "archive/2024"},
                     "buckets": ["archive"], "include": []})"
-               : "{}");
+                                                             : "{}");
     config["type"] = service;
     if (!stateKey.isNull()) config["stateKey"] = stateKey;
     auto job = jobFor(config);
-    auto endpoint =
-        target ? IServiceEndpoint::getTargetEndpoint(
-                     {.jobConfig = job,
-                      .taskConfig = job["config"],
-                      .serviceConfig = job["config"]["service"],
-                      .openMode = OPEN_MODE::TARGET})
-               : sourceEndpoint(job);
+    auto endpoint = target ? IServiceEndpoint::getTargetEndpoint({.jobConfig = job,
+                                                                  .taskConfig = job["config"],
+                                                                  .serviceConfig = job["config"]["service"],
+                                                                  .openMode = OPEN_MODE::TARGET})
+                           : sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
     Text key;
     REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
@@ -2105,14 +1964,12 @@ TEST_CASE(
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
-    test::CredentialStandIn served{
-        {{ConnectionType, s3Connection(provider.url())}}};
+    test::CredentialStandIn served{{{ConnectionType, s3Connection(provider.url())}}};
 
     size_t checked = 0;
     for (const auto &one : stateKeyCases()) {
         const auto service = one["service"].asString();
-        if (service != "rocketride.objstore" && service != "rocketride.aws")
-            continue;
+        if (service != "rocketride.objstore" && service != "rocketride.aws") continue;
         if (one["stateKey"].isNull() || one["oldDiffers"].asBool()) continue;
         INFO(one["name"].asString());
         const auto url = one["old"]["url"].asString();
@@ -2121,15 +1978,13 @@ TEST_CASE(
         REQUIRE(endpointKeyOf(service, false, one["stateKey"]) ==
                 oldEndpointKey(SERVICE_MODE::SOURCE, url, accessKey, {}));
         REQUIRE(endpointKeyOf(service, true, one["stateKey"]) ==
-                oldEndpointKey(SERVICE_MODE::TARGET, url, accessKey,
-                               "archive/2024"));
+                oldEndpointKey(SERVICE_MODE::TARGET, url, accessKey, "archive/2024"));
         ++checked;
     }
     REQUIRE(checked >= 6);
 
     // A node never converted keys by its buckets, as before
-    REQUIRE(endpointKeyOf("rocketride.objstore", false, {}) ==
-            "s3/docs,photos");
+    REQUIRE(endpointKeyOf("rocketride.objstore", false, {}) == "s3/docs,photos");
     REQUIRE(provider.requests().empty());
 }
 

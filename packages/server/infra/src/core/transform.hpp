@@ -25,8 +25,7 @@
 
 namespace rocketride {
 
-inline void __transform(const file::StatInfo &fsInfo,
-                        ComponentInfo &info) noexcept {
+inline void __transform(const file::StatInfo &fsInfo, ComponentInfo &info) noexcept {
     info.modifyTime = fsInfo.modifyTime;
     info.accessTime = fsInfo.accessTime;
     info.changeTime = fsInfo.changeTime;

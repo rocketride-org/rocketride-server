@@ -77,8 +77,7 @@ struct AWSConfig {
     ///		The bucket's name
     //---------------------------------------------------------------------
     bool lists(TextView bucket) const noexcept {
-        return std::find(buckets.begin(), buckets.end(), bucket) !=
-               buckets.end();
+        return std::find(buckets.begin(), buckets.end(), bucket) != buckets.end();
     }
 
     //---------------------------------------------------------------------
@@ -95,22 +94,18 @@ struct AWSConfig {
     ///	@returns
     ///		Error
     //---------------------------------------------------------------------
-    static Error __fromJson(IServiceConfig &serviceConfig,
-                            AWSConfig &awsConfig) noexcept {
+    static Error __fromJson(IServiceConfig &serviceConfig, AWSConfig &awsConfig) noexcept {
         // Step 1: the buckets listed, in order, without repeats
         const auto &listed = serviceConfig.serviceConfig[BucketsField];
         if (!listed.isNull()) {
-            if (!listed.isArray())
-                return APERR(Ec::InvalidParam,
-                             "buckets is not a list of bucket names");
+            if (!listed.isArray()) return APERR(Ec::InvalidParam, "buckets is not a list of bucket names");
             for (const auto &item : listed) {
                 if (!item.isString() || item.asString().empty())
                     return APERR(Ec::InvalidParam,
                                  "buckets holds a value that is not a bucket "
                                  "name");
                 Text bucket = item.asString();
-                if (!awsConfig.lists(bucket))
-                    awsConfig.buckets.push_back(std::move(bucket));
+                if (!awsConfig.lists(bucket)) awsConfig.buckets.push_back(std::move(bucket));
             }
         }
 
@@ -120,19 +115,15 @@ struct AWSConfig {
             for (const auto &item : serviceConfig.serviceConfig["include"]) {
                 const auto include = rocketride::file::Selections::selectionItem(item);
                 Text path;
-                if (auto ccode = include.lookupAssign("path", path))
-                    return ccode;
+                if (auto ccode = include.lookupAssign("path", path)) return ccode;
                 Path includePath{path};
                 Text bucket;
                 if (includePath.count()) bucket = Path{includePath[0]}.gen();
                 if (!bucket || !awsConfig.lists(bucket))
-                    return APERR(
-                        Ec::InvalidParam,
-                        _ts("The include path '", path, "' is in the bucket '",
-                            bucket,
-                            "', which is not in buckets: list it there, and in "
-                            "the node's S3 connection in Settings > Agent "
-                            "Connections"));
+                    return APERR(Ec::InvalidParam, _ts("The include path '", path, "' is in the bucket '", bucket,
+                                                       "', which is not in buckets: list it there, and in "
+                                                       "the node's S3 connection in Settings > Agent "
+                                                       "Connections"));
             }
         } else {
             // Step 2: a target's bucket, from its store path, which buckets
@@ -140,20 +131,16 @@ struct AWSConfig {
             // the node's saved buckets, never this list, so adding the store
             // path's bucket here could not widen the grant: the first write
             // would be refused. Named here instead, before anything is sent
-            if (serviceConfig.storePath.empty())
-                return APERR(Ec::InvalidParam, "Missing required store path");
+            if (serviceConfig.storePath.empty()) return APERR(Ec::InvalidParam, "Missing required store path");
             Text bucket = Path{serviceConfig.storePath[0]}.gen();
             if (!awsConfig.lists(bucket))
-                return APERR(
-                    Ec::InvalidParam,
-                    _ts("The store path is in the bucket '", bucket,
-                        "', which is not in buckets: list it there, and in "
-                        "the node's S3 connection in Settings > Agent "
-                        "Connections"));
+                return APERR(Ec::InvalidParam, _ts("The store path is in the bucket '", bucket,
+                                                   "', which is not in buckets: list it there, and in "
+                                                   "the node's S3 connection in Settings > Agent "
+                                                   "Connections"));
         }
 
-        auto res =
-            serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
+        auto res = serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
         if (res.hasCcode()) return res.ccode();
         awsConfig.deleted = res.value();
 
@@ -187,12 +174,9 @@ struct AWSConfig {
 //-------------------------------------------------------------------------
 class BindingExecutor : public Aws::Utils::Threading::Executor {
 public:
-    explicit BindingExecutor(
-        std::shared_ptr<Aws::Utils::Threading::Executor> inner) noexcept
+    explicit BindingExecutor(std::shared_ptr<Aws::Utils::Threading::Executor> inner) noexcept
         : m_inner(inner ? std::move(inner)
-                        : Aws::MakeShared<
-                              Aws::Utils::Threading::DefaultExecutor>(
-                              "ObjectStoreClient")) {}
+                        : Aws::MakeShared<Aws::Utils::Threading::DefaultExecutor>("ObjectStoreClient")) {}
 
     /// The client waits here, as it shuts down, for the tasks it submitted:
     /// they run on the inner executor, so it is the one waited for
@@ -200,11 +184,10 @@ public:
 
 protected:
     bool SubmitToThread(std::function<void()> &&task) override {
-        return m_inner->Submit(
-            [binding = egress::currentBinding(), task = std::move(task)]() mutable {
-                egress::BindingScope scope{std::move(binding)};
-                task();
-            });
+        return m_inner->Submit([binding = egress::currentBinding(), task = std::move(task)]() mutable {
+            egress::BindingScope scope{std::move(binding)};
+            task();
+        });
     }
 
 private:
@@ -215,10 +198,8 @@ private:
 // Handles converting AWS errors to our errors
 //-------------------------------------------------------------------------
 template <typename Type>
-inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
-                              Location loc,
-                              const Aws::Client::AWSError<Type> &e,
-                              const Text bucketName = Text()) noexcept {
+inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client, Location loc,
+                              const Aws::Client::AWSError<Type> &e, const Text bucketName = Text()) noexcept {
     // On error clear the client so we create a new one next time
     client.reset();
 
@@ -283,9 +264,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
             "verification can no longer be turned off";
 #endif
         return APERRLL(ServiceObjectStore, Ec::RequestFailed, _location,
-                       _ts("The S3 store could not be reached",
-                           detail ? _ts(" (", detail, ")") : Text{},
-                           advice));
+                       _ts("The S3 store could not be reached", detail ? _ts(" (", detail, ")") : Text{}, advice));
     }
 
     // A REFUSAL WITH NO BODY TO EXPLAIN IT. A HEAD's answer carries none,
@@ -297,16 +276,14 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     if (e.GetExceptionName().empty()) {
         if (errorCode == Ec::NoPermissions)
             return APERRLL(ServiceObjectStore, Ec::NoPermissions, _location,
-                           _ts("The store refused this request (HTTP ",
-                               static_cast<int>(e.GetResponseCode()),
+                           _ts("The store refused this request (HTTP ", static_cast<int>(e.GetResponseCode()),
                                "); check the connection's key and its "
                                "permissions on this bucket"));
         // Every status that reaches here is a real one: a code below the
         // first HTTP status returned above
-        return APERRLL(ServiceObjectStore, errorCode, _location,
-                       _ts("The store answered HTTP ",
-                           static_cast<int>(e.GetResponseCode()),
-                           " with no response body"));
+        return APERRLL(
+            ServiceObjectStore, errorCode, _location,
+            _ts("The store answered HTTP ", static_cast<int>(e.GetResponseCode()), " with no response body"));
     }
 
     // See https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html
@@ -344,8 +321,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
 }
 
 template <typename Type>
-inline Error monitorS3Warning(std::shared_ptr<Aws::S3::S3Client> &client,
-                              Location loc,
+inline Error monitorS3Warning(std::shared_ptr<Aws::S3::S3Client> &client, Location loc,
                               const Aws::Client::AWSError<Type> &e) noexcept {
     Error ccode = errorFromS3Error(client, loc, e);
 
@@ -370,10 +346,9 @@ inline Aws::SDKOptions &AwsOptions() noexcept {
 inline auto init() noexcept {
     Aws::InitAPI(AwsOptions());
     if (log::isLevelEnabled(Lvl::ServiceObjectStoreDetails)) {
-        Aws::Utils::Logging::InitializeAWSLogging(
-            Aws::MakeShared<Aws::Utils::Logging::DefaultLogSystem>(
-                "ObjectStoreLogging", Aws::Utils::Logging::LogLevel::Warn,
-                Aws::String((config::paths().log.parent() / "aws_").str())));
+        Aws::Utils::Logging::InitializeAWSLogging(Aws::MakeShared<Aws::Utils::Logging::DefaultLogSystem>(
+            "ObjectStoreLogging", Aws::Utils::Logging::LogLevel::Warn,
+            Aws::String((config::paths().log.parent() / "aws_").str())));
     }
 }
 
@@ -381,8 +356,7 @@ inline auto init() noexcept {
 // Global AWS deinit - done in store::deinit
 //-------------------------------------------------------------------------
 inline auto deinit() noexcept {
-    if (log::isLevelEnabled(Lvl::ServiceObjectStoreDetails))
-        Aws::Utils::Logging::ShutdownAWSLogging();
+    if (log::isLevelEnabled(Lvl::ServiceObjectStoreDetails)) Aws::Utils::Logging::ShutdownAWSLogging();
     Aws::ShutdownAPI(AwsOptions());
 }
 
@@ -414,8 +388,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
-    IBaseEndpoint(const FactoryArgs &args, const TextView type) noexcept
-        : Parent(args), m_type(type) {};
+    IBaseEndpoint(const FactoryArgs &args, const TextView type) noexcept : Parent(args), m_type(type) {};
     virtual ~IBaseEndpoint() {};
 
     //-----------------------------------------------------------------
@@ -424,13 +397,10 @@ public:
     virtual Error beginEndpoint(OPEN_MODE openMode) noexcept override;
     virtual Error getConfigSubKey(Text &key) noexcept override;
     virtual Error validateConfig(bool syntaxOnly) noexcept override;
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept override;
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
-    virtual Error processEntry(const S3Object &s3Object, Entry &object,
-                               const ScanAddObject &addObject) noexcept;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
+    virtual Error processEntry(const S3Object &s3Object, Entry &object, const ScanAddObject &addObject) noexcept;
     virtual Error processBuckets(const ScanAddObject &callback) noexcept;
 
     //-----------------------------------------------------------------
@@ -453,8 +423,7 @@ public:
     ///	@param[out]	prefixOrKey
     ///		What follows the bucket
     //-----------------------------------------------------------------
-    Error extractBucketAndKeyFromPath(TextView path, Text &bucket,
-                                      Text &prefixOrKey) noexcept;
+    Error extractBucketAndKeyFromPath(TextView path, Text &bucket, Text &prefixOrKey) noexcept;
     template <class S3Request>
     ErrorOr<S3Request> makeRequest(TextView path) noexcept;
     template <class S3Request>
@@ -564,14 +533,12 @@ public:
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept override;
     virtual Error removeObject(Entry &entry) noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual Error checkChanged(Entry &object) noexcept override;
     virtual Error getPermissions(Entry &entry) noexcept override;
     virtual ErrorOr<std::list<Text>> outputPermissions() noexcept override;
 
-    ErrorOr<perms::Rights> getRights(
-        const Aws::S3::Model::Permission &permission) noexcept;
+    ErrorOr<perms::Rights> getRights(const Aws::S3::Model::Permission &permission) noexcept;
     Error mapId(TextView idStr, std::unordered_set<Text> &mappedIds) noexcept;
 
     Error ensureClient() noexcept;
@@ -590,8 +557,7 @@ public:
     ///    Get a new AWS client, aimed at the egress proxy with the
     ///    node's credential
     //-----------------------------------------------------------------
-    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getClient(
-        const IServiceConfig &config) noexcept;
+    static ErrorOr<std::shared_ptr<Aws::S3::S3Client>> getClient(const IServiceConfig &config) noexcept;
 
 protected:
     //-----------------------------------------------------------------
@@ -605,12 +571,9 @@ protected:
     ///  @details
     ///    Private functions used to render the object
     //-----------------------------------------------------------------
-    Error sendTagMetadata(ServicePipe &target,
-                          TAG_OBJECT_METADATA::FLAGS metadataFlags,
-                          Entry &object) noexcept;
+    Error sendTagMetadata(ServicePipe &target, TAG_OBJECT_METADATA::FLAGS metadataFlags, Entry &object) noexcept;
     Error renderStandardFile(ServicePipe &target, Entry &object) noexcept;
-    Error sendTagBeginStream(Aws::IOStream &fileStream, ServicePipe &target,
-                             TAG *pTagBuffer, Entry &object) noexcept;
+    Error sendTagBeginStream(Aws::IOStream &fileStream, ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept;
     Error sendTagEndStream(ServicePipe &target) noexcept override;
     Error sendTagMetadata(ServicePipe &target, Entry &object) noexcept;
 
@@ -663,8 +626,7 @@ private:
     /// @details
     ///     Collection of uploaded parts to complete upload.
     //-----------------------------------------------------------------
-    Aws::S3::Model::CompletedMultipartUpload
-        m_targetObjectCompletedMultipartUpload;
+    Aws::S3::Model::CompletedMultipartUpload m_targetObjectCompletedMultipartUpload;
 
     //-----------------------------------------------------------------
     /// @details

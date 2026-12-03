@@ -88,20 +88,16 @@ inline iTextView colorName(Color color) noexcept {
     }
 }
 
-inline std::ostream &operator<<(std::ostream &stream, Color color) {
-    return stream << colorCode(color);
-}
+inline std::ostream &operator<<(std::ostream &stream, Color color) { return stream << colorCode(color); }
 
 template <typename BufferT>
-inline void __toString(Color color, BufferT &buff,
-                       FormatOptions opts) noexcept {
+inline void __toString(Color color, BufferT &buff, FormatOptions opts) noexcept {
     if (!opts.noColors()) buff << colorCode(color);
 }
 
 template <typename JsonT>
 inline Error __fromJson(Color &color, const JsonT &val) noexcept {
-    if (!val.isString())
-        return APERR(Ec::InvalidJson, "Color type must be string", val);
+    if (!val.isString()) return APERR(Ec::InvalidJson, "Color type must be string", val);
     iText name = val.asString();
 
     for (auto c : Color{}) {

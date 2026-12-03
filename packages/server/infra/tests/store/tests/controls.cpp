@@ -191,10 +191,7 @@ std::vector<Record> records(const char *name) {
     std::vector<Record> out;
     for (auto item : py::module_::import(kNodePackage).attr(name)) {
         auto fields = item.cast<py::tuple>();
-        auto field = [&](size_t i) {
-            return fields[i].is_none() ? std::string()
-                                       : py::cast<std::string>(fields[i]);
-        };
+        auto field = [&](size_t i) { return fields[i].is_none() ? std::string() : py::cast<std::string>(fields[i]); };
         out.emplace_back(field(0), field(1), field(2));
     }
     return out;
@@ -214,8 +211,7 @@ std::vector<std::pair<std::string, std::string>> askedAs(const char *name) {
     for (const auto &row : py::module_::import(kNodePackage).attr(name)) {
         const auto pair = py::cast<py::tuple>(row);
         const auto text = [](const py::handle &value) -> std::string {
-            return value.is_none() ? std::string()
-                                   : py::cast<std::string>(py::str(value));
+            return value.is_none() ? std::string() : py::cast<std::string>(py::str(value));
         };
         rows.emplace_back(text(pair[0]), text(pair[1]));
     }
@@ -255,8 +251,7 @@ void forgeCallerIn(const char *hook, Endpoint &endpoint) {
     rocketride::python::LockPython lock;
     auto package = py::module_::import(kNodePackage);
     package.attr("state")["forge_in"] = hook;
-    package.attr("handles")["endpoint"] =
-        py::cast(endpoint.get(), py::return_value_policy::reference);
+    package.attr("handles")["endpoint"] = py::cast(endpoint.get(), py::return_value_policy::reference);
 }
 
 void forgeNowhere() {
@@ -301,8 +296,7 @@ Stamp caller(const std::string &controlId, const std::string &userId) {
 
 // One caller, with its org named: for the cases that separate callers by ORG
 // alone, where `caller` would move the user at the same time
-Stamp callerIn(const std::string &controlId, const std::string &orgId,
-               const std::string &userId) {
+Stamp callerIn(const std::string &controlId, const std::string &orgId, const std::string &userId) {
     return {controlId, orgId, userId};
 }
 
@@ -310,8 +304,7 @@ Stamp callerIn(const std::string &controlId, const std::string &orgId,
 // empty and no config is given) and opens an entry: the first touch of the
 // node under that key. A null config is an open without one; otherwise it
 // is this node's entry of the open's config list, as stored
-Error openStamped(test::IFilterTest &test, ServiceEndpoint &endpoint,
-                  Binding &binding, const Stamp &stamp,
+Error openStamped(test::IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding, const Stamp &stamp,
                   const json::Value *nodeConfig, const char *name) {
     auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
     if (!pipe) return pipe.ccode();
@@ -334,23 +327,18 @@ Error openStamped(test::IFilterTest &test, ServiceEndpoint &endpoint,
         // stamped with it too, so a frame with a control and no fingerprint
         // is not a shape the server produces
         if (!stamp.controlId.empty())
-            caller["globalKey"] = nodeConfig
-                                      ? std::string(nodeConfig->stringify())
-                                      : std::string("fp-without-config");
+            caller["globalKey"] = nodeConfig ? std::string(nodeConfig->stringify()) : std::string("fp-without-config");
 
         // A real frame always carries a correlationId: the engine reads the
         // binding from it, and the binding is what a credential request
         // names as the one building a slot. Without it here the engine has
         // no binding and a case about which binding is building would prove
         // nothing
-        if (!stamp.userId.empty())
-            caller["correlationId"] = "cid-" + stamp.userId;
+        if (!stamp.userId.empty()) caller["correlationId"] = "cid-" + stamp.userId;
         if (nodeConfig) {
             py::list config;
-            for (size_t i = 0; i < endpoint->pipeStack.size(); ++i)
-                config.append(py::dict());
-            config[nodeIndex(endpoint)] =
-                rocketride::python::pyjson::jsonToDict(*nodeConfig);
+            for (size_t i = 0; i < endpoint->pipeStack.size(); ++i) config.append(py::dict());
+            config[nodeIndex(endpoint)] = rocketride::python::pyjson::jsonToDict(*nodeConfig);
             caller["config"] = config;
         }
         // Through setCaller, as getPipe does it: that is where the engine
@@ -373,9 +361,8 @@ json::Value labelConfig(const char *label) {
 
 // The common case: one caller of one control, whose open carries one plain
 // label. A null label is an open without config
-Error openUnder(test::IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding,
-                const Stamp &stamp, const char *label,
-                const char *name = "object.txt") {
+Error openUnder(test::IFilterTest &test, ServiceEndpoint &endpoint, Binding &binding, const Stamp &stamp,
+                const char *label, const char *name = "object.txt") {
     if (!label) return openStamped(test, endpoint, binding, stamp, nullptr, name);
 
     auto mine = labelConfig(label);
@@ -414,9 +401,7 @@ void sweepNow() {
 
 // The server's release of a CONTROL, as the data channel's `release`
 // delivers it: every caller's slot of that control
-void releaseNow(const char *controlId) {
-    IPythonGlobalBase::releaseGlobals(controlId);
-}
+void releaseNow(const char *controlId) { IPythonGlobalBase::releaseGlobals(controlId); }
 
 /// A release that names ONE configuration, as the server's does after a
 /// configuration change
@@ -429,13 +414,10 @@ void releaseNow(const char *controlId, const Text &globalKey) {
 // the case is about, not the scale
 class CallerSlotCapScope {
 public:
-    explicit CallerSlotCapScope(size_t cap) noexcept
-        : m_saved(rocketride::store::python_base::g_maxCallerSlots) {
+    explicit CallerSlotCapScope(size_t cap) noexcept : m_saved(rocketride::store::python_base::g_maxCallerSlots) {
         rocketride::store::python_base::g_maxCallerSlots = cap;
     }
-    ~CallerSlotCapScope() {
-        rocketride::store::python_base::g_maxCallerSlots = m_saved;
-    }
+    ~CallerSlotCapScope() { rocketride::store::python_base::g_maxCallerSlots = m_saved; }
 
 private:
     size_t m_saved;
@@ -451,8 +433,7 @@ public:
     std::vector<std::string> lines;
 
     void other(TextView key, TextView param) noexcept override {
-        if (key == "GLB"_tv)
-            lines.push_back(std::string(param.data(), param.length()));
+        if (key == "GLB"_tv) lines.push_back(std::string(param.data(), param.length()));
     }
 
     bool isAppMonitor() noexcept override { return true; }
@@ -488,16 +469,11 @@ TEST_CASE("store::controls") {
     REQUIRE_NO_ERROR(scope);
 
     auto factoryGlobal =
-        Factory::makeFactory<rocketride::store::filter::python::IFilterGlobal,
-                             IPythonGlobalBase>("ctl_node"_itv);
+        Factory::makeFactory<rocketride::store::filter::python::IFilterGlobal, IPythonGlobalBase>("ctl_node"_itv);
     auto factoryInstance =
-        Factory::makeFactory<rocketride::store::filter::python::IFilterInstance,
-                             IPythonInstanceBase>("ctl_node"_itv);
+        Factory::makeFactory<rocketride::store::filter::python::IFilterInstance, IPythonInstanceBase>("ctl_node"_itv);
     REQUIRE_NO_ERROR(Factory::registerFactory(factoryGlobal, factoryInstance));
-    util::Guard deregister{[] {}, [&] {
-                               Factory::deregisterFactory(factoryGlobal,
-                                                          factoryInstance);
-                           }};
+    util::Guard deregister{[] {}, [&] { Factory::deregisterFactory(factoryGlobal, factoryInstance); }};
 
     // The node rides the task file with a configuration of its own: the
     // default slot runs on it, a caller's slot on the config its frame carries
@@ -575,12 +551,8 @@ TEST_CASE("store::controls") {
         // and credentials on it
         auto config = labelConfig("shared-cfg");
         Binding one, two;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
-                                     caller("control-1", "user-1"), &config,
-                                     "one.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
-                                     caller("control-2", "user-2"), &config,
-                                     "two.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one, caller("control-1", "user-1"), &config, "one.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two, caller("control-2", "user-2"), &config, "two.txt"));
 
         // TWO beginGlobals, each naming its own control
         auto begins = entries("begin");
@@ -602,12 +574,8 @@ TEST_CASE("store::controls") {
     SECTION("two callers of ONE control get one IGlobal each, each naming the control") {
         auto config = labelConfig("one-cfg");
         Binding mine, yours;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
-                                     caller("control-1", "user-1"), &config,
-                                     "mine.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, yours,
-                                     caller("control-1", "user-2"), &config,
-                                     "yours.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine, caller("control-1", "user-1"), &config, "mine.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, yours, caller("control-1", "user-2"), &config, "yours.txt"));
 
         // To a caller the node looks like their own engine
         REQUIRE(entries("begin").size() == 2);
@@ -627,21 +595,15 @@ TEST_CASE("store::controls") {
         // control's own rather than one person's
         auto config = labelConfig("anon-cfg");
         Binding first, second;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, first,
-                                     caller("control-1", ""), &config,
-                                     "first.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, second,
-                                     caller("control-1", ""), &config,
-                                     "second.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, first, caller("control-1", ""), &config, "first.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, second, caller("control-1", ""), &config, "second.txt"));
 
         REQUIRE(entries("begin").size() == 1);
         REQUIRE(global->globalKeys().size() == 1);
 
         // And a NAMED caller of the same control does not join them
         Binding named;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, named,
-                                     caller("control-1", "user-1"), &config,
-                                     "named.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, named, caller("control-1", "user-1"), &config, "named.txt"));
         REQUIRE(entries("begin").size() == 2);
         REQUIRE(global->globalKeys().size() == 2);
 
@@ -659,9 +621,7 @@ TEST_CASE("store::controls") {
         // pipes with no caller of their own
         auto config = labelConfig("pooled-cfg");
         Binding stamped;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, stamped,
-                                     caller("control-1", "user-1"), &config,
-                                     "stamped.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, stamped, caller("control-1", "user-1"), &config, "stamped.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, stamped));
 
         auto begins = entries("begin");
@@ -671,8 +631,7 @@ TEST_CASE("store::controls") {
         // The same slot, taken again for work with NO caller: the task
         // file's own configuration, and the default slot
         Binding plain;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, plain, Stamp{}, nullptr,
-                                   "plain.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, plain, Stamp{}, nullptr, "plain.txt"));
 
         begins = entries("begin");
         REQUIRE(begins.size() == 2);
@@ -694,17 +653,14 @@ TEST_CASE("store::controls") {
         // node code; the engine's own openers never are
         auto config = labelConfig("guard-cfg");
         Binding mine;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
-                                     caller("control-1", "user-1"), &config,
-                                     "mine.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine, caller("control-1", "user-1"), &config, "mine.txt"));
 
         std::string raised;
         _block() {
             // Inside the pipe's chain, as node code is while it runs
             InChain inChain{mine.pipe, InChain::Kind::Call};
             rocketride::python::LockPython lock;
-            py::object ep = py::cast(endpoint.get(),
-                                     py::return_value_policy::reference);
+            py::object ep = py::cast(endpoint.get(), py::return_value_policy::reference);
             py::dict forged;
             forged["controlId"] = "control-1";
             forged["orgId"] = "org-1";
@@ -734,17 +690,14 @@ TEST_CASE("store::controls") {
         // refuse. The lifecycle mark is what it fires on there
         auto config = labelConfig("hook-cfg");
         Binding mine;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
-                                     caller("control-1", "user-1"), &config,
-                                     "mine.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine, caller("control-1", "user-1"), &config, "mine.txt"));
 
         std::string raised;
         _block() {
             // No InChain here, exactly as inside a hook the engine called
             rocketride::store::python_base::LifecycleScope lifecycle;
             rocketride::python::LockPython lock;
-            py::object ep = py::cast(endpoint.get(),
-                                     py::return_value_policy::reference);
+            py::object ep = py::cast(endpoint.get(), py::return_value_policy::reference);
             py::dict forged;
             forged["controlId"] = "control-1";
             forged["orgId"] = "org-1";
@@ -780,8 +733,7 @@ TEST_CASE("store::controls") {
         Binding mine;
         forgeCallerIn(hook, endpoint);
 
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, mine,
-                                   caller("control-a", "user-a"), "a-cfg"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, mine, caller("control-a", "user-a"), "a-cfg"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
         // The sweep is what tears the slot down, and so what runs endGlobal:
         // the close only returns the binding
@@ -790,8 +742,7 @@ TEST_CASE("store::controls") {
         auto attempts = askedAs("forged");
         REQUIRE(attempts.size() == 1);
         REQUIRE(attempts[0].first == hook);
-        REQUIRE(attempts[0].second.find("the server's to set")
-                != std::string::npos);
+        REQUIRE(attempts[0].second.find("the server's to set") != std::string::npos);
 
         // And the caller it named got no IGlobal of its own out of it
         REQUIRE(entries("begin").size() == 1);
@@ -823,9 +774,7 @@ TEST_CASE("store::controls") {
         // parent, not from the parent's caller dict, which node code holds
         auto config = labelConfig("parent-cfg");
         Binding parent;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, parent,
-                                     caller("control-1", "user-1"), &config,
-                                     "parent.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, parent, caller("control-1", "user-1"), &config, "parent.txt"));
         REQUIRE(entries("begin").size() == 1);
 
         // Give the parent a BINDING, the way the server does - through
@@ -834,8 +783,7 @@ TEST_CASE("store::controls") {
         // empty bindings and pass whatever the code did
         _block() {
             rocketride::python::LockPython lock;
-            py::dict stamped =
-                py::reinterpret_borrow<py::dict>(parent.pipe->caller());
+            py::dict stamped = py::reinterpret_borrow<py::dict>(parent.pipe->caller());
             stamped["correlationId"] = "cid-parent";
             parent.pipe->setCaller(stamped);
         }
@@ -851,8 +799,7 @@ TEST_CASE("store::controls") {
         // request the child's egress is ATTRIBUTED to - which is billing
         _block() {
             rocketride::python::LockPython lock;
-            py::dict caller =
-                py::reinterpret_borrow<py::dict>(parent.pipe->caller());
+            py::dict caller = py::reinterpret_borrow<py::dict>(parent.pipe->caller());
             caller["userId"] = "user-forged";
             caller["controlId"] = "control-forged";
             caller["correlationId"] = "cid-forged";
@@ -865,9 +812,7 @@ TEST_CASE("store::controls") {
         _block() {
             rocketride::python::LockPython lock;
             const auto held = parent.pipe->binding();
-            child.pipe->adoptCaller(parent.pipe->caller(),
-                                    parent.pipe->callerKey(),
-                                    held ? *held : Text{});
+            child.pipe->adoptCaller(parent.pipe->caller(), parent.pipe->callerKey(), held ? *held : Text{});
         }
         child.entry = test.getDummyEntry("child.txt");
         REQUIRE_NO_ERROR(child.pipe->open(child.entry));
@@ -906,13 +851,9 @@ TEST_CASE("store::controls") {
         auto first = labelConfig("rel-first");
         auto second = labelConfig("rel-second");
         Binding a, b;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                     caller("control-1", "user-1"), &first,
-                                     "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, caller("control-1", "user-1"), &first, "a.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, b,
-                                     caller("control-1", "user-1"), &second,
-                                     "b.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, b, caller("control-1", "user-1"), &second, "b.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
         REQUIRE(global->globalKeys().size() == 2);
 
@@ -931,13 +872,9 @@ TEST_CASE("store::controls") {
         auto first = labelConfig("one-first");
         auto second = labelConfig("one-second");
         Binding a, b;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                     caller("control-1", "user-1"), &first,
-                                     "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, caller("control-1", "user-1"), &first, "a.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, b,
-                                     caller("control-1", "user-2"), &second,
-                                     "b.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, b, caller("control-1", "user-2"), &second, "b.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
 
         auto keys = global->globalKeys();
@@ -973,9 +910,7 @@ TEST_CASE("store::controls") {
         // end of. The claim must get a fresh slot instead
         auto config = labelConfig("held-at-release");
         Binding held;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, held,
-                                     caller("control-1", "user-1"), &config,
-                                     "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, held, caller("control-1", "user-1"), &config, "a.txt"));
         REQUIRE(entries("begin").size() == 1);
 
         // Marked, not ended: a binding still holds it
@@ -987,9 +922,7 @@ TEST_CASE("store::controls") {
         // This is also the case that hangs on that version rather than
         // failing, which is why it is the one to watch in a red run
         Binding fresh;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, fresh,
-                                     caller("control-1", "user-1"), &config,
-                                     "b.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, fresh, caller("control-1", "user-1"), &config, "b.txt"));
 
         // A SECOND IGlobal was begun: the claim built its own
         REQUIRE(entries("begin").size() == 2);
@@ -1009,21 +942,15 @@ TEST_CASE("store::controls") {
         // and the LAST one ends it, exactly once
         auto config = labelConfig("two-holders");
         Binding one, two;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
-                                     caller("control-1", "user-1"), &config,
-                                     "a.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
-                                     caller("control-1", "user-1"), &config,
-                                     "b.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one, caller("control-1", "user-1"), &config, "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two, caller("control-1", "user-1"), &config, "b.txt"));
         REQUIRE(entries("begin").size() == 1);  // one slot, two holders
 
         releaseNow("control-1");
         REQUIRE(entries("end").empty());
 
         Binding third;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, third,
-                                     caller("control-1", "user-1"), &config,
-                                     "c.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, third, caller("control-1", "user-1"), &config, "c.txt"));
         REQUIRE(entries("begin").size() == 2);
 
         // The first holder leaving ends nothing: the other still holds it
@@ -1040,9 +967,7 @@ TEST_CASE("store::controls") {
     SECTION("a release naming a configuration no slot was built from ends nothing") {
         auto config = labelConfig("none-of-it");
         Binding a;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                     caller("control-1", "user-1"), &config,
-                                     "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, caller("control-1", "user-1"), &config, "a.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
         REQUIRE(global->globalKeys().size() == 1);
 
@@ -1055,15 +980,9 @@ TEST_CASE("store::controls") {
     SECTION("a release ends EVERY caller's slot of its control, and no other control's") {
         auto config = labelConfig("rel-cfg");
         Binding mine, yours, other;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine,
-                                     caller("control-1", "user-1"), &config,
-                                     "mine.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, yours,
-                                     caller("control-1", "user-2"), &config,
-                                     "yours.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, other,
-                                     caller("control-2", "user-1"), &config,
-                                     "other.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, mine, caller("control-1", "user-1"), &config, "mine.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, yours, caller("control-1", "user-2"), &config, "yours.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, other, caller("control-2", "user-1"), &config, "other.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
         REQUIRE_NO_ERROR(closeUnder(endpoint, yours));
         REQUIRE_NO_ERROR(closeUnder(endpoint, other));
@@ -1087,12 +1006,10 @@ TEST_CASE("store::controls") {
         // other's IGlobal
         auto config = labelConfig("org-cfg");
         Binding here, there;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, here,
-                                     callerIn("control-1", "org-1", "user-1"),
-                                     &config, "here.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, there,
-                                     callerIn("control-1", "org-2", "user-1"),
-                                     &config, "there.txt"));
+        REQUIRE_NO_ERROR(
+            openStamped(test, endpoint, here, callerIn("control-1", "org-1", "user-1"), &config, "here.txt"));
+        REQUIRE_NO_ERROR(
+            openStamped(test, endpoint, there, callerIn("control-1", "org-2", "user-1"), &config, "there.txt"));
 
         REQUIRE(entries("begin").size() == 2);
         REQUIRE(global->globalKeys().size() == 2);
@@ -1106,12 +1023,10 @@ TEST_CASE("store::controls") {
         // gets their own
         auto config = labelConfig("user-cfg");
         Binding anonymous, named;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, anonymous,
-                                     callerIn("control-1", "org-1", ""),
-                                     &config, "anon.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, named,
-                                     callerIn("control-1", "org-1", "user-1"),
-                                     &config, "named.txt"));
+        REQUIRE_NO_ERROR(
+            openStamped(test, endpoint, anonymous, callerIn("control-1", "org-1", ""), &config, "anon.txt"));
+        REQUIRE_NO_ERROR(
+            openStamped(test, endpoint, named, callerIn("control-1", "org-1", "user-1"), &config, "named.txt"));
 
         REQUIRE(entries("begin").size() == 2);
         REQUIRE(global->globalKeys().size() == 2);
@@ -1127,9 +1042,7 @@ TEST_CASE("store::controls") {
         // slot under steady traffic)
         auto first = labelConfig("first-cfg");
         Binding working;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, working,
-                                     caller("control-1", "user-1"), &first,
-                                     "working.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, working, caller("control-1", "user-1"), &first, "working.txt"));
 
         // The configuration changes and the server releases the control: the
         // held slot is only marked
@@ -1140,9 +1053,7 @@ TEST_CASE("store::controls") {
         // while the first is still open
         auto second = labelConfig("second-cfg");
         Binding fresh;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, fresh,
-                                     caller("control-1", "user-1"), &second,
-                                     "fresh.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, fresh, caller("control-1", "user-1"), &second, "fresh.txt"));
 
         // It got an IGlobal built from ITS OWN configuration
         auto begins = entries("begin");
@@ -1165,18 +1076,14 @@ TEST_CASE("store::controls") {
         // without that becoming the slot later requests reuse
         auto old = labelConfig("old-cfg");
         Binding early;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, early,
-                                     caller("control-1", "user-1"), &old,
-                                     "early.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, early, caller("control-1", "user-1"), &old, "early.txt"));
         REQUIRE(entries("begin").size() == 1);
 
         // The SAME caller's later frame, on the new configuration: one user,
         // two fingerprints, so only the fingerprint can separate the slots
         auto fresh = labelConfig("fresh-cfg");
         Binding later;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, later,
-                                     caller("control-1", "user-1"), &fresh,
-                                     "later.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, later, caller("control-1", "user-1"), &fresh, "later.txt"));
 
         // Two slots, each on its own configuration, and the second did not
         // inherit the first's
@@ -1199,24 +1106,18 @@ TEST_CASE("store::controls") {
         auto config = labelConfig("cap-cfg");
 
         Binding one, two;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
-                                     caller("control-1", "user-1"), &config,
-                                     "one.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one, caller("control-1", "user-1"), &config, "one.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, one));
         async::sleep(5ms);
         Binding second;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, second,
-                                     caller("control-1", "user-2"), &config,
-                                     "two.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, second, caller("control-1", "user-2"), &config, "two.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, second));
         REQUIRE(global->globalKeys().size() == 2);
         REQUIRE(entries("end").empty());
 
         // The third caller takes the place of the idlest, which is the first
         Binding third;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, third,
-                                     caller("control-1", "user-3"), &config,
-                                     "three.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, third, caller("control-1", "user-3"), &config, "three.txt"));
 
         // One end, and it was user-1's: the idlest, not just any
         auto ends = entries("end");
@@ -1236,13 +1137,9 @@ TEST_CASE("store::controls") {
         // Every open carries a configuration and its fingerprint, so a key
         // that got this wrong would build - or end - an IGlobal per request
         Binding a, b;
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, a,
-                                   caller("control-1", "user-1"), "same-cfg",
-                                   "a.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-1", "user-1"), "same-cfg", "a.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
-        REQUIRE_NO_ERROR(openUnder(test, endpoint, b,
-                                   caller("control-1", "user-1"), "same-cfg",
-                                   "b.txt"));
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, b, caller("control-1", "user-1"), "same-cfg", "b.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, b));
 
         REQUIRE(entries("begin").size() == 1);
@@ -1257,17 +1154,11 @@ TEST_CASE("store::controls") {
         auto config = labelConfig("over-cfg");
 
         Binding one, two;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
-                                     caller("control-1", "user-1"), &config,
-                                     "one.txt"));
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
-                                     caller("control-1", "user-2"), &config,
-                                     "two.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one, caller("control-1", "user-1"), &config, "one.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two, caller("control-1", "user-2"), &config, "two.txt"));
 
         Binding third;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, third,
-                                     caller("control-1", "user-3"), &config,
-                                     "three.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, third, caller("control-1", "user-3"), &config, "three.txt"));
 
         REQUIRE(entries("end").empty());
         REQUIRE(global->globalKeys().size() == 3);
@@ -1291,8 +1182,7 @@ TEST_CASE("store::controls") {
         auto worker = [&](const char *user) {
             Binding binding;
             auto config = labelConfig("race-cfg");
-            auto ccode = openStamped(test, endpoint, binding,
-                                     caller("control-1", user), &config, user);
+            auto ccode = openStamped(test, endpoint, binding, caller("control-1", user), &config, user);
             if (!ccode) ccode = closeUnder(endpoint, binding);
             std::lock_guard<std::mutex> guard(resultsLock);
             results.push_back(ccode);
@@ -1329,23 +1219,17 @@ TEST_CASE("store::controls") {
         auto config = labelConfig("again-cfg");
 
         Binding one, two;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, one,
-                                     caller("control-1", "user-1"), &config,
-                                     "one.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, one, caller("control-1", "user-1"), &config, "one.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, one));
         async::sleep(5ms);
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, two,
-                                     caller("control-1", "user-2"), &config,
-                                     "two.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, two, caller("control-1", "user-2"), &config, "two.txt"));
         REQUIRE_NO_ERROR(closeUnder(endpoint, two));
         REQUIRE(entries("begin").size() == 2);
 
         // user-1 comes back, and is the idlest: it must be served by the
         // slot it already has, not by a fresh one
         Binding again;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, again,
-                                     caller("control-1", "user-1"), &config,
-                                     "again.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, again, caller("control-1", "user-1"), &config, "again.txt"));
 
         REQUIRE(entries("end").empty());
         REQUIRE(entries("begin").size() == 2);
@@ -1359,16 +1243,12 @@ TEST_CASE("store::controls") {
         auto config = labelConfig("busy-cfg");
 
         Binding busy;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, busy,
-                                     caller("control-1", "user-1"), &config,
-                                     "busy.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, busy, caller("control-1", "user-1"), &config, "busy.txt"));
 
         // Its binding is open, so the cap has nothing it may take: the new
         // caller's slot is built beside it
         Binding other;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, other,
-                                     caller("control-1", "user-2"), &config,
-                                     "other.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, other, caller("control-1", "user-2"), &config, "other.txt"));
 
         REQUIRE(entries("end").empty());
         REQUIRE(global->globalKeys().size() == 2);
@@ -1380,8 +1260,7 @@ TEST_CASE("store::controls") {
     SECTION("a caller's glb names its control") {
         auto config = labelConfig("x-cfg");
         Binding x;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, x, caller("control-x", ""), &config,
-                                     "x.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, x, caller("control-x", ""), &config, "x.txt"));
 
         auto begins = entries("begin");
         REQUIRE(begins.size() == 1);
@@ -1394,8 +1273,7 @@ TEST_CASE("store::controls") {
 
     SECTION("a write for a control whose configuration never reached the engine is refused") {
         Binding a;
-        REQUIRE_ERROR(openUnder(test, endpoint, a, caller("control-x", "user-x"), nullptr),
-                      Ec::InvalidCommand,
+        REQUIRE_ERROR(openUnder(test, endpoint, a, caller("control-x", "user-x"), nullptr), Ec::InvalidCommand,
                       "no frame of this control has carried one");
         REQUIRE(entries("begin").empty());
         REQUIRE(global->globalKeys().empty());
@@ -1417,9 +1295,7 @@ TEST_CASE("store::controls") {
         // because what matters is what the ENGINE writes
         auto config = labelConfig("asking-cfg");
         Binding a;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                     caller("control-1", "user-1"), &config,
-                                     "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, caller("control-1", "user-1"), &config, "a.txt"));
 
         auto asked = askedAs("asking");
         REQUIRE(asked.size() == 1);
@@ -1446,9 +1322,7 @@ TEST_CASE("store::controls") {
         // before anything was sent, with no node to name
         auto config = labelConfig("owner-cfg");
         Binding a;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                     caller("control-1", "user-1"), &config,
-                                     "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, caller("control-1", "user-1"), &config, "a.txt"));
 
         auto owners = askedAs("owners");
         REQUIRE(owners.size() == 1);
@@ -1471,9 +1345,7 @@ TEST_CASE("store::controls") {
         util::Guard stopRaising{[] {}, [] { setBeginRaise(false); }};
 
         Binding a;
-        const auto ccode = openStamped(test, endpoint, a,
-                                       caller("control-1", "user-1"), &config,
-                                       "a.txt");
+        const auto ccode = openStamped(test, endpoint, a, caller("control-1", "user-1"), &config, "a.txt");
         // The build failed, which is the point: the open carries it out
         REQUIRE(ccode);
 
@@ -1485,13 +1357,11 @@ TEST_CASE("store::controls") {
         // And the object the node kept is left holding NONE of it
         _block() {
             rocketride::python::LockPython lock;
-            const py::object keptGlobal =
-                py::module_::import(kNodePackage).attr("kept")["global"];
+            const py::object keptGlobal = py::module_::import(kNodePackage).attr("kept")["global"];
             const py::object binding = keptGlobal.attr("_rr_binding");
             REQUIRE(binding.is_none());
             // The node it is stays: only the binding is for one request
-            REQUIRE(py::cast<std::string>(keptGlobal.attr("_rr_node"))
-                    == std::string(kNodeType));
+            REQUIRE(py::cast<std::string>(keptGlobal.attr("_rr_node")) == std::string(kNodeType));
         }
     }
 
@@ -1511,9 +1381,7 @@ TEST_CASE("store::controls") {
         auto config = sealedLabel("s3cret-label", true);
 
         Binding a;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                     caller("control-a", "user-a"), &config,
-                                     "a.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a, caller("control-a", "user-a"), &config, "a.txt"));
         auto begins = entries("begin");
         REQUIRE(begins.size() == 1);
         REQUIRE(begins[0] == Record{"begin", "control-a", "s3cret-label"});
@@ -1530,16 +1398,13 @@ TEST_CASE("store::controls") {
         // Both shapes the old report named, and the leaf has its plain
         // value, so there is nothing missing for the ordinary required-key
         // check to refuse either
-        for (const auto &block :
-             {json::Value{"a string"}, R"(["a","list"])"_json}) {
+        for (const auto &block : {json::Value{"a string"}, R"(["a","list"])"_json}) {
             json::Value config = json::objectValue;
             config["label"] = "plain-label";
             config["secureParameters"] = block;
 
             Binding a;
-            REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
-                                         caller("control-a", "user-a"),
-                                         &config, "a.txt"));
+            REQUIRE_NO_ERROR(openStamped(test, endpoint, a, caller("control-a", "user-a"), &config, "a.txt"));
             // The LAST row, not the only one: the node's log accumulates
             // across both shapes, and the two configs differ only in the
             // block the engine ignores - so whether the second open builds
@@ -1654,8 +1519,7 @@ TEST_CASE("store::controls") {
         sweepNow();
         REQUIRE(entries("end").size() == 1);
         REQUIRE(monitor->errors().size() == errorsBefore + 1);
-        REQUIRE(Text{monitor->errors().back().message()}.contains(
-            "endGlobal failed for a-cfg"));
+        REQUIRE(Text{monitor->errors().back().message()}.contains("endGlobal failed for a-cfg"));
         REQUIRE(global->globalKeys().empty());
 
         // The next open rebuilds it
@@ -1794,8 +1658,7 @@ TEST_CASE("store::controls") {
         releaseNow("control-a");
         REQUIRE(entries("end").size() == 1);
         REQUIRE(monitor->errors().size() == errorsBefore + 1);
-        REQUIRE(Text{monitor->errors().back().message()}.contains(
-            "endGlobal failed for a-cfg"));
+        REQUIRE(Text{monitor->errors().back().message()}.contains("endGlobal failed for a-cfg"));
         REQUIRE(global->globalKeys().empty());
     }
 
@@ -1809,8 +1672,7 @@ TEST_CASE("store::controls") {
             REQUIRE_NO_ERROR(openUnder(test, endpoint, a, caller("control-a", "user-a"), "a-cfg"));
 
             Error closed;
-            async::Thread releaser{_location, "ctl-release",
-                                   [] { releaseNow("control-a"); }};
+            async::Thread releaser{_location, "ctl-release", [] { releaseNow("control-a"); }};
             REQUIRE_NO_ERROR(releaser.start());
             closed = closeUnder(endpoint, a);
             REQUIRE_NO_ERROR(releaser.join());
@@ -1825,15 +1687,11 @@ TEST_CASE("store::controls") {
     SECTION("the server is told of every slot built, marked for release and ended (>GLB)") {
         // Swap in the capturing monitor for the section (a managed factory
         // Ptr, like the one monitor init installs)
-        auto capture = new SlotLineMonitor(
-            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
-        rocketride::Ptr<rocketride::monitor::Monitor> mine(
-            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto capture = new SlotLineMonitor(rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(capture, [](rocketride::monitor::Monitor *p) { delete p; });
         auto saved = std::move(::rocketride::config::monitor());
         ::rocketride::config::monitor() = std::move(mine);
-        util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = std::move(saved);
-                            }};
+        util::Guard restore{[] {}, [&] { ::rocketride::config::monitor() = std::move(saved); }};
         auto &lines = capture->lines;
 
         // Built: one line, naming the whole key and the node
@@ -1936,15 +1794,11 @@ TEST_CASE("store::controls") {
     }
 
     SECTION("a slot whose build fails is never announced (>GLB)") {
-        auto capture = new SlotLineMonitor(
-            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
-        rocketride::Ptr<rocketride::monitor::Monitor> mine(
-            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto capture = new SlotLineMonitor(rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(capture, [](rocketride::monitor::Monitor *p) { delete p; });
         auto saved = std::move(::rocketride::config::monitor());
         ::rocketride::config::monitor() = std::move(mine);
-        util::Guard restore{[] {}, [&] {
-                                ::rocketride::config::monitor() = std::move(saved);
-                            }};
+        util::Guard restore{[] {}, [&] { ::rocketride::config::monitor() = std::move(saved); }};
 
         setBeginRaise(true);
         util::Guard stopRaising{[] {}, [] { setBeginRaise(false); }};
@@ -1953,9 +1807,7 @@ TEST_CASE("store::controls") {
         // is told nothing of it
         auto config = labelConfig("d-cfg");
         Binding failed;
-        const auto ccode = openStamped(test, endpoint, failed,
-                                       caller("control-d", "user-d"), &config,
-                                       "d.txt");
+        const auto ccode = openStamped(test, endpoint, failed, caller("control-d", "user-d"), &config, "d.txt");
         REQUIRE(ccode);
         REQUIRE(capture->lines.empty());
         REQUIRE_NO_ERROR(endpoint->putPipe(failed.pipe));
@@ -1964,9 +1816,7 @@ TEST_CASE("store::controls") {
         // its incarnation
         setBeginRaise(false);
         Binding built;
-        REQUIRE_NO_ERROR(openStamped(test, endpoint, built,
-                                     caller("control-d", "user-d"), &config,
-                                     "d2.txt"));
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, built, caller("control-d", "user-d"), &config, "d2.txt"));
         REQUIRE(capture->lines.size() == 1);
         REQUIRE(says(capture->lines[0], "built"));
         REQUIRE(incarnationOf(capture->lines[0]) != 0);
@@ -2013,14 +1863,15 @@ pkg.IValidator = IValidator
 sys.modules['initonly_test'] = pkg
 )PY");
     }
-    util::Guard cleanPython{[] {}, [&] {
-        rocketride::python::LockPython lock;
-        auto mods = py::module_::import("sys").attr("modules");
-        for (const char *name : {"initonly_test", "initonly_test.IGlobal",
-                                 "initonly_test.IValidator"}) {
-            if (mods.contains(name)) mods.attr("pop")(name);
-        }
-    }};
+    util::Guard cleanPython{
+        [] {},
+        [&] {
+            rocketride::python::LockPython lock;
+            auto mods = py::module_::import("sys").attr("modules");
+            for (const char *name : {"initonly_test", "initonly_test.IGlobal", "initonly_test.IValidator"}) {
+                if (mods.contains(name)) mods.attr("pop")(name);
+            }
+        }};
 
     json::Value def = R"({
         "title": "init_only_node",
@@ -2042,12 +1893,9 @@ sys.modules['initonly_test'] = pkg
     REQUIRE_NO_ERROR(scope);
 
     auto factoryGlobal =
-        Factory::makeFactory<rocketride::store::filter::python::IFilterGlobal,
-                             IPythonGlobalBase>(kInitNodeType);
+        Factory::makeFactory<rocketride::store::filter::python::IFilterGlobal, IPythonGlobalBase>(kInitNodeType);
     REQUIRE_NO_ERROR(Factory::registerFactory(factoryGlobal));
-    util::Guard deregister{[] {}, [&] {
-        Factory::deregisterFactory(factoryGlobal);
-    }};
+    util::Guard deregister{[] {}, [&] { Factory::deregisterFactory(factoryGlobal); }};
 
     auto makeEndpoint = [](OPEN_MODE mode) -> ErrorOr<ServiceEndpoint> {
         json::Value jobConfig = R"({
@@ -2063,25 +1911,22 @@ sys.modules['initonly_test'] = pkg
             "mode": "target",
             "parameters": {}
         })"_json;
-        return IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = jobConfig,
-             .taskConfig = jobConfig["config"],
-             .serviceConfig = nullConfig,
-             .openMode = mode,
-             .stackOnly = true});
+        return IServiceEndpoint::getTargetEndpoint({.jobConfig = jobConfig,
+                                                    .taskConfig = jobConfig["config"],
+                                                    .serviceConfig = nullConfig,
+                                                    .openMode = mode,
+                                                    .stackOnly = true});
     };
 
     json::Value cfg = json::objectValue;
-    const IPipeType pipeType{kInitNodeType, 0, kInitNodeType, kInitNodeType,
-                             cfg};
+    const IPipeType pipeType{kInitNodeType, 0, kInitNodeType, kInitNodeType, cfg};
 
     SECTION("IGlobal defined only on package fails in PIPELINE mode") {
         auto endpoint = makeEndpoint(OPEN_MODE::PIPELINE);
         REQUIRE_NO_ERROR(endpoint);
         util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
 
-        auto global =
-            Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
+        auto global = Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
         REQUIRE_NO_ERROR(global);
         auto ccode = (*global)->beginFilterGlobal();
         REQUIRE(ccode == Ec::InvalidModule);
@@ -2096,8 +1941,7 @@ sys.modules['initonly_test'] = pkg
         REQUIRE_NO_ERROR(endpoint);
         util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
 
-        auto global =
-            Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
+        auto global = Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
         REQUIRE_NO_ERROR(global);
         auto ccode = (*global)->validateConfig();
         REQUIRE(ccode == Ec::InvalidModule);
@@ -2120,8 +1964,7 @@ sys.modules['initonly_test'] = pkg
             REQUIRE_NO_ERROR(endpoint);
             util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
 
-            auto global = Factory::make<IServiceFilterGlobal>(
-                _location, pipeType, *endpoint);
+            auto global = Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
             REQUIRE_NO_ERROR(global);
             REQUIRE_NO_ERROR((*global)->beginFilterGlobal());
             REQUIRE_NO_ERROR((*global)->endFilterGlobal());
@@ -2131,8 +1974,7 @@ sys.modules['initonly_test'] = pkg
             REQUIRE_NO_ERROR(endpoint);
             util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
 
-            auto global = Factory::make<IServiceFilterGlobal>(
-                _location, pipeType, *endpoint);
+            auto global = Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
             REQUIRE_NO_ERROR(global);
             REQUIRE_NO_ERROR((*global)->validateConfig());
         }
@@ -2166,13 +2008,14 @@ sys.modules['ep_rrnode_pkg'] = pkg
 sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
 )PY");
     }
-    util::Guard cleanPython{[] {}, [&] {
-        rocketride::python::LockPython lock;
-        auto mods = py::module_::import("sys").attr("modules");
-        for (const char *name : {"ep_rrnode_pkg", "ep_rrnode_pkg.IEndpoint"}) {
-            if (mods.contains(name)) mods.attr("pop")(name);
-        }
-    }};
+    util::Guard cleanPython{[] {},
+                            [&] {
+                                rocketride::python::LockPython lock;
+                                auto mods = py::module_::import("sys").attr("modules");
+                                for (const char *name : {"ep_rrnode_pkg", "ep_rrnode_pkg.IEndpoint"}) {
+                                    if (mods.contains(name)) mods.attr("pop")(name);
+                                }
+                            }};
 
     json::Value defs = R"([{
         "title": "ep_rrnode_test",
@@ -2192,12 +2035,9 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
     REQUIRE_NO_ERROR(scope);
 
     auto factoryEndpoint =
-        Factory::makeFactory<rocketride::store::filter::python::IFilterEndpoint,
-                             IPythonEndpointBase>(kEpProvider);
+        Factory::makeFactory<rocketride::store::filter::python::IFilterEndpoint, IPythonEndpointBase>(kEpProvider);
     REQUIRE_NO_ERROR(Factory::registerFactory(factoryEndpoint));
-    util::Guard deregister{[] {}, [&] {
-        Factory::deregisterFactory(factoryEndpoint);
-    }};
+    util::Guard deregister{[] {}, [&] { Factory::deregisterFactory(factoryEndpoint); }};
 
     auto lastSeenNode = [&]() -> std::string {
         rocketride::python::LockPython lock;
@@ -2233,12 +2073,11 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
         auto svc = makeService();
         svc["credential"]["node"] = "tg_1";
 
-        auto ep = IServiceEndpoint::getSourceEndpoint(
-            {.jobConfig = job,
-             .taskConfig = job["config"],
-             .serviceConfig = svc,
-             .openMode = OPEN_MODE::SOURCE,
-             .stackOnly = true});
+        auto ep = IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
+                                                       .taskConfig = job["config"],
+                                                       .serviceConfig = svc,
+                                                       .openMode = OPEN_MODE::SOURCE,
+                                                       .stackOnly = true});
         REQUIRE_NO_ERROR(ep);
         util::Guard endEp{[] {}, [&] { (*ep)->endEndpoint(); }};
         REQUIRE(lastSeenNode() == "tg_1");
@@ -2250,12 +2089,11 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
         auto svc = makeService();
         svc["mode"] = "target";
 
-        auto ep = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = job,
-             .taskConfig = job["config"],
-             .serviceConfig = svc,
-             .openMode = OPEN_MODE::TARGET,
-             .stackOnly = true});
+        auto ep = IServiceEndpoint::getTargetEndpoint({.jobConfig = job,
+                                                       .taskConfig = job["config"],
+                                                       .serviceConfig = svc,
+                                                       .openMode = OPEN_MODE::TARGET,
+                                                       .stackOnly = true});
         REQUIRE_NO_ERROR(ep);
         util::Guard endEp{[] {}, [&] { (*ep)->endEndpoint(); }};
         REQUIRE(lastSeenNode() == kEpProvider);
@@ -2266,12 +2104,11 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
         job["config"]["pipeline"]["source"] = "discord_1";
         auto svc = makeService();
 
-        auto ep = IServiceEndpoint::getSourceEndpoint(
-            {.jobConfig = job,
-             .taskConfig = job["config"],
-             .serviceConfig = svc,
-             .openMode = OPEN_MODE::SOURCE,
-             .stackOnly = true});
+        auto ep = IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
+                                                       .taskConfig = job["config"],
+                                                       .serviceConfig = svc,
+                                                       .openMode = OPEN_MODE::SOURCE,
+                                                       .stackOnly = true});
         REQUIRE_NO_ERROR(ep);
         util::Guard endEp{[] {}, [&] { (*ep)->endEndpoint(); }};
         REQUIRE(lastSeenNode() == "discord_1");
@@ -2281,12 +2118,11 @@ sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
         auto job = makeJob();
         auto svc = makeService();
 
-        auto ep = IServiceEndpoint::getSourceEndpoint(
-            {.jobConfig = job,
-             .taskConfig = job["config"],
-             .serviceConfig = svc,
-             .openMode = OPEN_MODE::SOURCE,
-             .stackOnly = true});
+        auto ep = IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
+                                                       .taskConfig = job["config"],
+                                                       .serviceConfig = svc,
+                                                       .openMode = OPEN_MODE::SOURCE,
+                                                       .stackOnly = true});
         REQUIRE_NO_ERROR(ep);
         util::Guard endEp{[] {}, [&] { (*ep)->endEndpoint(); }};
         REQUIRE(lastSeenNode() == kEpProvider);

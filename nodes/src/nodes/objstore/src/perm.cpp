@@ -29,12 +29,10 @@
 #include "base.hpp"
 
 namespace rocketride::store::filter::objstore::base {
-ErrorOr<perms::Rights> IBaseInstance::getRights(
-    const Aws::S3::Model::Permission &permission) noexcept {
+ErrorOr<perms::Rights> IBaseInstance::getRights(const Aws::S3::Model::Permission &permission) noexcept {
     namespace AWSS3 = Aws::S3::Model;
     using namespace rocketride::perms;
-    if (permission == AWSS3::Permission::NOT_SET)
-        return APERR(Ec::NoPermissions, "Permissions are not set");
+    if (permission == AWSS3::Permission::NOT_SET) return APERR(Ec::NoPermissions, "Permissions are not set");
 
     Rights rights;
     if (permission == AWSS3::Permission::FULL_CONTROL) {
@@ -49,8 +47,7 @@ ErrorOr<perms::Rights> IBaseInstance::getRights(
     return rights;
 }
 
-Error IBaseInstance::mapId(TextView idStr,
-                           std::unordered_set<Text> &mappedIds) noexcept {
+Error IBaseInstance::mapId(TextView idStr, std::unordered_set<Text> &mappedIds) noexcept {
     using namespace rocketride::perms;
 
     if (!idStr) return {};
@@ -77,8 +74,7 @@ Error IBaseInstance::mapId(TextView idStr,
     switch (granteeType) {
         case Aws::S3::Model::Type::CanonicalUser:
         case Aws::S3::Model::Type::AmazonCustomerByEmail: {
-            UserRecord userRecord{
-                .id = idStr, .local = false, .name = granteeName};
+            UserRecord userRecord{.id = idStr, .local = false, .name = granteeName};
             endpoint.permissionInfo.add(userRecord);
             break;
         }
@@ -113,8 +109,7 @@ Error IBaseInstance::getPermissions(Entry &entry) noexcept {
     // Make request to get object ACL. A bucket the node does not list is
     // refused here as it is everywhere else, and this path fails the ONE
     // object rather than the task, as its own errors below do
-    auto requestOr = endpoint.makeRequest<Aws::S3::Model::GetObjectAclRequest>(
-        entryPath.toView());
+    auto requestOr = endpoint.makeRequest<Aws::S3::Model::GetObjectAclRequest>(entryPath.toView());
     if (!requestOr) {
         entry.completionCode(requestOr.ccode());
         return {};
@@ -125,8 +120,7 @@ Error IBaseInstance::getPermissions(Entry &entry) noexcept {
         // THROUGH THE ONE MAPPING, and still failing only this object:
         // the code now comes from the store's status, as it does for
         // every other call, rather than being Ec::Error whatever happened
-        entry.completionCode(errorFromS3Error(m_streamClient, _location,
-                                              permissionsResp.GetError()));
+        entry.completionCode(errorFromS3Error(m_streamClient, _location, permissionsResp.GetError()));
         return {};
     }
 
@@ -158,8 +152,7 @@ Error IBaseInstance::getPermissions(Entry &entry) noexcept {
                 granteeId = grant.GetGrantee().GetURI();
                 break;
             default:
-                entry.completionCode(
-                    APERRT(Ec::NoPermissions, "Wrong grantee type for file"));
+                entry.completionCode(APERRT(Ec::NoPermissions, "Wrong grantee type for file"));
                 return {};
         }
 
@@ -168,18 +161,15 @@ Error IBaseInstance::getPermissions(Entry &entry) noexcept {
 
         _using(auto lock = m_lock.acquire()) {
             m_granteesById.emplace(
-                granteeId, ObjectGrants{.granteeName = std::move(granteeName),
-                                        .granteeType = std::move(granteeType)});
+                granteeId, ObjectGrants{.granteeName = std::move(granteeName), .granteeType = std::move(granteeType)});
         }
 
-        permSet.perms.insert(Permission{.principalId = std::move(granteeId),
-                                        .rights = std::move(rights.value())});
+        permSet.perms.insert(Permission{.principalId = std::move(granteeId), .rights = std::move(rights.value())});
     }
 
     // Treat a file as failed if we weren't able to determine owner or rights
     if (permSet.empty()) {
-        entry.completionCode(
-            APERRT(Ec::NoPermissions, "No mappable rights found for file"));
+        entry.completionCode(APERRT(Ec::NoPermissions, "No mappable rights found for file"));
         return {};
     }
 
@@ -203,8 +193,7 @@ ErrorOr<std::list<Text>> IBaseInstance::outputPermissions() noexcept {
     // continue processing even if `mapId` returns an error
     for (const auto &permSet : permsList) {
         Error ccode = mapId(permSet.ownerId, mappedIds);
-        for (const auto &perm : permSet.perms)
-            ccode = mapId(perm.principalId, mappedIds);
+        for (const auto &perm : permSet.perms) ccode = mapId(perm.principalId, mappedIds);
     }
 
     return endpoint.outputPermissions();

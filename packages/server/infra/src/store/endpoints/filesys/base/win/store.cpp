@@ -52,8 +52,7 @@ namespace rocketride::store::filter::filesys::base {
 ///		Error
 //-----------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::setSparse(const Url &url,
-                                        const HANDLE hFile) noexcept {
+Error IBaseSysInstance<LvlT>::setSparse(const Url &url, const HANDLE hFile) noexcept {
     // If we already set it on this file, done
     if (opTarget.m_hasSetSparse) return {};
 
@@ -61,16 +60,13 @@ Error IBaseSysInstance<LvlT>::setSparse(const Url &url,
     DWORD bytesReturned;
 
     // Do the deviceIO call
-    BOOL bRet = DeviceIoControl(hFile, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0,
-                                &bytesReturned, nullptr);
+    BOOL bRet = DeviceIoControl(hFile, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &bytesReturned, nullptr);
 
     // Say we at least tried to set it
     opTarget.m_hasSetSparse = true;
 
     // If we couldn't do it
-    if (bRet == FALSE)
-        MONERR(warning, GetLastError(), "Unable to set file to sparse",
-               (TextView)url);
+    if (bRet == FALSE) MONERR(warning, GetLastError(), "Unable to set file to sparse", (TextView)url);
 
     // And done
     return {};
@@ -89,8 +85,7 @@ Error IBaseSysInstance<LvlT>::setSparse(const Url &url,
 ///		Error
 //-----------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::setMetadata(const Url &url, const Text &osPath,
-                                          const HANDLE hFile) noexcept {
+Error IBaseSysInstance<LvlT>::setMetadata(const Url &url, const Text &osPath, const HANDLE hFile) noexcept {
     // If we have windows info
     if (m_metadata.isMember("windows")) {
         const auto windows = m_metadata["windows"];
@@ -105,14 +100,11 @@ Error IBaseSysInstance<LvlT>::setMetadata(const Url &url, const Text &osPath,
             DWORD bytesReturned;
 
             // Do the deviceIO call
-            BOOL bRet = DeviceIoControl(
-                hFile, FSCTL_SET_COMPRESSION, &compressionState,
-                sizeof(compressionState), nullptr, 0, &bytesReturned, nullptr);
+            BOOL bRet = DeviceIoControl(hFile, FSCTL_SET_COMPRESSION, &compressionState, sizeof(compressionState),
+                                        nullptr, 0, &bytesReturned, nullptr);
 
             // If we couldn't do it
-            if (bRet == FALSE)
-                MONERR(warning, GetLastError(),
-                       "Unable to set file to compressed", (TextView)url);
+            if (bRet == FALSE) MONERR(warning, GetLastError(), "Unable to set file to compressed", (TextView)url);
         }
     }
 
@@ -121,15 +113,13 @@ Error IBaseSysInstance<LvlT>::setMetadata(const Url &url, const Text &osPath,
     // available
     auto getFileTime = [&](TextView timeName, FILETIME &value) -> FILETIME * {
         if (m_metadata.isMember(timeName)) {
-            value = _tr<FILETIME>(time::fromTimeT<time::SystemStamp>(
-                m_metadata[timeName].asUInt64()));
+            value = _tr<FILETIME>(time::fromTimeT<time::SystemStamp>(m_metadata[timeName].asUInt64()));
             return &value;
         }
         return nullptr;
     };
     FILETIME access, modify, create;
-    SetFileTime(hFile, getFileTime("createTime", create),
-                getFileTime("accessTime", access),
+    SetFileTime(hFile, getFileTime("createTime", create), getFileTime("accessTime", access),
                 getFileTime("modifyTime", modify));
 
     // And done
@@ -147,22 +137,17 @@ Error IBaseSysInstance<LvlT>::setMetadata(const Url &url, const Text &osPath,
 ///		Error
 //-----------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::setMetadata(const Url &url,
-                                          const Text &osPath) noexcept {
+Error IBaseSysInstance<LvlT>::setMetadata(const Url &url, const Text &osPath) noexcept {
     Error ccode;
 
     // Open file
-    HANDLE hFile = CreateFileW(
-        osPath, FILE_GENERIC_WRITE | FILE_GENERIC_READ, FILE_SHARE_READ,
-        nullptr, OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    HANDLE hFile = CreateFileW(osPath, FILE_GENERIC_WRITE | FILE_GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 
     // If we coudn't open it, error out
     if (hFile == INVALID_HANDLE_VALUE)
-        return Error(
-            GetLastError(), _location,
-            "CNF: Unable to open file {} to set attributes and timestamps",
-            (TextView)url);
+        return Error(GetLastError(), _location, "CNF: Unable to open file {} to set attributes and timestamps",
+                     (TextView)url);
 
     // Call overloaded function which works on given file handle
     ccode = setMetadata(url, osPath, hFile);
@@ -214,8 +199,7 @@ Error IBaseSysInstance<LvlT>::createStandardFile(const Url &url) noexcept {
     if (ccode = Url::osPath(url, osPath)) return ccode;
 
     // Setup the access mode, flags and attributes for restoring a file
-    dwAccessMode = FILE_GENERIC_WRITE | FILE_GENERIC_READ | READ_CONTROL |
-                   WRITE_DAC | WRITE_OWNER | SYNCHRONIZE;
+    dwAccessMode = FILE_GENERIC_WRITE | FILE_GENERIC_READ | READ_CONTROL | WRITE_DAC | WRITE_OWNER | SYNCHRONIZE;
 
     // This flag was passed over in FPI but is apparently not needed here
     // since we are using backup semantics and we are not read/writing
@@ -232,34 +216,28 @@ Error IBaseSysInstance<LvlT>::createStandardFile(const Url &url) noexcept {
 
     // We are recovering file, prevent other processes from opening a file
     dwShareMode = 0;
-    hFile = CreateFileW(osPath, dwAccessMode, dwShareMode, nullptr,
-                        CREATE_ALWAYS, dwFlagsAndAttributes, nullptr);
+    hFile = CreateFileW(osPath, dwAccessMode, dwShareMode, nullptr, CREATE_ALWAYS, dwFlagsAndAttributes, nullptr);
 
     // If we could not open the file and it was due to the path not there
-    if (hFile == INVALID_HANDLE_VALUE &&
-        GetLastError() == ERROR_PATH_NOT_FOUND) {
+    if (hFile == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PATH_NOT_FOUND) {
         // Create it and try to open again
         if (ccode = createParentPath(url)) return ccode;
 
         // Attempt the open again
-        hFile = CreateFileW(osPath, dwAccessMode, dwShareMode, nullptr,
-                            CREATE_ALWAYS, dwFlagsAndAttributes, nullptr);
+        hFile = CreateFileW(osPath, dwAccessMode, dwShareMode, nullptr, CREATE_ALWAYS, dwFlagsAndAttributes, nullptr);
     }
 
     // If we could not open the file and it was due to the path not there
-    if (hFile == INVALID_HANDLE_VALUE &&
-        GetLastError() == ERROR_ACCESS_DENIED) {
+    if (hFile == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
         // Create it and try to open again
         DeleteFileW(osPath);
 
         // Attempt the open again
-        hFile = CreateFileW(osPath, dwAccessMode, dwShareMode, nullptr,
-                            CREATE_ALWAYS, dwFlagsAndAttributes, nullptr);
+        hFile = CreateFileW(osPath, dwAccessMode, dwShareMode, nullptr, CREATE_ALWAYS, dwFlagsAndAttributes, nullptr);
     }
 
     // If we couldn't create it...
-    if (hFile == INVALID_HANDLE_VALUE)
-        return APERRT(GetLastError(), "Unable to create file", (TextView)url);
+    if (hFile == INVALID_HANDLE_VALUE) return APERRT(GetLastError(), "Unable to create file", (TextView)url);
 
     opTarget.m_hFile = hFile;
     return {};
@@ -276,8 +254,7 @@ Error IBaseSysInstance<LvlT>::createStandardFile(const Url &url) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::storeEncryptedData(PBYTE pbData,
-                                                 PULONG pulLength) noexcept {
+Error IBaseSysInstance<LvlT>::storeEncryptedData(PBYTE pbData, PULONG pulLength) noexcept {
     LOGT("Encrypted writer thread waiting for data");
 
     // Wait for a buffer to come in
@@ -296,17 +273,13 @@ Error IBaseSysInstance<LvlT>::storeEncryptedData(PBYTE pbData,
     // Get the size of the buffer remaining
     Dword size = opTarget.encrypted.m_encryptBufferSize;
 
-    LOGT("Encrypted writer thread waiting got data of {}",
-         opTarget.encrypted.m_encryptBufferSize);
+    LOGT("Encrypted writer thread waiting got data of {}", opTarget.encrypted.m_encryptBufferSize);
 
     // If we are restricted on how much we can write
     if (size > *pulLength) size = *pulLength;
 
     // Copy the data over
-    memcpy(pbData,
-           &opTarget.encrypted
-                .m_pEncryptBuffer[opTarget.encrypted.m_encryptBufferOffset],
-           size);
+    memcpy(pbData, &opTarget.encrypted.m_pEncryptBuffer[opTarget.encrypted.m_encryptBufferOffset], size);
 
     // Update the offset and size
     opTarget.encrypted.m_encryptBufferOffset += size;
@@ -342,9 +315,7 @@ Error IBaseSysInstance<LvlT>::storeEncryptedData(PBYTE pbData,
 ///		through to the caller)
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-static DWORD WINAPI storeEncryptedDataCallback(PBYTE pbData,
-                                               PVOID pvCallbackContext,
-                                               PULONG pulLength) noexcept {
+static DWORD WINAPI storeEncryptedDataCallback(PBYTE pbData, PVOID pvCallbackContext, PULONG pulLength) noexcept {
     // We sent over our this pointer
     auto pThis = (IBaseSysInstance<LvlT> *)pvCallbackContext;
 
@@ -384,8 +355,7 @@ Error IBaseSysInstance<LvlT>::createEncryptedFile(const Url &url) noexcept {
 
         // Start writing data - this will hang until m_pEncryptBuffer is cleared
         // and the thread is signalled
-        status = WriteEncryptedFileRaw(storeEncryptedDataCallback<LvlT>, this,
-                                       opCommon.m_pContext);
+        status = WriteEncryptedFileRaw(storeEncryptedDataCallback<LvlT>, this, opCommon.m_pContext);
 
         // We were notified that this ended, so signal the main tag thread that
         // we are done
@@ -413,15 +383,13 @@ Error IBaseSysInstance<LvlT>::createEncryptedFile(const Url &url) noexcept {
     flags = CREATE_FOR_IMPORT;
 
     // If this is a hidden file, create it as such
-    if (opTarget.m_attributes & FILE_ATTRIBUTE_HIDDEN)
-        flags |= OVERWRITE_HIDDEN;
+    if (opTarget.m_attributes & FILE_ATTRIBUTE_HIDDEN) flags |= OVERWRITE_HIDDEN;
 
     // Open the file
     status = OpenEncryptedFileRawW(osPath, flags, &opCommon.m_pContext);
     if (status) {
         // Get the last error code
-        ccode =
-            APERRT(status, "Unable to create encrypted file", (TextView)url);
+        ccode = APERRT(status, "Unable to create encrypted file", (TextView)url);
         return ccode;
     }
 
@@ -439,8 +407,7 @@ Error IBaseSysInstance<LvlT>::createEncryptedFile(const Url &url) noexcept {
         // If we don't have it, the call itself failed, so generate and error
         if (!ccode) {
             // Get the last error code
-            ccode = APERRT(GetLastError(), "Unable to write encrypted file",
-                           (TextView)url);
+            ccode = APERRT(GetLastError(), "Unable to write encrypted file", (TextView)url);
         }
     }
 
@@ -456,8 +423,7 @@ Error IBaseSysInstance<LvlT>::createEncryptedFile(const Url &url) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::processObjectStreamBegin(
-    TAG_OBJECT_STREAM_BEGIN *pTag) noexcept {
+Error IBaseSysInstance<LvlT>::processObjectStreamBegin(TAG_OBJECT_STREAM_BEGIN *pTag) noexcept {
     Error ccode;
 
     // If this is a Windows stream, we process via the BackupWrite API
@@ -481,37 +447,28 @@ Error IBaseSysInstance<LvlT>::processObjectStreamBegin(
         pStreamHeader->dwStreamId = pTag->data.streamType;
         pStreamHeader->dwStreamAttributes = pTag->data.streamAttributes;
         pStreamHeader->Size.QuadPart = pTag->data.streamSize;
-        pStreamHeader->dwStreamNameSize =
-            nameSize * sizeof(pStreamHeader->cStreamName[0]);
+        pStreamHeader->dwStreamNameSize = nameSize * sizeof(pStreamHeader->cStreamName[0]);
         Utf16cpy(pStreamHeader->cStreamName, nameSize + 1, streamName);
 
         // Determine how big the header to write is
-        DWORD headerSize = offsetof(WIN32_STREAM_ID, cStreamName) +
-                           pStreamHeader->dwStreamNameSize;
+        DWORD headerSize = offsetof(WIN32_STREAM_ID, cStreamName) + pStreamHeader->dwStreamNameSize;
 
         // If this is a sparse block, add back in the size of the offset
         // we are going to write first
-        if (pTag->data.streamType ==
-            TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK)
+        if (pTag->data.streamType == TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK)
             pStreamHeader->Size.QuadPart += sizeof(Qword);
 
         // Write it
-        if (!BackupWrite(opTarget.m_hFile, (BYTE *)pStreamHeader, headerSize,
-                         &bytesWritten, FALSE, opCommon.m_processSecurity,
-                         &opCommon.m_pContext))
-            return APERRT(::GetLastError(),
-                          "BackupWrite failed while writing the stream header");
+        if (!BackupWrite(opTarget.m_hFile, (BYTE *)pStreamHeader, headerSize, &bytesWritten, FALSE,
+                         opCommon.m_processSecurity, &opCommon.m_pContext))
+            return APERRT(::GetLastError(), "BackupWrite failed while writing the stream header");
 
         // If this is a sparse block, we must write the offset
         // as the first thing after the stream header
-        if (pTag->data.streamType ==
-            TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK) {
-            if (!BackupWrite(opTarget.m_hFile, (BYTE *)&pTag->data.streamOffset,
-                             sizeof(Qword), &bytesWritten, FALSE,
+        if (pTag->data.streamType == TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK) {
+            if (!BackupWrite(opTarget.m_hFile, (BYTE *)&pTag->data.streamOffset, sizeof(Qword), &bytesWritten, FALSE,
                              opCommon.m_processSecurity, &opCommon.m_pContext))
-                return APERRT(
-                    ::GetLastError(),
-                    "BackupWrite failed while writing the stream offset");
+                return APERRT(::GetLastError(), "BackupWrite failed while writing the stream offset");
         }
 
         // The data will come in via the TAG_OBJECT_STREAM_DATA tag
@@ -541,12 +498,10 @@ Error IBaseSysInstance<LvlT>::processObjectStreamBegin(
     if (!streamName.length()) {
         // And this is either DATA or SPARSE data, then write it
         // using the WriteFile interface
-        if (pTag->data.streamType ==
-            TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA) {
+        if (pTag->data.streamType == TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA) {
             // Enable the actual data type data streams
             opTarget.m_streamEnabled = true;
-        } else if (pTag->data.streamType ==
-                   TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK) {
+        } else if (pTag->data.streamType == TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK) {
             // Enable the sparse data type data streams
             opTarget.m_streamEnabled = true;
 
@@ -572,8 +527,7 @@ Error IBaseSysInstance<LvlT>::processObjectStreamBegin(
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::processObjectStreamData(
-    TAG_OBJECT_STREAM_DATA *pTag) noexcept {
+Error IBaseSysInstance<LvlT>::processObjectStreamData(TAG_OBJECT_STREAM_DATA *pTag) noexcept {
     DWORD bytesWritten;
 
     // This happens if we are not restoring a windows file and
@@ -584,23 +538,19 @@ Error IBaseSysInstance<LvlT>::processObjectStreamData(
     // Determine which API to call
     if (opTarget.m_metadataFlags & TAG_OBJECT_METADATA::FLAGS::WINSTREAM) {
         // Send the header over to BackupWrite
-        if (!BackupWrite(opTarget.m_hFile, (BYTE *)pTag->data.data, pTag->size,
-                         &bytesWritten, FALSE, opCommon.m_processSecurity,
-                         &opCommon.m_pContext))
+        if (!BackupWrite(opTarget.m_hFile, (BYTE *)pTag->data.data, pTag->size, &bytesWritten, FALSE,
+                         opCommon.m_processSecurity, &opCommon.m_pContext))
             return APERR(::GetLastError(), "BackupWrite failed");
     } else {
         LARGE_INTEGER pos;
         pos.QuadPart = opTarget.m_dataOffset;
 
         // Set the file pointer
-        if (SetFilePointer(opTarget.m_hFile, pos.LowPart, &pos.HighPart,
-                           SEEK_SET) == INVALID_SET_FILE_POINTER)
-            return APERRT(::GetLastError(), "Unable to set file pointer to",
-                          opTarget.m_dataOffset);
+        if (SetFilePointer(opTarget.m_hFile, pos.LowPart, &pos.HighPart, SEEK_SET) == INVALID_SET_FILE_POINTER)
+            return APERRT(::GetLastError(), "Unable to set file pointer to", opTarget.m_dataOffset);
 
         // Write the file directly
-        if (!WriteFile(opTarget.m_hFile, (BYTE *)&pTag->data.data, pTag->size,
-                       &bytesWritten, nullptr))
+        if (!WriteFile(opTarget.m_hFile, (BYTE *)&pTag->data.data, pTag->size, &bytesWritten, nullptr))
             return APERRT(::GetLastError(), "WriteFile failed");
 
         // Update for the next write
@@ -608,9 +558,7 @@ Error IBaseSysInstance<LvlT>::processObjectStreamData(
     }
 
     // Check it
-    if (bytesWritten != pTag->size)
-        return APERR(Ec::Failed,
-                     "Could not write the requested number of bytes");
+    if (bytesWritten != pTag->size) return APERR(Ec::Failed, "Could not write the requested number of bytes");
 
     return {};
 }
@@ -624,12 +572,10 @@ Error IBaseSysInstance<LvlT>::processObjectStreamData(
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::processObjectStreamEncrypted(
-    TAG_OBJECT_STREAM_ENCRYPTED *pTag) noexcept {
+Error IBaseSysInstance<LvlT>::processObjectStreamEncrypted(TAG_OBJECT_STREAM_ENCRYPTED *pTag) noexcept {
     // Setup our data ptr
     opTarget.encrypted.m_pEncryptBuffer = pTag->data.data;
-    opTarget.encrypted.m_encryptBufferSize =
-        pTag->size - offsetof(TAG_OBJECT_STREAM_ENCRYPTED::DATA, data);
+    opTarget.encrypted.m_encryptBufferSize = pTag->size - offsetof(TAG_OBJECT_STREAM_ENCRYPTED::DATA, data);
     opTarget.encrypted.m_encryptBufferOffset = 0;
 
     // Signal that the buffer is ready
@@ -649,8 +595,7 @@ Error IBaseSysInstance<LvlT>::processObjectStreamEncrypted(
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::processObjectStreamEnd(
-    TAG_OBJECT_STREAM_END *pTag) noexcept {
+Error IBaseSysInstance<LvlT>::processObjectStreamEnd(TAG_OBJECT_STREAM_END *pTag) noexcept {
     // Just clear the stream enabled flag
     opTarget.m_streamEnabled = false;
     return {};
@@ -669,8 +614,7 @@ Error IBaseSysInstance<LvlT>::processObjectStreamEnd(
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::processMetadata(
-    TAG_OBJECT_METADATA *pTag) noexcept {
+Error IBaseSysInstance<LvlT>::processMetadata(TAG_OBJECT_METADATA *pTag) noexcept {
     Error ccode;
 
     // And output
@@ -744,10 +688,8 @@ Error IBaseSysInstance<LvlT>::writeTag(const TAG *pTag) noexcept {
     auto filePath = currentEntry->url().fullpath();
 
     if (filePath.containsInvalidCharacters()) {
-        MONERR(warning, Ec::InvalidFilename,
-               "Skipping file with invalid characters:", filePath);
-        currentEntry->completionCode(
-            APERR(Ec::Warning, "Skipping file with invalid characters"));
+        MONERR(warning, Ec::InvalidFilename, "Skipping file with invalid characters:", filePath);
+        currentEntry->completionCode(APERR(Ec::Warning, "Skipping file with invalid characters"));
         return {};
     }
 
@@ -823,19 +765,16 @@ Error IBaseSysInstance<LvlT>::close() noexcept {
         if (opCommon.m_pContext) CloseEncryptedFileRaw(opCommon.m_pContext);
 
         // Return any pending error we got
-        if (opTarget.encrypted.m_pendingError)
-            currentEntry->completionCode(opTarget.encrypted.m_pendingError);
+        if (opTarget.encrypted.m_pendingError) currentEntry->completionCode(opTarget.encrypted.m_pendingError);
 
         // If we didn't have any error, set the metadata
         if (!currentEntry->objectFailed()) {
-            if (auto ccode = setMetadata(m_targetObjectUrl, osPath))
-                currentEntry->completionCode(ccode);
+            if (auto ccode = setMetadata(m_targetObjectUrl, osPath)) currentEntry->completionCode(ccode);
         }
     } else {
         // If we didn't have any error, set the metadata
         if (!currentEntry->objectFailed()) {
-            if (auto ccode =
-                    setMetadata(m_targetObjectUrl, osPath, opTarget.m_hFile))
+            if (auto ccode = setMetadata(m_targetObjectUrl, osPath, opTarget.m_hFile))
                 currentEntry->completionCode(ccode);
         }
     }

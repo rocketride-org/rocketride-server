@@ -44,12 +44,9 @@ public:
         // permissions in order 1: Write Deny 2: Read Allowed 3: Write Allowed
         // 4: Read Deny
         // the effective permission would be +r-w
-        if (!right.canRead.has_value() && (mask & FILE_READ_DATA))
-            right.canRead = true;
-        if (!right.canWrite.has_value() && (mask & FILE_WRITE_DATA))
-            right.canWrite = true;
-        if (!right.canExecute.has_value() && (mask & FILE_TRAVERSE))
-            right.canExecute = true;
+        if (!right.canRead.has_value() && (mask & FILE_READ_DATA)) right.canRead = true;
+        if (!right.canWrite.has_value() && (mask & FILE_WRITE_DATA)) right.canWrite = true;
+        if (!right.canExecute.has_value() && (mask & FILE_TRAVERSE)) right.canExecute = true;
     }
 
     void applyDeny(const Sid &sid, DWORD mask) noexcept {
@@ -69,18 +66,14 @@ public:
         // permissions in order 1: Write Deny 2: Read Allowed 3: Write Allowed
         // 4: Read Deny
         // the effective permission would be +r-w
-        if (!right.canRead.has_value() && (mask & FILE_READ_DATA))
-            right.canRead = false;
-        if (!right.canWrite.has_value() && (mask & FILE_WRITE_DATA))
-            right.canWrite = false;
-        if (!right.canExecute.has_value() && (mask & FILE_TRAVERSE))
-            right.canExecute = false;
+        if (!right.canRead.has_value() && (mask & FILE_READ_DATA)) right.canRead = false;
+        if (!right.canWrite.has_value() && (mask & FILE_WRITE_DATA)) right.canWrite = false;
+        if (!right.canExecute.has_value() && (mask & FILE_TRAVERSE)) right.canExecute = false;
     }
 
     void set(const Sid &sid, DWORD mask) noexcept {
         ASSERT(sid);
-        (*this)[sid] = {mask & FILE_READ_DATA, mask & FILE_WRITE_DATA,
-                        mask & FILE_TRAVERSE};
+        (*this)[sid] = {mask & FILE_READ_DATA, mask & FILE_WRITE_DATA, mask & FILE_TRAVERSE};
     }
 
     void setOwner(const Sid &sid) noexcept {
@@ -100,8 +93,7 @@ public:
         BOOL ignored;
         PACL dacl = nullptr;
         if (!::GetSecurityDescriptorDacl(sd, &ignored, &dacl, &ignored))
-            return APERRL(Permissions, ::GetLastError(),
-                          "Failed to retrieve file DACL");
+            return APERRL(Permissions, ::GetLastError(), "Failed to retrieve file DACL");
 
         // If the function succeeds but no DCAL is returned, the object has no
         // permissions set
@@ -109,21 +101,18 @@ public:
 
         for (decltype(dacl->AceCount) i = 0; i < dacl->AceCount; ++i) {
             PACE_HEADER header;
-            if (!::GetAce(dacl, i, reinterpret_cast<LPVOID *>(&header)))
-                return APERRL(Permissions, ::GetLastError());
+            if (!::GetAce(dacl, i, reinterpret_cast<LPVOID *>(&header))) return APERRL(Permissions, ::GetLastError());
 
             switch (header->AceType) {
                 case ACCESS_ALLOWED_ACE_TYPE: {
                     auto ace = reinterpret_cast<PACCESS_ALLOWED_ACE>(header);
-                    if (Sid::supported(&ace->SidStart))
-                        applyAllow(Sid::fromPtr(&ace->SidStart), ace->Mask);
+                    if (Sid::supported(&ace->SidStart)) applyAllow(Sid::fromPtr(&ace->SidStart), ace->Mask);
                     break;
                 }
                 case ACCESS_DENIED_ACE_TYPE: {
                     // ACCESS_DENIED entries trump everything else
                     auto ace = reinterpret_cast<PACCESS_DENIED_ACE>(header);
-                    if (Sid::supported(&ace->SidStart))
-                        applyDeny(Sid::fromPtr(&ace->SidStart), ace->Mask);
+                    if (Sid::supported(&ace->SidStart)) applyDeny(Sid::fromPtr(&ace->SidStart), ace->Mask);
                     break;
                 }
                 case ACCESS_ALLOWED_CALLBACK_ACE_TYPE:
@@ -140,8 +129,7 @@ public:
         PermissionSet permSet;
         if (m_owner) permSet.ownerId = _ts(m_owner);
         for (auto &[sid, rights] : *this) {
-            permSet.perms.insert(
-                Permission{.principalId = _ts(sid), .rights = rights});
+            permSet.perms.insert(Permission{.principalId = _ts(sid), .rights = rights});
         }
         return permSet;
     }

@@ -105,10 +105,8 @@ TEST_CASE("memory::Data") {
             REQUIRE(util::allOf(slice1, [](auto &chr) { return chr == 'C'; }));
             REQUIRE(util::allOf(slice2, [](auto &chr) { return chr == 'D'; }));
 
-            REQUIRE(std::all_of(data.begin(), data.begin() + 256,
-                                [](auto chr) { return chr == 'C'; }));
-            REQUIRE(std::all_of(data.begin() + 256, data.end(),
-                                [](auto chr) { return chr == 'D'; }));
+            REQUIRE(std::all_of(data.begin(), data.begin() + 256, [](auto chr) { return chr == 'C'; }));
+            REQUIRE(std::all_of(data.begin() + 256, data.end(), [](auto chr) { return chr == 'D'; }));
         }
 
         SECTION("Deductions") {

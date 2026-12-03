@@ -72,16 +72,13 @@ constexpr auto ReleaseWait = std::chrono::seconds(1);
 ///		true when ready, false when the wait ran out
 //-------------------------------------------------------------------------
 template <typename Ready>
-bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal,
-                 std::chrono::milliseconds bound = {},
+bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal, std::chrono::milliseconds bound = {},
                  const Text *building = nullptr) noexcept {
     std::optional<rocketride::python::UnlockPython> unlocked;
     if (Py_IsInitialized() && PyGILState_Check()) unlocked.emplace();
 
     const bool timed = bound.count() > 0 || t_building > 0;
-    const auto limit = bound.count() > 0
-                           ? bound
-                           : IServiceFilterInstance::bindWait;
+    const auto limit = bound.count() > 0 ? bound : IServiceFilterInstance::bindWait;
     auto deadline = std::chrono::steady_clock::now() + limit;
     auto since = std::chrono::steady_clock::now();
     bool said = false;
@@ -93,9 +90,7 @@ bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal,
             if (holderBuildingGlobal.load())
                 since = now;
             else if (now - since >= IServiceFilterInstance::bindWait) {
-                LOG(Always, "This thread has waited",
-                    IServiceFilterInstance::bindWait.count(), "ms for the",
-                    *building,
+                LOG(Always, "This thread has waited", IServiceFilterInstance::bindWait.count(), "ms for the", *building,
                     "node's binding to be built on another thread, and goes "
                     "on waiting. If that node's beginInstance waits for a "
                     "worker that uses the node, the two wait for each other "
@@ -128,17 +123,14 @@ bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal,
 ///	@returns
 ///		The lock, not owned if the wait ran out
 //-------------------------------------------------------------------------
-std::unique_lock<std::recursive_timed_mutex> lockBinding(
-    std::recursive_timed_mutex &lock,
-    const std::atomic<bool> &holderBuildingGlobal,
-    std::chrono::milliseconds bound = {},
-    const Text *building = nullptr) noexcept {
-    std::unique_lock<std::recursive_timed_mutex> held(lock,
-                                                      std::try_to_lock);
+std::unique_lock<std::recursive_timed_mutex> lockBinding(std::recursive_timed_mutex &lock,
+                                                         const std::atomic<bool> &holderBuildingGlobal,
+                                                         std::chrono::milliseconds bound = {},
+                                                         const Text *building = nullptr) noexcept {
+    std::unique_lock<std::recursive_timed_mutex> held(lock, std::try_to_lock);
     if (held.owns_lock()) return held;
-    waitBinding(
-        [&] { return held.try_lock_for(std::chrono::milliseconds(20)); },
-        holderBuildingGlobal, bound, building);
+    waitBinding([&] { return held.try_lock_for(std::chrono::milliseconds(20)); }, holderBuildingGlobal, bound,
+                building);
     return held;
 }
 }  // namespace
@@ -229,8 +221,7 @@ Error IServiceFilterInstance::beginFilterInstance() noexcept { return {}; }
 ///		Error
 //-------------------------------------------------------------------------
 Error IServiceFilterInstance::bindToGeneration() noexcept {
-    if (!pipe)
-        return APERR(Ec::InvalidCommand, "The instance is not on a pipe");
+    if (!pipe) return APERR(Ec::InvalidCommand, "The instance is not on a pipe");
     const auto me = std::this_thread::get_id();
 
     // The refusals; a node bound already to the generation, and not being
@@ -241,10 +232,8 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
                          "The instance is ending its binding; nothing can be "
                          "bound from inside endInstance");
         const uint64_t generation = pipe->generation.load();
-        if (m_boundGeneration.load() == generation && !m_endingBinding.load())
-            return {};
-        if (pipe->endingGeneration.load() == generation &&
-            pipe->endingThread.load() != me)
+        if (m_boundGeneration.load() == generation && !m_endingBinding.load()) return {};
+        if (pipe->endingGeneration.load() == generation && pipe->endingThread.load() != me)
             return APERR(Ec::InvalidCommand,
                          "The binding is being ended; no node is started for "
                          "it from another thread");
@@ -256,10 +245,10 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
         return !m_endingBinding.load();
     };
     const auto cycle = [this](const char *what) {
-        return APERR(Ec::Timeout, "This thread, building a binding of its own, "
+        return APERR(Ec::Timeout,
+                     "This thread, building a binding of its own, "
                      "waited",
-                     IServiceFilterInstance::bindWait.count(), "ms for the",
-                     pipeType.id, "node's binding", what,
+                     IServiceFilterInstance::bindWait.count(), "ms for the", pipeType.id, "node's binding", what,
                      "on another thread; a cycle of builders, so this touch "
                      "is refused");
     };
@@ -267,19 +256,15 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
     // Step 1: refused, or another thread's end of a binding of this instance
     // waited for (third round, items 5 and 6)
     if (auto ccode = refused()) return ccode;
-    if (!ended() && !waitBinding(ended, m_buildingGlobal))
-        return cycle("to end");
+    if (!ended() && !waitBinding(ended, m_buildingGlobal)) return cycle("to end");
     if (auto ccode = refused()) return ccode;
 
     // Step 2: an older binding (a putPipe() that never ended it) is ended
     // first, outside the lock (third round, item 5). One another thread ends
     // or rebinds meanwhile is no longer this thread's to end
     const uint64_t generation = pipe->generation.load();
-    if (const uint64_t older = m_boundGeneration.load();
-        older && older != generation)
-        if (auto ccode = releaseBindingOf(older);
-            ccode && m_boundGeneration.load() == older)
-            return ccode;
+    if (const uint64_t older = m_boundGeneration.load(); older && older != generation)
+        if (auto ccode = releaseBindingOf(older); ccode && m_boundGeneration.load() == older) return ccode;
 
     // Step 3: one thread builds the node; the others wait for it whole. An
     // end of an older binding another thread began after step 1 looked (a
@@ -289,8 +274,7 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
     for (;;) {
         // A thread building nothing waiting here says so once it has waited
         // bindWait for the build (waitBinding's building)
-        auto bindLock =
-            lockBinding(m_bindLock, m_buildingGlobal, {}, &pipeType.id);
+        auto bindLock = lockBinding(m_bindLock, m_buildingGlobal, {}, &pipeType.id);
         if (!bindLock.owns_lock()) return cycle("to be built");
         if (auto ccode = refused()) return ccode;
         if (m_endingBinding.load()) {
@@ -301,8 +285,7 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
         }
         if (m_boundGeneration.load() == generation) return {};
         if (m_boundGeneration.load())
-            return APERR(Ec::InvalidCommand, "An older binding of the",
-                         pipeType.id,
+            return APERR(Ec::InvalidCommand, "An older binding of the", pipeType.id,
                          "node could not be ended; nothing is built over it");
 
         m_boundGeneration.store(generation);
@@ -320,9 +303,7 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IServiceFilterInstance::releaseBinding() noexcept {
-    return releaseBindingOf(0);
-}
+Error IServiceFilterInstance::releaseBinding() noexcept { return releaseBindingOf(0); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -351,9 +332,7 @@ Error IServiceFilterInstance::releaseBindingOf(uint64_t generation) noexcept {
     // building a binding: bindWait) is this release's Ec::Timeout, never a
     // success with that end still running. The ending thread's own re-entry
     // waits for nothing
-    const auto otherEnding = [this, me] {
-        return m_endingBinding.load() && m_endingBindingThread.load() != me;
-    };
+    const auto otherEnding = [this, me] { return m_endingBinding.load() && m_endingBindingThread.load() != me; };
     const auto waitOtherEnd = [this]() -> Error {
         if (waitBinding(
                 [this] {
@@ -371,8 +350,7 @@ Error IServiceFilterInstance::releaseBindingOf(uint64_t generation) noexcept {
         if (auto ccode = waitOtherEnd()) return ccode;
 
     _block() {
-        auto bindLock = lockBinding(m_bindLock, m_buildingGlobal,
-                                    std::chrono::milliseconds(ReleaseWait));
+        auto bindLock = lockBinding(m_bindLock, m_buildingGlobal, std::chrono::milliseconds(ReleaseWait));
         if (!bindLock.owns_lock()) {
             auto ccode = APERR(Ec::Timeout, "The", pipeType.id,
                                "node's binding is still being built on another "

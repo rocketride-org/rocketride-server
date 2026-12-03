@@ -54,15 +54,13 @@ public:
     }
 
     ~StandInEndpoints() {
-        for (const auto &[name, value] : m_saved)
-            set(name.c_str(), value ? value->c_str() : nullptr);
+        for (const auto &[name, value] : m_saved) set(name.c_str(), value ? value->c_str() : nullptr);
     }
 
 private:
     void save(const char *name, const Text &url) {
         const auto *was = std::getenv(name);
-        m_saved.emplace_back(name, was ? std::optional<Text>{Text{was}}
-                                       : std::optional<Text>{});
+        m_saved.emplace_back(name, was ? std::optional<Text>{Text{was}} : std::optional<Text>{});
         set(name, url.c_str());
     }
 
@@ -85,8 +83,7 @@ private:
 ///		A JSON answer
 //-------------------------------------------------------------------------
 test::StandInReply reply(int status, TextView body) {
-    return test::StandInReply{
-        status, {{"Content-Type", "application/json"}}, Text{body}};
+    return test::StandInReply{status, {{"Content-Type", "application/json"}}, Text{body}};
 }
 
 //-------------------------------------------------------------------------
@@ -95,7 +92,7 @@ test::StandInReply reply(int status, TextView body) {
 //-------------------------------------------------------------------------
 test::StandInReply token() {
     return reply(200,
-                R"({"access_token": "graph-token", "expires_in": 3600,
+                 R"({"access_token": "graph-token", "expires_in": 3600,
                     "token_type": "Bearer"})");
 }
 
@@ -104,8 +101,7 @@ test::StandInReply token() {
 ///		Whether a request is a sign-in
 //-------------------------------------------------------------------------
 bool isSignIn(const test::StandInRequest &request) {
-    return request.method == "POST" &&
-           request.path.ends_with("/oauth2/v2.0/token");
+    return request.method == "POST" && request.path.ends_with("/oauth2/v2.0/token");
 }
 
 //-------------------------------------------------------------------------
@@ -152,16 +148,16 @@ class ServedApp {
 public:
     ServedApp() {
         rocketride::python::LockPython lock;
-        m_scope.emplace(credentialChannel(
-            _ts("{'tenant': '", Tenant,
-                "', 'clientId': 'client', 'clientSecret': 'secret'}")));
+        m_scope.emplace(
+            credentialChannel(_ts("{'tenant': '", Tenant, "', 'clientId': 'client', 'clientSecret': 'secret'}")));
     }
 
     ~ServedApp() {
         rocketride::python::LockPython lock;
         try {
-            py::exec("import rocketlib\n"
-                     "rocketlib.setNodeChannel(None)\n");
+            py::exec(
+                "import rocketlib\n"
+                "rocketlib.setNodeChannel(None)\n");
         } catch (...) {
             // The case is over; nothing more can be done about a channel
             // that will not come down
@@ -195,12 +191,11 @@ TEST_CASE(
             if (request.query.find("page=2") == Text::npos)
                 return reply(200, _ts(R"({"value": [{"id": "site-1",
                     "displayName": "Other"}], "@odata.nextLink": ")",
-                                     base->get(), R"(/v1.0/sites/?page=2"})"));
+                                      base->get(), R"(/v1.0/sites/?page=2"})"));
             return reply(200, R"({"value": [{"id": "site-2",
                 "displayName": "Archive"}]})");
         }
-        if (request.method == "GET" &&
-            request.path.starts_with("/v1.0/sites/site-2/drive/root/:/"))
+        if (request.method == "GET" && request.path.starts_with("/v1.0/sites/site-2/drive/root/:/"))
             return reply(200, R"({"id": "item-1", "name": "report.txt",
                 "size": 42, "createdDateTime": "2026-01-01T00:00:00Z",
                 "lastModifiedDateTime": "2026-01-01T00:00:00Z",
@@ -216,11 +211,12 @@ TEST_CASE(
     json::Value config;
     config["config"]["update"] = "skip";
     config["config"]["service"] = json::parse(_ts(
-        R"({"type": "rocketride.ms_sharepointcpp", "name": "SharePoint",
+                                                  R"({"type": "rocketride.ms_sharepointcpp", "name": "SharePoint",
             "mode": "target",
             "credential": {"node": "s1", "type": "sharepoint"},
             "parameters": {"tenant": ")",
-        Tenant, R"(", "storePath": "Archive/Documents/out"}})")).value();
+                                                  Tenant, R"(", "storePath": "Archive/Documents/out"}})"))
+                                      .value();
     test::IFilterTest filter({}, config);
     REQUIRE_NO_ERROR(filter.connect(OPEN_MODE::TARGET));
 
@@ -229,26 +225,21 @@ TEST_CASE(
     REQUIRE_NO_ERROR(filter.closeObject(*pipe));
 
     auto requests = graph.requests();
-    auto count = [&](auto &&match) {
-        return std::count_if(requests.begin(), requests.end(), match);
-    };
+    auto count = [&](auto &&match) { return std::count_if(requests.begin(), requests.end(), match); };
 
     // D1: page two fetched once, page one once: the loop advanced
     REQUIRE(count([](const test::StandInRequest &r) {
-                return r.path == "/v1.0/sites/" &&
-                       r.query.find("page=2") != Text::npos;
+                return r.path == "/v1.0/sites/" && r.query.find("page=2") != Text::npos;
             }) == 1);
     REQUIRE(count([](const test::StandInRequest &r) {
-                return r.path == "/v1.0/sites/" &&
-                       r.query.find("page=2") == Text::npos;
+                return r.path == "/v1.0/sites/" && r.query.find("page=2") == Text::npos;
             }) == 1);
 
     // D4: the item asked for in the site's drive by its path in the drive,
     // the site and drive segments not part of it
     std::vector<test::StandInRequest> lookups;
     for (const auto &request : requests)
-        if (request.path.starts_with("/v1.0/sites/site-2/drive/root/:/"))
-            lookups.push_back(request);
+        if (request.path.starts_with("/v1.0/sites/site-2/drive/root/:/")) lookups.push_back(request);
     REQUIRE(lookups.size() == 1);
     INFO(lookups[0].path.c_str());
     REQUIRE(lookups[0].path.find("/drive/root/:/out") != Text::npos);
@@ -258,8 +249,7 @@ TEST_CASE(
 
     // The file exists, so SKIP held: nothing was uploaded
     REQUIRE(count([](const test::StandInRequest &r) {
-                return r.method == "PUT" ||
-                       (r.method == "POST" && !isSignIn(r));
+                return r.method == "PUT" || (r.method == "POST" && !isSignIn(r));
             }) == 0);
 }
 
@@ -280,8 +270,7 @@ namespace msservices_test {
 ///		(a leading comma): how a case gives a stored pipeline settings the
 ///		node does not have
 //-------------------------------------------------------------------------
-ErrorOr<ServiceEndpoint> sharepointSource(TextView tenant = Tenant,
-                                          OPEN_MODE openMode = OPEN_MODE::SOURCE,
+ErrorOr<ServiceEndpoint> sharepointSource(TextView tenant = Tenant, OPEN_MODE openMode = OPEN_MODE::SOURCE,
                                           TextView ownSettings = {}) {
     json::Value job;
     job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
@@ -291,19 +280,17 @@ ErrorOr<ServiceEndpoint> sharepointSource(TextView tenant = Tenant,
     // config of every node whose connection it resolved (task_control's
     // _with_credentials), and it is where the credential call reads which
     // node is asking. A test stands in for the server, so it writes one too
-    job["config"]["service"] =
-        json::parse(_ts(R"({"type": "rocketride.ms_sharepointcpp",
+    job["config"]["service"] = json::parse(_ts(R"({"type": "rocketride.ms_sharepointcpp",
             "name": "SharePoint", "mode": "source",
             "credential": {"node": "s1", "type": "sharepoint"},
             "parameters": {"tenant": ")",
-                        tenant, R"(")", ownSettings, R"(},
+                                               tenant, R"(")", ownSettings, R"(},
             "include": [{"path": "Archive/Documents"}]})"))
-            .value();
-    return IServiceEndpoint::getSourceEndpoint(
-        {.jobConfig = job,
-         .taskConfig = job["config"],
-         .serviceConfig = job["config"]["service"],
-         .openMode = openMode});
+                                   .value();
+    return IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
+                                                .taskConfig = job["config"],
+                                                .serviceConfig = job["config"]["service"],
+                                                .openMode = openMode});
 }
 
 //-------------------------------------------------------------------------
@@ -348,11 +335,8 @@ py::dict credentialChannel(TextView fields, TextView second) {
 Error scanDrive(ServiceEndpoint &endpoint, std::vector<Text> &files);
 
 /// How many credential requests the stand-in channel saw
-size_t credentialRequests(py::dict &scope) {
-    return py::len(py::cast<py::list>(scope["calls"]));
-}
+size_t credentialRequests(py::dict &scope) { return py::len(py::cast<py::list>(scope["calls"])); }
 }  // namespace msservices_test
-
 
 //-----------------------------------------------------------------------------
 // THE APP REGISTRATION IS THE CONNECTION'S.
@@ -379,10 +363,12 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
 
     // Taken down however a section leaves, so one cannot leave a channel
     // behind for the next
-    util::Guard noChannel{[] {}, [] {
+    util::Guard noChannel{[] {},
+                          [] {
                               rocketride::python::LockPython lock;
-                              py::exec("import rocketlib\n"
-                                       "rocketlib.setNodeChannel(None)\n");
+                              py::exec(
+                                  "import rocketlib\n"
+                                  "rocketlib.setNodeChannel(None)\n");
                           }};
 
     // Graph and the sign-in, with every sign-in body kept: the body is what
@@ -391,25 +377,23 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
     // piece of work signs in again - that is what a refresh is
     auto bodies = std::make_shared<Shared<std::vector<Text>>>();
     auto expiring = std::make_shared<Shared<bool>>(false);
-    test::StandInProxy graph{
-        [bodies, expiring](const test::StandInRequest &request) {
-            if (isSignIn(request)) {
-                auto seen = bodies->get();
-                seen.push_back(request.body);
-                bodies->set(seen);
-                // A ONE-SECOND TOKEN, not a zero-second one: the
-                // sign-in refuses a lifetime that is not above 0 (it would
-                // be a token already spent), so a case that wants a refresh
-                // takes a real token and waits for it to age
-                return expiring->get()
-                           ? reply(200,
-                                   R"({"access_token": "graph-token",
+    test::StandInProxy graph{[bodies, expiring](const test::StandInRequest &request) {
+        if (isSignIn(request)) {
+            auto seen = bodies->get();
+            seen.push_back(request.body);
+            bodies->set(seen);
+            // A ONE-SECOND TOKEN, not a zero-second one: the
+            // sign-in refuses a lifetime that is not above 0 (it would
+            // be a token already spent), so a case that wants a refresh
+            // takes a real token and waits for it to age
+            return expiring->get() ? reply(200,
+                                           R"({"access_token": "graph-token",
                                        "expires_in": 1,
                                        "token_type": "Bearer"})")
-                           : token();
-            }
-            return reply(404, R"({"error": {"code": "itemNotFound"}})");
-        }};
+                                   : token();
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
     REQUIRE(graph);
     StandInEndpoints endpoints{graph};
 
@@ -442,9 +426,8 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         // signs in with the connection's app, and nothing of the node's own
         // pair reaches the sign-in
         auto scope = credentialChannel(served);
-        auto endpoint = sharepointSource(
-            Tenant, OPEN_MODE::SOURCE,
-            R"(, "clientId": "node-app", "clientSecret": "node-secret")");
+        auto endpoint =
+            sharepointSource(Tenant, OPEN_MODE::SOURCE, R"(, "clientId": "node-app", "clientSecret": "node-secret")");
         REQUIRE_NO_ERROR(endpoint);
 
         REQUIRE(credentialRequests(scope) == 1);
@@ -466,14 +449,12 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         auto endpoint = sharepointSource();
         REQUIRE(!endpoint);
         INFO(endpoint.ccode().message());
-        REQUIRE(endpoint.ccode().message().find("another-tenant")
-                != Text::npos);
+        REQUIRE(endpoint.ccode().message().find("another-tenant") != Text::npos);
         // AS A VIEW, explicitly: Tenant is a Text, which converts both to a
         // string view and to a const char *, so find() had two overloads to
         // choose from and the call was ambiguous. The line above it compiles
         // because a literal is already a const char *
-        REQUIRE(endpoint.ccode().message().find(static_cast<TextView>(Tenant))
-                != Text::npos);
+        REQUIRE(endpoint.ccode().message().find(static_cast<TextView>(Tenant)) != Text::npos);
 
         // And nothing signed in with it
         REQUIRE(bodies->get().empty());
@@ -483,18 +464,16 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         // An app registration belongs to one tenant and signs in there
         // only: a connection naming none, or an empty one, is refused rather
         // than signed in at whatever tenant the pipeline names
-        for (const auto *fields :
-             {"{'clientId': 'connection-app', "
-              "'clientSecret': 'connection-secret'}",
-              "{'tenant': '', 'clientId': 'connection-app', "
-              "'clientSecret': 'connection-secret'}"}) {
+        for (const auto *fields : {"{'clientId': 'connection-app', "
+                                   "'clientSecret': 'connection-secret'}",
+                                   "{'tenant': '', 'clientId': 'connection-app', "
+                                   "'clientSecret': 'connection-secret'}"}) {
             INFO(fields);
             auto scope = credentialChannel(fields);
             auto endpoint = sharepointSource();
             REQUIRE(!endpoint);
             INFO(endpoint.ccode().message());
-            REQUIRE(endpoint.ccode().message().find("names no tenant")
-                    != Text::npos);
+            REQUIRE(endpoint.ccode().message().find("names no tenant") != Text::npos);
         }
         REQUIRE(bodies->get().empty());
     }
@@ -503,10 +482,9 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         // The sign-in body is application/x-www-form-urlencoded, every value
         // percent-encoded: "+" is not read as a space, "&" and "=" do not
         // start another field, "%" does not start an escape
-        auto scope = credentialChannel(
-            _ts("{'tenant': '", Tenant,
-                "', 'clientId': 'connection-app', "
-                "'clientSecret': 'a+b&c=d%e f'}"));
+        auto scope = credentialChannel(_ts("{'tenant': '", Tenant,
+                                           "', 'clientId': 'connection-app', "
+                                           "'clientSecret': 'a+b&c=d%e f'}"));
         auto endpoint = sharepointSource();
         REQUIRE_NO_ERROR(endpoint);
 
@@ -544,8 +522,7 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         auto said = (*endpoint)->validateConfig(false);
         REQUIRE(said == Ec::Warning);
         INFO(said.message());
-        REQUIRE(said.message().find("checked when the pipeline runs")
-                != Text::npos);
+        REQUIRE(said.message().find("checked when the pipeline runs") != Text::npos);
     }
 
     SECTION("TWO ENDPOINTS DO NOT SHARE A CONNECTION'S VALUES") {
@@ -553,10 +530,9 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         // values live on the endpoint that fetched them. The second
         // endpoint's connection has another app, and each must sign in with
         // its own
-        auto scope = credentialChannel(
-            served, _ts("{'tenant': '", Tenant,
-                        "', 'clientId': 'second-app', "
-                        "'clientSecret': 'second-secret'}"));
+        auto scope = credentialChannel(served, _ts("{'tenant': '", Tenant,
+                                                   "', 'clientId': 'second-app', "
+                                                   "'clientSecret': 'second-secret'}"));
         auto first = sharepointSource();
         REQUIRE_NO_ERROR(first);
         auto second = sharepointSource();
@@ -578,10 +554,9 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
         // second has passed - signs in again, and the second answer from the
         // channel is the edited connection
         expiring->set(true);
-        auto scope = credentialChannel(
-            served,
-            "{'tenant': 'another-tenant', 'clientId': 'connection-app', "
-            "'clientSecret': 'connection-secret'}");
+        auto scope = credentialChannel(served,
+                                       "{'tenant': 'another-tenant', 'clientId': 'connection-app', "
+                                       "'clientSecret': 'connection-secret'}");
         auto endpoint = sharepointSource();
         REQUIRE_NO_ERROR(endpoint);
         REQUIRE(credentialRequests(scope) == 1);
@@ -620,19 +595,14 @@ TEST_CASE(
     const auto loopback = graph.url("/login/");
 
     for (const auto *refused :
-         {"http://login.example/", "https://login.microsoftonline.com/",
-          "http://127.0.0.1:80@login.example/", "http://localhost:8080/",
-          "http://127.0.0.1/", "http://127.0.0.1:8080",
-          "http://127.0.0.1.example:80/"}) {
+         {"http://login.example/", "https://login.microsoftonline.com/", "http://127.0.0.1:80@login.example/",
+          "http://localhost:8080/", "http://127.0.0.1/", "http://127.0.0.1:8080", "http://127.0.0.1.example:80/"}) {
         INFO(refused);
         for (bool signIn : {true, false}) {
-            StandInEndpoints endpoints{
-                signIn ? graph.url("/v1.0/") : Text{refused},
-                signIn ? Text{refused} : loopback};
+            StandInEndpoints endpoints{signIn ? graph.url("/v1.0/") : Text{refused}, signIn ? Text{refused} : loopback};
             auto endpoint = sharepointSource();
             REQUIRE(!endpoint);
-            REQUIRE(endpoint.ccode().message().find(
-                        "is not a loopback address") != Text::npos);
+            REQUIRE(endpoint.ccode().message().find("is not a loopback address") != Text::npos);
         }
     }
     REQUIRE(graph.requests().empty());
@@ -648,8 +618,7 @@ namespace msservices_test {
 /// it: its path by names, its unique URL by ids
 Entry sharepointFile(TextView path) {
     Url url;
-    REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
-                                rocketride::store::Path{path}, url));
+    REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv, rocketride::store::Path{path}, url));
     Url root;
     REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv, "", root));
     Entry entry(url);
@@ -664,17 +633,14 @@ Entry sharepointFile(TextView path) {
 
 /// The item lookup stat sends
 bool isItemLookup(const test::StandInRequest &request) {
-    return request.method == "GET" &&
-           request.path == "/v1.0/sites/site-2/drives/drive-1/items/item-1";
+    return request.method == "GET" && request.path == "/v1.0/sites/site-2/drives/drive-1/items/item-1";
 }
 
 /// Throttled with Retry-After: 0, which the node gives up on after its
 /// retries without waiting
 test::StandInReply throttled() {
     return test::StandInReply{
-        429,
-        {{"Content-Type", "application/json"}, {"Retry-After", "0"}},
-        R"({"error": {"code": "TooManyRequests"}})"};
+        429, {{"Content-Type", "application/json"}, {"Retry-After", "0"}}, R"({"error": {"code": "TooManyRequests"}})"};
 }
 
 //-------------------------------------------------------------------------
@@ -702,8 +668,7 @@ struct PagedDrive {
 
     /// Sets the pages' answers, and those of a later ask, under the lock:
     /// the stand-in's threads read them
-    void answer(std::vector<test::StandInReply> answers,
-                std::map<size_t, test::StandInReply> later = {}) {
+    void answer(std::vector<test::StandInReply> answers, std::map<size_t, test::StandInReply> later = {}) {
         std::lock_guard guard{lock};
         pages = std::move(answers);
         again = std::move(later);
@@ -717,9 +682,7 @@ struct PagedDrive {
 };
 
 /// The drive root's delta on the stand-in
-Text deltaUrl(const Text &base) {
-    return _ts(base, "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta");
-}
+Text deltaUrl(const Text &base) { return _ts(base, "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta"); }
 
 /// A file at the drive's root, as the delta lists it
 Text driveFile(TextView name) {
@@ -732,21 +695,16 @@ Text driveFile(TextView name) {
 
 /// A page of the delta listing files, then naming page `next`, or ending
 /// with the delta link (token "next") when next is 0
-test::StandInReply listingPage(const Text &base, const std::vector<Text> &names,
-                               int next) {
+test::StandInReply listingPage(const Text &base, const std::vector<Text> &names, int next) {
     Text values;
-    for (const auto &name : names)
-        values += _ts(values ? "," : "", driveFile(name));
-    const auto link = next ? _ts(R"("@odata.nextLink": ")", deltaUrl(base),
-                                 "?$skiptoken=page", next, R"(")")
-                           : _ts(R"("@odata.deltaLink": ")", deltaUrl(base),
-                                 R"(?token=next")");
+    for (const auto &name : names) values += _ts(values ? "," : "", driveFile(name));
+    const auto link = next ? _ts(R"("@odata.nextLink": ")", deltaUrl(base), "?$skiptoken=page", next, R"(")")
+                           : _ts(R"("@odata.deltaLink": ")", deltaUrl(base), R"(?token=next")");
     return reply(200, _ts(R"({"value": [)", values, "], ", link, "}"));
 }
 
 /// The stand-in's handler for a paged drive
-test::StandInProxy::Handler pagedDriveHandler(
-    std::shared_ptr<PagedDrive> drive) {
+test::StandInProxy::Handler pagedDriveHandler(std::shared_ptr<PagedDrive> drive) {
     return [drive](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         if (request.method == "GET" && request.path == "/v1.0/sites/")
@@ -755,22 +713,15 @@ test::StandInProxy::Handler pagedDriveHandler(
         if (request.path == "/v1.0/sites/site-2/drives")
             return reply(200, R"({"value": [{"id": "drive-1",
                 "name": "Documents"}]})");
-        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
-            return reply(200, R"({"id": "root-1"})");
-        if (request.path ==
-            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root") return reply(200, R"({"id": "root-1"})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
             size_t page = 1;
-            if (auto at = request.query.find("skiptoken=page");
-                at != Text::npos)
-                page = std::strtoul(
-                    request.query.c_str() + at + sizeof("skiptoken=page") - 1,
-                    nullptr, 10);
+            if (auto at = request.query.find("skiptoken=page"); at != Text::npos)
+                page = std::strtoul(request.query.c_str() + at + sizeof("skiptoken=page") - 1, nullptr, 10);
             std::lock_guard guard{drive->lock};
-            if (!page || page > drive->pages.size())
-                return reply(404, R"({"error": {"code": "itemNotFound"}})");
+            if (!page || page > drive->pages.size()) return reply(404, R"({"error": {"code": "itemNotFound"}})");
             const auto times = ++drive->asked[page - 1];
-            if (times > 1 && drive->again.count(page - 1))
-                return drive->again[page - 1];
+            if (times > 1 && drive->again.count(page - 1)) return drive->again[page - 1];
             return drive->pages[page - 1];
         }
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
@@ -798,8 +749,7 @@ TEST_CASE(
     auto answer = std::make_shared<Shared<Text>>(Text{"throttled"});
     test::StandInProxy graph{[answer](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
-        if (isItemLookup(request) && answer->get() == "throttled")
-            return throttled();
+        if (isItemLookup(request) && answer->get() == "throttled") return throttled();
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
     }};
     REQUIRE(graph);
@@ -827,8 +777,9 @@ TEST_CASE(
         REQUIRE(!entry.objectFailed());
     }
 
-    SECTION("an object whose path names no drive, Graph answering 404: it "
-            "fails, not deleted") {
+    SECTION(
+        "an object whose path names no drive, Graph answering 404: it "
+        "fails, not deleted") {
         // The path was checked only after a 200, so the same object was
         // deleted on a 404 and failed on a 200
         answer->set("gone");
@@ -906,16 +857,14 @@ TEST_CASE(
     SECTION("in a folder whose name Graph escapes: present") {
         // Graph writes parentReference.path percent-encoded: a space, a "#"
         // and a non-ASCII name each come escaped, and read as moved before
-        for (const auto &[encoded, folder] :
-             std::vector<std::pair<Text, Text>>{{"Q1%20Reports", "Q1 Reports"},
-                                                {"Plan%20%23%202", "Plan # 2"},
-                                                {"Fran%C3%A7ais",
-                                                 "Fran\xC3\xA7"
-                                                 "ais"}}) {
+        for (const auto &[encoded, folder] : std::vector<std::pair<Text, Text>>{{"Q1%20Reports", "Q1 Reports"},
+                                                                                {"Plan%20%23%202", "Plan # 2"},
+                                                                                {"Fran%C3%A7ais",
+                                                                                 "Fran\xC3\xA7"
+                                                                                 "ais"}}) {
             INFO(folder.c_str());
             parent->set(_ts("/drives/drive-1/root:/", encoded));
-            auto entry =
-                sharepointFile(_ts("Archive/Documents/", folder, "/a.txt"));
+            auto entry = sharepointFile(_ts("Archive/Documents/", folder, "/a.txt"));
             auto deleted = (*pipe)->stat(entry);
             REQUIRE_NO_ERROR(deleted);
             REQUIRE(!deleted.value());
@@ -940,12 +889,9 @@ TEST_CASE(
     test::StandInProxy graph{[body](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         if (isItemLookup(request)) return body->get();
-        if (request.method == "GET" && request.path == "/v1.0/sites/")
-            return body->get();
-        if (request.path.ends_with("/mailBoxsettings/"))
-            return reply(200, R"({"timeZone": "UTC"})");
-        if (request.path == "/v1.0/users/user%40contoso.com/mailFolders")
-            return body->get();
+        if (request.method == "GET" && request.path == "/v1.0/sites/") return body->get();
+        if (request.path.ends_with("/mailBoxsettings/")) return reply(200, R"({"timeZone": "UTC"})");
+        if (request.path == "/v1.0/users/user%40contoso.com/mailFolders") return body->get();
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
     }};
     REQUIRE(graph);
@@ -953,8 +899,7 @@ TEST_CASE(
 
     // The odd bodies: JSON null, not JSON at all, a top-level array
     const std::vector<test::StandInReply> notObjects{
-        reply(200, "null"),
-        test::StandInReply{200, {{"Content-Type", "text/html"}}, "<html>"},
+        reply(200, "null"), test::StandInReply{200, {{"Content-Type", "text/html"}}, "<html>"},
         reply(200, R"([{"parentReference": {"path": "/drives/d/root:"}}])")};
 
     SECTION("a SharePoint item lookup: stat fails the object") {
@@ -970,8 +915,7 @@ TEST_CASE(
             REQUIRE_NO_ERROR(deleted);
             REQUIRE(!deleted.value());
             REQUIRE(entry.objectFailed());
-            REQUIRE(_ts(entry.completionCode()).find("is not a JSON object") !=
-                    Text::npos);
+            REQUIRE(_ts(entry.completionCode()).find("is not a JSON object") != Text::npos);
         }
         (*endpoint)->putPipe(*pipe);
     }
@@ -989,11 +933,10 @@ TEST_CASE(
             graph.clear();
             size_t added = 0;
             rocketride::store::Path path{"Archive/Documents"};
-            auto scanned =
-                (*endpoint)->scanObjects(path, [&](Entry &) -> Error {
-                    ++added;
-                    return {};
-                });
+            auto scanned = (*endpoint)->scanObjects(path, [&](Entry &) -> Error {
+                ++added;
+                return {};
+            });
             // The path's error, never an empty success
             REQUIRE(scanned);
             REQUIRE(!(scanned == Ec::NotFound));
@@ -1001,9 +944,7 @@ TEST_CASE(
             // Asked once: an answer of another shape is not sent again
             auto requests = graph.requests();
             REQUIRE(std::count_if(requests.begin(), requests.end(),
-                                  [](const test::StandInRequest &r) {
-                                      return r.path == "/v1.0/sites/";
-                                  }) == 1);
+                                  [](const test::StandInRequest &r) { return r.path == "/v1.0/sites/"; }) == 1);
         }
     }
 }
@@ -1030,8 +971,7 @@ TEST_CASE(
     test::StandInProxy graph{[parent](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         // getItemPath's lookup: GET sites/<site>/drives/<drive>/items/<id>
-        if (request.method == "GET" &&
-            request.path == "/v1.0/sites/site-2/drives/drive-1/items/item-1")
+        if (request.method == "GET" && request.path == "/v1.0/sites/site-2/drives/drive-1/items/item-1")
             return reply(200, _ts(R"({"parentReference": {"driveId":
                 "drive-1", "id": "folder-1", "path": ")",
                                   parent->get(), R"("}})"));
@@ -1048,11 +988,9 @@ TEST_CASE(
     // The site Archive (site-2), its drive Documents (drive-1)
     const auto scanned = [](TextView path, std::vector<Text> uniques) {
         Url url;
-        REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
-                                    rocketride::store::Path{path}, url));
+        REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv, rocketride::store::Path{path}, url));
         Url unique;
-        REQUIRE_NO_ERROR(
-            Url::toUrl("rocketride.ms_sharepointcpp"_itv, "", unique));
+        REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv, "", unique));
         for (const auto &id : uniques) unique = unique / id;
         Entry entry(url);
         entry.objectId("obj1");
@@ -1066,24 +1004,20 @@ TEST_CASE(
 
     SECTION("a.txt in the folder Folder") {
         parent->set("/drives/drive-1/root:/Folder");
-        auto entry = scanned("Archive/Documents/Folder/a.txt",
-                             {"site-2", "drive-1", "folder-1", "item-1"});
+        auto entry = scanned("Archive/Documents/Folder/a.txt", {"site-2", "drive-1", "folder-1", "item-1"});
         auto deleted = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(deleted);
-        INFO("path " << entry.path().c_str() << ", stat answered deleted="
-                     << (deleted.value() ? "true" : "false"));
+        INFO("path " << entry.path().c_str() << ", stat answered deleted=" << (deleted.value() ? "true" : "false"));
         REQUIRE(!deleted.value());
         REQUIRE(!entry.objectFailed());
     }
 
     SECTION("a.txt at the drive's root") {
         parent->set("/drives/drive-1/root:");
-        auto entry =
-            scanned("Archive/Documents/a.txt", {"site-2", "drive-1", "item-1"});
+        auto entry = scanned("Archive/Documents/a.txt", {"site-2", "drive-1", "item-1"});
         auto deleted = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(deleted);
-        INFO("path " << entry.path().c_str() << ", stat answered deleted="
-                     << (deleted.value() ? "true" : "false"));
+        INFO("path " << entry.path().c_str() << ", stat answered deleted=" << (deleted.value() ? "true" : "false"));
         REQUIRE(!deleted.value());
         REQUIRE(!entry.objectFailed());
     }
@@ -1101,8 +1035,7 @@ TEST_CASE(
     ServedApp app;
     auto base = std::make_shared<Shared<Text>>();
     auto second = std::make_shared<Shared<Text>>(Text{"missing"});
-    test::StandInProxy graph{[base,
-                              second](const test::StandInRequest &request) {
+    test::StandInProxy graph{[base, second](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         if (request.method == "GET" && request.path == "/v1.0/sites/")
             return reply(200, R"({"value": [{"id": "site-2",
@@ -1110,26 +1043,21 @@ TEST_CASE(
         if (request.path == "/v1.0/sites/site-2/drives")
             return reply(200, R"({"value": [{"id": "drive-1",
                 "name": "Documents"}]})");
-        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
-            return reply(200, R"({"id": "root-1"})");
-        if (request.path ==
-            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root") return reply(200, R"({"id": "root-1"})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
             if (second->get() == "empty")
                 return reply(200,
-                             _ts(R"({"value": [], "@odata.deltaLink": ")",
-                                 base->get(), R"(/v1.0/delta?token=next"})"));
+                             _ts(R"({"value": [], "@odata.deltaLink": ")", base->get(), R"(/v1.0/delta?token=next"})"));
             if (request.query.find("skiptoken=page2") == Text::npos)
-                return reply(
-                    200,
-                    _ts(R"({"value": [{"id": "item-1", "name": "a.txt",
+                return reply(200, _ts(R"({"value": [{"id": "item-1", "name": "a.txt",
                         "size": 5, "file": {},
                         "createdDateTime": "2026-01-01T00:00:00Z",
                         "lastModifiedDateTime": "2026-01-02T00:00:00Z",
                         "parentReference": {"id": "root-1",
                             "path": "/drives/drive-1/root:"}}],
                         "@odata.nextLink": ")",
-                        base->get(),
-                        R"(/v1.0/sites/site-2/drives/drive-1/items/root-1/delta?$skiptoken=page2"})"));
+                                      base->get(),
+                                      R"(/v1.0/sites/site-2/drives/drive-1/items/root-1/delta?$skiptoken=page2"})"));
         }
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
     }};
@@ -1142,8 +1070,7 @@ TEST_CASE(
     rocketride::store::Path path{"Archive/Documents"};
 
     SECTION("its second page gone (404): the scan fails") {
-        auto scanned =
-            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
+        auto scanned = (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
         REQUIRE(scanned == Ec::ShortRead);
     }
 
@@ -1180,10 +1107,8 @@ TEST_CASE(
         if (request.path == "/v1.0/sites/site-2/drives")
             return reply(200, R"({"value": [{"id": "drive-1",
                 "name": "Documents"}]})");
-        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
-            return reply(200, R"({"id": "root-1"})");
-        if (request.path ==
-            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root") return reply(200, R"({"id": "root-1"})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
             const auto file = [](TextView id, TextView name) {
                 return _ts(R"({"id": ")", id, R"(", "name": ")", name,
                            R"(", "size": 5, "file": {},
@@ -1192,18 +1117,12 @@ TEST_CASE(
                     "parentReference": {"id": "root-1",
                         "path": "/drives/drive-1/root:"}})");
             };
-            const auto delta =
-                _ts(base->get(),
-                    "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta");
+            const auto delta = _ts(base->get(), "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta");
             if (request.query.find("skiptoken=page2") == Text::npos)
-                return reply(200, _ts(R"({"value": [)", file("item-a", "A.txt"),
-                                      ",", file("item-b", "B.txt"),
-                                      R"(], "@odata.nextLink": ")", delta,
-                                      R"(?$skiptoken=page2"})"));
-            return reply(
-                200, _ts(R"({"value": [)", file("item-c", "C.txt"), ",",
-                         file("item-d", "D.txt"), R"(], "@odata.deltaLink": ")",
-                         delta, R"(?token=next"})"));
+                return reply(200, _ts(R"({"value": [)", file("item-a", "A.txt"), ",", file("item-b", "B.txt"),
+                                      R"(], "@odata.nextLink": ")", delta, R"(?$skiptoken=page2"})"));
+            return reply(200, _ts(R"({"value": [)", file("item-c", "C.txt"), ",", file("item-d", "D.txt"),
+                                  R"(], "@odata.deltaLink": ")", delta, R"(?token=next"})"));
         }
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
     }};
@@ -1243,12 +1162,10 @@ TEST_CASE(
     drive->base = graph.url();
     StandInEndpoints endpoints{graph};
 
-    for (const auto &odd : std::vector<test::StandInReply>{
-             test::StandInReply{200, {{"Content-Type", "text/html"}}, "<html>"},
-             reply(200, "null"),
-             reply(200, R"({"value": [{"id": "item-C", "na)"),
-             reply(200, R"({"@odata.deltaLink": "x"})"),
-             reply(200, R"({"value": 5})")}) {
+    for (const auto &odd :
+         std::vector<test::StandInReply>{test::StandInReply{200, {{"Content-Type", "text/html"}}, "<html>"},
+                                         reply(200, "null"), reply(200, R"({"value": [{"id": "item-C", "na)"),
+                                         reply(200, R"({"@odata.deltaLink": "x"})"), reply(200, R"({"value": 5})")}) {
         INFO(odd.body.c_str());
         drive->answer({listingPage(drive->base, {"A", "B"}, 2), odd});
         auto endpoint = sharepointSource();
@@ -1320,8 +1237,7 @@ TEST_CASE(
     // The delta answers one page of A and B whose next link is the very URL
     // it was just asked for, query included - a link naming the page just
     // read, which is what Graph does when a skiptoken does not advance
-    test::StandInProxy graph{[&deltaAsks, base](
-                                 const test::StandInRequest &request) {
+    test::StandInProxy graph{[&deltaAsks, base](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         if (request.method == "GET" && request.path == "/v1.0/sites/")
             return reply(200, R"({"value": [{"id": "site-2",
@@ -1329,16 +1245,11 @@ TEST_CASE(
         if (request.path == "/v1.0/sites/site-2/drives")
             return reply(200, R"({"value": [{"id": "drive-1",
                 "name": "Documents"}]})");
-        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
-            return reply(200, R"({"id": "root-1"})");
-        if (request.path ==
-            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root") return reply(200, R"({"id": "root-1"})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
             ++deltaAsks;
-            const auto self =
-                _ts(base->get(), request.path,
-                    request.query.empty() ? Text{} : _ts("?", request.query));
-            return reply(200, _ts(R"({"value": [)", driveFile("A"), ",",
-                                  driveFile("B"), R"(], "@odata.nextLink": ")",
+            const auto self = _ts(base->get(), request.path, request.query.empty() ? Text{} : _ts("?", request.query));
+            return reply(200, _ts(R"({"value": [)", driveFile("A"), ",", driveFile("B"), R"(], "@odata.nextLink": ")",
                                   self, R"("})"));
         }
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
@@ -1389,9 +1300,8 @@ TEST_CASE(
     std::vector<Text> files;
     const auto started = std::chrono::steady_clock::now();
     auto scanned = scanDrive(*endpoint, files);
-    const auto took = std::chrono::duration_cast<std::chrono::seconds>(
-                          std::chrono::steady_clock::now() - started)
-                          .count();
+    const auto took =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
 
     // A failure, asserted by the Error's own truthiness: every attempt was
     // spent and nothing was listed
@@ -1422,11 +1332,10 @@ void renderToNull(ServiceEndpoint &endpoint, Entry &entry) {
         "mode": "target", "key": "rocketride.null://Null",
         "name": "Null endpoint", "parameters": {}})")
                                         .value();
-    auto target = IServiceEndpoint::getTargetEndpoint(
-        {.jobConfig = nullTask,
-         .taskConfig = nullTask["config"],
-         .serviceConfig = nullTask["config"]["service"],
-         .openMode = OPEN_MODE::TARGET});
+    auto target = IServiceEndpoint::getTargetEndpoint({.jobConfig = nullTask,
+                                                       .taskConfig = nullTask["config"],
+                                                       .serviceConfig = nullTask["config"]["service"],
+                                                       .openMode = OPEN_MODE::TARGET});
     REQUIRE_NO_ERROR(target);
     auto targetPipe = (*target)->getPipe();
     REQUIRE_NO_ERROR(targetPipe);
@@ -1455,12 +1364,10 @@ TEST_CASE(
         REQUIRE(graph);
         drive->base = graph.url();
         StandInEndpoints endpoints{graph};
-        for (const auto *link :
-             {"", "not a url", "/v1.0/relative?page=2", "ftp://host/x"}) {
+        for (const auto *link : {"", "not a url", "/v1.0/relative?page=2", "ftp://host/x"}) {
             INFO(link);
-            drive->answer({reply(200, _ts(R"({"value": [)", driveFile("A"),
-                                          R"(], "@odata.nextLink": ")", link,
-                                          R"("})"))});
+            drive->answer(
+                {reply(200, _ts(R"({"value": [)", driveFile("A"), R"(], "@odata.nextLink": ")", link, R"("})"))});
             auto endpoint = sharepointSource();
             REQUIRE_NO_ERROR(endpoint);
             std::vector<Text> files;
@@ -1520,9 +1427,7 @@ TEST_CASE(
     // ANOTHER ORIGIN: the same loopback address on another port. It answers
     // a last page if it is ever asked, so a build that follows the link
     // finishes the listing and shows here as a request carrying the token
-    test::StandInProxy elsewhere{[](const test::StandInRequest &) {
-        return reply(200, R"({"value": []})");
-    }};
+    test::StandInProxy elsewhere{[](const test::StandInRequest &) { return reply(200, R"({"value": []})"); }};
     REQUIRE(elsewhere);
 
     auto drive = std::make_shared<PagedDrive>();
@@ -1532,10 +1437,8 @@ TEST_CASE(
     StandInEndpoints endpoints{graph};
 
     // Page one names its next page on the other origin
-    drive->answer({reply(200, _ts(R"({"value": [)", driveFile("A"),
-                                  R"(], "@odata.nextLink": ")",
-                                  deltaUrl(elsewhere.url()),
-                                  R"(?$skiptoken=page2"})"))});
+    drive->answer({reply(200, _ts(R"({"value": [)", driveFile("A"), R"(], "@odata.nextLink": ")",
+                                  deltaUrl(elsewhere.url()), R"(?$skiptoken=page2"})"))});
     auto endpoint = sharepointSource();
     REQUIRE_NO_ERROR(endpoint);
     std::vector<Text> files;
@@ -1545,8 +1448,7 @@ TEST_CASE(
     const auto asked = elsewhere.requests();
     for (const auto &request : asked) {
         INFO(request.header("authorization").c_str());
-        REQUIRE(request.header("authorization").find("graph-token") ==
-                Text::npos);
+        REQUIRE(request.header("authorization").find("graph-token") == Text::npos);
     }
     REQUIRE(asked.empty());
 
@@ -1562,8 +1464,7 @@ TEST_CASE(
     // looks for what is really sent
     bool tokenToGraph = false;
     for (const auto &request : graph.requests())
-        if (request.header("authorization").find("graph-token") != Text::npos)
-            tokenToGraph = true;
+        if (request.header("authorization").find("graph-token") != Text::npos) tokenToGraph = true;
     REQUIRE(tokenToGraph);
 }
 
@@ -1595,8 +1496,7 @@ TEST_CASE(
     for (const auto *answer :
          {R"({"id": "item-1"})", R"({"id": "item-1", "parentReference": {}})",
           R"({"parentReference": {"id": "p-1", "path": 5}})",
-          R"({"parentReference": {"path": "/drives/drive-1/folder"}})",
-          R"({"parentReference": {"path": "invalid:"}})",
+          R"({"parentReference": {"path": "/drives/drive-1/folder"}})", R"({"parentReference": {"path": "invalid:"}})",
           R"({"parentReference": {"path": "/drives/drive-1/notroot:"}})",
           R"({"parentReference": {"path": "/drives/drive-1/root:Folder"}})"}) {
         INFO(answer);
@@ -1611,8 +1511,7 @@ TEST_CASE(
     SECTION("an object with no unique URL: it fails, never looked up") {
         Url url;
         REQUIRE_NO_ERROR(
-            Url::toUrl("rocketride.ms_sharepointcpp"_itv,
-                       rocketride::store::Path{"Archive/Documents/a.txt"}, url));
+            Url::toUrl("rocketride.ms_sharepointcpp"_itv, rocketride::store::Path{"Archive/Documents/a.txt"}, url));
         Entry entry(url);
         entry.name("a.txt");
         entry.uniqueName("item-1");
@@ -1637,8 +1536,7 @@ TEST_CASE(
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
     drive->base = graph.url();
-    drive->answer({listingPage(drive->base, {"A"}, 2),
-                   listingPage(drive->base, {"B"}, 2)});
+    drive->answer({listingPage(drive->base, {"A"}, 2), listingPage(drive->base, {"B"}, 2)});
     StandInEndpoints endpoints{graph};
     auto endpoint = sharepointSource();
     REQUIRE_NO_ERROR(endpoint);
@@ -1662,9 +1560,8 @@ TEST_CASE(
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
     drive->base = graph.url();
-    drive->answer({listingPage(drive->base, {"A"}, 2),
-                   listingPage(drive->base, {"B"}, 3),
-                   listingPage(drive->base, {"C"}, 2)});
+    drive->answer(
+        {listingPage(drive->base, {"A"}, 2), listingPage(drive->base, {"B"}, 3), listingPage(drive->base, {"C"}, 2)});
     StandInEndpoints endpoints{graph};
     auto endpoint = sharepointSource();
     REQUIRE_NO_ERROR(endpoint);
@@ -1696,9 +1593,7 @@ TEST_CASE(
         StandInEndpoints endpoints{graph};
         for (const auto &link : odd) {
             INFO(link.c_str());
-            drive->answer({reply(200, _ts(R"({"value": [)", driveFile("A"),
-                                          R"(], "@odata.nextLink": )", link,
-                                          "}"))});
+            drive->answer({reply(200, _ts(R"({"value": [)", driveFile("A"), R"(], "@odata.nextLink": )", link, "}"))});
             auto endpoint = sharepointSource();
             REQUIRE_NO_ERROR(endpoint);
             std::vector<Text> files;
@@ -1706,12 +1601,12 @@ TEST_CASE(
         }
     }
 
-    SECTION("the list of sites or of drives: the scan's error, not an empty "
-            "path") {
+    SECTION(
+        "the list of sites or of drives: the scan's error, not an empty "
+        "path") {
         auto link = std::make_shared<Shared<Text>>();
         auto list = std::make_shared<Shared<Text>>();
-        test::StandInProxy graph{[link,
-                                  list](const test::StandInRequest &request) {
+        test::StandInProxy graph{[link, list](const test::StandInRequest &request) {
             if (isSignIn(request)) return token();
             // The site Archive and its drive Documents are past the page
             // that names its next link wrongly
@@ -1759,8 +1654,7 @@ TEST_CASE(
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
     drive->base = graph.url();
-    drive->answer({listingPage(drive->base, {"A", "B"}, 2),
-                   reply(410, R"({"error": {"code": "resyncRequired"}})")},
+    drive->answer({listingPage(drive->base, {"A", "B"}, 2), reply(410, R"({"error": {"code": "resyncRequired"}})")},
                   {{1, listingPage(drive->base, {"C", "D"}, 0)}});
     StandInEndpoints endpoints{graph};
     auto endpoint = sharepointSource();
@@ -1769,8 +1663,7 @@ TEST_CASE(
     std::vector<Text> files;
     REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
     // Page one before the 410, then the listing again from its start
-    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "A.txt", "B.txt",
-                                       "C.txt", "D.txt"});
+    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "A.txt", "B.txt", "C.txt", "D.txt"});
     REQUIRE(drive->timesAsked(1) == 2);
     REQUIRE(drive->timesAsked(2) == 2);
 }
@@ -1822,8 +1715,7 @@ TEST_CASE(
         if (isSignIn(request))
             return reply(200, _ts(R"({"access_token": "graph-token",
                 "expires_in": )",
-                                  lifetime->get(),
-                                  R"(, "token_type": "Bearer"})"));
+                                  lifetime->get(), R"(, "token_type": "Bearer"})"));
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
     }};
     REQUIRE(graph);
@@ -1836,8 +1728,7 @@ TEST_CASE(
         // Graph with the token
         auto endpoint = sharepointSource();
         REQUIRE(!endpoint);
-        for (const auto &request : graph.requests())
-            REQUIRE(isSignIn(request));
+        for (const auto &request : graph.requests()) REQUIRE(isSignIn(request));
     }
 }
 
@@ -1851,8 +1742,7 @@ TEST_CASE(
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
     drive->base = graph.url();
-    drive->answer({listingPage(drive->base, {"A", "B"}, 2),
-                   listingPage(drive->base, {"C", "D"}, 3),
+    drive->answer({listingPage(drive->base, {"A", "B"}, 2), listingPage(drive->base, {"C", "D"}, 3),
                    listingPage(drive->base, {"E", "F"}, 0)});
     StandInEndpoints endpoints{graph};
     auto endpoint = sharepointSource();
@@ -1860,8 +1750,7 @@ TEST_CASE(
 
     std::vector<Text> files;
     REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
-    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "C.txt", "D.txt",
-                                       "E.txt", "F.txt"});
+    REQUIRE(files == std::vector<Text>{"A.txt", "B.txt", "C.txt", "D.txt", "E.txt", "F.txt"});
     REQUIRE(drive->timesAsked(1) == 1);
     REQUIRE(drive->timesAsked(2) == 1);
     REQUIRE(drive->timesAsked(3) == 1);
@@ -1877,8 +1766,8 @@ TEST_CASE(
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
     drive->base = graph.url();
-    drive->answer({listingPage(drive->base, {"A", "B"}, 2),
-                   reply(503, R"({"error": {"code": "serviceNotAvailable"}})")});
+    drive->answer(
+        {listingPage(drive->base, {"A", "B"}, 2), reply(503, R"({"error": {"code": "serviceNotAvailable"}})")});
     StandInEndpoints endpoints{graph};
     auto endpoint = sharepointSource();
     REQUIRE_NO_ERROR(endpoint);
@@ -1918,9 +1807,8 @@ TEST_CASE(
 
     // As the scan hands it on: its URL, its name, its Graph id
     Url url;
-    REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
-                                rocketride::store::Path{"Archive/Documents/a.txt"},
-                                url));
+    REQUIRE_NO_ERROR(
+        Url::toUrl("rocketride.ms_sharepointcpp"_itv, rocketride::store::Path{"Archive/Documents/a.txt"}, url));
     Entry entry(url);
     entry.name("a.txt");
     entry.uniqueName("item-1");
@@ -1948,9 +1836,7 @@ TEST_CASE(
     // Scanning every site, each drive is looked up by its path from its
     // root, which is empty
     test::StandInProxy graph{[paged](const test::StandInRequest &request) {
-        if (request.method == "GET" &&
-            request.path.starts_with(
-                "/v1.0/sites/site-2/drives/drive-1/root:"))
+        if (request.method == "GET" && request.path.starts_with("/v1.0/sites/site-2/drives/drive-1/root:"))
             return reply(200, R"({"id": "root-1"})");
         return paged(request);
     }};
@@ -2003,11 +1889,8 @@ TEST_CASE(
     auto drive = std::make_shared<PagedDrive>();
     const auto paged = pagedDriveHandler(drive);
     auto folder = std::make_shared<Shared<Text>>();
-    test::StandInProxy graph{[paged,
-                              folder](const test::StandInRequest &request) {
-        if (request.method == "GET" &&
-            request.path.starts_with(
-                "/v1.0/sites/site-2/drives/drive-1/root:"))
+    test::StandInProxy graph{[paged, folder](const test::StandInRequest &request) {
+        if (request.method == "GET" && request.path.starts_with("/v1.0/sites/site-2/drives/drive-1/root:"))
             return reply(200, folder->get());
         return paged(request);
     }};
@@ -2015,8 +1898,7 @@ TEST_CASE(
     drive->base = graph.url();
     StandInEndpoints endpoints{graph};
     for (const auto *answer :
-         {R"({"id": 5, "parentReference": {"id": "root-1"}})",
-          R"({"id": "", "parentReference": {"id": "root-1"}})",
+         {R"({"id": 5, "parentReference": {"id": "root-1"}})", R"({"id": "", "parentReference": {"id": "root-1"}})",
           R"({"parentReference": {"id": "root-1"}})"}) {
         INFO(answer);
         folder->set(answer);
@@ -2024,12 +1906,10 @@ TEST_CASE(
         auto endpoint = sharepointSource();
         REQUIRE_NO_ERROR(endpoint);
         rocketride::store::Path path{"Archive/Documents/Folder"};
-        auto scanned =
-            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
+        auto scanned = (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
         REQUIRE(scanned);
         REQUIRE(!(scanned == Ec::NotFound));
-        for (const auto &request : graph.requests())
-            REQUIRE(request.path.find("/items//") == Text::npos);
+        for (const auto &request : graph.requests()) REQUIRE(request.path.find("/items//") == Text::npos);
     }
 }
 
@@ -2051,17 +1931,13 @@ TEST_CASE(
     const Text dates = R"("createdDateTime": "2026-01-01T00:00:00Z",
         "lastModifiedDateTime": "2026-01-02T00:00:00Z",
         "parentReference": {"id": "root-1", "path": "/drives/drive-1/root:"})";
-    const std::vector<Text> odd{
-        _ts(R"({"id": 5, "name": "B.txt", "size": 5, "file": {}, )", dates,
-            "}"),
-        _ts(R"({"name": "B.txt", "size": 5, "file": {}, )", dates, "}"),
-        _ts(R"({"id": "", "name": "B.txt", "size": 5, "file": {}, )", dates,
-            "}"),
-        _ts(R"({"id": 5, "name": "F", "folder": {}, )", dates, "}"),
-        R"({"id": 5, "deleted": {}})"};
+    const std::vector<Text> odd{_ts(R"({"id": 5, "name": "B.txt", "size": 5, "file": {}, )", dates, "}"),
+                                _ts(R"({"name": "B.txt", "size": 5, "file": {}, )", dates, "}"),
+                                _ts(R"({"id": "", "name": "B.txt", "size": 5, "file": {}, )", dates, "}"),
+                                _ts(R"({"id": 5, "name": "F", "folder": {}, )", dates, "}"),
+                                R"({"id": 5, "deleted": {}})"};
     const auto page = [&](const Text &row) {
-        return reply(200, _ts(R"({"value": [)", driveFile("A"), ",", row,
-                              R"(], "@odata.deltaLink": ")",
+        return reply(200, _ts(R"({"value": [)", driveFile("A"), ",", row, R"(], "@odata.deltaLink": ")",
                               deltaUrl(drive->base), R"(?token=next"})"));
     };
 
@@ -2088,7 +1964,6 @@ TEST_CASE(
     REQUIRE(files == std::vector<Text>{"Z.txt"});
 }
 
-
 //-----------------------------------------------------------------------------
 // EACH OF THESE PINS A CLAIM THAT WAS UNPINNED, and that is why they exist.
 //
@@ -2110,8 +1985,7 @@ TEST_CASE("sharepoint: a site whose drive list is absent is answered at once, no
     using namespace msservices_test;
     ServedApp app;
     std::atomic<int> drivesAsked{0};
-    test::StandInProxy graph{[&drivesAsked](
-                                 const test::StandInRequest &request) {
+    test::StandInProxy graph{[&drivesAsked](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         if (request.method == "GET" && request.path == "/v1.0/sites/")
             return reply(200, R"({"value": [{"id": "site-2",
@@ -2130,9 +2004,8 @@ TEST_CASE("sharepoint: a site whose drive list is absent is answered at once, no
     std::vector<Text> files;
     const auto started = std::chrono::steady_clock::now();
     auto scanned = scanDrive(*endpoint, files);
-    const auto took = std::chrono::duration_cast<std::chrono::seconds>(
-                          std::chrono::steady_clock::now() - started)
-                          .count();
+    const auto took =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
 
     // IT SUCCEEDS, and hands out nothing. REQUIRE_NO_ERROR, not REQUIRE: an
     // Error is TRUTHY when an error is set, so REQUIRE(scanned) asserted the
@@ -2182,11 +2055,9 @@ TEST_CASE("msservices: a throttled sign-in waits what Graph asked and then signs
     test::StandInProxy graph{[&signIns](const test::StandInRequest &request) {
         if (isSignIn(request)) {
             if (++signIns == 1)
-                return test::StandInReply{
-                    429,
-                    {{"Content-Type", "application/json"},
-                     {"Retry-After", "1"}},
-                    R"({"error": {"code": "TooManyRequests"}})"};
+                return test::StandInReply{429,
+                                          {{"Content-Type", "application/json"}, {"Retry-After", "1"}},
+                                          R"({"error": {"code": "TooManyRequests"}})"};
             return token();
         }
         if (request.method == "GET" && request.path == "/v1.0/sites/")
@@ -2195,10 +2066,8 @@ TEST_CASE("msservices: a throttled sign-in waits what Graph asked and then signs
         if (request.path == "/v1.0/sites/site-2/drives")
             return reply(200, R"({"value": [{"id": "drive-1",
                 "name": "Documents"}]})");
-        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
-            return reply(200, R"({"id": "root-1"})");
-        if (request.path ==
-            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta")
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root") return reply(200, R"({"id": "root-1"})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta")
             return reply(200, _ts(R"({"value": [)", driveFile("A"), R"(]})"));
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
     }};
@@ -2217,9 +2086,8 @@ TEST_CASE("msservices: a throttled sign-in waits what Graph asked and then signs
 
     std::vector<Text> files;
     auto scanned = scanDrive(*endpoint, files);
-    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          std::chrono::steady_clock::now() - started)
-                          .count();
+    const auto took =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
 
     // It signed in on the second ask and the scan went on
     REQUIRE_NO_ERROR(scanned);
@@ -2246,8 +2114,7 @@ TEST_CASE("sharepoint: a throttled download part waits before its next try") {
     ServedApp app;
     auto base = std::make_shared<Shared<Text>>();
     std::atomic<int> parts{0};
-    test::StandInProxy graph{[base, &parts](
-                                 const test::StandInRequest &request) {
+    test::StandInProxy graph{[base, &parts](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         if (isItemLookup(request))
             return reply(200, _ts(R"({"id": "item-1",
@@ -2255,13 +2122,10 @@ TEST_CASE("sharepoint: a throttled download part waits before its next try") {
                                   base->get(), R"(/dl"})"));
         if (request.path == "/dl") {
             if (++parts == 1)
-                return test::StandInReply{
-                    429,
-                    {{"Content-Type", "application/json"},
-                     {"Retry-After", "1"}},
-                    R"({"error": {"code": "TooManyRequests"}})"};
-            return test::StandInReply{
-                200, {{"Content-Type", "application/octet-stream"}}, "12345"};
+                return test::StandInReply{429,
+                                          {{"Content-Type", "application/json"}, {"Retry-After", "1"}},
+                                          R"({"error": {"code": "TooManyRequests"}})"};
+            return test::StandInReply{200, {{"Content-Type", "application/octet-stream"}}, "12345"};
         }
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
     }};
@@ -2274,9 +2138,8 @@ TEST_CASE("sharepoint: a throttled download part waits before its next try") {
     auto entry = sharepointFile("Archive/Documents/a.txt");
     const auto started = std::chrono::steady_clock::now();
     renderToNull(*endpoint, entry);
-    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          std::chrono::steady_clock::now() - started)
-                          .count();
+    const auto took =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
 
     // The part was asked again and the object came through
     REQUIRE(parts.load() == 2);
@@ -2331,8 +2194,7 @@ TEST_CASE(
     }
 
     SECTION("409, a conflict: asked once") {
-        drive->answer(
-            {reply(409, R"({"error": {"code": "nameAlreadyExists"}})")});
+        drive->answer({reply(409, R"({"error": {"code": "nameAlreadyExists"}})")});
         REQUIRE(scanDrive(*endpoint, files));
         REQUIRE(files.empty());
         REQUIRE(drive->timesAsked(1) == 1);
@@ -2340,8 +2202,7 @@ TEST_CASE(
 
     SECTION("429, throttled: asked again, and the second answer is used") {
         // Retry-After: 0, so the wait is Graph's own and costs nothing here
-        drive->answer({throttled()},
-                      {{0, listingPage(drive->base, {"A"}, 0)}});
+        drive->answer({throttled()}, {{0, listingPage(drive->base, {"A"}, 0)}});
         REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
         REQUIRE(files.size() == 1);
         REQUIRE(files[0] == "A.txt");
@@ -2350,8 +2211,7 @@ TEST_CASE(
 
     SECTION("408, the service's own timeout: asked again") {
         // One fixed 15 s wait, which is the cost of proving the retry
-        drive->answer({reply(408, R"({"error": {"code": "timeout"}})")},
-                      {{0, listingPage(drive->base, {"A"}, 0)}});
+        drive->answer({reply(408, R"({"error": {"code": "timeout"}})")}, {{0, listingPage(drive->base, {"A"}, 0)}});
         REQUIRE_NO_ERROR(scanDrive(*endpoint, files));
         REQUIRE(files.size() == 1);
         REQUIRE(drive->timesAsked(1) == 2);
@@ -2393,17 +2253,14 @@ TEST_CASE(
     ServedApp app;
     std::atomic<int> status{400};
     std::atomic<int> signIns{0};
-    test::StandInProxy graph{
-        [&status, &signIns](const test::StandInRequest &request) {
-            if (isSignIn(request)) {
-                if (signIns.fetch_add(1) > 0) return token();
-                const int code = status.load();
-                return code == 429
-                           ? throttled()
-                           : reply(code, R"({"error": "invalid_client"})");
-            }
-            return reply(404, R"({"error": {"code": "itemNotFound"}})");
-        }};
+    test::StandInProxy graph{[&status, &signIns](const test::StandInRequest &request) {
+        if (isSignIn(request)) {
+            if (signIns.fetch_add(1) > 0) return token();
+            const int code = status.load();
+            return code == 429 ? throttled() : reply(code, R"({"error": "invalid_client"})");
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
     REQUIRE(graph);
     StandInEndpoints endpoints{graph};
 
@@ -2449,8 +2306,7 @@ TEST_CASE(
     auto base = std::make_shared<Shared<Text>>();
     std::atomic<int> status{403};
     std::atomic<int> parts{0};
-    test::StandInProxy graph{[base, &status, &parts](
-                                 const test::StandInRequest &request) {
+    test::StandInProxy graph{[base, &status, &parts](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         if (isItemLookup(request))
             return reply(200, _ts(R"({"id": "item-1",
@@ -2458,10 +2314,7 @@ TEST_CASE(
                                   base->get(), R"(/dl"})"));
         if (request.path == "/dl") {
             if (parts.fetch_add(1) > 0)
-                return test::StandInReply{
-                    200,
-                    {{"Content-Type", "application/octet-stream"}},
-                    "12345"};
+                return test::StandInReply{200, {{"Content-Type", "application/octet-stream"}}, "12345"};
             return reply(status.load(), R"({"error": {"code": "x"}})");
         }
         return reply(404, R"({"error": {"code": "itemNotFound"}})");

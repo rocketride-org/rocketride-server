@@ -34,8 +34,7 @@ public:
 
     // Sets the name of a thread at a given id, this will appear in debuggers.
     // Each platform typically limits the length of a thread name.
-    static auto setName(SystemTid id,
-                        std::variant<ThreadName, TextView> newName) noexcept {
+    static auto setName(SystemTid id, std::variant<ThreadName, TextView> newName) noexcept {
 #if defined(ROCKETRIDE_PLAT_WIN)
         // Setup for thread name setting, pulled from MSDN example
 #pragma pack(push, 8)
@@ -55,9 +54,7 @@ public:
 #pragma warning(push)
 #pragma warning(disable : 6320 6322)
             __try {
-                ::RaiseException(0x406D1388, 0,
-                                 sizeof(info) / sizeof(ULONG_PTR),
-                                 (ULONG_PTR *)&info);
+                ::RaiseException(0x406D1388, 0, sizeof(info) / sizeof(ULONG_PTR), (ULONG_PTR *)&info);
             } __except (EXCEPTION_EXECUTE_HANDLER) {
             }
 #pragma warning(pop)
@@ -82,15 +79,13 @@ public:
     static constexpr TextView ExternalName = "External";
 
     // This function returns a pointer to the this thread context
-    static ROCKETRIDE_CORE_SHARED ThreadCtx *thisCtx(
-        TextView name = ExternalName, bool markReady = false) noexcept;
+    static ROCKETRIDE_CORE_SHARED ThreadCtx *thisCtx(TextView name = ExternalName, bool markReady = false) noexcept;
 
     static ROCKETRIDE_CORE_SHARED bool hasCtx() noexcept;
 
 private:
     // Sets the this context ptr, called internally in Thread startup
-    static ROCKETRIDE_CORE_SHARED void setThisCtx(
-        std::variant<std::monostate, ThreadCtx *> ctx) noexcept;
+    static ROCKETRIDE_CORE_SHARED void setThisCtx(std::variant<std::monostate, ThreadCtx *> ctx) noexcept;
 
     // Internal method, called when a thread entry completes
     static auto threadExit() noexcept {
@@ -107,7 +102,6 @@ private:
         setName(ctx->m_systemId, ctx->name());
         return util::Guard{[&]() noexcept { ThreadApi::threadExit(); }};
     }
-
 };
 
 }  // namespace rocketride::async

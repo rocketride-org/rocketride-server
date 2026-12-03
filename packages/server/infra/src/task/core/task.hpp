@@ -50,8 +50,7 @@ extern Error executeTask(const file::Path &path, json::Value &value) noexcept;
 ///	@returns
 ///		True when the macro could be spelled somewhere in the task
 //-------------------------------------------------------------------------
-ROCKETRIDE_CORE_API bool envMacroAt(const json::Value &task,
-                                    Text &where) noexcept;
+ROCKETRIDE_CORE_API bool envMacroAt(const json::Value &task, Text &where) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -136,8 +135,7 @@ ROCKETRIDE_CORE_API Error refuseEnvMacroInText(TextView config) noexcept;
 ///	@returns
 ///		An error naming where the macro was found, never what it held
 //-------------------------------------------------------------------------
-ROCKETRIDE_CORE_API Error refuseEnvMacroInTree(
-    const json::Value &task, bool taskVarsBootstrapped) noexcept;
+ROCKETRIDE_CORE_API Error refuseEnvMacroInTree(const json::Value &task, bool taskVarsBootstrapped) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -161,8 +159,7 @@ ROCKETRIDE_CORE_API Error refuseEnvMacroInTree(
 ///	@returns
 ///		True when a string still carries a macro the engine could not read
 //-------------------------------------------------------------------------
-ROCKETRIDE_CORE_API bool unexpandedEnvAt(const json::Value &task, Text &where,
-                                         Text &key) noexcept;
+ROCKETRIDE_CORE_API bool unexpandedEnvAt(const json::Value &task, Text &where, Text &key) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -212,12 +209,9 @@ public:
     /// @details
     ///		Create a job of the given type
     //-----------------------------------------------------------------
-    static ErrorOr<Ptr<ITask>> __factory(Location location,
-                                         uint32_t requiredFlags,
-                                         FactoryArgs args) noexcept {
+    static ErrorOr<Ptr<ITask>> __factory(Location location, uint32_t requiredFlags, FactoryArgs args) noexcept {
         // Find the task factory
-        return Factory::find<ITask>(location, requiredFlags,
-                                    buildType(args.cmd), args);
+        return Factory::find<ITask>(location, requiredFlags, buildType(args.cmd), args);
     }
 
     //-----------------------------------------------------------------

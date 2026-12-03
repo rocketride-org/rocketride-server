@@ -56,11 +56,8 @@ TEST_CASE("python::utf8_mode") {
         py::module_ sys = py::module_::import("sys");
         py::module_ locale = py::module_::import("locale");
         REQUIRE(sys.attr("flags").attr("utf8_mode").cast<int>() == 1);
-        REQUIRE(sys.attr("getfilesystemencoding")().cast<std::string>() ==
-                "utf-8");
-        REQUIRE(
-            locale.attr("getpreferredencoding")(false).cast<std::string>() ==
-            "utf-8");
+        REQUIRE(sys.attr("getfilesystemencoding")().cast<std::string>() == "utf-8");
+        REQUIRE(locale.attr("getpreferredencoding")(false).cast<std::string>() == "utf-8");
 
         // The behaviour that moves on Windows: an open() with no encoding
         // writes and reads UTF-8, here under a non-ASCII file name too
@@ -89,9 +86,7 @@ assert back == text, back
     REQUIRE_NO_ERROR(callPython(python));
 }
 
-TEST_CASE("python::webhook") {
-    REQUIRE_NO_ERROR(python::loadModule("nodes.webhook", true));
-}
+TEST_CASE("python::webhook") { REQUIRE_NO_ERROR(python::loadModule("nodes.webhook", true)); }
 
 TEST_CASE("python::isCancelled observes native cancellation") {
     const auto python = localfcn()->Error {
@@ -100,9 +95,7 @@ TEST_CASE("python::isCancelled observes native cancellation") {
 
         // Set just the flag: globalCancel() also arms a process-exit failsafe.
         // Restore it on every exit so other tests are not cancelled.
-        util::Guard cancelScope{
-            [&] { async::globalCancelFlag() = true; },
-            [&] { async::globalCancelFlag() = false; }};
+        util::Guard cancelScope{[&] { async::globalCancelFlag() = true; }, [&] { async::globalCancelFlag() = false; }};
         REQUIRE(isCancelled().cast<bool>());
         return {};
     };
@@ -140,8 +133,7 @@ TEST_CASE("python::an exception that cannot be read is still reported") {
     // Each raises from a function, so the traceback gives a real location
     auto check = [](const Error &ccode, const char *type) {
         REQUIRE(ccode == Ec::Exception);
-        const std::string message =
-            std::string("The Python exception ") + type + " could not be read";
+        const std::string message = std::string("The Python exception ") + type + " could not be read";
         REQUIRE(ccode.message() == message.c_str());
         REQUIRE(ccode.location().function() == "fail");
         REQUIRE(ccode.location().line() > 0);
@@ -203,35 +195,33 @@ TEST_CASE("python::an error code outside Ec fails only the call") {
         REQUIRE(_ts(ccode).contains("kept message"));
     };
 
-    const std::string aperr = "class APERR(Exception):\n"
-                              "    def __init__(self, ec, msg):\n"
-                              "        self.ec = ec\n"
-                              "        self.msg = msg\n"
-                              "def fail():\n"
-                              "    raise APERR(%s, 'kept message')\n"
-                              "fail()\n";
-    const std::string formatted = "def fail():\n"
-                                  "    e = Exception('formatted')\n"
-                                  "    setattr(e, '__formatted', True)\n"
-                                  "    e.code = %s\n"
-                                  "    e.message = 'kept message'\n"
-                                  "    e.filename = 'f.py'\n"
-                                  "    e.function = 'fn'\n"
-                                  "    e.line = 7\n"
-                                  "    raise e\n"
-                                  "fail()\n";
+    const std::string aperr =
+        "class APERR(Exception):\n"
+        "    def __init__(self, ec, msg):\n"
+        "        self.ec = ec\n"
+        "        self.msg = msg\n"
+        "def fail():\n"
+        "    raise APERR(%s, 'kept message')\n"
+        "fail()\n";
+    const std::string formatted =
+        "def fail():\n"
+        "    e = Exception('formatted')\n"
+        "    setattr(e, '__formatted', True)\n"
+        "    e.code = %s\n"
+        "    e.message = 'kept message'\n"
+        "    e.filename = 'f.py'\n"
+        "    e.function = 'fn'\n"
+        "    e.line = 7\n"
+        "    raise e\n"
+        "fail()\n";
     auto with = [](std::string code, const char *value) {
         code.replace(code.find("%s"), 2, value);
         return code;
     };
 
-    SECTION("an APERR's ec is above the last Ec") {
-        check(raise(with(aperr, "500").c_str()), Ec::Exception);
-    }
+    SECTION("an APERR's ec is above the last Ec") { check(raise(with(aperr, "500").c_str()), Ec::Exception); }
 
-    SECTION("an APERR's ec is negative") {
-        check(raise(with(aperr, "-1").c_str()), Ec::Exception);
-    }
+    SECTION("an APERR's ec is negative") { check(raise(with(aperr, "-1").c_str()), Ec::Exception); }
 
     SECTION("a formatted exception's code is above the last Ec") {
         check(raise(with(formatted, "500").c_str()), Ec::Exception);
@@ -254,85 +244,61 @@ TEST_CASE("python::stripRetiredPythonOpts") {
     SECTION("strips --node_path=<dir> and --node_path= before script") {
         bool warn = false;
         const auto out = rocketride::python::stripRetiredPythonOpts(
-            {"./engine", "--node_path=/tmp/custom", "./ai/eaas.py", "--help"},
-            warn);
+            {"./engine", "--node_path=/tmp/custom", "./ai/eaas.py", "--help"}, warn);
         REQUIRE(warn);
-        REQUIRE(out ==
-                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+        REQUIRE(out == std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
 
-        const auto emptyVal = rocketride::python::stripRetiredPythonOpts(
-            {"./engine", "--node_path=", "./ai/eaas.py", "--help"}, warn);
+        const auto emptyVal =
+            rocketride::python::stripRetiredPythonOpts({"./engine", "--node_path=", "./ai/eaas.py", "--help"}, warn);
         REQUIRE(warn);
-        REQUIRE(emptyVal ==
-                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+        REQUIRE(emptyVal == std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
     }
 
     SECTION("strips space-separated --node_path <dir> before script and -c") {
         bool warn = false;
         const auto out = rocketride::python::stripRetiredPythonOpts(
-            {"./engine", "--node_path", "/tmp/custom", "./ai/eaas.py",
-             "--help"},
-            warn);
+            {"./engine", "--node_path", "/tmp/custom", "./ai/eaas.py", "--help"}, warn);
         REQUIRE(warn);
-        REQUIRE(out ==
-                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+        REQUIRE(out == std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
 
         const auto withC = rocketride::python::stripRetiredPythonOpts(
-            {"./engine", "-W", "ignore", "--node_path", "/tmp/custom", "-c",
-             "print(1)"},
-            warn);
+            {"./engine", "-W", "ignore", "--node_path", "/tmp/custom", "-c", "print(1)"}, warn);
         REQUIRE(warn);
-        REQUIRE(withC == std::vector<Text>{"./engine", "-W", "ignore", "-c",
-                                           "print(1)"});
+        REQUIRE(withC == std::vector<Text>{"./engine", "-W", "ignore", "-c", "print(1)"});
     }
 
     SECTION("preserves --check-hash-based-pycs value while stripping --node_path") {
         bool warn = false;
         const auto spaced = rocketride::python::stripRetiredPythonOpts(
-            {"./engine", "--check-hash-based-pycs", "always",
-             "--node_path=/tmp/custom", "script.py"},
-            warn);
+            {"./engine", "--check-hash-based-pycs", "always", "--node_path=/tmp/custom", "script.py"}, warn);
         REQUIRE(warn);
-        REQUIRE(spaced == std::vector<Text>{"./engine",
-                                            "--check-hash-based-pycs", "always",
-                                            "script.py"});
+        REQUIRE(spaced == std::vector<Text>{"./engine", "--check-hash-based-pycs", "always", "script.py"});
 
         const auto equals = rocketride::python::stripRetiredPythonOpts(
-            {"./engine", "--check-hash-based-pycs=always",
-             "--node_path=/tmp/custom", "script.py"},
-            warn);
+            {"./engine", "--check-hash-based-pycs=always", "--node_path=/tmp/custom", "script.py"}, warn);
         REQUIRE(warn);
-        REQUIRE(equals == std::vector<Text>{"./engine",
-                                            "--check-hash-based-pycs=always",
-                                            "script.py"});
+        REQUIRE(equals == std::vector<Text>{"./engine", "--check-hash-based-pycs=always", "script.py"});
 
-        const auto dangling = rocketride::python::stripRetiredPythonOpts(
-            {"./engine", "--check-hash-based-pycs"}, warn);
+        const auto dangling = rocketride::python::stripRetiredPythonOpts({"./engine", "--check-hash-based-pycs"}, warn);
         REQUIRE_FALSE(warn);
-        REQUIRE(dangling ==
-                std::vector<Text>{"./engine", "--check-hash-based-pycs"});
+        REQUIRE(dangling == std::vector<Text>{"./engine", "--check-hash-based-pycs"});
     }
 
     SECTION("does not swallow script if --node_path has no value") {
         bool warn = false;
-        const auto out = rocketride::python::stripRetiredPythonOpts(
-            {"./engine", "--node_path", "./ai/eaas.py", "--help"}, warn);
+        const auto out =
+            rocketride::python::stripRetiredPythonOpts({"./engine", "--node_path", "./ai/eaas.py", "--help"}, warn);
         REQUIRE(warn);
-        REQUIRE(out ==
-                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+        REQUIRE(out == std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
     }
 
     SECTION("preserves --node_path verbatim after script or -c") {
         bool warn = false;
-        const std::vector<Text> afterScript{"./engine", "./ai/eaas.py",
-                                            "--node_path=/tmp/custom",
-                                            "--help"};
-        REQUIRE(rocketride::python::stripRetiredPythonOpts(afterScript, warn) ==
-                afterScript);
+        const std::vector<Text> afterScript{"./engine", "./ai/eaas.py", "--node_path=/tmp/custom", "--help"};
+        REQUIRE(rocketride::python::stripRetiredPythonOpts(afterScript, warn) == afterScript);
         REQUIRE_FALSE(warn);
 
-        const std::vector<Text> afterC{"./engine", "-c", "import sys",
-                                       "--node_path=/tmp/custom"};
+        const std::vector<Text> afterC{"./engine", "-c", "import sys", "--node_path=/tmp/custom"};
         REQUIRE(rocketride::python::stripRetiredPythonOpts(afterC, warn) == afterC);
         REQUIRE_FALSE(warn);
     }
@@ -350,11 +316,9 @@ TEST_CASE("python::nodesSourceDirNotNamedNodes") {
     REQUIRE_NO_ERROR(file::mkdir(siblingNode));
     REQUIRE_NO_ERROR(file::mkdir(siblingOnly));
     REQUIRE_NO_ERROR(file::put(myNode / "__init__.py", ""_tv));
-    REQUIRE_NO_ERROR(
-        file::put(myNode / "IInstance.py", "WHO = 'mysources'\n"_tv));
+    REQUIRE_NO_ERROR(file::put(myNode / "IInstance.py", "WHO = 'mysources'\n"_tv));
     REQUIRE_NO_ERROR(file::put(siblingNode / "__init__.py", ""_tv));
-    REQUIRE_NO_ERROR(
-        file::put(siblingNode / "IInstance.py", "WHO = 'sibling'\n"_tv));
+    REQUIRE_NO_ERROR(file::put(siblingNode / "IInstance.py", "WHO = 'sibling'\n"_tv));
     REQUIRE_NO_ERROR(file::put(siblingOnly / "__init__.py", ""_tv));
 
     // Save sys.meta_path, sys.path, and any existing nodes* entries inside
@@ -362,50 +326,47 @@ TEST_CASE("python::nodesSourceDirNotNamedNodes") {
     py::object savedMetaPath;
     py::object savedPath;
     py::object savedModules;
-    util::Guard restorePython{
-        [&] {
-            rocketride::python::LockPython lock;
-            auto sys = py::module_::import("sys");
-            savedMetaPath = sys.attr("meta_path").attr("copy")();
-            savedPath = sys.attr("path").attr("copy")();
-            py::dict modsCopy;
-            auto mods = sys.attr("modules");
-            py::list keys = py::list(mods.attr("keys")());
-            for (auto key : keys) {
-                const auto name = py::cast<std::string>(key);
-                if (name == "nodes" || name.rfind("nodes.", 0) == 0) {
-                    modsCopy[key] = mods.attr("pop")(key);
-                }
-            }
-            savedModules = modsCopy;
-        },
-        [&] {
-            rocketride::python::LockPython lock;
-            auto sys = py::module_::import("sys");
-            if (savedMetaPath) {
-                sys.attr("meta_path").attr("clear")();
-                sys.attr("meta_path").attr("extend")(savedMetaPath);
-            }
-            if (savedPath) {
-                sys.attr("path").attr("clear")();
-                sys.attr("path").attr("extend")(savedPath);
-            }
-            if (savedModules) {
-                auto mods = sys.attr("modules");
-                py::list keys = py::list(mods.attr("keys")());
-                for (auto key : keys) {
-                    const auto name = py::cast<std::string>(key);
-                    if (name == "nodes" || name.rfind("nodes.", 0) == 0)
-                        mods.attr("pop")(key);
-                }
-                for (auto item : py::cast<py::dict>(savedModules))
-                    mods[item.first] = item.second;
-            }
-            savedMetaPath = {};
-            savedPath = {};
-            savedModules = {};
-            py::module_::import("importlib").attr("invalidate_caches")();
-        }};
+    util::Guard restorePython{[&] {
+                                  rocketride::python::LockPython lock;
+                                  auto sys = py::module_::import("sys");
+                                  savedMetaPath = sys.attr("meta_path").attr("copy")();
+                                  savedPath = sys.attr("path").attr("copy")();
+                                  py::dict modsCopy;
+                                  auto mods = sys.attr("modules");
+                                  py::list keys = py::list(mods.attr("keys")());
+                                  for (auto key : keys) {
+                                      const auto name = py::cast<std::string>(key);
+                                      if (name == "nodes" || name.rfind("nodes.", 0) == 0) {
+                                          modsCopy[key] = mods.attr("pop")(key);
+                                      }
+                                  }
+                                  savedModules = modsCopy;
+                              },
+                              [&] {
+                                  rocketride::python::LockPython lock;
+                                  auto sys = py::module_::import("sys");
+                                  if (savedMetaPath) {
+                                      sys.attr("meta_path").attr("clear")();
+                                      sys.attr("meta_path").attr("extend")(savedMetaPath);
+                                  }
+                                  if (savedPath) {
+                                      sys.attr("path").attr("clear")();
+                                      sys.attr("path").attr("extend")(savedPath);
+                                  }
+                                  if (savedModules) {
+                                      auto mods = sys.attr("modules");
+                                      py::list keys = py::list(mods.attr("keys")());
+                                      for (auto key : keys) {
+                                          const auto name = py::cast<std::string>(key);
+                                          if (name == "nodes" || name.rfind("nodes.", 0) == 0) mods.attr("pop")(key);
+                                      }
+                                      for (auto item : py::cast<py::dict>(savedModules)) mods[item.first] = item.second;
+                                  }
+                                  savedMetaPath = {};
+                                  savedPath = {};
+                                  savedModules = {};
+                                  py::module_::import("importlib").attr("invalidate_caches")();
+                              }};
 
     REQUIRE_NO_ERROR(rocketride::python::registerNodesSourceFinder(mySources));
 
@@ -419,19 +380,17 @@ TEST_CASE("python::nodesSourceDirNotNamedNodes") {
         REQUIRE(py::cast<std::string>(mod.attr("WHO")) == "mysources");
 
         // A node that exists ONLY in the sibling nodes/ folder is not visible
-        REQUIRE(importlibUtil.attr("find_spec")("nodes.fx_sibling_only")
-                    .is_none());
+        REQUIRE(importlibUtil.attr("find_spec")("nodes.fx_sibling_only").is_none());
 
         // importlib.resources.files('nodes') works with _NodesNamespacePath
-        auto resFiles =
-            py::module_::import("importlib.resources").attr("files")("nodes");
+        auto resFiles = py::module_::import("importlib.resources").attr("files")("nodes");
         REQUIRE_FALSE(resFiles.is_none());
 
         // Parent directory (<base>) was NOT added to sys.path
         auto sys = py::module_::import("sys");
         auto pathlib = py::module_::import("pathlib");
-        const auto resolvedBase = py::cast<std::string>(
-            py::str(pathlib.attr("Path")(base.str().c_str()).attr("resolve")()));
+        const auto resolvedBase =
+            py::cast<std::string>(py::str(pathlib.attr("Path")(base.str().c_str()).attr("resolve")()));
         for (auto entry : sys.attr("path")) {
             const auto s = py::cast<std::string>(entry);
             REQUIRE(s != resolvedBase);

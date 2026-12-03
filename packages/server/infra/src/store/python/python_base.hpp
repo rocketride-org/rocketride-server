@@ -71,8 +71,7 @@ public:
 ///		bindings.cpp): the slot's filter instance, usable only while the
 ///		pipe still holds the binding of the given generation
 //-------------------------------------------------------------------------
-py::object makeBoundInstance(IServiceFilterInstance *instance,
-                             uint64_t generation);
+py::object makeBoundInstance(IServiceFilterInstance *instance, uint64_t generation);
 
 //-------------------------------------------------------------------------
 /// @details
@@ -82,24 +81,21 @@ py::object makeBoundInstance(IServiceFilterInstance *instance,
 ///		node's `flush`, or `closing`, its older name. At most one of the
 ///		two is ever set (IPythonInstanceBase's constructor)
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM_BITMASK(
-    PythonInstanceMethod, 0, 26, None = 0,
+APUTIL_DEFINE_ENUM_BITMASK(PythonInstanceMethod, 0, 26, None = 0,
 
-    BeginInstance = BIT(0), EndInstance = BIT(1),
+                           BeginInstance = BIT(0), EndInstance = BIT(1),
 
-    CheckChanged = BIT(2), Control = BIT(3), Open = BIT(4), Closing = BIT(5),
-    Close = BIT(6),
+                           CheckChanged = BIT(2), Control = BIT(3), Open = BIT(4), Closing = BIT(5), Close = BIT(6),
 
-    WriteTag = BIT(7), WriteText = BIT(8), WriteTable = BIT(9),
-    WriteWords = BIT(10), WriteAudio = BIT(11), WriteVideo = BIT(12),
-    WriteImage = BIT(13), WriteQuestions = BIT(14), WriteAnswers = BIT(15),
-    WriteClassifications = BIT(16), WriteClassificationContext = BIT(17),
-    WriteDocuments = BIT(18),
+                           WriteTag = BIT(7), WriteText = BIT(8), WriteTable = BIT(9), WriteWords = BIT(10),
+                           WriteAudio = BIT(11), WriteVideo = BIT(12), WriteImage = BIT(13), WriteQuestions = BIT(14),
+                           WriteAnswers = BIT(15), WriteClassifications = BIT(16), WriteClassificationContext = BIT(17),
+                           WriteDocuments = BIT(18),
 
-    GetPermissions = BIT(19), OutputPermissions = BIT(20),
-    GetPermissionsBulk = BIT(21), GetThreadCount = BIT(22),
+                           GetPermissions = BIT(19), OutputPermissions = BIT(20), GetPermissionsBulk = BIT(21),
+                           GetThreadCount = BIT(22),
 
-    WriteJson = BIT(23), Flush = BIT(24));
+                           WriteJson = BIT(23), Flush = BIT(24));
 
 //-------------------------------------------------------------------------
 /// @details
@@ -131,8 +127,7 @@ public:
     //		Controls starting/stopping the endpoint
     //-----------------------------------------------------------------
     virtual Error beginEndpoint(OPEN_MODE openMode) noexcept override;
-    virtual Error signal(const Text &signal,
-                         json::Value &param) noexcept override;
+    virtual Error signal(const Text &signal, json::Value &param) noexcept override;
     virtual Error endEndpoint() noexcept override;
 
     //-----------------------------------------------------------------
@@ -147,12 +142,10 @@ public:
     // Public API	: python_endpoint.source.cpp
     // 		Source endpoint support
     //-----------------------------------------------------------------
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
 
 protected:
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept override;
 
 private:
@@ -289,8 +282,8 @@ struct SlotKey {
     }
 
     bool operator==(const SlotKey &other) const noexcept {
-        return controlId == other.controlId && orgId == other.orgId
-               && userId == other.userId && fingerprint == other.fingerprint;
+        return controlId == other.controlId && orgId == other.orgId && userId == other.userId &&
+               fingerprint == other.fingerprint;
     }
 
     //-----------------------------------------------------------------
@@ -300,11 +293,8 @@ struct SlotKey {
     ///		different control
     //-----------------------------------------------------------------
     Text text() const {
-        const auto part = [](const Text &value) -> Text {
-            return value.empty() ? Text{"-"} : value;
-        };
-        return part(controlId) + "/" + part(orgId) + "/" + part(userId) + "/"
-               + part(fingerprint);
+        const auto part = [](const Text &value) -> Text { return value.empty() ? Text{"-"} : value; };
+        return part(controlId) + "/" + part(orgId) + "/" + part(userId) + "/" + part(fingerprint);
     }
 };
 
@@ -517,8 +507,7 @@ public:
     ///	@returns
     ///		The slot the binding holds until releaseSlot()
     //-----------------------------------------------------------------
-    ErrorOr<SlotPtr> acquireSlot(const SlotKey &key, const py::object &config,
-                                 const Text &binding = {}) noexcept;
+    ErrorOr<SlotPtr> acquireSlot(const SlotKey &key, const py::object &config, const Text &binding = {}) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -565,8 +554,7 @@ public:
     ///		of paying for a rebuild. Empty keeps the older meaning, so an
     ///		engine serves an older server correctly
     //-----------------------------------------------------------------
-    static void releaseGlobals(const Text &controlId,
-                               const Text &globalKey = {}) noexcept;
+    static void releaseGlobals(const Text &controlId, const Text &globalKey = {}) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -578,21 +566,17 @@ private:
     //-----------------------------------------------------------------
     // Private API	: python_global.cpp
     //-----------------------------------------------------------------
-    Error buildSlot(GlobalSlot &slot, const Text &controlId,
-                    json::Value connConfig, const Text &binding) noexcept;
+    Error buildSlot(GlobalSlot &slot, const Text &controlId, json::Value connConfig, const Text &binding) noexcept;
     Error endSlot(GlobalSlot &slot) noexcept;
     void retireSlot(const SlotPtr &slot, const char *why) noexcept;
-    void announceSlot(const GlobalSlot &slot, const char *action,
-                      const char *why = nullptr) noexcept;
+    void announceSlot(const GlobalSlot &slot, const char *action, const char *why = nullptr) noexcept;
     void sweepIdle(Clock::time_point before) noexcept;
     void releaseKey(const Text &controlId, const Text &globalKey) noexcept;
     void capCallerSlots(const SlotKey &wanted) noexcept;
-    static void forEachGlobal(
-        const std::function<void(IPythonGlobalBase &)> &visit) noexcept;
+    static void forEachGlobal(const std::function<void(IPythonGlobalBase &)> &visit) noexcept;
     std::optional<size_t> stackIndex() noexcept;
     Text componentName() noexcept;
-    GlobalContext makeContext(const Text &controlId,
-                              const json::Value &connConfig);
+    GlobalContext makeContext(const Text &controlId, const json::Value &connConfig);
     static void sweepProcess() noexcept;
 
     //-------------------------------------------------------------
@@ -745,21 +729,18 @@ public:
     // Public API	: python_instance.source.cpp
     //		Source mode support
     //-----------------------------------------------------------------
-    virtual uint32_t getThreadCount(
-        uint32_t currentThreadCount) const noexcept override;
+    virtual uint32_t getThreadCount(uint32_t currentThreadCount) const noexcept override;
     virtual ErrorOr<bool> stat(Entry &entry) noexcept override;
     virtual Error checkChanged(Entry &object) noexcept override;
     virtual Error removeObject(Entry &object) noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
 
     //----------------------------------------------------------------
     // Public API	: python_instance.permissions.cpp
     //		Permissions support
     //-----------------------------------------------------------------
     virtual Error getPermissions(Entry &entry) noexcept override;
-    virtual ErrorOr<size_t> getPermissions(
-        std::vector<Entry> &entries) noexcept override;
+    virtual ErrorOr<size_t> getPermissions(std::vector<Entry> &entries) noexcept override;
     virtual ErrorOr<std::list<Text>> outputPermissions() noexcept override;
 
     //-----------------------------------------------------------------
@@ -800,42 +781,33 @@ public:
     // Public API	: python_instance.avi.cpp
     //		Supports avi lanes
     //-----------------------------------------------------------------
-    virtual Error writeAudio(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override;
-    virtual Error writeVideo(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override;
-    virtual Error writeImage(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept override;
+    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType,
+                             const pybind11::bytes &streamData) noexcept override;
+    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType,
+                             const pybind11::bytes &streamData) noexcept override;
+    virtual Error writeImage(const AVI_ACTION action, Text &mimeType,
+                             const pybind11::bytes &streamData) noexcept override;
 
     //-----------------------------------------------------------------
     // Public API	: python_instance.classification.cpp
     //		Supports the classification lane
     //-----------------------------------------------------------------
-    virtual Error writeClassifications(
-        const json::Value &classifications,
-        const json::Value &classificationPolicy,
-        const json::Value &classificationRules) noexcept override;
-    virtual Error writeClassificationContext(
-        const json::Value &classifications) noexcept override;
+    virtual Error writeClassifications(const json::Value &classifications, const json::Value &classificationPolicy,
+                                       const json::Value &classificationRules) noexcept override;
+    virtual Error writeClassificationContext(const json::Value &classifications) noexcept override;
 
     //-----------------------------------------------------------------
     // Public API	: python-instance.question.cpp
     //		Supports the question/answer lane
     //-----------------------------------------------------------------
-    virtual Error writeQuestions(
-        const pybind11::object &question) noexcept override;
-    virtual Error writeAnswers(
-        const pybind11::object &answers) noexcept override;
+    virtual Error writeQuestions(const pybind11::object &question) noexcept override;
+    virtual Error writeAnswers(const pybind11::object &answers) noexcept override;
 
     //-----------------------------------------------------------------
     // Public API	: python_instance.documents.cpp
     //		Supports documents lane
     //-----------------------------------------------------------------
-    virtual Error writeDocuments(
-        const pybind11::object &documents) noexcept override;
+    virtual Error writeDocuments(const pybind11::object &documents) noexcept override;
 
     //-----------------------------------------------------------------
     // Public API	: Utilities
@@ -862,9 +834,7 @@ public:
     virtual Error beginBinding() noexcept override;
     virtual Error endBinding() noexcept override;
     const Url &getTargetObjectUrl() const noexcept { return m_targetObjectUrl; }
-    const Text &getTargetObjectPath() const noexcept {
-        return m_targetObjectPath;
-    }
+    const Text &getTargetObjectPath() const noexcept { return m_targetObjectPath; }
 
 private:
     //-------------------------------------------------------------

@@ -38,8 +38,7 @@ TEST_CASE("string::unicode::surrogates") {
     static constexpr size_t codepointsInTestString = 100;
     static constexpr size_t surrogatePairInterval = 5;
     REQUIRE((codepointsInTestString % surrogatePairInterval) == 0);
-    static constexpr size_t repeatedRunsInTestString =
-        codepointsInTestString / surrogatePairInterval;
+    static constexpr size_t repeatedRunsInTestString = codepointsInTestString / surrogatePairInterval;
 
     auto buildTestString = [&] {
         Utf16 string;
@@ -86,8 +85,7 @@ TEST_CASE("string::unicode::surrogates") {
         REQUIRE(countSurrogatePairs(string) == expectedSurrogatePairCount);
 
         // That should mean we have (length - surrogate pairs) codepoints
-        REQUIRE(countCodepoints(string) ==
-                string.length() - expectedSurrogatePairCount);
+        REQUIRE(countCodepoints(string) == string.length() - expectedSurrogatePairCount);
 
         // Add another surrogate pair, which will test the "final codepoint is
         // surrogate pair" case
@@ -97,8 +95,7 @@ TEST_CASE("string::unicode::surrogates") {
 
         // Final checks
         REQUIRE(countSurrogatePairs(string) == expectedSurrogatePairCount);
-        REQUIRE(countCodepoints(string) ==
-                string.length() - expectedSurrogatePairCount);
+        REQUIRE(countCodepoints(string) == string.length() - expectedSurrogatePairCount);
     }
 
     SECTION("string::unicode::advanceByCodepoints") {
@@ -106,19 +103,15 @@ TEST_CASE("string::unicode::surrogates") {
 
         // Advance each time by the number of codepoints in each
         // surrogatePairInterval of our test string
-        const auto testStringRepeatedRunLength =
-            string.length() / repeatedRunsInTestString;
-        const auto testStringRepeatedRun =
-            string.substr(0, testStringRepeatedRunLength);
-        const auto codepointsInRepeatedRun =
-            countCodepoints(testStringRepeatedRun);
+        const auto testStringRepeatedRunLength = string.length() / repeatedRunsInTestString;
+        const auto testStringRepeatedRun = string.substr(0, testStringRepeatedRunLength);
+        const auto codepointsInRepeatedRun = countCodepoints(testStringRepeatedRun);
 
         size_t offset = {};
         size_t iterationCount = {};
         while (offset < string.length()) {
             // Advance by 5 codepoints
-            const size_t newOffset =
-                advanceByCodepoints(string, offset, codepointsInRepeatedRun);
+            const size_t newOffset = advanceByCodepoints(string, offset, codepointsInRepeatedRun);
 
             // Should not have advanced past end
             REQUIRE(newOffset <= string.length());
@@ -129,9 +122,7 @@ TEST_CASE("string::unicode::surrogates") {
 
             // Verify number of codepoints in the advanced-past region;
             // countCodepoints will also double-check for surrogate pair slicing
-            REQUIRE(
-                countCodepoints(string.substr(offset, newOffset - offset)) ==
-                codepointsInRepeatedRun);
+            REQUIRE(countCodepoints(string.substr(offset, newOffset - offset)) == codepointsInRepeatedRun);
 
             // Update counter and offset
             ++iterationCount;

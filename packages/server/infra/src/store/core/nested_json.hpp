@@ -50,8 +50,7 @@ namespace rocketride::store {
 ///	@return
 ///		The leaf, or nullptr when it or any intermediate is absent
 //-------------------------------------------------------------------------
-inline const json::Value *findNested(const json::Value &root,
-                                     TextView key) noexcept {
+inline const json::Value *findNested(const json::Value &root, TextView key) noexcept {
     // An empty key names nothing - never the whole object
     if (key.empty()) return nullptr;
 
@@ -62,6 +61,5 @@ inline const json::Value *findNested(const json::Value &root,
     }
     return node;
 }
-
 
 }  // namespace rocketride::store

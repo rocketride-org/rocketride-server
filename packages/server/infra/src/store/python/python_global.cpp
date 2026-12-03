@@ -51,8 +51,7 @@ size_t g_maxCallerSlots = CONST_IGLOBAL_MAX_CALLER_SLOTS;
 ///	@param[in]	name
 ///		The submodule file name without extension, e.g. IGlobal
 //-------------------------------------------------------------------------
-static ErrorOr<py::object> loadOptionalSubmodule(const Text &path,
-                                                 const char *name) noexcept {
+static ErrorOr<py::object> loadOptionalSubmodule(const Text &path, const char *name) noexcept {
     py::object pyModule;
 
     const auto python = localfcn()->Error {
@@ -67,11 +66,8 @@ static ErrorOr<py::object> loadOptionalSubmodule(const Text &path,
             if (sysModules.contains(pyPath)) {
                 py::object parent = sysModules[pyPath];
                 if (!parent.is_none() && py::hasattr(parent, name))
-                    return APERR(Ec::InvalidModule, name,
-                                 "must be defined in its own submodule",
-                                 moduleName,
-                                 _ts("(", name, ".py), not in ", path,
-                                     "/__init__.py"));
+                    return APERR(Ec::InvalidModule, name, "must be defined in its own submodule", moduleName,
+                                 _ts("(", name, ".py), not in ", path, "/__init__.py"));
             }
             return {};
         }
@@ -97,8 +93,7 @@ static ErrorOr<py::object> loadOptionalSubmodule(const Text &path,
 ///		No IGlobal object is constructed here: each control's is built on
 ///		the first binding that touches the node under it (acquireSlot)
 //-------------------------------------------------------------------------
-IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
-    : Parent(args) {
+IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept : Parent(args) {
     // Define this so we can set a breakpoint if we need to
     auto python = localfcn()->Error {
         // Get our service definition
@@ -108,23 +103,20 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
 
         // Determine the package to import from serviceDef.nodePath, if
         // specified, or from pipeType.logicalType - otherwise
-        auto servicePath = serviceDef.nodePath
-                               ? static_cast<TextView>(serviceDef.nodePath)
-                               : static_cast<TextView>(pipeType.logicalType);
+        auto servicePath = serviceDef.nodePath ? static_cast<TextView>(serviceDef.nodePath)
+                                               : static_cast<TextView>(pipeType.logicalType);
         m_modulePath = _ts(servicePath);
 
         // The factory kind config.node reports for every control, resolved
         // here while the service definition is visible
-        if (serviceDef.physicalType)
-            m_physicalType = _ts(static_cast<TextView>(serviceDef.physicalType));
+        if (serviceDef.physicalType) m_physicalType = _ts(static_cast<TextView>(serviceDef.physicalType));
 
         // Are we supporting our endpoint?
         if (endpoint->pipeType.logicalType == pipeType.logicalType &&
             endpoint->pipeType.physicalType == pipeType.physicalType) {
             // Since the log/phy names are the same, we know this is a python
             // endpoint
-            auto &pythonEndpoint =
-                static_cast<IPythonEndpointBase &>(*endpoint);
+            auto &pythonEndpoint = static_cast<IPythonEndpointBase &>(*endpoint);
 
             // Yes we are, so use the endpoints python IEndpoint
             m_pyEndpoint = pythonEndpoint.m_pyEndpoint;
@@ -139,20 +131,17 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
 
             // Check it
             if (!py::hasattr(pyUtilModule, "IEndpointBase"))
-                return APERR(Ec::InvalidModule,
-                             "The IEndpointBase template is missing");
+                return APERR(Ec::InvalidModule, "The IEndpointBase template is missing");
 
             // Create the wrapper endpoint
             m_pyEndpoint = pyUtilModule.attr("IEndpointBase")();
 
             // Save the physical endpoint into the endpoint key
-            m_pyEndpoint.attr("endpoint") =
-                py::cast(static_cast<IServiceEndpoint *>(endpoint.get()));
+            m_pyEndpoint.attr("endpoint") = py::cast(static_cast<IServiceEndpoint *>(endpoint.get()));
         }
 
         // Config mode validates: import the validator, never the global
-        const bool configMode = m_openMode == OPEN_MODE::CONFIG ||
-                                m_openMode == OPEN_MODE::PIPELINE_CONFIG;
+        const bool configMode = m_openMode == OPEN_MODE::CONFIG || m_openMode == OPEN_MODE::PIPELINE_CONFIG;
         const char *className = configMode ? "IValidator" : "IGlobal";
 
         // Import <path>.IGlobal / <path>.IValidator - both are optional
@@ -165,9 +154,8 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
         if (m_pyModule) {
             // The file is present, so the class is not optional
             if (!py::hasattr(m_pyModule, className))
-                return APERR(Ec::InvalidModule, "Class", className,
-                             "is missing from", _ts(m_modulePath, ".",
-                                                    className));
+                return APERR(Ec::InvalidModule, "Class", className, "is missing from",
+                             _ts(m_modulePath, ".", className));
 
             pyClass = m_pyModule.attr(className);
         } else {
@@ -175,15 +163,13 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
             // validator checks the configuration against the schema; the
             // global resolves it, so an instance's settings work for a
             // node that ships only IInstance.py
-            const char *baseName =
-                configMode ? "IValidatorBase" : "IGlobalBase";
+            const char *baseName = configMode ? "IValidatorBase" : "IGlobalBase";
             Text utilName = "rocketlib";
             auto pyUtil = rocketride::python::loadModule(utilName);
             if (!pyUtil) return pyUtil.ccode();
 
             if (!py::hasattr(*pyUtil, baseName))
-                return APERR(Ec::InvalidModule, "The", baseName,
-                             "template is missing");
+                return APERR(Ec::InvalidModule, "The", baseName, "template is missing");
 
             pyClass = pyUtil->attr(baseName);
         }
@@ -193,8 +179,7 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
             // task file's configuration through the same glb an IGlobal does
             m_pyValidator = pyClass();
             m_pyValidator.attr("IEndpoint") = m_pyEndpoint;
-            m_pyValidator.attr("glb") =
-                py::cast(makeContext({}, pipeType.connConfig));
+            m_pyValidator.attr("glb") = py::cast(makeContext({}, pipeType.connConfig));
 
             // WHICH NODE this is. The validator's glb carries no control -
             // there is none in config mode - so without this a save-time
@@ -228,13 +213,11 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
         // that did not start is not kept: the next global tries again,
         // and the ops stream hears why (>ERR)
         if (!s_sweeper) {
-            s_sweeper.emplace(_location, "IGlobalSweep",
-                              &IPythonGlobalBase::sweepProcess);
+            s_sweeper.emplace(_location, "IGlobalSweep", &IPythonGlobalBase::sweepProcess);
             if (auto ccode = s_sweeper->start()) {
                 s_sweeper.reset();
                 if (::rocketride::config::monitor())
-                    ::rocketride::config::monitor()->error(APERR(
-                        ccode, "The IGlobal sweep thread did not start"));
+                    ::rocketride::config::monitor()->error(APERR(ccode, "The IGlobal sweep thread did not start"));
             }
         }
     }
@@ -296,9 +279,7 @@ std::optional<size_t> IPythonGlobalBase::stackIndex() noexcept {
     auto &components = endpoint->config.pipeline.components();
     if (components.isArray()) {
         for (json::Value::ArrayIndex i = 0; i < components.size(); ++i)
-            if (components[i].isObject() &&
-                components[i].lookup<Text>("id", "") == pipeType.id)
-                return i;
+            if (components[i].isObject() && components[i].lookup<Text>("id", "") == pipeType.id) return i;
         return {};
     }
 
@@ -319,9 +300,7 @@ Text IPythonGlobalBase::componentName() noexcept {
     auto &components = endpoint->config.pipeline.components();
     if (components.isArray()) {
         for (json::Value::ArrayIndex i = 0; i < components.size(); ++i) {
-            if (!components[i].isObject() ||
-                components[i].lookup<Text>("id", "") != pipeType.id)
-                continue;
+            if (!components[i].isObject() || components[i].lookup<Text>("id", "") != pipeType.id) continue;
             auto name = components[i].lookup<Text>("name", "");
             return name.empty() ? pipeType.id : name;
         }
@@ -345,11 +324,9 @@ Text IPythonGlobalBase::componentName() noexcept {
 ///		node's factory is registered under (its provider), which is not
 ///		that
 //-------------------------------------------------------------------------
-GlobalContext IPythonGlobalBase::makeContext(const Text &controlId,
-                                            const json::Value &connConfig) {
+GlobalContext IPythonGlobalBase::makeContext(const Text &controlId, const json::Value &connConfig) {
     // Step 1: the factory kind the constructor resolved, else the stack's own
-    const Text &physicalType =
-        m_physicalType ? m_physicalType : pipeType.physicalType;
+    const Text &physicalType = m_physicalType ? m_physicalType : pipeType.physicalType;
 
     // Step 2: the record, every field an owned copy
     return GlobalContext{controlId,
@@ -432,8 +409,7 @@ Error IPythonGlobalBase::validateConfig() noexcept {
     const auto python = localfcn()->Error {
         // If we have an IValidator
         if (m_pyValidator) {
-            if (py::hasattr(m_pyValidator, "validateConfig"))
-                m_pyValidator.attr("validateConfig")();
+            if (py::hasattr(m_pyValidator, "validateConfig")) m_pyValidator.attr("validateConfig")();
         }
         return {};
     };
@@ -457,8 +433,7 @@ Error IPythonGlobalBase::validateConfig() noexcept {
 ///	@param[in]	connConfig
 ///		The configuration the IGlobal is built from
 //-------------------------------------------------------------------------
-Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
-                                   json::Value connConfig,
+Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId, json::Value connConfig,
                                    const Text &binding) noexcept {
     // The config arrives as the pipeline stores it. A secret leaf used to
     // ride a `secureParameters` token that was opened here with the
@@ -489,9 +464,7 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
         // helper, from a thread the node kept - finds no binding to borrow
         // rather than borrowing one that has ended
         slot.global.attr("_rr_node") = std::string(pipeType.id);
-        slot.global.attr("_rr_binding") = binding.empty()
-                                              ? py::object(py::none())
-                                              : py::object(py::str(binding));
+        slot.global.attr("_rr_binding") = binding.empty() ? py::object(py::none()) : py::object(py::str(binding));
 
         // The build is over the moment beginGlobal leaves, however it
         // leaves: the binding that built the slot is no longer the one any
@@ -503,13 +476,14 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
         // ended instead of naming none. The clear cannot be allowed to
         // throw out of a destructor that may run while an exception is
         // already on its way
-        util::Guard clearBinding{[] {}, [&slot] {
-            try {
-                slot.global.attr("_rr_binding") = py::none();
-            } catch (...) {
-                // The object is going anyway; nothing here is recoverable
-            }
-        }};
+        util::Guard clearBinding{[] {},
+                                 [&slot] {
+                                     try {
+                                         slot.global.attr("_rr_binding") = py::none();
+                                     } catch (...) {
+                                         // The object is going anyway; nothing here is recoverable
+                                     }
+                                 }};
 
         // Begin it
         if (py::hasattr(slot.global, "beginGlobal")) {
@@ -560,9 +534,7 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
 ///	@param[in]	why
 ///		For "ended": "idle", "released", "capped" or "endpoint"
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::announceSlot(const GlobalSlot &slot,
-                                     const char *action,
-                                     const char *why) noexcept {
+void IPythonGlobalBase::announceSlot(const GlobalSlot &slot, const char *action, const char *why) noexcept {
     auto &monitor = ::rocketride::config::monitor();
     if (!monitor || !monitor->isAppMonitor()) return;
 
@@ -574,12 +546,9 @@ void IPythonGlobalBase::announceSlot(const GlobalSlot &slot,
     payload["orgId"] = json::Value(std::string(key.orgId));
     payload["userId"] = json::Value(std::string(key.userId));
     payload["globalKey"] = json::Value(std::string(key.fingerprint));
-    payload["incarnation"] =
-        json::Value(static_cast<json::UInt64>(slot.incarnation));
+    payload["incarnation"] = json::Value(static_cast<json::UInt64>(slot.incarnation));
     payload["node"] = json::Value(std::string(pipeType.id));
-    if (m_stackIndex)
-        payload["stackIndex"] =
-            json::Value(static_cast<json::UInt>(*m_stackIndex));
+    if (m_stackIndex) payload["stackIndex"] = json::Value(static_cast<json::UInt>(*m_stackIndex));
 
     monitor->other("GLB", payload.stringify(false));
 }
@@ -620,14 +589,11 @@ Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
 ///		Bind a binding to its CALLER's IGlobal, building it on that
 ///		caller's first touch (plan 4.1 rules 1-2)
 //-------------------------------------------------------------------------
-ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
-    const SlotKey &key, const py::object &carried,
-    const Text &binding) noexcept {
+ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(const SlotKey &key, const py::object &carried,
+                                                                   const Text &binding) noexcept {
     if (m_boundError) return m_boundError;
 
-    if (!m_pyGlobalClass)
-        return APERR(Ec::InvalidCommand, "No IGlobal is built in config mode",
-                     pipeType.id);
+    if (!m_pyGlobalClass) return APERR(Ec::InvalidCommand, "No IGlobal is built in config mode", pipeType.id);
 
     // Step 1: the configuration this binding's frame carried for this node.
     // The KEY is not read here: the engine captured it when it set the
@@ -636,14 +602,11 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
     // change which slot the nodes below it in the pipe bind to
     std::optional<json::Value> config;
     const auto readCaller = localfcn()->Error {
-        if (!carried || !m_stackIndex || !py::isinstance<py::list>(carried))
-            return {};
+        if (!carried || !m_stackIndex || !py::isinstance<py::list>(carried)) return {};
 
         const py::list list = py::reinterpret_borrow<py::list>(carried);
-        if (*m_stackIndex < list.size()
-            && py::isinstance<py::dict>(list[*m_stackIndex]))
-            config = rocketride::python::pyjson::dictToJson(
-                list[*m_stackIndex].cast<py::dict>());
+        if (*m_stackIndex < list.size() && py::isinstance<py::dict>(list[*m_stackIndex]))
+            config = rocketride::python::pyjson::dictToJson(list[*m_stackIndex].cast<py::dict>());
         return {};
     };
     if (auto ccode = callPython(readCaller)) return ccode;
@@ -699,9 +662,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
         // find the same entry for ever
         if (slot->released.load()) {
             std::lock_guard<std::mutex> guard(m_slotsLock);
-            if (auto it = m_slots.find(key);
-                it != m_slots.end() && it->second == slot)
-                m_slots.erase(it);
+            if (auto it = m_slots.find(key); it != m_slots.end() && it->second == slot) m_slots.erase(it);
             continue;
         }
 
@@ -722,21 +683,17 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
 
             Error ccode;
             if (!config && !defaultSlot && m_stackIndex)
-                ccode = APERR(Ec::InvalidCommand, "No configuration for IGlobal",
-                              key.text(), "on node", pipeType.id,
+                ccode = APERR(Ec::InvalidCommand, "No configuration for IGlobal", key.text(), "on node", pipeType.id,
                               "- no frame of this control has carried one to "
                               "this engine");
             else
-                ccode = buildSlot(*slot, contextControlId, std::move(connConfig),
-                                  binding);
+                ccode = buildSlot(*slot, contextControlId, std::move(connConfig), binding);
 
             // A build that failed is not a slot: the next open tries again
             if (ccode) {
                 slot->retired = true;
                 std::lock_guard<std::mutex> guard(m_slotsLock);
-                if (auto it = m_slots.find(key);
-                    it != m_slots.end() && it->second == slot)
-                    m_slots.erase(it);
+                if (auto it = m_slots.find(key); it != m_slots.end() && it->second == slot) m_slots.erase(it);
                 return ccode;
             }
         }
@@ -779,8 +736,7 @@ void IPythonGlobalBase::releaseSlot(SlotPtr &slot) noexcept {
         }
         std::lock_guard<std::mutex> guard(held.lock, std::adopt_lock);
 
-        if (!held.retired && held.built.load() && held.bindings.load() == 0)
-            retireSlot(slot, "released");
+        if (!held.retired && held.built.load() && held.bindings.load() == 0) retireSlot(slot, "released");
     }
 
     // Step 3: the binding no longer holds it; the slot lock was let go
@@ -817,8 +773,7 @@ std::vector<SlotKey> IPythonGlobalBase::globalKeys() noexcept {
 ///	@param[in]	why
 ///		What ended it, for the log ("idle", "released")
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
-                                   const char *why) noexcept {
+void IPythonGlobalBase::retireSlot(const SlotPtr &slot, const char *why) noexcept {
     // Step 1: retired first: a waiter that wakes on it goes back to the map
     slot->retired = true;
 
@@ -831,9 +786,7 @@ void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
     // is erased only while it still names this slot
     _block() {
         std::lock_guard<std::mutex> mapGuard(m_slotsLock);
-        if (auto it = m_slots.find(slot->key);
-            it != m_slots.end() && it->second == slot)
-            m_slots.erase(it);
+        if (auto it = m_slots.find(slot->key); it != m_slots.end() && it->second == slot) m_slots.erase(it);
     }
 
     LOG(Python, "Ended the", why, "IGlobal", slot->key.text(), "on", pipeType.id);
@@ -856,8 +809,7 @@ void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
     _block() {
         std::lock_guard<std::mutex> guard(m_slotsLock);
         for (auto &[key, slot] : m_slots)
-            if (slot->built.load() && slot->bindings.load() == 0 &&
-                slot->lastTouch.load() < before)
+            if (slot->built.load() && slot->bindings.load() == 0 && slot->lastTouch.load() < before)
                 candidates.push_back(slot);
     }
 
@@ -865,8 +817,7 @@ void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
     for (auto &slot : candidates) {
         std::lock_guard<std::mutex> guard(slot->lock);
 
-        if (slot->retired || !slot->built.load() ||
-            slot->bindings.load() != 0 || slot->lastTouch.load() >= before)
+        if (slot->retired || !slot->built.load() || slot->bindings.load() != 0 || slot->lastTouch.load() >= before)
             continue;
 
         retireSlot(slot, "idle");
@@ -887,8 +838,7 @@ void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
 ///		The control whose slots are released - EVERY caller's - never the
 ///		default slot
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::releaseKey(const Text &controlId,
-                                   const Text &globalKey) noexcept {
+void IPythonGlobalBase::releaseKey(const Text &controlId, const Text &globalKey) noexcept {
     // Step 1: the slots of this control on this node. The control sorts
     // FIRST in the key, so its slots are a contiguous range: one walk from
     // its first key, with no scan of other controls' slots and no second
@@ -908,8 +858,7 @@ void IPythonGlobalBase::releaseKey(const Text &controlId,
         std::lock_guard<std::mutex> guard(m_slotsLock);
         for (auto it = m_slots.lower_bound(SlotKey{controlId, {}, {}});
              it != m_slots.end() && it->first.controlId == controlId; ++it) {
-            if (!globalKey.empty() && it->first.fingerprint != globalKey)
-                continue;
+            if (!globalKey.empty() && it->first.fingerprint != globalKey) continue;
             slots.push_back(it->second);
         }
     }
@@ -988,8 +937,7 @@ void IPythonGlobalBase::capCallerSlots(const SlotKey &wanted) noexcept {
             ++held;
             auto &slot = it->second;
             if (!slot->built.load() || slot->bindings.load() != 0) continue;
-            if (!oldest || slot->lastTouch.load() < oldest->lastTouch.load())
-                oldest = slot;
+            if (!oldest || slot->lastTouch.load() < oldest->lastTouch.load()) oldest = slot;
         }
     }
     if (held < g_maxCallerSlots || !oldest) return;
@@ -1012,8 +960,7 @@ void IPythonGlobalBase::capCallerSlots(const SlotKey &wanted) noexcept {
         std::unique_lock<std::mutex> guard(slot.lock, std::try_to_lock);
         if (!guard.owns_lock()) return;
 
-        if (slot.retired || !slot.built.load() || slot.bindings.load() != 0
-            || slot.lastTouch.load() != chosenTouch)
+        if (slot.retired || !slot.built.load() || slot.bindings.load() != 0 || slot.lastTouch.load() != chosenTouch)
             return;
 
         // The node's endGlobal runs here, on the thread of ANOTHER caller's
@@ -1026,9 +973,8 @@ void IPythonGlobalBase::capCallerSlots(const SlotKey &wanted) noexcept {
         retireSlot(oldest, "capped");
     }
 
-    LOG(Always, "The IGlobals of the control", controlId, "on node",
-        pipeType.id, "passed the soft cap of", g_maxCallerSlots,
-        "callers; the least recently used idle one was ended to make room");
+    LOG(Always, "The IGlobals of the control", controlId, "on node", pipeType.id, "passed the soft cap of",
+        g_maxCallerSlots, "callers; the least recently used idle one was ended to make room");
 }
 
 //-------------------------------------------------------------------------
@@ -1043,8 +989,7 @@ void IPythonGlobalBase::capCallerSlots(const SlotKey &wanted) noexcept {
 ///	@param[in]	visit
 ///		Called once per global, with no lock held
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::forEachGlobal(
-    const std::function<void(IPythonGlobalBase &)> &visit) noexcept {
+void IPythonGlobalBase::forEachGlobal(const std::function<void(IPythonGlobalBase &)> &visit) noexcept {
     // Step 1: pin every live global
     std::vector<IPythonGlobalBase *> globals;
     _block() {
@@ -1078,8 +1023,7 @@ void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
     const auto before = Clock::now() - idle;
 
     // Step 2: sweep every node global, each pinned while it is swept
-    forEachGlobal(
-        [before](IPythonGlobalBase &node) { node.sweepIdle(before); });
+    forEachGlobal([before](IPythonGlobalBase &node) { node.sweepIdle(before); });
 }
 
 //-------------------------------------------------------------------------
@@ -1089,22 +1033,18 @@ void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
 ///		sweep's, so a release never races the sweep, a build or a global's
 ///		destructor
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::releaseGlobals(const Text &controlId,
-                                       const Text &globalKey) noexcept {
+void IPythonGlobalBase::releaseGlobals(const Text &controlId, const Text &globalKey) noexcept {
     // Step 1: the default slot belongs to the task, never to a control
     if (controlId.empty()) return;
 
     // Step 2: release the control's slots on every node global, each pinned
     // while it is visited
-    forEachGlobal([&controlId, &globalKey](IPythonGlobalBase &node) {
-        node.releaseKey(controlId, globalKey);
-    });
+    forEachGlobal([&controlId, &globalKey](IPythonGlobalBase &node) { node.releaseKey(controlId, globalKey); });
 
     if (globalKey.empty())
         LOG(Python, "Released the IGlobals of the control", controlId);
     else
-        LOG(Python, "Released the IGlobals of the control", controlId,
-            "built from the configuration", globalKey);
+        LOG(Python, "Released the IGlobals of the control", controlId, "built from the configuration", globalKey);
 }
 
 //-------------------------------------------------------------------------

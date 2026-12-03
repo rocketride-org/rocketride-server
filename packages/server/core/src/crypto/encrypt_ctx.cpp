@@ -31,8 +31,7 @@ Error EncryptCtx::reset() noexcept {
     return {};
 }
 
-Error EncryptCtx::update(size_t inlen, const uint8_t *in, size_t *outlen,
-                         uint8_t *out) noexcept {
+Error EncryptCtx::update(size_t inlen, const uint8_t *in, size_t *outlen, uint8_t *out) noexcept {
     auto _outlen = _nc<int>(*outlen);
     if (!EVP_EncryptUpdate(m_ctx, out, &_outlen, in, _nc<int>(inlen)))
         return APERRT(Ec::Cipher, "Unable to update encryption", lastError());
@@ -48,8 +47,7 @@ Error EncryptCtx::finalize(size_t *outlen, uint8_t *out) noexcept {
     return {};
 }
 
-Error EncryptCtx::encrypt(size_t ulen, const uint8_t *u, size_t *rlen,
-                          uint8_t *r) noexcept {
+Error EncryptCtx::encrypt(size_t ulen, const uint8_t *u, size_t *rlen, uint8_t *r) noexcept {
     return resetUpdateFinal(ulen, u, rlen, r);
 }
 

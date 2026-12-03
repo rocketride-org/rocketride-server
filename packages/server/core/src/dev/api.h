@@ -33,29 +33,26 @@ class Error;
 namespace rocketride::dev {
 
 template <typename... DebugInfo>
-void enterDebugger(Location location, DebugInfo&&... info) noexcept;
+void enterDebugger(Location location, DebugInfo &&...info) noexcept;
 
 template <typename... DebugInfo>
-[[noreturn]] void fatality(Location location, DebugInfo&&... info) noexcept;
+[[noreturn]] void fatality(Location location, DebugInfo &&...info) noexcept;
 
-using FatalityHandler =
-    std::function<void(Location location, const Error& ccode)>;
+using FatalityHandler = std::function<void(Location location, const Error &ccode)>;
 
-[[nodiscard]] size_t registerFatalityHandler(
-    FatalityHandler&& handler) noexcept;
+[[nodiscard]] size_t registerFatalityHandler(FatalityHandler &&handler) noexcept;
 void deRegisterFatalityHandler(size_t slot) noexcept;
 // Whether a handler was ever registered: the monitor's, or on Linux with
 // --dumps Crashpad's, which plat::init registers before the monitor's
 ROCKETRIDE_CORE_API bool fatalityHandlerEverRegistered() noexcept;
 
-ROCKETRIDE_CORE_API void onFatality(Location location, const Error& ccode) noexcept;
-ROCKETRIDE_CORE_API bool& bugCheck() noexcept;
-ROCKETRIDE_CORE_API bool& fatalityExecuting() noexcept;
-ROCKETRIDE_CORE_API std::atomic<bool>& fatalityFinished() noexcept;
+ROCKETRIDE_CORE_API void onFatality(Location location, const Error &ccode) noexcept;
+ROCKETRIDE_CORE_API bool &bugCheck() noexcept;
+ROCKETRIDE_CORE_API bool &fatalityExecuting() noexcept;
+ROCKETRIDE_CORE_API std::atomic<bool> &fatalityFinished() noexcept;
 
 using CrashOutputDrainCallback = void (*)() noexcept;
-ROCKETRIDE_CORE_API void setCrashOutputDrainCallback(
-    CrashOutputDrainCallback callback) noexcept;
+ROCKETRIDE_CORE_API void setCrashOutputDrainCallback(CrashOutputDrainCallback callback) noexcept;
 ROCKETRIDE_CORE_API void drainOutputForCrash() noexcept;
 
 }  // namespace rocketride::dev

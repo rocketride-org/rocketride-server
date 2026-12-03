@@ -28,9 +28,7 @@ namespace rocketride::string {
 namespace {
 
 template <size_t MaxFields, typename BufferType, typename... Args>
-inline Error formatPositional(PackAdapter<BufferType> &result,
-                              FormatOptions opts,
-                              const FormatStr<MaxFields> &fmt,
+inline Error formatPositional(PackAdapter<BufferType> &result, FormatOptions opts, const FormatStr<MaxFields> &fmt,
                               Args &&...args) noexcept {
     Error ccode;
 
@@ -54,8 +52,7 @@ inline Error formatPositional(PackAdapter<BufferType> &result,
         if (specifier.valid()) {
             argIndex = specifier.position();
             auto adapter = PackAdapter<Text>{argResult, EndPos};
-            ccode = detail::packSelector(arg, specifier.options() + opts,
-                                           adapter);
+            ccode = detail::packSelector(arg, specifier.options() + opts, adapter);
         } else {
             auto adapter = PackAdapter<Text>{argResult, EndPos};
             ccode = detail::packSelector(arg, opts, adapter);
@@ -112,8 +109,7 @@ inline Error formatPositional(PackAdapter<BufferType> &result,
     if (remainingArgs) {
         for (auto &argResult : argResults) {
             if (!argResult) continue;
-            if (opts.delimiter() && !result.empty() && argResult.value() &&
-                !endsWithControlOrColor(result.toString()))
+            if (opts.delimiter() && !result.empty() && argResult.value() && !endsWithControlOrColor(result.toString()))
                 result << opts.delimiter();
             result << argResult.value();
         }
@@ -123,8 +119,7 @@ inline Error formatPositional(PackAdapter<BufferType> &result,
 }
 
 template <size_t MaxFields, typename BufferType, typename... Args>
-inline Error formatInOrder(PackAdapter<BufferType> &result, FormatOptions opts,
-                           const FormatStr<MaxFields> &fmt,
+inline Error formatInOrder(PackAdapter<BufferType> &result, FormatOptions opts, const FormatStr<MaxFields> &fmt,
                            Args &&...args) noexcept {
     Error ccode;
 
@@ -135,8 +130,7 @@ inline Error formatInOrder(PackAdapter<BufferType> &result, FormatOptions opts,
             if (auto field = fmt.field(nextFieldIndex++); field.valid()) {
                 if (auto specifier = field.specifier(); specifier.valid()) {
                     // Represents an argument render it directly now
-                    ccode = detail::packSelector(
-                        arg, specifier.options() + opts, result);
+                    ccode = detail::packSelector(arg, specifier.options() + opts, result);
                 } else {
                     // Field string, render it now then loop until we hit our
                     // argument position
@@ -152,8 +146,7 @@ inline Error formatInOrder(PackAdapter<BufferType> &result, FormatOptions opts,
                 // Add a delimiter if needed
                 ccode = detail::packSelector(arg, opts, argResult);
                 if (argResultBacking && opts.delimiter() && !result.empty() &&
-                    !endsWithControlOrColor(result.toString()) &&
-                    !string::isControl(arg))
+                    !endsWithControlOrColor(result.toString()) && !string::isControl(arg))
                     result << opts.delimiter() << argResultBacking;
                 else
                     result << argResultBacking;
@@ -168,24 +161,20 @@ inline Error formatInOrder(PackAdapter<BufferType> &result, FormatOptions opts,
     (formatArg(args), ...);
 
     // Print any stragglers
-    while (auto field = fmt.field(nextFieldIndex++))
-        result << fmt.fieldStr(field);
+    while (auto field = fmt.field(nextFieldIndex++)) result << fmt.fieldStr(field);
 
     return ccode;
 }
 
 template <size_t MaxFields, typename BufferType, typename... Args>
-inline auto dispatch(BufferType &&result, FormatOptions opts,
-                     const FormatStr<MaxFields> &fmt, Args &&...args) noexcept
+inline auto dispatch(BufferType &&result, FormatOptions opts, const FormatStr<MaxFields> &fmt, Args &&...args) noexcept
     -> traits::IfPackAdapter<BufferType, Error> {
-    if (fmt.allFieldsInOrder())
-        return formatInOrder(result, opts, fmt, std::forward<Args>(args)...);
+    if (fmt.allFieldsInOrder()) return formatInOrder(result, opts, fmt, std::forward<Args>(args)...);
     return formatPositional(result, opts, fmt, std::forward<Args>(args)...);
 }
 
 template <size_t MaxFields, typename BufferType, typename... Args>
-inline auto dispatch(BufferType &&result, FormatOptions opts,
-                     const FormatStr<MaxFields> &fmt, Args &&...args) noexcept
+inline auto dispatch(BufferType &&result, FormatOptions opts, const FormatStr<MaxFields> &fmt, Args &&...args) noexcept
     -> traits::IfNotPackAdapter<BufferType, Error> {
     auto adapter = PackAdapter{result, CurOrBegPos};
     return dispatch<MaxFields>(adapter, opts, fmt, std::forward<Args>(args)...);
@@ -194,8 +183,7 @@ inline auto dispatch(BufferType &&result, FormatOptions opts,
 }  // namespace
 
 template <size_t MaxFields, typename BufferType, typename... Args>
-inline Error formatEx(BufferType &result, FormatOptions opts,
-                      const FormatStr<MaxFields> &fmt,
+inline Error formatEx(BufferType &result, FormatOptions opts, const FormatStr<MaxFields> &fmt,
                       Args &&...args) noexcept {
     return dispatch<MaxFields>(result, opts, fmt, std::forward<Args>(args)...);
 }

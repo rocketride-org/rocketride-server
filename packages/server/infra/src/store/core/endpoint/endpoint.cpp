@@ -49,8 +49,7 @@ Error IServiceEndpoint::beginEndpoint(OPEN_MODE _openMode) noexcept {
     LOGPIPE();
 
     // Should not be opened
-    if (config.openMode != OPEN_MODE::NONE)
-        return APERR(Ec::InvalidCommand, "Endpoint already open");
+    if (config.openMode != OPEN_MODE::NONE) return APERR(Ec::InvalidCommand, "Endpoint already open");
 
     // A new open: an earlier end's ending mark refuses nothing of it (an end
     // that left the endpoint whole kept it open, and was refused above)
@@ -88,10 +87,7 @@ Error IServiceEndpoint::beginEndpoint(OPEN_MODE _openMode) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IServiceEndpoint::signal(const Text &signal,
-                               json::Value &param) noexcept {
-    return {};
-}
+Error IServiceEndpoint::signal(const Text &signal, json::Value &param) noexcept { return {}; }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -147,8 +143,7 @@ Error IServiceEndpoint::endEndpoint() noexcept {
     // same lock. Ended outside it: the filters' ends call into Python
     ServiceInstanceStacks instanceStacks;
     _block() {
-        util::Guard stackGuard{[&] { m_stackLock.lock(); },
-                               [&] { m_stackLock.unlock(); }};
+        util::Guard stackGuard{[&] { m_stackLock.lock(); }, [&] { m_stackLock.unlock(); }};
 
         // A pipe still out (a put refused once the end began, a pipe built
         // for a get the end refused, a holder that never put it back) is
@@ -178,8 +173,7 @@ Error IServiceEndpoint::endEndpoint() noexcept {
         // filters end
         const IServiceFilterInstancePipe *head =
             !instanceStack.empty() && instanceStack.front()
-                ? static_cast<const IServiceFilterInstancePipe *>(
-                      instanceStack.front().get())
+                ? static_cast<const IServiceFilterInstancePipe *>(instanceStack.front().get())
                 : nullptr;
         EndingScope ending{head, head ? head->generation.load() : 0};
 
@@ -201,8 +195,7 @@ Error IServiceEndpoint::endEndpoint() noexcept {
         m_globalStack.pop_back();
 
         // Close it if we are not in config mode
-        if (config.openMode != OPEN_MODE::CONFIG &&
-            config.openMode != OPEN_MODE::PIPELINE_CONFIG) {
+        if (config.openMode != OPEN_MODE::CONFIG && config.openMode != OPEN_MODE::PIPELINE_CONFIG) {
             ccode = filter->endFilterGlobal() || ccode;
         }
     }
@@ -230,20 +223,17 @@ Error IServiceEndpoint::endEndpoint() noexcept {
 //-------------------------------------------------------------------------
 Error IServiceEndpoint::endEndpointRetrying() noexcept {
     const auto leftWhole = [this](const Error &ccode) {
-        return ccode && ccode.code() == Ec::Timeout &&
-               config.openMode != OPEN_MODE::NONE;
+        return ccode && ccode.code() == Ec::Timeout && config.openMode != OPEN_MODE::NONE;
     };
 
     auto ccode = endEndpoint();
     for (int retry = 1; retry <= endRetries && leftWhole(ccode); retry++) {
         LOG(Always, "endEndpoint: endpoint", config.logicalType,
-            "is left whole for a call still in flight; ending it again,",
-            retry, "of", endRetries);
+            "is left whole for a call still in flight; ending it again,", retry, "of", endRetries);
         ccode = endEndpoint();
     }
     if (leftWhole(ccode))
-        LOG(Always, "endEndpoint: endpoint", config.logicalType,
-            "is still left whole after", endRetries,
+        LOG(Always, "endEndpoint: endpoint", config.logicalType, "is still left whole after", endRetries,
             "retries; it is not ended, and goes with the process");
     return ccode;
 }
@@ -256,8 +246,7 @@ Error IServiceEndpoint::endEndpointRetrying() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-ErrorOr<Text> IServiceEndpoint::getLogicalType(
-    const json::Value &serviceConfig) noexcept {
+ErrorOr<Text> IServiceEndpoint::getLogicalType(const json::Value &serviceConfig) noexcept {
     // Look up the type
     Text type = serviceConfig.lookup<iText>("type").lowerCase();
 
@@ -265,8 +254,7 @@ ErrorOr<Text> IServiceEndpoint::getLogicalType(
     const auto parsed = type.split(':');
 
     // Prevent a crash
-    if (parsed.size() < 1)
-        return APERR(Ec::InvalidCommand, "Endpoint type not specified");
+    if (parsed.size() < 1) return APERR(Ec::InvalidCommand, "Endpoint type not specified");
 
     // Return the type without the ://
     return parsed[0];
@@ -279,8 +267,7 @@ ErrorOr<Text> IServiceEndpoint::getLogicalType(
 ///	@param[in]	serviceConfig
 ///		The service section
 //-------------------------------------------------------------------------
-ErrorOr<Text> IServiceEndpoint::getPhysicalType(
-    const json::Value &serviceConfig) noexcept {
+ErrorOr<Text> IServiceEndpoint::getPhysicalType(const json::Value &serviceConfig) noexcept {
     // Get the type specified
     auto type = IServiceEndpoint::getLogicalType(serviceConfig);
     if (!type) return type.ccode();
@@ -302,8 +289,7 @@ ErrorOr<Text> IServiceEndpoint::getPhysicalType(
 ///	@param[in]	param
 ///		The parameters for the endpoint
 //-------------------------------------------------------------------------
-ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
-    ENDPOINT_MODE endpointMode, ENDPOINT_PARAM &param) noexcept {
+ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(ENDPOINT_MODE endpointMode, ENDPOINT_PARAM &param) noexcept {
     // If there is no service config
     auto defaultServiceConfig = json::Value();
 
@@ -343,18 +329,15 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
 
     // Get the job config
     auto jobConfig = param.jobConfig.value().get();
-    if (!jobConfig.isObject() || !jobConfig.isMember("taskId") ||
-        !jobConfig["taskId"].isString())
-        return APERR(Ec::InvalidCommand,
-                     "taskId is required in your job configuration");
+    if (!jobConfig.isObject() || !jobConfig.isMember("taskId") || !jobConfig["taskId"].isString())
+        return APERR(Ec::InvalidCommand, "taskId is required in your job configuration");
 
     // Get the task id
     auto taskId = jobConfig["taskId"].asString();
 
     // If there is no service config, use the null endpoint
     // Null is also a value, check for null explicitly
-    if (!param.serviceConfig.has_value() ||
-        param.serviceConfig.value().get().isNull())
+    if (!param.serviceConfig.has_value() || param.serviceConfig.value().get().isNull())
         param.serviceConfig = defaultServiceConfig;
 
     // Get the type specified
@@ -393,9 +376,7 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
     endpoint->capabilities = (*service)->capabilities;
 
     // Decode everything
-    if (auto ccode = endpoint->setConfig(*param.jobConfig, *param.taskConfig,
-                                         *param.serviceConfig))
-        return ccode;
+    if (auto ccode = endpoint->setConfig(*param.jobConfig, *param.taskConfig, *param.serviceConfig)) return ccode;
 
     // Save the request to the get pipe stack only - not begin it
     endpoint->m_stackOnly = param.stackOnly;
@@ -422,8 +403,7 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
 ///	@param[in]	param
 ///		The parameters for the endpoint
 //-------------------------------------------------------------------------
-ErrorOr<ServiceEndpoint> IServiceEndpoint::getSourceEndpoint(
-    ENDPOINT_PARAM &&param) noexcept {
+ErrorOr<ServiceEndpoint> IServiceEndpoint::getSourceEndpoint(ENDPOINT_PARAM &&param) noexcept {
     return getEndpoint(ENDPOINT_MODE::SOURCE, param);
 }
 
@@ -433,8 +413,7 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getSourceEndpoint(
 ///	@param[in]	param
 ///		The parameters for the endpoint
 //-------------------------------------------------------------------------
-ErrorOr<ServiceEndpoint> IServiceEndpoint::getTargetEndpoint(
-    ENDPOINT_PARAM &&param) noexcept {
+ErrorOr<ServiceEndpoint> IServiceEndpoint::getTargetEndpoint(ENDPOINT_PARAM &&param) noexcept {
     return getEndpoint(ENDPOINT_MODE::TARGET, param);
 }
 
@@ -449,11 +428,9 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getTargetEndpoint(
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IServiceEndpoint::insertFilter(const Text &filterName,
-                                     const json::Value &filterConfig) {
+Error IServiceEndpoint::insertFilter(const Text &filterName, const json::Value &filterConfig) {
     // Check to make sure this is a valid op
-    if (pipeStackIndex < 0)
-        throw APERR(Ec::InvalidCommand, "Only available during beginGlobal");
+    if (pipeStackIndex < 0) throw APERR(Ec::InvalidCommand, "Only available during beginGlobal");
 
     // Create the filter object
     IPipeType filter;
@@ -483,18 +460,14 @@ Error IServiceEndpoint::insertFilter(const Text &filterName,
 Error IServiceEndpoint::openKeyValueStorage() noexcept {
     // get keystore parameter
     Text keyStoreUrlText;
-    if (auto ccode =
-            config.taskConfig.lookupAssign("keystore", keyStoreUrlText))
-        return ccode;
+    if (auto ccode = config.taskConfig.lookupAssign("keystore", keyStoreUrlText)) return ccode;
     if (keyStoreUrlText.empty()) return {};
 
     // open keystore
     Url keyStoreUrl{keyStoreUrlText};
     Text subKey;
     if (auto ccode = getConfigSubKey(subKey)) return ccode;
-    if (!subKey)
-        return APERR(Ec::InvalidCommand,
-                     "Configuration subkey is required to open key store");
+    if (!subKey) return APERR(Ec::InvalidCommand, "Configuration subkey is required to open key store");
     // Key format would consists from
     //  - the physical type of the endpoint
     //  - the logical type of the endpoint
@@ -504,8 +477,7 @@ Error IServiceEndpoint::openKeyValueStorage() noexcept {
     //  - `ms-sharepoint` is the logical type of the endpoint
     //  - `` (empty string) is the config subkey for the endpoint (empty in case
     //  of SharePoint online)
-    Text serviceKey =
-        _ts(config.physicalType, "_", config.logicalType, "_", subKey);
+    Text serviceKey = _ts(config.physicalType, "_", config.logicalType, "_", subKey);
     LOGT("Opening keystore with key", serviceKey);
     if (auto ccode = keystore::open(keyStoreUrl, serviceKey); ccode.hasCcode())
         return ccode.ccode();

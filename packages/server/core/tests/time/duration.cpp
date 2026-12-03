@@ -53,12 +53,9 @@ TEST_CASE("time::Duration") {
         REQUIRE(_fs<Duration>("1.5h") == 90min);
 
         // Handle floating point precision by checking a range for these
-        REQUIRE(util::inRangeInclusive<Duration>(
-            -1000.6h, _fs<Duration>("-41.69d"), -1000h));
-        REQUIRE(util::inRangeInclusive<Duration>(1000h, _fs<Duration>("41.69d"),
-                                                 1000.6h));
-        REQUIRE(util::inRangeInclusive<Duration>(2.1ms, _fs<Duration>("2.2ms"),
-                                                 2.3ms));
+        REQUIRE(util::inRangeInclusive<Duration>(-1000.6h, _fs<Duration>("-41.69d"), -1000h));
+        REQUIRE(util::inRangeInclusive<Duration>(1000h, _fs<Duration>("41.69d"), 1000.6h));
+        REQUIRE(util::inRangeInclusive<Duration>(2.1ms, _fs<Duration>("2.2ms"), 2.3ms));
 
         REQUIRE(_fs<Duration>("-1s") == -1s);
         REQUIRE(_fs<Duration>("-1.1s") == -1.1s);

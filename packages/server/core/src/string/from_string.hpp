@@ -54,8 +54,7 @@ inline auto unpack(BufferType &&buffer, Arg &arg, FormatOptions opts) noexcept
 
 // Converts a type from a string
 template <typename Arg, typename BufferType>
-inline ErrorOr<Arg> fromStringEx(const BufferType &buffer,
-                                 FormatOptions opts) noexcept {
+inline ErrorOr<Arg> fromStringEx(const BufferType &buffer, FormatOptions opts) noexcept {
     static_assert(std::is_default_constructible_v<Arg>,
                   "Cannot perform from string on objects which cannot be "
                   "default constructed");
@@ -64,14 +63,12 @@ inline ErrorOr<Arg> fromStringEx(const BufferType &buffer,
 
     if constexpr (traits::IsPackAdapterV<BufferType>) {
         if (auto ccode = unpack(buffer, arg, opts)) {
-            ASSERTD_MSG(!opts.noFail(), "Failed to parse type from string '",
-                        buffer, "':", ccode);
+            ASSERTD_MSG(!opts.noFail(), "Failed to parse type from string '", buffer, "':", ccode);
             return ccode;
         }
     } else {
         if (auto res = unpack(buffer, arg, opts); res.hasCcode()) {
-            ASSERTD_MSG(!opts.noFail(), "Failed to parse type from string '",
-                        buffer, "':", res.ccode());
+            ASSERTD_MSG(!opts.noFail(), "Failed to parse type from string '", buffer, "':", res.ccode());
             return res.ccode();
         }
     }

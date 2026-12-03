@@ -36,17 +36,14 @@ Error VssClient::init(bool persist) noexcept {
 
     if (auto ccode = plat::ComInit::init()) return ccode;
 
-    if (auto hr = ::CreateVssBackupComponents(&m_backup); FAILED(hr))
-        return APERRT(hr, "CreateVssBackupComponents");
+    if (auto hr = ::CreateVssBackupComponents(&m_backup); FAILED(hr)) return APERRT(hr, "CreateVssBackupComponents");
 
     auto initGuard = util::Guard{[&] { destroy(); }};
 
-    if (auto hr = m_backup->InitializeForBackup(); FAILED(hr))
-        return APERRT(hr, "InitializeForBackup");
+    if (auto hr = m_backup->InitializeForBackup(); FAILED(hr)) return APERRT(hr, "InitializeForBackup");
 
     m_type = static_cast<VSS_SNAPSHOT_CONTEXT>(persist ? PersistedType : TempType);
-    if (auto hr = m_backup->SetContext(m_type); FAILED(hr))
-        return APERRT(hr, "SetContext");
+    if (auto hr = m_backup->SetContext(m_type); FAILED(hr)) return APERRT(hr, "SetContext");
 
     initGuard.cancel();
 
@@ -56,8 +53,7 @@ Error VssClient::init(bool persist) noexcept {
 Error VssClient::startSnapset() noexcept {
     if (m_setId) return APERRT(Ec::InvalidParam, "Snap set already started");
     VSS_ID setId;
-    if (auto hr = m_backup->StartSnapshotSet(&setId); FAILED(hr))
-        return APERRT(hr, "Failed to start snapset");
+    if (auto hr = m_backup->StartSnapshotSet(&setId); FAILED(hr)) return APERRT(hr, "Failed to start snapset");
     m_setId = setId;
     return {};
 }
@@ -65,9 +61,7 @@ Error VssClient::startSnapset() noexcept {
 // Adds a volume path to the snap set
 Error VssClient::add(const file::Path &vol) noexcept {
     VSS_ID shadowCopyId;
-    if (auto hr = m_backup->AddToSnapshotSet(
-            const_cast<WCHAR *>(vol.plat().ptr<WCHAR>()), GUID_NULL,
-            &shadowCopyId);
+    if (auto hr = m_backup->AddToSnapshotSet(const_cast<WCHAR *>(vol.plat().ptr<WCHAR>()), GUID_NULL, &shadowCopyId);
         FAILED(hr))
         return APERRT(hr, "Failed to add volume to snapshot set", vol);
     return {};
@@ -76,11 +70,9 @@ Error VssClient::add(const file::Path &vol) noexcept {
 // Creates the snapshots from volumes added to the snap set
 Error VssClient::doSnapshot() noexcept {
     ::CComPtr<IVssAsync> doShadowCopy;
-    if (auto hr = m_backup->DoSnapshotSet(&doShadowCopy); FAILED(hr))
-        return APERRT(hr, "Failed to do snapshot");
+    if (auto hr = m_backup->DoSnapshotSet(&doShadowCopy); FAILED(hr)) return APERRT(hr, "Failed to do snapshot");
 
-    if (auto hr = doShadowCopy->Wait(); FAILED(hr))
-        return APERRT(hr, "Failed to wait for shadow copy");
+    if (auto hr = doShadowCopy->Wait(); FAILED(hr)) return APERRT(hr, "Failed to wait for shadow copy");
 
     return {};
 }
@@ -90,9 +82,7 @@ ErrorOr<PathMap> VssClient::list() const noexcept {
     PathMap result;
 
     ::CComPtr<IVssEnumObject> enumSnapshots;
-    if (auto hr = m_backup->Query(GUID_NULL, VSS_OBJECT_NONE,
-                                  VSS_OBJECT_SNAPSHOT, &enumSnapshots);
-        FAILED(hr))
+    if (auto hr = m_backup->Query(GUID_NULL, VSS_OBJECT_NONE, VSS_OBJECT_SNAPSHOT, &enumSnapshots); FAILED(hr))
         return APERRT(hr, "Failed to query snapshots");
 
     // Enumerate all shadow copies and store VSS volume names we
@@ -108,15 +98,13 @@ ErrorOr<PathMap> VssClient::list() const noexcept {
         if (ulFetched == 0) break;
 
         // Cleanup properties
-        auto guard =
-            util::Guard{[&] { ::VssFreeSnapshotProperties(&prop.Obj.Snap); }};
+        auto guard = util::Guard{[&] { ::VssFreeSnapshotProperties(&prop.Obj.Snap); }};
 
         // If not ours move on
         if (m_setId && *m_setId != prop.Obj.Snap.m_SnapshotSetId) continue;
 
         // Now register it in our map
-        result[prop.Obj.Snap.m_pwszOriginalVolumeName] =
-            prop.Obj.Snap.m_pwszSnapshotDeviceObject;
+        result[prop.Obj.Snap.m_pwszOriginalVolumeName] = prop.Obj.Snap.m_pwszSnapshotDeviceObject;
     }
 
     return result;
@@ -133,8 +121,7 @@ Error VssClient::destroy() noexcept {
     LONG lSnapshots = 0;
     VSS_ID idNonDeletedSnapshotID = GUID_NULL;
     HRESULT hr =
-        m_backup->DeleteSnapshots(*m_setId, VSS_OBJECT_SNAPSHOT_SET, FALSE,
-                                  &lSnapshots, &idNonDeletedSnapshotID);
+        m_backup->DeleteSnapshots(*m_setId, VSS_OBJECT_SNAPSHOT_SET, FALSE, &lSnapshots, &idNonDeletedSnapshotID);
 
     m_setId.reset();
 
@@ -152,9 +139,8 @@ Error VssClient::destroy(const SnapMap &snaps) noexcept {
         // Perform the actual deletion
         LONG lSnapshots = 0;
         VSS_ID idNonDeletedSnapshotID = GUID_NULL;
-        auto hr = client.m_backup->DeleteSnapshots(id, VSS_OBJECT_SNAPSHOT,
-                                                   FALSE, &lSnapshots,
-                                                   &idNonDeletedSnapshotID);
+        auto hr =
+            client.m_backup->DeleteSnapshots(id, VSS_OBJECT_SNAPSHOT, FALSE, &lSnapshots, &idNonDeletedSnapshotID);
 
         if (FAILED(hr)) return APERRL(Snap, hr, "Failed to destroy snapshot");
         return {};
@@ -163,8 +149,7 @@ Error VssClient::destroy(const SnapMap &snaps) noexcept {
     auto destroySnapshot = [&](auto &path) -> Error {
         // Get list all shadow copies.
         CComPtr<IVssEnumObject> enumSnapshots;
-        auto hr = client.m_backup->Query(GUID_NULL, VSS_OBJECT_NONE,
-                                         VSS_OBJECT_SNAPSHOT, &enumSnapshots);
+        auto hr = client.m_backup->Query(GUID_NULL, VSS_OBJECT_NONE, VSS_OBJECT_SNAPSHOT, &enumSnapshots);
 
         if (FAILED(hr)) return APERRL(Snap, hr, "Failed to query snapshots");
 
@@ -185,12 +170,10 @@ Error VssClient::destroy(const SnapMap &snaps) noexcept {
 
             // Automatically call VssFreeSnapshotProperties on this structure at
             // the end of scope
-            auto clearGuard = util::Guard{
-                [&] { ::VssFreeSnapshotProperties(&prop.Obj.Snap); }};
+            auto clearGuard = util::Guard{[&] { ::VssFreeSnapshotProperties(&prop.Obj.Snap); }};
 
             if (path == Path{Snap.m_pwszOriginalVolumeName}[0]) {
-                if (auto ccode = destroySnapshotId(Snap.m_SnapshotId))
-                    return ccode;
+                if (auto ccode = destroySnapshotId(Snap.m_SnapshotId)) return ccode;
             }
         }
 

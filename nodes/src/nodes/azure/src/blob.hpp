@@ -49,8 +49,7 @@ inline constexpr auto Level = Lvl::ServiceAzureBlob;
 /// @details
 ///		Define the Azure path processing type
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY,
-                   ACCOUNT_AND_CONTAINER);
+APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY, ACCOUNT_AND_CONTAINER);
 
 //-------------------------------------------------------------------------
 // Define our configuration info
@@ -90,8 +89,7 @@ struct BlobConfig {
     ///		The container's name
     //---------------------------------------------------------------------
     static bool isSystemContainer(TextView container) noexcept {
-        return container == "$root" || container == "$web" ||
-               container == "$logs";
+        return container == "$root" || container == "$web" || container == "$logs";
     }
 
     //---------------------------------------------------------------------
@@ -102,8 +100,7 @@ struct BlobConfig {
     ///		The label
     //---------------------------------------------------------------------
     static Text accountProblem(TextView account) noexcept {
-        if (account.size() < 3 || account.size() > 24)
-            return "The account label must be 3 to 24 characters";
+        if (account.size() < 3 || account.size() > 24) return "The account label must be 3 to 24 characters";
         for (auto chr : account)
             if (!((chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9')))
                 return "The account label can only contain lowercase a-z or "
@@ -120,20 +117,15 @@ struct BlobConfig {
     ///		The container's name
     //---------------------------------------------------------------------
     static Text containerProblem(TextView container) noexcept {
-        const auto lowerCaseOrNum = [](char chr) {
-            return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
-        };
+        const auto lowerCaseOrNum = [](char chr) { return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9'); };
 
         if (isSystemContainer(container)) return {};
 
-        if (container.size() < 3)
-            return "Container name must be at least 3 characters";
-        if (container.size() > 63)
-            return "Container name must be at most 63 characters";
+        if (container.size() < 3) return "Container name must be at least 3 characters";
+        if (container.size() > 63) return "Container name must be at most 63 characters";
 
         // Name must start or end with a lowercase letter or a number
-        if (!lowerCaseOrNum(container.front()) ||
-            !lowerCaseOrNum(container.back()))
+        if (!lowerCaseOrNum(container.front()) || !lowerCaseOrNum(container.back()))
             return "Container name must start and end with a lowercase "
                    "letter or number";
 
@@ -172,19 +164,15 @@ struct BlobConfig {
     ///		configuration object to set
     ///	@returns
     //---------------------------------------------------------------------
-    static Error __fromJson(IServiceConfig &serviceConfig,
-                            BlobConfig &blobConfig) noexcept {
+    static Error __fromJson(IServiceConfig &serviceConfig, BlobConfig &blobConfig) noexcept {
         blobConfig = {};
 
-        auto res =
-            serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
+        auto res = serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
         if (res.hasCcode()) return res.ccode();
         blobConfig.deleted = res.value();
 
         // Step 1: the account label, which the paths start with
-        if (auto ccode = serviceConfig.parameters.lookupAssign(
-                "account", blobConfig.account))
-            return ccode;
+        if (auto ccode = serviceConfig.parameters.lookupAssign("account", blobConfig.account)) return ccode;
         if (!blobConfig.account)
             return APERR(Ec::InvalidParam,
                          "Missing the account label this node's paths start "
@@ -211,17 +199,13 @@ struct BlobConfig {
         // Step 2: the containers, each a name Azure takes (no path, pattern,
         // dot segment or escape: none is a container a connection allows)
         const auto &listed = service["containers"];
-        if (!listed.isNull() && !listed.isArray())
-            return APERR(Ec::InvalidParam, "containers is not a list");
+        if (!listed.isNull() && !listed.isArray()) return APERR(Ec::InvalidParam, "containers is not a list");
         for (const auto &item : listed) {
-            if (!item.isString())
-                return APERR(Ec::InvalidParam,
-                             "containers holds a value that is not a name");
+            if (!item.isString()) return APERR(Ec::InvalidParam, "containers holds a value that is not a name");
             Text container = item.asString();
             if (auto problem = containerProblem(container); !problem.empty())
                 return APERR(Ec::InvalidParam, problem, container);
-            if (!blobConfig.lists(container))
-                blobConfig.containers.push_back(std::move(container));
+            if (!blobConfig.lists(container)) blobConfig.containers.push_back(std::move(container));
         }
 
         // A deleted resource is never reached: nothing more to check
@@ -230,16 +214,13 @@ struct BlobConfig {
         // A target's store path names the container it writes: with none
         // listed, that one is named, so the person knows what to add (a pipe
         // converted from one that wrote with no include paths lists none)
-        if (blobConfig.containers.empty() &&
-            serviceConfig.serviceMode == SERVICE_MODE::TARGET &&
+        if (blobConfig.containers.empty() && serviceConfig.serviceMode == SERVICE_MODE::TARGET &&
             !serviceConfig.storePath.empty()) {
             const Text container = Path{serviceConfig.storePath.front()}[0];
-            return APERR(
-                Ec::InvalidParam,
-                _ts("The store path writes into the container '", container,
-                    "', which containers does not list: list it "
-                    "there, and in the node's Azure Blob Storage "
-                    "connection in Settings > Agent Connections"));
+            return APERR(Ec::InvalidParam, _ts("The store path writes into the container '", container,
+                                               "', which containers does not list: list it "
+                                               "there, and in the node's Azure Blob Storage "
+                                               "connection in Settings > Agent Connections"));
         }
         if (blobConfig.containers.empty())
             return APERR(Ec::InvalidParam,
@@ -253,12 +234,9 @@ struct BlobConfig {
             Path within{path};
             Text container = within[0];
             if (rocketride::glob::containsWildcard(container))
-                return APERR(
-                    Ec::InvalidParam,
-                    "A path names its container, not a pattern:", path);
+                return APERR(Ec::InvalidParam, "A path names its container, not a pattern:", path);
             if (!blobConfig.lists(container))
-                return APERR(Ec::InvalidParam, "The path", path,
-                             "starts with the container", container,
+                return APERR(Ec::InvalidParam, "The path", path, "starts with the container", container,
                              "which containers does not list");
             return {};
         };
@@ -267,8 +245,7 @@ struct BlobConfig {
                 // A path string (the server's form) or {path} (older pipes)
                 const auto include = rocketride::file::Selections::selectionItem(item);
                 Text path;
-                if (auto ccode = include.lookupAssign("path", path))
-                    return ccode;
+                if (auto ccode = include.lookupAssign("path", path)) return ccode;
                 if (auto ccode = checkPath(path)) return ccode;
             }
         } else if (serviceConfig.serviceMode == SERVICE_MODE::TARGET) {
@@ -291,10 +268,8 @@ struct BlobConfig {
 struct BlobClient {
     BlobClient() : m_blobContainerClient() {};
     ~BlobClient() { m_blobContainerClient.reset(); }
-    std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient>
-        m_blobServiceClient;
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        m_blobContainerClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient> m_blobServiceClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> m_blobContainerClient;
     std::shared_ptr<Azure::Storage::Blobs::BlockBlobClient> m_blobBlockClient;
 
     //-----------------------------------------------------------------
@@ -324,15 +299,12 @@ struct BlobClient {
 ///		The bundle to tie to it, null when the connection names no CA
 //-------------------------------------------------------------------------
 template <class Client>
-inline std::shared_ptr<Client> ownTrust(
-    Client *client, std::shared_ptr<egress::TrustBundle> trust) noexcept {
+inline std::shared_ptr<Client> ownTrust(Client *client, std::shared_ptr<egress::TrustBundle> trust) noexcept {
     std::shared_ptr<Client> held{client};
     if (!trust) return held;
 
-    auto pair = std::make_shared<
-        std::pair<std::shared_ptr<Client>,
-                  std::shared_ptr<egress::TrustBundle>>>(std::move(held),
-                                                         std::move(trust));
+    auto pair = std::make_shared<std::pair<std::shared_ptr<Client>, std::shared_ptr<egress::TrustBundle>>>(
+        std::move(held), std::move(trust));
     return std::shared_ptr<Client>(pair, pair->first.get());
 }
 
@@ -367,8 +339,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
-    IFilterEndpoint(const FactoryArgs &args) noexcept
-        : Parent(args), m_client() {};
+    IFilterEndpoint(const FactoryArgs &args) noexcept : Parent(args), m_client() {};
     virtual ~IFilterEndpoint() {};
 
     //-----------------------------------------------------------------
@@ -384,8 +355,7 @@ public:
     //-----------------------------------------------------------------
     /// Get client info
     //-----------------------------------------------------------------
-    const std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient> getClient()
-        const noexcept {
+    const std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient> getClient() const noexcept {
         return m_client.m_blobServiceClient;
     }
 
@@ -393,9 +363,7 @@ public:
     /// The trust bundle this endpoint's clients were built with, to tie
     /// to a client an instance builds for itself (a block blob client)
     //-----------------------------------------------------------------
-    const std::shared_ptr<egress::TrustBundle> &getTrust() const noexcept {
-        return m_client.m_trust;
-    }
+    const std::shared_ptr<egress::TrustBundle> &getTrust() const noexcept { return m_client.m_trust; }
 
     //-----------------------------------------------------------------
     /// Whether a failed request says the blob itself is gone (and only
@@ -405,15 +373,13 @@ public:
     /// renamed or mistyped one: ContainerNotFound) is an error, or every
     /// blob in it would read as deleted
     //-----------------------------------------------------------------
-    bool blobGone(
-        const Azure::Core::RequestFailedException &failure,
-        const Azure::Storage::Blobs::BlobContainerClient &container) noexcept;
+    bool blobGone(const Azure::Core::RequestFailedException &failure,
+                  const Azure::Storage::Blobs::BlobContainerClient &container) noexcept;
 
     //-----------------------------------------------------------------
     /// Request Policies
     //-----------------------------------------------------------------
-    ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
-    getAccessPolicy(Path &path) noexcept;
+    ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy> getAccessPolicy(Path &path) noexcept;
 
     //-----------------------------------------------------------------
     // Public API
@@ -421,11 +387,9 @@ public:
     virtual Error beginEndpoint(OPEN_MODE openMode) noexcept override;
     virtual Error getConfigSubKey(Text &key) noexcept override;
     virtual Error validateConfig(bool syntaxOnly) noexcept override;
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept override;
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
 
 private:
     inline void setupSslOptions() noexcept(false);
@@ -435,22 +399,20 @@ private:
     /// CA certificate when it names one, and whether to verify at all
     //-----------------------------------------------------------------
     static ErrorOr<Azure::Storage::Blobs::BlobClientOptions> clientOptions(
-        const json::Value &fields,
-        const std::optional<egress::TrustBundle> &trust) noexcept;
+        const json::Value &fields, const std::optional<egress::TrustBundle> &trust) noexcept;
 
     //-----------------------------------------------------------------
     /// Update client and return path info
     //-----------------------------------------------------------------
     ErrorOr<Path> processPath(
         PATH_PROCESSING_TYPE type, const Path &path,
-        std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-            &blobContainerClient) noexcept;
+        std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> &blobContainerClient) noexcept;
 
     //-----------------------------------------------------------------
     /// Process specific entry object
     //-----------------------------------------------------------------
-    Error processEntry(const Azure::Storage::Blobs::Models::BlobItem &blob,
-                       Entry &object, const ScanAddObject &addObject) noexcept;
+    Error processEntry(const Azure::Storage::Blobs::Models::BlobItem &blob, Entry &object,
+                       const ScanAddObject &addObject) noexcept;
     Error processContainers(const ScanAddObject &addObject) noexcept;
 
     //-----------------------------------------------------------------
@@ -460,9 +422,7 @@ private:
     BlobConfig m_blobConfig;
     BlobClient m_client;
     mutable async::MutexLock m_lock;
-    std::unordered_map<Text,
-                       Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
-        m_accessPolicies;
+    std::unordered_map<Text, Azure::Storage::Blobs::Models::BlobContainerAccessPolicy> m_accessPolicies;
 
     //-----------------------------------------------------------------
     /// @details
@@ -538,8 +498,7 @@ public:
     // Public API
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual Error removeObject(Entry &object) noexcept override;
     virtual Error checkChanged(Entry &object) noexcept override;
     virtual ErrorOr<bool> stat(Entry &object) noexcept override;
@@ -559,11 +518,9 @@ public:
                permission.find('l') != string::npos;    // list
     }
 
-    ErrorOr<perms::Rights> getRights(
-        const std::string &permission) noexcept {
+    ErrorOr<perms::Rights> getRights(const std::string &permission) noexcept {
         using namespace rocketride::perms;
-        if (permission.empty())
-            return APERR(Ec::NoPermissions, "Permissions are not set");
+        if (permission.empty()) return APERR(Ec::NoPermissions, "Permissions are not set");
 
         Rights rights;
         bool hasRead = permission.find('r') != string::npos;
@@ -601,8 +558,7 @@ protected:
     //-----------------------------------------------------------------
     Error sendTagMetadata(ServicePipe &target, Entry &object) noexcept;
     Error renderStandardFile(ServicePipe &target, Entry &object) noexcept;
-    Error sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer,
-                             Entry &object) noexcept;
+    Error sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept;
     Error sendTagEndStream(ServicePipe &target) noexcept override;
 
     //
@@ -616,12 +572,10 @@ protected:
     //-----------------------------------------------------------------
     ErrorOr<Path> processPath(
         const Entry &object,
-        std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-            &blobContainerClient) noexcept {
+        std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> &blobContainerClient) noexcept {
         Path path;
         if (auto ccode = Url::toPath(object.url(), path)) return ccode;
-        return endpoint.processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER,
-                                    path, blobContainerClient);
+        return endpoint.processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER, path, blobContainerClient);
     }
 
 private:

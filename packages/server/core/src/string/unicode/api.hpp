@@ -41,9 +41,7 @@ constexpr size_t utf16Length(Utf32Chr ch) noexcept {
 }
 
 // Helper method for getting both lengths at once
-constexpr UtfChars utfLengths(Utf32Chr ch) noexcept {
-    return UtfChars{.utf16Chars = utf16Length(ch), .utf32Chars = 1};
-}
+constexpr UtfChars utfLengths(Utf32Chr ch) noexcept { return UtfChars{.utf16Chars = utf16Length(ch), .utf32Chars = 1}; }
 
 // Calculate length of UTF-16 and UTF-32 strings from UTF-8 string
 inline UtfChars utfLengths(TextView string) noexcept {
@@ -62,21 +60,14 @@ inline UtfChars utfLengths(TextView string) noexcept {
     // utf8::unchecked may increment the string iterator past the end of the
     // string if the UTF-8 string is invalid
     if (it > end)
-        dev::fatality(
-            _location,
-            APERR(Ec::InvalidParam,
-                  "Walked past the end of an invalid UTF-8 string:", string));
+        dev::fatality(_location, APERR(Ec::InvalidParam, "Walked past the end of an invalid UTF-8 string:", string));
 
     return lengths;
 }
 
-inline auto utf16Length(TextView string) noexcept {
-    return utfLengths(string).utf16Chars;
-}
+inline auto utf16Length(TextView string) noexcept { return utfLengths(string).utf16Chars; }
 
-inline auto utf32Length(TextView string) noexcept {
-    return utfLengths(string).utf32Chars;
-}
+inline auto utf32Length(TextView string) noexcept { return utfLengths(string).utf32Chars; }
 
 enum class SubstrMode { Utf16, Utf32 };
 
@@ -84,8 +75,7 @@ enum class SubstrMode { Utf16, Utf32 };
 // by mode) and return UTF-8, 16, and 32 offsets of the substring and UTF-16 and
 // 32 lengths of substring
 template <SubstrMode ModeT>
-inline ErrorOr<TextView> utfSubstr(TextView string, size_t modeOffset,
-                                   size_t modeLength, UtfCharsEx &substrOffsets,
+inline ErrorOr<TextView> utfSubstr(TextView string, size_t modeOffset, size_t modeLength, UtfCharsEx &substrOffsets,
                                    UtfChars &substrLengths) noexcept {
     // Checking length for 0 here simplifies the loop below
     if (!modeLength) return TextView();
@@ -95,12 +85,8 @@ inline ErrorOr<TextView> utfSubstr(TextView string, size_t modeOffset,
     substrLengths = {};
 
     // Reference to the length and offset we care about
-    auto &currentModeOffset = ModeT == SubstrMode::Utf16
-                                  ? substrOffsets.utf16Chars
-                                  : substrOffsets.utf32Chars;
-    auto &currentModeLength = ModeT == SubstrMode::Utf16
-                                  ? substrLengths.utf16Chars
-                                  : substrLengths.utf32Chars;
+    auto &currentModeOffset = ModeT == SubstrMode::Utf16 ? substrOffsets.utf16Chars : substrOffsets.utf32Chars;
+    auto &currentModeLength = ModeT == SubstrMode::Utf16 ? substrLengths.utf16Chars : substrLengths.utf32Chars;
 
     // UTF-8 iterators
     auto it = string.begin();
@@ -126,8 +112,7 @@ inline ErrorOr<TextView> utfSubstr(TextView string, size_t modeOffset,
     // If we've passed the offset without finding it exactly, the offset is
     // invalid
     if (currentModeOffset > modeOffset)
-        APERR(Ec::InvalidParam, "Offset is invalid for UTF-8 string",
-              modeOffset, string);
+        APERR(Ec::InvalidParam, "Offset is invalid for UTF-8 string", modeOffset, string);
 
     // Start of UTF-8 substring
     const auto utf8SubstrStart = it;
@@ -146,47 +131,34 @@ inline ErrorOr<TextView> utfSubstr(TextView string, size_t modeOffset,
     // utf8::unchecked may increment the string iterator past the end of the
     // string if the UTF-8 string is invalid
     if (it > end)
-        dev::fatality(_location,
-                      APERR(Ec::InvalidParam,
-                            "Walked past the end of an invalid UTF-8 string",
-                            string, modeOffset, modeLength));
+        dev::fatality(_location, APERR(Ec::InvalidParam, "Walked past the end of an invalid UTF-8 string", string,
+                                       modeOffset, modeLength));
 
     // We found the complete substring or length too short
-    if (currentModeLength == modeLength || it == end)
-        return TextView(utf8SubstrStart, it);
+    if (currentModeLength == modeLength || it == end) return TextView(utf8SubstrStart, it);
 
     // Otherwise, we didn't find the length exactly, which means it's invalid
-    return APERR(Ec::InvalidParam, "Length is invalid for UTF-8 string",
-                 currentModeLength, string);
+    return APERR(Ec::InvalidParam, "Length is invalid for UTF-8 string", currentModeLength, string);
 }
 
-inline ErrorOr<TextView> utf16Substr(TextView string, size_t offset,
-                                     size_t length, UtfCharsEx &substrOffsets,
+inline ErrorOr<TextView> utf16Substr(TextView string, size_t offset, size_t length, UtfCharsEx &substrOffsets,
                                      UtfChars &substrLengths) noexcept {
-    return utfSubstr<SubstrMode::Utf16>(string, offset, length, substrOffsets,
-                                        substrLengths);
+    return utfSubstr<SubstrMode::Utf16>(string, offset, length, substrOffsets, substrLengths);
 }
 
-inline ErrorOr<TextView> utf32Substr(TextView string, size_t offset,
-                                     size_t length, UtfCharsEx &substrOffsets,
+inline ErrorOr<TextView> utf32Substr(TextView string, size_t offset, size_t length, UtfCharsEx &substrOffsets,
                                      UtfChars &substrLengths) noexcept {
-    return utfSubstr<SubstrMode::Utf32>(string, offset, length, substrOffsets,
-                                        substrLengths);
+    return utfSubstr<SubstrMode::Utf32>(string, offset, length, substrOffsets, substrLengths);
 }
 
 template <typename ChrT>
-inline ErrorOr<TextView> utfSubstr(TextView string, size_t offset,
-                                   size_t length, UtfCharsEx &substrOffsets,
+inline ErrorOr<TextView> utfSubstr(TextView string, size_t offset, size_t length, UtfCharsEx &substrOffsets,
                                    UtfChars &substrLengths) noexcept {
-    static_assert(
-        sizeof(ChrT) == sizeof(Utf16Chr) || sizeof(ChrT) == sizeof(Utf32Chr),
-        "Not supported");
+    static_assert(sizeof(ChrT) == sizeof(Utf16Chr) || sizeof(ChrT) == sizeof(Utf32Chr), "Not supported");
     if constexpr (sizeof(ChrT) == sizeof(Utf16Chr))
-        return utf16Substr(string, offset, length, substrOffsets,
-                           substrLengths);
+        return utf16Substr(string, offset, length, substrOffsets, substrLengths);
     else if constexpr (sizeof(ChrT) == sizeof(Utf32Chr))
-        return utf32Substr(string, offset, length, substrOffsets,
-                           substrLengths);
+        return utf32Substr(string, offset, length, substrOffsets, substrLengths);
     // How'd you get here?
 }
 
@@ -199,13 +171,9 @@ constexpr bool isHighSurrogate(Utf16Chr chr) noexcept {
     return (chr >= HighSurrogateStart) && (chr <= HighSurrogateEnd);
 }
 
-constexpr bool isLowSurrogate(Utf16Chr chr) noexcept {
-    return (chr >= LowSurrogateStart) && (chr <= LowSurrogateEnd);
-}
+constexpr bool isLowSurrogate(Utf16Chr chr) noexcept { return (chr >= LowSurrogateStart) && (chr <= LowSurrogateEnd); }
 
-constexpr bool isSurrogatePair(Utf16Chr hs, Utf16Chr ls) noexcept {
-    return isHighSurrogate(hs) && isLowSurrogate(ls);
-}
+constexpr bool isSurrogatePair(Utf16Chr hs, Utf16Chr ls) noexcept { return isHighSurrogate(hs) && isLowSurrogate(ls); }
 
 constexpr bool isSurrogatePair(Utf16View string) noexcept {
     return string.length() == 2 && isSurrogatePair(string[0], string[1]);
@@ -243,35 +211,28 @@ inline size_t countCodepoints(Utf16View string) noexcept {
 // Starting at an offset, walk forward the indicated number of codepoints
 // (surrogate pairs are a single codepoint encoded as two UTF-16 characters) and
 // return the new offset
-inline size_t advanceByCodepoints(Utf16View string, size_t offset,
-                                  size_t distance) noexcept {
+inline size_t advanceByCodepoints(Utf16View string, size_t offset, size_t distance) noexcept {
     // Checking this up front simplifies the loop logic
     if (!string || !distance) return {};
 
     // Debug-only checks
     ASSERT_MSG(offset != string.length(), "Infinite loop detected");
-    ASSERT_MSG(offset < string.length(),
-               "Trying to iterate past the end of a UTF-16 string", offset,
-               string.length());
+    ASSERT_MSG(offset < string.length(), "Trying to iterate past the end of a UTF-16 string", offset, string.length());
 
     // In release builds, the above checks are skipped; just return the length
     // of the string if the range is invalid
     if (offset >= string.length()) return string.length();
 
     // Check that the first character of the range isn't a sliced surrogate pair
-    ASSERT_MSG(!isLowSurrogate(string[offset]),
-               "Surrogate pair sliced during iteration", string);
+    ASSERT_MSG(!isLowSurrogate(string[offset]), "Surrogate pair sliced during iteration", string);
 
     // Stop checking for surrogate pairs at (end - 1)
     const auto indexOfLastPossibleSurrogatePair = string.length() - 1;
 
     // Starting from the offset, count codepoints until we reach the desired
     // number
-    for (size_t codepoints = {};
-         offset < string.length() && codepoints < distance;
-         ++offset, ++codepoints) {
-        if (offset < indexOfLastPossibleSurrogatePair &&
-            isSurrogatePair(string[offset], string[offset + 1])) {
+    for (size_t codepoints = {}; offset < string.length() && codepoints < distance; ++offset, ++codepoints) {
+        if (offset < indexOfLastPossibleSurrogatePair && isSurrogatePair(string[offset], string[offset + 1])) {
             // Skip the low surrogate
             ++offset;
         }
@@ -282,9 +243,8 @@ inline size_t advanceByCodepoints(Utf16View string, size_t offset,
 
     // If we didn't reach the end, check that the final character of the
     // iterated range isn't a sliced surrogate pair
-    ASSERT_MSG(
-        offset == string.length() || !isHighSurrogate(string[offset - 1]),
-        "Surrogate pair sliced during iteration", string);
+    ASSERT_MSG(offset == string.length() || !isHighSurrogate(string[offset - 1]),
+               "Surrogate pair sliced during iteration", string);
 
     // Return advanced offset
     return offset;
@@ -294,9 +254,7 @@ inline size_t advanceByCodepoints(Utf16View string, size_t offset,
 // encoding of codepoints as in UTF-8 and UTF-16.  Alias the codepoint API
 // functions as their UTF-32 equivalents to make it easier for the caller to
 // indicate which units they're concerned with.
-inline auto utf32Length(Utf16View string) noexcept {
-    return countCodepoints(string);
-}
+inline auto utf32Length(Utf16View string) noexcept { return countCodepoints(string); }
 
 const auto advanceByUtf32Chars = advanceByCodepoints;
 
@@ -307,8 +265,7 @@ const auto advanceByUtf32Chars = advanceByCodepoints;
 // possible Unicode codepoints. See https://en.wikipedia.org/wiki/UTF-32
 
 inline UtfChars utfLengths(Utf16View utf16) noexcept {
-    return UtfChars{.utf16Chars = utf16.length(),
-                    .utf32Chars = utf32Length(utf16)};
+    return UtfChars{.utf16Chars = utf16.length(), .utf32Chars = utf32Length(utf16)};
 }
 
 namespace test {

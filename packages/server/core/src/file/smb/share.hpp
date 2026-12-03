@@ -34,14 +34,11 @@ struct Share {
     std::vector<Text> names;
 
     auto __jsonSchema() const noexcept {
-        return json::makeSchema(server, "server", originalName, "name",
-                                username, "username", password, "password");
+        return json::makeSchema(server, "server", originalName, "name", username, "username", password, "password");
     }
 
     bool valid() const noexcept {
-        return server.length() >= 3 &&
-               server.length() <
-                   255;  // (63 letters).(63 letters).(63 letters).(62 letters)
+        return server.length() >= 3 && server.length() < 255;  // (63 letters).(63 letters).(63 letters).(62 letters)
     }
 
     bool validUserName() const noexcept {
@@ -58,8 +55,7 @@ struct Share {
     }
 
     file::Path path() const noexcept {
-        if (!originalName.empty())
-            return string::format("//{}/{}", server, originalName);
+        if (!originalName.empty()) return string::format("//{}/{}", server, originalName);
         return string::format("//{}", server);
     }
 
@@ -71,13 +67,11 @@ struct Share {
     }
 
     bool operator==(const Share &other) const noexcept {
-        return server == other.server && originalName == other.originalName &&
-               username == other.username && password == other.password;
+        return server == other.server && originalName == other.originalName && username == other.username &&
+               password == other.password;
     }
 
-    bool operator!=(const Share &other) const noexcept {
-        return !operator==(other);
-    }
+    bool operator!=(const Share &other) const noexcept { return !operator==(other); }
 };
 
 }  // namespace rocketride::file::smb

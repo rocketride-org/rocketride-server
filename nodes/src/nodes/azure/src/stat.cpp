@@ -47,8 +47,7 @@ namespace rocketride::store::filter::azure {
 //---------------------------------------------------------------------
 ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     LOGT("Checking existence of Azure object '{}'", object.fileName());
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        blobContainerClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> blobContainerClient;
     auto errorOr = processPath(object, blobContainerClient);
     if (errorOr.hasCcode()) return errorOr.ccode();
     Text pathName = errorOr.value().gen();
@@ -59,29 +58,22 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
         auto blobValues = blob.GetProperties().Value;
 
         // Not in Hot Storage: it exists, and is skipped when rendered
-        auto accessTier = blobValues.AccessTier.ValueOr(
-            Azure::Storage::Blobs::Models::AccessTier::Cold);
+        auto accessTier = blobValues.AccessTier.ValueOr(Azure::Storage::Blobs::Models::AccessTier::Cold);
         if (accessTier != Azure::Storage::Blobs::Models::AccessTier::Hot)
-            MONERR(warning, Ec::Warning,
-                   "Skipping: Blob has been moved out of the hot storage",
-                   pathName);
+            MONERR(warning, Ec::Warning, "Skipping: Blob has been moved out of the hot storage", pathName);
         return false;
     } catch (const Azure::Core::RequestFailedException &failure) {
         if (endpoint.blobGone(failure, *blobContainerClient)) {
-            MONERR(warning, Ec::Warning,
-                   "Azure blob check for existance: blob '", pathName,
-                   "' doesn't exist");
+            MONERR(warning, Ec::Warning, "Azure blob check for existance: blob '", pathName, "' doesn't exist");
             return true;
         }
         return requestError(_location, "Checking the Azure blob", failure);
     } catch (const std::exception &e) {
-        return APERRLL(Error, Ec::Exception, _location,
-                       "Checking the Azure blob", e);
+        return APERRLL(Error, Ec::Exception, _location, "Checking the Azure blob", e);
     } catch (...) {
         // This function is noexcept: an exception that is not a
         // std::exception fails the call rather than the engine
-        return APERRLL(Error, Ec::Exception, _location,
-                       "Checking the Azure blob",
+        return APERRLL(Error, Ec::Exception, _location, "Checking the Azure blob",
                        ": the Azure SDK failed in a way it does not "
                        "describe");
     }

@@ -57,12 +57,9 @@ bool readProcessCpuNs(uint64_t &ns) noexcept {
 #if ROCKETRIDE_PLAT_WIN
     // Kernel and user time of every thread, in 100 ns units
     FILETIME created, exited, kernel, user;
-    if (!::GetProcessTimes(::GetCurrentProcess(), &created, &exited, &kernel,
-                           &user))
-        return false;
+    if (!::GetProcessTimes(::GetCurrentProcess(), &created, &exited, &kernel, &user)) return false;
     auto ticks = [](const FILETIME &time) {
-        return (static_cast<uint64_t>(time.dwHighDateTime) << 32) |
-               time.dwLowDateTime;
+        return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
     };
     ns = (ticks(kernel) + ticks(user)) * 100;
     return true;
@@ -70,8 +67,7 @@ bool readProcessCpuNs(uint64_t &ns) noexcept {
     // User and system time of every thread
     timespec now{};
     if (::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now) != 0) return false;
-    ns = static_cast<uint64_t>(now.tv_sec) * 1'000'000'000ull +
-         static_cast<uint64_t>(now.tv_nsec);
+    ns = static_cast<uint64_t>(now.tv_sec) * 1'000'000'000ull + static_cast<uint64_t>(now.tv_nsec);
     return true;
 #endif
 }
@@ -80,9 +76,7 @@ bool readProcessCpuNs(uint64_t &ns) noexcept {
 /// @details
 ///		Read the counter's clock. Call under g_lock.
 //-------------------------------------------------------------------------
-bool readClock(uint64_t &ns) noexcept {
-    return g_clock ? g_clock(ns) : readProcessCpuNs(ns);
-}
+bool readClock(uint64_t &ns) noexcept { return g_clock ? g_clock(ns) : readProcessCpuNs(ns); }
 
 //-------------------------------------------------------------------------
 /// @details

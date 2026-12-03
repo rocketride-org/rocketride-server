@@ -152,12 +152,10 @@ TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashin
     // The positive control first, so the case cannot pass because the
     // mutation silently did nothing: a FRESH read through the live handle
     // does see it
-    REQUIRE(py::cast<py::dict>(handle.attr("jobConfig").attr("toDict")())
-                .contains("snapshotProbe"));
+    REQUIRE(py::cast<py::dict>(handle.attr("jobConfig").attr("toDict")()).contains("snapshotProbe"));
 
     // And the one taken before the change does not
-    REQUIRE_FALSE(py::cast<py::dict>(keptConfig.attr("toDict")())
-                      .contains("snapshotProbe"));
+    REQUIRE_FALSE(py::cast<py::dict>(keptConfig.attr("toDict")()).contains("snapshotProbe"));
 
     // The endpoint is alive for as long as the handle is: the handle's own
     // reference is what guarantees it, not the loader's
@@ -240,8 +238,7 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
         config.attr("__delitem__")("snapshotProbe");
         FAIL("a delete through a snapshot must be refused");
     } catch (const py::error_already_set &raised) {
-        REQUIRE(std::string(py::str(raised.value())).find("snapshot")
-                != std::string::npos);
+        REQUIRE(std::string(py::str(raised.value())).find("snapshot") != std::string::npos);
     }
 
     // And the endpoint still has it: the refusal happened before anything
@@ -260,14 +257,12 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 
     // And nothing was written anywhere: not into the copy, and not into the
     // endpoint's own config
-    REQUIRE_FALSE(
-        py::cast<py::dict>(config.attr("toDict")()).contains("writeProbe"));
+    REQUIRE_FALSE(py::cast<py::dict>(config.attr("toDict")()).contains("writeProbe"));
     REQUIRE_FALSE(loader.endpoint()->config.jobConfig.isMember("writeProbe"));
 
     // A LIVE view is still writable: the mark belongs to the snapshot, not to
     // IJson as such, and the ordinary binding must keep working
-    py::object live = py::cast(
-        rocketride::python::IJson(&loader.endpoint()->config.jobConfig));
+    py::object live = py::cast(rocketride::python::IJson(&loader.endpoint()->config.jobConfig));
     live.attr("__setitem__")("liveProbe", "value");
     REQUIRE(loader.endpoint()->config.jobConfig.isMember("liveProbe"));
 
@@ -342,9 +337,8 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
         value[0u] = 1;
         value[1u] = 2;
 
-        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 9)
-                    .find("list index out of range")
-                != std::string::npos);
+        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 9).find("list index out of range") !=
+                std::string::npos);
         REQUIRE(value.size() == 2u);
         REQUIRE(value[0u].asInt() == 1);
         REQUIRE(value[1u].asInt() == 2);
@@ -355,9 +349,7 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
         value["a"] = 1;
         value["b"] = 2;
 
-        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0)
-                    .find("must be an array")
-                != std::string::npos);
+        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0).find("must be an array") != std::string::npos);
         REQUIRE(value.isObject());
         REQUIRE(value["a"].asInt() == 1);
         REQUIRE(value["b"].asInt() == 2);
@@ -369,9 +361,7 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
         json::Value value;
         value = 7;
 
-        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0)
-                    .find("must be an array")
-                != std::string::npos);
+        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0).find("must be an array") != std::string::npos);
         REQUIRE(value.isInt());
         REQUIRE(value.asInt() == 7);
     }
@@ -379,9 +369,7 @@ TEST_CASE("store::ILoader::remove refuses what is not an array") {
     SECTION("a NULL is refused, and stays null") {
         json::Value value;
 
-        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0)
-                    .find("must be an array")
-                != std::string::npos);
+        REQUIRE(raises(py::cast(rocketride::python::IJson(&value)), 0).find("must be an array") != std::string::npos);
         REQUIRE(value.isNull());
     }
 }
@@ -435,13 +423,9 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     // invisible to it. The positive control first, so the case cannot pass
     // because the mutation silently did nothing
     jobConfig["nested"]["inner"] = "second";
-    REQUIRE(py::cast<std::string>(
-                py::str(handle.attr("jobConfig")
-                            .attr("__getitem__")("nested")
-                            .attr("__getitem__")("inner")))
-            == "second");
-    REQUIRE(py::cast<std::string>(py::str(child.attr("__getitem__")("inner")))
-            == "first");
+    REQUIRE(py::cast<std::string>(py::str(
+                handle.attr("jobConfig").attr("__getitem__")("nested").attr("__getitem__")("inner"))) == "second");
+    REQUIRE(py::cast<std::string>(py::str(child.attr("__getitem__")("inner"))) == "first");
 
     // And the mark travels with it: a write to a child would be lost just as
     // surely as a write to its parent, so it is refused in the same sentence
@@ -472,8 +456,7 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     REQUIRE(py::len(listChild) == 1);
 
     loader.endpoint()->config.jobConfig["empty"] = json::Value(json::arrayValue);
-    py::object emptyChild =
-        handle.attr("jobConfig").attr("__getitem__")("empty");
+    py::object emptyChild = handle.attr("jobConfig").attr("__getitem__")("empty");
     REQUIRE(py::cast<std::string>(py::str(emptyChild)).front() == '[');
     REQUIRE(py::len(emptyChild) == 0);
 
@@ -490,8 +473,7 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     // REACHES the endpoint. Without this, marking every child everywhere
     // would pass each assertion above and break every node that writes
     // through its own config
-    py::object liveChild = py::cast(rocketride::python::IJson(&jobConfig))
-                               .attr("__getitem__")("nested");
+    py::object liveChild = py::cast(rocketride::python::IJson(&jobConfig)).attr("__getitem__")("nested");
     liveChild.attr("__setitem__")("inner", "fourth");
     REQUIRE(jobConfig["nested"]["inner"].asString() == "fourth");
 
@@ -541,9 +523,7 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         iterator.attr("__next__")();
         return iterator;
     };
-    const auto second = [&root]() {
-        return root.attr("__getitem__")("holder");
-    };
+    const auto second = [&root]() { return root.attr("__getitem__")("holder"); };
     const auto said = [](py::object &iterator) {
         try {
             iterator.attr("__next__")();
@@ -558,22 +538,19 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
     SECTION("a delete through a second wrapper") {
         py::object iterator = midIteration();
         second().attr("__delitem__")("c");
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
+        REQUIRE(said(iterator).find("changed size during iteration") != std::string::npos);
     }
 
     SECTION("a clear through a second wrapper") {
         py::object iterator = midIteration();
         second().attr("clear")();
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
+        REQUIRE(said(iterator).find("changed size during iteration") != std::string::npos);
     }
 
     SECTION("an added key through a second wrapper") {
         py::object iterator = midIteration();
         second().attr("__setitem__")("d", 4);
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
+        REQUIRE(said(iterator).find("changed size during iteration") != std::string::npos);
     }
 
     SECTION("a mutation from the ENGINE's own side, through no wrapper") {
@@ -581,8 +558,7 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         // binding-side bookkeeping could ever have seen
         py::object iterator = midIteration();
         value["holder"].removeMember("c");
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
+        REQUIRE(said(iterator).find("changed size during iteration") != std::string::npos);
     }
 
     SECTION("A SAME-SIZE SWAP: one key dropped and another added") {
@@ -603,11 +579,9 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         REQUIRE(value["holder"].size() == 3u);  // the size really is unchanged
 
         std::string message;
-        for (int step = 0; step < 8 && message.empty(); ++step)
-            message = said(iterator);
+        for (int step = 0; step < 8 && message.empty(); ++step) message = said(iterator);
 
-        REQUIRE(message.find("keys changed during iteration")
-                != std::string::npos);
+        REQUIRE(message.find("keys changed during iteration") != std::string::npos);
     }
 
     SECTION("A KEY DROPPED BEHIND THE WALK is still reported, at the end") {
@@ -627,11 +601,9 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         REQUIRE(value["holder"].size() == 3u);
 
         std::string message;
-        for (int step = 0; step < 8 && message.empty(); ++step)
-            message = said(iterator);
+        for (int step = 0; step < 8 && message.empty(); ++step) message = said(iterator);
 
-        REQUIRE(message.find("keys changed during iteration")
-                != std::string::npos);
+        REQUIRE(message.find("keys changed during iteration") != std::string::npos);
     }
 
     SECTION("A SAME-SIZE CHANGE OF KIND: the object becomes an array") {
@@ -653,9 +625,7 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
             iterator.attr("__next__")();
             FAIL("an object that became an array iterated on");
         } catch (const py::error_already_set &raised) {
-            REQUIRE(std::string(py::str(raised.value()))
-                        .find("keys changed during iteration")
-                    != std::string::npos);
+            REQUIRE(std::string(py::str(raised.value())).find("keys changed during iteration") != std::string::npos);
         }
     }
 
@@ -672,8 +642,7 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         second().attr("__delitem__")("c");
 
         std::vector<std::string> keys;
-        for (auto key : second())
-            keys.push_back(py::cast<std::string>(py::str(key)));
+        for (auto key : second()) keys.push_back(py::cast<std::string>(py::str(key)));
         REQUIRE(keys == std::vector<std::string>{"a", "b"});
     }
 
@@ -698,23 +667,20 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         else
             other.attr("remove")(0);
 
-        REQUIRE(said(iterator).find("changed size during iteration")
-                != std::string::npos);
+        REQUIRE(said(iterator).find("changed size during iteration") != std::string::npos);
     }
 
     SECTION("iterating WITHOUT mutating yields what it always did") {
         // The negative control for the rewrite: a plain loop must be
         // unchanged, for an object's keys and an array's values
         std::vector<std::string> keys;
-        for (auto key : second())
-            keys.push_back(py::cast<std::string>(py::str(key)));
+        for (auto key : second()) keys.push_back(py::cast<std::string>(py::str(key)));
         REQUIRE(keys == std::vector<std::string>{"a", "b", "c"});
 
         value["nums"][0] = 7;
         value["nums"][1] = 8;
         std::vector<int> nums;
-        for (auto item : root.attr("__getitem__")("nums"))
-            nums.push_back(py::cast<int>(item));
+        for (auto item : root.attr("__getitem__")("nums")) nums.push_back(py::cast<int>(item));
         REQUIRE(nums == std::vector<int>{7, 8});
     }
 }
@@ -794,8 +760,7 @@ TEST_CASE("store::ILoader::a delete through a live config removes the member") {
 
         std::string said;
         try {
-            py::cast(rocketride::python::IJson(&scalar))
-                .attr("__delitem__")("anything");
+            py::cast(rocketride::python::IJson(&scalar)).attr("__delitem__")("anything");
         } catch (const py::error_already_set &raised) {
             said = py::str(raised.value());
         }
@@ -851,18 +816,14 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
     py::object handle = py::cast(LoaderHandle{loader.handle()});
 
     SECTION("a list of objects, which used to raise") {
-        py::object asPython = handle.attr("jobConfig")
-                                  .attr("__getitem__")("list")
-                                  .attr("toDict")();
+        py::object asPython = handle.attr("jobConfig").attr("__getitem__")("list").attr("toDict")();
         REQUIRE(py::isinstance<py::list>(asPython));
         REQUIRE(py::len(asPython) == 1);
 
         // And the objects inside it came through as dicts
         py::object first = py::cast<py::list>(asPython)[0];
         REQUIRE(py::isinstance<py::dict>(first));
-        REQUIRE(py::cast<std::string>(
-                    py::str(first.attr("__getitem__")("inner")))
-                == "first");
+        REQUIRE(py::cast<std::string>(py::str(first.attr("__getitem__")("inner"))) == "first");
     }
 
     SECTION("an EMPTY list, which used to come back as an empty dict") {
@@ -871,9 +832,7 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
         // dict, because an empty dict and an empty list are both falsy and
         // both have length nothing - a case that only checked emptiness
         // would have passed before the fix
-        py::object asPython = handle.attr("jobConfig")
-                                  .attr("__getitem__")("empty")
-                                  .attr("toDict")();
+        py::object asPython = handle.attr("jobConfig").attr("__getitem__")("empty").attr("toDict")();
         REQUIRE(py::isinstance<py::list>(asPython));
         REQUIRE_FALSE(py::isinstance<py::dict>(asPython));
         REQUIRE(py::len(asPython) == 0);
@@ -894,9 +853,7 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
         // with "'str' object has no attribute 'toDict'", which is the binding
         // behaving correctly. toDict's scalar branch is reached through a
         // scalar ROOT, which the section below does
-        py::object child = handle.attr("jobConfig")
-                               .attr("__getitem__")("nested")
-                               .attr("__getitem__")("inner");
+        py::object child = handle.attr("jobConfig").attr("__getitem__")("nested").attr("__getitem__")("inner");
         REQUIRE(py::isinstance<py::str>(child));
         REQUIRE(py::cast<std::string>(child) == "first");
         REQUIRE_FALSE(py::hasattr(child, "toDict"));
@@ -905,16 +862,13 @@ TEST_CASE("store::ILoader::toDict on an array root gives a list") {
     SECTION("a scalar ROOT gives its own value, which is toDict's third case") {
         json::Value scalar;
         scalar = "lonely";
-        py::object asScalar =
-            py::cast(rocketride::python::IJson(&scalar)).attr("toDict")();
+        py::object asScalar = py::cast(rocketride::python::IJson(&scalar)).attr("toDict")();
         REQUIRE(py::isinstance<py::str>(asScalar));
         REQUIRE(py::cast<std::string>(asScalar) == "lonely");
     }
 
     SECTION("a LIVE view too: the fault was never the snapshot's") {
-        py::object live = py::cast(rocketride::python::IJson(&jobConfig))
-                              .attr("__getitem__")("list")
-                              .attr("toDict")();
+        py::object live = py::cast(rocketride::python::IJson(&jobConfig)).attr("__getitem__")("list").attr("toDict")();
         REQUIRE(py::isinstance<py::list>(live));
         REQUIRE(py::len(live) == 1);
     }
@@ -987,8 +941,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
     SECTION("a write ONE PAST that is refused, and writes nothing") {
         py::object live = py::cast(rocketride::python::IJson(&value));
 
-        REQUIRE(raises(live, 3, "three").find("list index out of range")
-                != std::string::npos);
+        REQUIRE(raises(live, 3, "three").find("list index out of range") != std::string::npos);
         REQUIRE(value.size() == 2u);
         REQUIRE(value[0u].asString() == "zero");
         REQUIRE(value[1u].asString() == "one");
@@ -998,8 +951,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
         // The shape that used to leave a million holes behind
         py::object live = py::cast(rocketride::python::IJson(&value));
 
-        REQUIRE(raises(live, 999999, "far").find("list index out of range")
-                != std::string::npos);
+        REQUIRE(raises(live, 999999, "far").find("list index out of range") != std::string::npos);
         REQUIRE(value.size() == 2u);
         REQUIRE(value.isArray());
     }

@@ -48,7 +48,6 @@
 
 namespace rocketride::store {
 
-
 // A named namespace, not an anonymous one: engine_tests builds its tests as one
 // unity source, where another test's helpers of the same name would collide
 namespace azure_test {
@@ -105,28 +104,26 @@ test::StandInReply blobService(const test::StandInRequest &request) {
 
     if (request.method == "GET" && comp == "list") {
         headers.emplace_back("Content-Type", "application/xml");
-        return {
-            200, headers,
-            R"(<?xml version="1.0" encoding="utf-8"?>)"
-            R"(<EnumerationResults ServiceEndpoint="http://127.0.0.1/" ContainerName="alpha">)"
-            R"(<Prefix>docs/</Prefix><Delimiter>/</Delimiter><Blobs>)"
-            R"(<Blob><Name>docs/a.txt</Name><Properties>)"
-            R"(<Creation-Time>Wed, 02 Dec 2026 09:00:00 GMT</Creation-Time>)"
-            R"(<Last-Modified>Wed, 02 Dec 2026 10:00:00 GMT</Last-Modified>)"
-            R"(<Etag>0x8DD00000000001</Etag><Content-Length>5</Content-Length>)"
-            R"(<BlobType>BlockBlob</BlobType><AccessTier>Hot</AccessTier>)"
-            R"(</Properties></Blob>)"
-            R"(<BlobPrefix><Name>docs/sub/</Name></BlobPrefix>)"
-            R"(</Blobs><NextMarker /></EnumerationResults>)"};
+        return {200, headers,
+                R"(<?xml version="1.0" encoding="utf-8"?>)"
+                R"(<EnumerationResults ServiceEndpoint="http://127.0.0.1/" ContainerName="alpha">)"
+                R"(<Prefix>docs/</Prefix><Delimiter>/</Delimiter><Blobs>)"
+                R"(<Blob><Name>docs/a.txt</Name><Properties>)"
+                R"(<Creation-Time>Wed, 02 Dec 2026 09:00:00 GMT</Creation-Time>)"
+                R"(<Last-Modified>Wed, 02 Dec 2026 10:00:00 GMT</Last-Modified>)"
+                R"(<Etag>0x8DD00000000001</Etag><Content-Length>5</Content-Length>)"
+                R"(<BlobType>BlockBlob</BlobType><AccessTier>Hot</AccessTier>)"
+                R"(</Properties></Blob>)"
+                R"(<BlobPrefix><Name>docs/sub/</Name></BlobPrefix>)"
+                R"(</Blobs><NextMarker /></EnumerationResults>)"};
     }
     if (request.method == "GET" && comp == "acl") {
         headers.emplace_back("Content-Type", "application/xml");
-        return {
-            200, headers,
-            R"(<?xml version="1.0" encoding="utf-8"?><SignedIdentifiers>)"
-            R"(<SignedIdentifier><Id>owner</Id><AccessPolicy>)"
-            R"(<Permission>racwdl</Permission></AccessPolicy></SignedIdentifier>)"
-            R"(</SignedIdentifiers>)"};
+        return {200, headers,
+                R"(<?xml version="1.0" encoding="utf-8"?><SignedIdentifiers>)"
+                R"(<SignedIdentifier><Id>owner</Id><AccessPolicy>)"
+                R"(<Permission>racwdl</Permission></AccessPolicy></SignedIdentifier>)"
+                R"(</SignedIdentifiers>)"};
     }
     if (request.method == "HEAD") {
         headers.emplace_back("Content-Length", _ts(Body.size()));
@@ -135,14 +132,11 @@ test::StandInReply blobService(const test::StandInRequest &request) {
     }
     if (request.method == "GET") {
         headers.emplace_back("Content-Type", "text/plain");
-        headers.emplace_back("Content-Range", _ts("bytes 0-", Body.size() - 1,
-                                                  "/", Body.size()));
+        headers.emplace_back("Content-Range", _ts("bytes 0-", Body.size() - 1, "/", Body.size()));
         return {206, headers, Body};
     }
-    if (request.method == "PUT" && (comp == "block" || comp == "blocklist"))
-        return {201, headers, {}};
-    if (request.method == "PUT" && comp == "metadata")
-        return {200, headers, {}};
+    if (request.method == "PUT" && (comp == "block" || comp == "blocklist")) return {201, headers, {}};
+    if (request.method == "PUT" && comp == "metadata") return {200, headers, {}};
     if (request.method == "DELETE") return {202, headers, {}};
     return {404, headers, {}};
 }
@@ -225,8 +219,7 @@ struct Rig {
         // it dies, so a new one installed before that would be the one
         // taken away
         served.reset();
-        served.emplace(
-            std::map<std::string, json::Value>{{type, std::move(fields)}});
+        served.emplace(std::map<std::string, json::Value>{{type, std::move(fields)}});
     }
 
     /// The node's service config, as the server writes it for a run: the
@@ -262,15 +255,10 @@ struct Rig {
         auto config = job["config"];
         auto service = config["service"];
         return IServiceEndpoint::getSourceEndpoint(
-            {.jobConfig = job,
-             .taskConfig = config,
-             .serviceConfig = service,
-             .openMode = OPEN_MODE::SOURCE});
+            {.jobConfig = job, .taskConfig = config, .serviceConfig = service, .openMode = OPEN_MODE::SOURCE});
     }
 
-    ErrorOr<ServiceEndpoint> source() const {
-        return source(settings("source"));
-    }
+    ErrorOr<ServiceEndpoint> source() const { return source(settings("source")); }
 };
 
 //-------------------------------------------------------------------------
@@ -293,8 +281,7 @@ void requireProvider(const std::vector<test::StandInRequest> &requests) {
         // string's own starts_with cannot take a Text without ambiguity,
         // and the library's startsWith is what the rest of the engine uses
         const Text scheme = _ts("SharedKey ", Account, ":");
-        const bool signedByAccount =
-            request.header("authorization").startsWith(scheme);
+        const bool signedByAccount = request.header("authorization").startsWith(scheme);
         REQUIRE(signedByAccount);
         REQUIRE(request.has("x-ms-version"));
         // The label and the engine's token were the proxy's, and there is
@@ -312,9 +299,7 @@ void requireProvider(const std::vector<test::StandInRequest> &requests) {
 /// An entry for a blob path under the account label
 Entry blobEntry(TextView path) {
     Url url;
-    if (auto ccode = Url::toUrl("rocketride.azure"_itv,
-                                rocketride::store::Path{_ts(Account, "/", path)},
-                                url))
+    if (auto ccode = Url::toUrl("rocketride.azure"_itv, rocketride::store::Path{_ts(Account, "/", path)}, url))
         throw ccode;
     Entry entry(url);
     entry.objectId("obj1");
@@ -325,8 +310,7 @@ Entry blobEntry(TextView path) {
 
 // The test cases sit in the namespace too, so its names need no qualifier
 
-TEST_CASE(
-    "azure: a scan lists a listed container's blobs at the account itself") {
+TEST_CASE("azure: a scan lists a listed container's blobs at the account itself") {
     Rig rig;
     auto endpoint = rig.source();
     REQUIRE_NO_ERROR(endpoint);
@@ -336,8 +320,7 @@ TEST_CASE(
     std::vector<std::tuple<Text, bool, uint64_t>> found;
     rocketride::store::Path path{_ts(Account, "/alpha/docs")};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
-        found.emplace_back(entry.name(), entry.isContainer(),
-                           entry.isContainer() ? 0 : entry.size());
+        found.emplace_back(entry.name(), entry.isContainer(), entry.isContainer() ? 0 : entry.size());
         return {};
     }));
 
@@ -394,33 +377,28 @@ TEST_CASE("azure: a container the node does not list never leaves") {
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
         rocketride::store::Path path{_ts(Account, "/gamma/docs")};
-        REQUIRE_ERROR(
-            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }),
-            Ec::InvalidParam, "The container is not one this node lists:");
+        REQUIRE_ERROR((*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }), Ec::InvalidParam,
+                      "The container is not one this node lists:");
     }
 
     SECTION("a path under another account label") {
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
         rocketride::store::Path path{"other/alpha/docs"};
-        REQUIRE_ERROR(
-            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }),
-            Ec::InvalidParam,
-            "The path does not start with this node's account label");
+        REQUIRE_ERROR((*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }), Ec::InvalidParam,
+                      "The path does not start with this node's account label");
     }
 
     SECTION("an include path outside the containers refuses the node") {
         auto service = rig.settings("source");
         service["include"].append("gamma/docs");
-        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
-                      "which containers does not list");
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam, "which containers does not list");
     }
 
     SECTION("a container pattern refuses the node") {
         auto service = rig.settings("source");
         service["include"].append("*/docs");
-        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
-                      "A path names its container, not a pattern:");
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam, "A path names its container, not a pattern:");
     }
 
     // EVERY OPERATION THAT NAMES A CONTAINER, not only the scan and the
@@ -440,37 +418,29 @@ TEST_CASE("azure: a container the node does not list never leaves") {
 
         auto stat = (*pipe)->stat(outside);
         REQUIRE(stat.hasCcode());
-        REQUIRE(stat.ccode().message().find(
-                    "The container is not one this node lists:") !=
-                Text::npos);
+        REQUIRE(stat.ccode().message().find("The container is not one this node lists:") != Text::npos);
 
         auto changed = (*pipe)->checkChanged(outside);
         REQUIRE(changed);
-        REQUIRE(changed.message().find(
-                    "The container is not one this node lists:") !=
-                Text::npos);
+        REQUIRE(changed.message().find("The container is not one this node lists:") != Text::npos);
 
-        REQUIRE_ERROR((*pipe)->removeObject(outside), Ec::InvalidParam,
-                      "The container is not one this node lists:");
+        REQUIRE_ERROR((*pipe)->removeObject(outside), Ec::InvalidParam, "The container is not one this node lists:");
 
         // The read, into a target that keeps nothing
-        auto nullTask =
-            Rig::taskOf(json::parse(R"({"type": "rocketride.null",
+        auto nullTask = Rig::taskOf(json::parse(R"({"type": "rocketride.null",
             "mode": "target", "key": "rocketride.null://Null",
             "name": "Null endpoint", "parameters": {}})")
-                            .value());
+                                        .value());
         auto nullConfig = nullTask["config"];
         auto nullService = nullConfig["service"];
-        auto target = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = nullTask,
-             .taskConfig = nullConfig,
-             .serviceConfig = nullService,
-             .openMode = OPEN_MODE::TARGET});
+        auto target = IServiceEndpoint::getTargetEndpoint({.jobConfig = nullTask,
+                                                           .taskConfig = nullConfig,
+                                                           .serviceConfig = nullService,
+                                                           .openMode = OPEN_MODE::TARGET});
         REQUIRE_NO_ERROR(target);
         auto targetPipe = (*target)->getPipe();
         REQUIRE_NO_ERROR(targetPipe);
-        REQUIRE_ERROR((*pipe)->renderObject(*targetPipe, outside),
-                      Ec::InvalidParam,
+        REQUIRE_ERROR((*pipe)->renderObject(*targetPipe, outside), Ec::InvalidParam,
                       "The container is not one this node lists:");
     }
 
@@ -484,15 +454,15 @@ TEST_CASE(
 
     // Each listed container as the node starts: no dot segment, pattern,
     // escape, capital or path, by the check a save runs
-    for (const auto &[container, message] : std::vector<std::pair<Text, Text>>{
-             {"..", "Container name must be at least 3 characters"},
-             {"...", "Container name must start and end with a lowercase"},
-             {"a?bc", "Container name can only contain lowercase a-z"},
-             {"a%2fb", "Container name can only contain lowercase a-z"},
-             {"Alpha", "Container name must start and end with a lowercase"},
-             {"al/pha", "Container name can only contain lowercase a-z"},
-             {"al--pha", "Container name can only contain a hyphen followed"},
-             {Text(64, 'a'), "Container name must be at most 63 characters"}}) {
+    for (const auto &[container, message] :
+         std::vector<std::pair<Text, Text>>{{"..", "Container name must be at least 3 characters"},
+                                            {"...", "Container name must start and end with a lowercase"},
+                                            {"a?bc", "Container name can only contain lowercase a-z"},
+                                            {"a%2fb", "Container name can only contain lowercase a-z"},
+                                            {"Alpha", "Container name must start and end with a lowercase"},
+                                            {"al/pha", "Container name can only contain lowercase a-z"},
+                                            {"al--pha", "Container name can only contain a hyphen followed"},
+                                            {Text(64, 'a'), "Container name must be at most 63 characters"}}) {
         INFO("container " << container);
         auto service = rig.settings("source");
         service["containers"] = json::ValueType::arrayValue;
@@ -501,12 +471,12 @@ TEST_CASE(
     }
 
     // The account label: 3 to 24 lowercase letters and digits
-    for (const auto &[account, message] : std::vector<std::pair<Text, Text>>{
-             {"ab", "The account label must be 3 to 24 characters"},
-             {Text(25, 'a'), "The account label must be 3 to 24 characters"},
-             {"Contoso", "The account label can only contain lowercase"},
-             {"contoso-data", "The account label can only contain lowercase"},
-             {"con/toso", "The account label can only contain lowercase"}}) {
+    for (const auto &[account, message] :
+         std::vector<std::pair<Text, Text>>{{"ab", "The account label must be 3 to 24 characters"},
+                                            {Text(25, 'a'), "The account label must be 3 to 24 characters"},
+                                            {"Contoso", "The account label can only contain lowercase"},
+                                            {"contoso-data", "The account label can only contain lowercase"},
+                                            {"con/toso", "The account label can only contain lowercase"}}) {
         INFO("account " << account);
         auto service = rig.settings("source");
         service["parameters"]["account"] = account;
@@ -565,24 +535,23 @@ TEST_CASE(
     REQUIRE(!second.empty());
     REQUIRE_NO_ERROR(open(_ts(first, second)));
 
-    for (const auto &contents : std::vector<Text>{
-             "-----BEGIN CERTIFICATE-----\n \n\t\n-----END CERTIFICATE-----\n",
-             "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
-             "no PEM here\n"}) {
+    for (const auto &contents :
+         std::vector<Text>{"-----BEGIN CERTIFICATE-----\n \n\t\n-----END CERTIFICATE-----\n",
+                           "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", "no PEM here\n"}) {
         INFO("certificate " << contents);
-        REQUIRE_ERROR(open(contents), Ec::InvalidParam,
-                      "holds no certificate that could be read");
+        REQUIRE_ERROR(open(contents), Ec::InvalidParam, "holds no certificate that could be read");
     }
 
     // A block cut short after a whole one is a damaged bundle, never the
     // first certificate alone, as a review of that change asked
-    REQUIRE_ERROR(open(_ts(first, "-----BEGIN CERTIFICATE-----\nBBBB\n")),
-                  Ec::InvalidParam, "is damaged after its first certificate");
+    REQUIRE_ERROR(open(_ts(first, "-----BEGIN CERTIFICATE-----\nBBBB\n")), Ec::InvalidParam,
+                  "is damaged after its first certificate");
     REQUIRE(rig.provider.requests().empty());
 }
 
-TEST_CASE("azure: the credential request names the binding when one is "
-          "current, and is refused without one") {
+TEST_CASE(
+    "azure: the credential request names the binding when one is "
+    "current, and is refused without one") {
     // THE OTHER HALF OF THE CREDENTIAL CALL, in the ordinary suite rather
     // than only in the live file: it needs no store, because the fetch
     // happens when the endpoint OPENS, before any request. A shared
@@ -620,8 +589,9 @@ TEST_CASE("azure: the credential request names the binding when one is "
     }
 }
 
-TEST_CASE("azure: a credential the node cannot use fails the open, and "
-          "nothing leaves") {
+TEST_CASE(
+    "azure: a credential the node cannot use fails the open, and "
+    "nothing leaves") {
     // THE NODE FAILS CLOSED on every answer it cannot build a client
     // from. This node asks at the OPEN, so each of these refuses the open
     // itself - the object store node asks when it first needs a client,
@@ -647,29 +617,20 @@ TEST_CASE("azure: a credential the node cannot use fails the open, and "
         auto config = job["config"];
         auto service = config["service"];
         return IServiceEndpoint::getSourceEndpoint(
-            {.jobConfig = job,
-             .taskConfig = config,
-             .serviceConfig = service,
-             .openMode = OPEN_MODE::SOURCE});
+            {.jobConfig = job, .taskConfig = config, .serviceConfig = service, .openMode = OPEN_MODE::SOURCE});
     };
 
     SECTION("a reply in a shape the node cannot read") {
-        const std::vector<
-            std::pair<const char *, test::CredentialStandIn::Shape>>
-            shapes{
-                {"no fields at all", test::CredentialStandIn::Shape::NoFields},
-                {"fields that are not an object",
-                 test::CredentialStandIn::Shape::FieldsNotDict},
-                {"fields that hold nothing",
-                 test::CredentialStandIn::Shape::EmptyFields},
-                {"every field of the wrong type",
-                 test::CredentialStandIn::Shape::WrongTypes},
-            };
+        const std::vector<std::pair<const char *, test::CredentialStandIn::Shape>> shapes{
+            {"no fields at all", test::CredentialStandIn::Shape::NoFields},
+            {"fields that are not an object", test::CredentialStandIn::Shape::FieldsNotDict},
+            {"fields that hold nothing", test::CredentialStandIn::Shape::EmptyFields},
+            {"every field of the wrong type", test::CredentialStandIn::Shape::WrongTypes},
+        };
         for (const auto &[what, shape] : shapes) {
             INFO(what);
             provider.clear();
-            test::CredentialStandIn served{
-                {{"azure_blob", connection(provider.url())}}};
+            test::CredentialStandIn served{{{"azure_blob", connection(provider.url())}}};
             served.shape(shape);
 
             auto endpoint = open();
@@ -679,9 +640,7 @@ TEST_CASE("azure: a credential the node cannot use fails the open, and "
 
                 // It names WHAT IS WRONG with the reply - the fields it
                 // got none of, or the ones it needs - and never a value
-                const bool named =
-                    said.find("carries no fields") != Text::npos ||
-                    said.find("endpoint") != Text::npos;
+                const bool named = said.find("carries no fields") != Text::npos || said.find("endpoint") != Text::npos;
                 REQUIRE(named);
                 REQUIRE(said.find(AccountKey) == Text::npos);
             } else {
@@ -692,8 +651,7 @@ TEST_CASE("azure: a credential the node cannot use fails the open, and "
                 // where it fails. What must not happen either way is a
                 // request arriving at the real endpoint
                 rocketride::store::Path path{_ts(Account, "/alpha/docs")};
-                const auto scanned = (*endpoint)->scanObjects(
-                    path, [](Entry &) -> Error { return {}; });
+                const auto scanned = (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
                 REQUIRE(scanned);
                 INFO(scanned.message());
                 const Text saidToo = scanned.message();
@@ -730,10 +688,7 @@ TEST_CASE("azure: no refusal message carries the connection's account key") {
     if (stat.hasCcode()) said.push_back(stat.ccode().message());
     said.push_back((*pipe)->removeObject(entry).message());
     rocketride::store::Path path{_ts(Account, "/alpha/docs")};
-    said.push_back(
-        (*endpoint)
-            ->scanObjects(path, [](Entry &) -> Error { return {}; })
-            .message());
+    said.push_back((*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }).message());
     // A container the node does not list, which is refused before a
     // request: its message must name no value either
     auto outside = blobEntry("gamma/docs/a.txt");
@@ -748,8 +703,9 @@ TEST_CASE("azure: no refusal message carries the connection's account key") {
     }
 }
 
-TEST_CASE("azure: one mapping for every call, over status, body and a "
-          "transport failure") {
+TEST_CASE(
+    "azure: one mapping for every call, over status, body and a "
+    "transport failure") {
     // ONE MAPPING, REACHED BY EVERY CALL. requestError used to be called
     // from a stat, a read and one upload only; a scan, a delete, a change
     // check and the rest went through callAndCatch, which answered every
@@ -781,10 +737,8 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
         Rig rig;
         rig.provider.reply([&](const test::StandInRequest &) {
             auto headers = blobHeaders();
-            if (answer.body)
-                headers.emplace_back("x-ms-error-code", "AccountIsDisabled");
-            return test::StandInReply{answer.status, headers,
-                                      answer.body ? "<Error/>" : ""};
+            if (answer.body) headers.emplace_back("x-ms-error-code", "AccountIsDisabled");
+            return test::StandInReply{answer.status, headers, answer.body ? "<Error/>" : ""};
         });
 
         auto endpoint = rig.source();
@@ -794,18 +748,16 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
         auto entry = blobEntry("alpha/docs/a.txt");
 
         // A READ
-        auto nullTask =
-            Rig::taskOf(json::parse(R"({"type": "rocketride.null",
+        auto nullTask = Rig::taskOf(json::parse(R"({"type": "rocketride.null",
             "mode": "target", "key": "rocketride.null://Null",
             "name": "Null endpoint", "parameters": {}})")
-                            .value());
+                                        .value());
         auto nullConfig = nullTask["config"];
         auto nullService = nullConfig["service"];
-        auto target = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = nullTask,
-             .taskConfig = nullConfig,
-             .serviceConfig = nullService,
-             .openMode = OPEN_MODE::TARGET});
+        auto target = IServiceEndpoint::getTargetEndpoint({.jobConfig = nullTask,
+                                                           .taskConfig = nullConfig,
+                                                           .serviceConfig = nullService,
+                                                           .openMode = OPEN_MODE::TARGET});
         REQUIRE_NO_ERROR(target);
         auto targetPipe = (*target)->getPipe();
         REQUIRE_NO_ERROR(targetPipe);
@@ -816,8 +768,7 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
 
         // A LIST
         rocketride::store::Path path{_ts(Account, "/alpha/docs")};
-        const auto list = (*endpoint)->scanObjects(
-            path, [](Entry &) -> Error { return {}; });
+        const auto list = (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
         REQUIRE(list);
         INFO(list.message());
         REQUIRE(list.code() == answer.code);
@@ -841,8 +792,9 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
     }
 }
 
-TEST_CASE("azure: a transport failure says where to put the CA, whatever the "
-          "node was doing") {
+TEST_CASE(
+    "azure: a transport failure says where to put the CA, whatever the "
+    "node was doing") {
     // THE SENTENCE A PERSON CAN ACT ON. A store behind a CA the engine
     // does not trust answers nothing at all, and the one cause that can be
     // acted on is named - for a scan as much as for a stat, which is what
@@ -865,11 +817,8 @@ TEST_CASE("azure: a transport failure says where to put the CA, whatever the "
 
     rocketride::store::Path path{_ts(Account, "/alpha/docs")};
     const std::vector<std::pair<const char *, Error>> failures{
-        {"a stat", (*pipe)->stat(entry).hasCcode()
-                       ? (*pipe)->stat(entry).ccode()
-                       : Error{}},
-        {"a list", (*endpoint)->scanObjects(
-                       path, [](Entry &) -> Error { return {}; })},
+        {"a stat", (*pipe)->stat(entry).hasCcode() ? (*pipe)->stat(entry).ccode() : Error{}},
+        {"a list", (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; })},
         {"a delete", (*pipe)->removeObject(entry)},
     };
 
@@ -879,20 +828,18 @@ TEST_CASE("azure: a transport failure says where to put the CA, whatever the "
         INFO(failure.message());
         REQUIRE(failure.code() == Ec::RequestFailed);
         REQUIRE(failure.message().find("could not be reached") != Text::npos);
-        REQUIRE(failure.message().find("CA certificate (optional)") !=
-                Text::npos);
+        REQUIRE(failure.message().find("CA certificate (optional)") != Text::npos);
         // AND NOT THE OFF SWITCH, which the advice named until this
         // release: it is gone, so the sentence says so rather than
         // sending a person to a field that is no longer there
-        REQUIRE(failure.message().find(
-                    "Verify the storage account's certificate") == Text::npos);
-        REQUIRE(failure.message().find(
-                    "verification can no longer be turned off") != Text::npos);
+        REQUIRE(failure.message().find("Verify the storage account's certificate") == Text::npos);
+        REQUIRE(failure.message().find("verification can no longer be turned off") != Text::npos);
     }
 }
 
-TEST_CASE("azure: a client keeps the CA file it verifies against, through a "
-          "rebuild and through a failed one") {
+TEST_CASE(
+    "azure: a client keeps the CA file it verifies against, through a "
+    "rebuild and through a failed one") {
     // THE FILE'S LIFE IS THE CLIENT'S, not the endpoint slot's. The SDK
     // reads the CA file when a transfer needs it rather than at build, and
     // the bundle's destructor unlinks it: a bundle dropped when the
@@ -922,8 +869,9 @@ TEST_CASE("azure: a client keeps the CA file it verifies against, through a "
 
     const auto before = files();
 
-    SECTION("each open's client owns its own file, and one does not take "
-            "another's") {
+    SECTION(
+        "each open's client owns its own file, and one does not take "
+        "another's") {
         rig.serve(withCa(certificate));
         auto first = rig.source();
         REQUIRE_NO_ERROR(first);
@@ -1005,8 +953,7 @@ TEST_CASE(
     if (!haveRoots && !windows) {
         REQUIRE(bundle.hasCcode());
         INFO(bundle.ccode().message());
-        REQUIRE(bundle.ccode().message().find("no CA bundle of its own") !=
-                Text::npos);
+        REQUIRE(bundle.ccode().message().find("no CA bundle of its own") != Text::npos);
         return;
     }
 
@@ -1017,8 +964,7 @@ TEST_CASE(
 
     // The connection's certificate is in it, and last
     REQUIRE(written->find(certificate) != Text::npos);
-    REQUIRE(written->find(certificate) + certificate.size() >=
-            written->size() - 1);
+    REQUIRE(written->find(certificate) + certificate.size() >= written->size() - 1);
 
     // WITH roots, the engine's own come first and the file is longer than
     // the certificate; WITHOUT them it is the certificate alone
@@ -1038,10 +984,8 @@ TEST_CASE(
     // connectionTrust() with the server's CA given, as the launch line's
     // egress.outboundCaPem would carry it. REAL certificates, so the roots
     // choice and the order are what is checked, not the decoding
-    const auto operatorPem =
-        test::TlsIdentity::make("RocketRide test operator CA", true).pem();
-    const auto connectionPem =
-        test::TlsIdentity::make("RocketRide test connection CA", true).pem();
+    const auto operatorPem = test::TlsIdentity::make("RocketRide test operator CA", true).pem();
+    const auto connectionPem = test::TlsIdentity::make("RocketRide test connection CA", true).pem();
     REQUIRE(!operatorPem.empty());
     REQUIRE(!connectionPem.empty());
 
@@ -1091,17 +1035,18 @@ TEST_CASE(
         // which field holds the text that cannot be read - the bundle's
         // own sentence says only what is wrong with it
         fields["verifyCertificate"] = false;
-        fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
-                                  "-----END CERTIFICATE-----\n";
+        fields["caCertificate"] =
+            "-----BEGIN CERTIFICATE-----\nAAAA\n"
+            "-----END CERTIFICATE-----\n";
         auto trust = egress::connectionTrust(fields, operatorPem);
         REQUIRE(trust.hasCcode());
         INFO(trust.ccode().message());
-        REQUIRE(trust.ccode().message().find("CA certificate (optional)")
-                != Text::npos);
+        REQUIRE(trust.ccode().message().find("CA certificate (optional)") != Text::npos);
     }
 
-    SECTION("the server's CA alone: after the engine's roots, or no bundle "
-            "where the engine has none (the system store stays)") {
+    SECTION(
+        "the server's CA alone: after the engine's roots, or no bundle "
+        "where the engine has none (the system store stays)") {
         auto trust = egress::connectionTrust(fields, operatorPem);
         REQUIRE_NO_ERROR(trust);
         if (!haveRoots) {
@@ -1115,8 +1060,9 @@ TEST_CASE(
         REQUIRE(written->find(operatorPem) > 0);
     }
 
-    SECTION("both: the engine's roots, then the server's CA, then the "
-            "connection's") {
+    SECTION(
+        "both: the engine's roots, then the server's CA, then the "
+        "connection's") {
         fields["caCertificate"] = connectionPem;
         auto trust = egress::connectionTrust(fields, operatorPem);
         if (!haveRoots && !windows) {
@@ -1139,9 +1085,7 @@ TEST_CASE(
 
     SECTION("a damaged server CA is refused, naming the server's setting") {
         fields["caCertificate"] = connectionPem;
-        auto trust = egress::connectionTrust(
-            fields,
-            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+        auto trust = egress::connectionTrust(fields, "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
         REQUIRE(trust.hasCcode());
         REQUIRE(trust.ccode().message().find("outbound CA") != Text::npos);
     }
@@ -1169,8 +1113,7 @@ TEST_CASE(
         auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
         rocketride::store::Path path{_ts(Account, "/alpha/docs")};
-        return (*endpoint)->scanObjects(path,
-                                        [](Entry &) -> Error { return {}; });
+        return (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
     };
 
     // The issuer second: trusted, so the request reaches the listener (its
@@ -1200,11 +1143,8 @@ TEST_CASE(
     auto job = Rig::taskOf(service);
     auto config = job["config"];
     auto node = config["service"];
-    auto endpoint =
-        IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
-                                             .taskConfig = config,
-                                             .serviceConfig = node,
-                                             .openMode = OPEN_MODE::CONFIG});
+    auto endpoint = IServiceEndpoint::getSourceEndpoint(
+        {.jobConfig = job, .taskConfig = config, .serviceConfig = node, .openMode = OPEN_MODE::CONFIG});
     REQUIRE_NO_ERROR(endpoint);
     REQUIRE_NO_ERROR((*endpoint)->validateConfig(false));
 
@@ -1214,10 +1154,8 @@ TEST_CASE(
     auto badConfig = badJob["config"];
     auto badNode = badConfig["service"];
     REQUIRE_ERROR(
-        IServiceEndpoint::getSourceEndpoint({.jobConfig = badJob,
-                                             .taskConfig = badConfig,
-                                             .serviceConfig = badNode,
-                                             .openMode = OPEN_MODE::CONFIG}),
+        IServiceEndpoint::getSourceEndpoint(
+            {.jobConfig = badJob, .taskConfig = badConfig, .serviceConfig = badNode, .openMode = OPEN_MODE::CONFIG}),
         Ec::InvalidParam, "The account label can only contain lowercase");
 
     REQUIRE(rig.provider.requests().empty());
@@ -1235,8 +1173,7 @@ TEST_CASE(
         // the server, so the call is never made
         auto service = rig.settings("source");
         service.removeMember("credential");
-        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
-                      "no credential record");
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam, "no credential record");
         REQUIRE(rig.served->asked().empty());
     }
 
@@ -1245,8 +1182,7 @@ TEST_CASE(
         // own refusal, in its own words, is the node's error - it never goes
         // on to build a client without one
         rig.serveType("s3", connection(rig.provider.url()));
-        REQUIRE_ERROR(rig.source(), Ec::InvalidParam,
-                      "This node's credential was not served");
+        REQUIRE_ERROR(rig.source(), Ec::InvalidParam, "This node's credential was not served");
         REQUIRE(rig.served->asked().size() == 1);
         REQUIRE(rig.served->asked()[0].type == "azure_blob");
     }
@@ -1278,18 +1214,16 @@ TEST_CASE(
     }
 
     SECTION("render") {
-        auto nullTask =
-            Rig::taskOf(json::parse(R"({"type": "rocketride.null",
+        auto nullTask = Rig::taskOf(json::parse(R"({"type": "rocketride.null",
             "mode": "target", "key": "rocketride.null://Null",
             "name": "Null endpoint", "parameters": {}})")
-                            .value());
+                                        .value());
         auto nullConfig = nullTask["config"];
         auto nullService = nullConfig["service"];
-        auto target = IServiceEndpoint::getTargetEndpoint(
-            {.jobConfig = nullTask,
-             .taskConfig = nullConfig,
-             .serviceConfig = nullService,
-             .openMode = OPEN_MODE::TARGET});
+        auto target = IServiceEndpoint::getTargetEndpoint({.jobConfig = nullTask,
+                                                           .taskConfig = nullConfig,
+                                                           .serviceConfig = nullService,
+                                                           .openMode = OPEN_MODE::TARGET});
         REQUIRE_NO_ERROR(target);
         auto targetPipe = (*target)->getPipe();
         REQUIRE_NO_ERROR(targetPipe);
@@ -1304,8 +1238,7 @@ TEST_CASE(
         REQUIRE(requests[0].method == "HEAD");
         REQUIRE(requests[1].method == "GET");
         REQUIRE(requests[1].path == "/alpha/docs/a.txt");
-        REQUIRE(requests[1].header("x-ms-range") ==
-                _ts("bytes=0-", Body.size() - 1));
+        REQUIRE(requests[1].header("x-ms-range") == _ts("bytes=0-", Body.size() - 1));
         requireProvider(requests);
         REQUIRE_NO_ERROR((*target)->putPipe(*targetPipe));
     }
@@ -1349,8 +1282,7 @@ TEST_CASE(
     test::IFilterTest filter({}, config);
 
     // Two stream data tags: two blocks
-    REQUIRE_NO_ERROR(
-        filter.writeTagData("src/a.txt", {"hello "_tv, "world"_tv}));
+    REQUIRE_NO_ERROR(filter.writeTagData("src/a.txt", {"hello "_tv, "world"_tv}));
 
     auto requests = rig.provider.requests();
     REQUIRE(requests.size() == 4);
@@ -1391,28 +1323,23 @@ TEST_CASE(
         // not here: it is the one status that can mean a deleted blob, and
         // the four sections below are what decide it
         std::vector<std::tuple<Text, test::StandInProxy::Handler, Ec>> refusals{
-            {"401", accountStatus(401, "AuthenticationFailed"),
-             Ec::NoPermissions},
-            {"403", accountStatus(403, "AuthorizationFailure"),
-             Ec::NoPermissions},
-            {"400", accountStatus(400, "InvalidQueryParameterValue"),
-             Ec::Exception}};
+            {"401", accountStatus(401, "AuthenticationFailed"), Ec::NoPermissions},
+            {"403", accountStatus(403, "AuthorizationFailure"), Ec::NoPermissions},
+            {"400", accountStatus(400, "InvalidQueryParameterValue"), Ec::Exception}};
         for (const auto &[what, handler, code] : refusals) {
             INFO(what);
             rig.provider.clear();
             rig.provider.reply(handler);
 
             // An error, never "the blob is gone"
-            REQUIRE_ERROR((*pipe)->stat(entry), code,
-                          "Checking the Azure blob");
+            REQUIRE_ERROR((*pipe)->stat(entry), code, "Checking the Azure blob");
 
             // A DELETE IS MAPPED LIKE EVERY OTHER CALL now: the same code
             // the same status gives a stat, because both go through the
             // one mapping. It used to be Ec::Exception whatever the status
             // was, since a delete is made through callAndCatch and that
             // answered every exception alike
-            REQUIRE_ERROR((*pipe)->removeObject(entry), code,
-                          "Removing Azure object");
+            REQUIRE_ERROR((*pipe)->removeObject(entry), code, "Removing Azure object");
 
             // Each sent once
             auto requests = rig.provider.requests();
@@ -1421,8 +1348,7 @@ TEST_CASE(
         }
     }
 
-    SECTION(
-        "only the storage account's own 404 for the blob is a deleted blob") {
+    SECTION("only the storage account's own 404 for the blob is a deleted blob") {
         // BlobNotFound in a container that is there
         rig.provider.reply([](const test::StandInRequest &) {
             auto headers = blobHeaders();
@@ -1442,19 +1368,15 @@ TEST_CASE(
             headers.emplace_back("x-ms-error-code", "ContainerNotFound");
             return test::StandInReply{404, headers, {}};
         });
-        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
-                      "Checking the Azure blob");
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception, "Checking the Azure blob");
         // Its code decides: the container is not asked about
         REQUIRE(rig.provider.requests().size() == 1);
     }
 
     SECTION("a 404 with no code is decided by the container, asked once") {
         // The container is gone too: an error
-        rig.provider.reply([](const test::StandInRequest &) {
-            return test::StandInReply{404, blobHeaders(), {}};
-        });
-        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
-                      "Checking the Azure blob");
+        rig.provider.reply([](const test::StandInRequest &) { return test::StandInReply{404, blobHeaders(), {}}; });
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception, "Checking the Azure blob");
         auto requests = rig.provider.requests();
         REQUIRE(requests.size() == 2);
         // The SDK asks a container's properties with GET ?restype=container
@@ -1465,16 +1387,13 @@ TEST_CASE(
 
         // Known for the endpoint's life: the next 404 asks no more
         rig.provider.clear();
-        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
-                      "Checking the Azure blob");
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception, "Checking the Azure blob");
         REQUIRE(rig.provider.requests().size() == 1);
     }
 
-    SECTION(
-        "a 404 with no code in a container that is there is a deleted blob") {
+    SECTION("a 404 with no code in a container that is there is a deleted blob") {
         rig.provider.reply([](const test::StandInRequest &request) {
-            if (request.params().count("restype"))
-                return test::StandInReply{200, blobHeaders(), {}};
+            if (request.params().count("restype")) return test::StandInReply{200, blobHeaders(), {}};
             return test::StandInReply{404, blobHeaders(), {}};
         });
         auto missing = (*pipe)->stat(entry);
@@ -1485,11 +1404,8 @@ TEST_CASE(
 
     SECTION("a server error is retried, then is an error") {
         // The retry policy in effect: a 503 three times more, a refusal never
-        rig.provider.reply([](const test::StandInRequest &) {
-            return test::StandInReply{503, blobHeaders(), {}};
-        });
-        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
-                      "Checking the Azure blob");
+        rig.provider.reply([](const test::StandInRequest &) { return test::StandInReply{503, blobHeaders(), {}}; });
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception, "Checking the Azure blob");
         REQUIRE(rig.provider.requests().size() == 4);
     }
 
@@ -1524,13 +1440,10 @@ TEST_CASE(
     REQUIRE(failed.ccode().code() == Ec::RequestFailed);
     const Text said = failed.ccode().message();
     REQUIRE(said.find("Checking the Azure blob") != Text::npos);
-    REQUIRE(said.find("the storage account could not be reached") !=
-            Text::npos);
+    REQUIRE(said.find("the storage account could not be reached") != Text::npos);
     REQUIRE(said.find("CA certificate (optional)") != Text::npos);
-    REQUIRE(said.find("Verify the storage account's certificate") ==
-            Text::npos);
-    REQUIRE(said.find("verification can no longer be turned off") !=
-            Text::npos);
+    REQUIRE(said.find("Verify the storage account's certificate") == Text::npos);
+    REQUIRE(said.find("verification can no longer be turned off") != Text::npos);
 
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
 }
@@ -1540,9 +1453,8 @@ TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
     // empty): every proxy variable points at a trap before the client is
     // built and while it sends, and the request reaches the account directly.
     // The one case that still sets them, because they ARE its subject
-    test::StandInProxy trap{[](const test::StandInRequest &) {
-        return test::StandInReply{502, {}, "the environment's proxy"};
-    }};
+    test::StandInProxy trap{
+        [](const test::StandInRequest &) { return test::StandInReply{502, {}, "the environment's proxy"}; }};
     REQUIRE(trap);
     test::EnvironmentProxy environment{trap.url()};
     Rig rig;
@@ -1571,8 +1483,7 @@ TEST_CASE(
     Rig rig;
     auto service = rig.settings("source");
     service["containers"] = json::ValueType::arrayValue;
-    for (const auto *container : {"$root", "$web", "$logs"})
-        service["containers"].append(container);
+    for (const auto *container : {"$root", "$web", "$logs"}) service["containers"].append(container);
     service["include"].append("$web/site");
     auto endpoint = rig.source(service);
     REQUIRE_NO_ERROR(endpoint);
@@ -1589,8 +1500,7 @@ TEST_CASE(
     // A scan of one goes to the account under its own name, as the SDK
     // writes it
     rocketride::store::Path path{_ts(Account, "/$web/site")};
-    REQUIRE_NO_ERROR(
-        (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
+    REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
     auto requests = rig.provider.requests();
     REQUIRE(requests.size() == 1);
     REQUIRE((requests[0].path == "/$web" || requests[0].path == "/%24web"));
@@ -1606,10 +1516,7 @@ TEST_CASE(
     auto config = job["config"];
     auto node = config["service"];
     REQUIRE_NO_ERROR(IServiceEndpoint::getTargetEndpoint(
-        {.jobConfig = job,
-         .taskConfig = config,
-         .serviceConfig = node,
-         .openMode = OPEN_MODE::TARGET}));
+        {.jobConfig = job, .taskConfig = config, .serviceConfig = node, .openMode = OPEN_MODE::TARGET}));
     auto lookalike = rig.settings("source");
     lookalike["containers"].append("$web2");
     REQUIRE_ERROR(rig.source(lookalike), Ec::InvalidParam,
@@ -1631,10 +1538,7 @@ TEST_CASE("azure: a target with no containers is named, with what to do") {
         auto node = config["service"];
         REQUIRE_ERROR(
             IServiceEndpoint::getTargetEndpoint(
-                {.jobConfig = job,
-                 .taskConfig = config,
-                 .serviceConfig = node,
-                 .openMode = OPEN_MODE::TARGET}),
+                {.jobConfig = job, .taskConfig = config, .serviceConfig = node, .openMode = OPEN_MODE::TARGET}),
             Ec::InvalidParam,
             "The store path writes into the container 'alpha', which "
             "containers does not list: list it there, and in the node's Azure "
@@ -1651,8 +1555,7 @@ TEST_CASE("azure: a target with no containers is named, with what to do") {
 ///		name, the endpoint suffix (its default when unset) and a target's
 ///		store path
 //-------------------------------------------------------------------------
-Text oldBlobEndpointKey(SERVICE_MODE serviceMode, TextView accountName,
-                        TextView endpointSuffix, TextView storePath) {
+Text oldBlobEndpointKey(SERVICE_MODE serviceMode, TextView accountName, TextView endpointSuffix, TextView storePath) {
     Text key;
     if (serviceMode == SERVICE_MODE::SOURCE) {
         key = _ts(accountName, "/", endpointSuffix);
@@ -1671,8 +1574,7 @@ TEST_CASE(
     // testdata/contracts/state_key_cases.json; the Python half checks the
     // conversion gives each case's stateKey); a node with none keys as before
     Rig rig;
-    auto contents = file::fetchString(app::execDir() / "datasets" /
-                                      "state_key_cases.json");
+    auto contents = file::fetchString(app::execDir() / "datasets" / "state_key_cases.json");
     REQUIRE(contents);
     auto table = json::parse(*contents);
     REQUIRE_NO_ERROR(table);
@@ -1686,16 +1588,13 @@ TEST_CASE(
         auto config = job["config"];
         auto service = config["service"];
         auto endpoint =
-            target ? IServiceEndpoint::getTargetEndpoint(
-                         {.jobConfig = job,
-                          .taskConfig = config,
-                          .serviceConfig = service,
-                          .openMode = OPEN_MODE::TARGET})
-                   : IServiceEndpoint::getSourceEndpoint(
-                         {.jobConfig = job,
-                          .taskConfig = config,
-                          .serviceConfig = service,
-                          .openMode = OPEN_MODE::SOURCE});
+            target
+                ? IServiceEndpoint::getTargetEndpoint(
+                      {.jobConfig = job, .taskConfig = config, .serviceConfig = service, .openMode = OPEN_MODE::TARGET})
+                : IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
+                                                       .taskConfig = config,
+                                                       .serviceConfig = service,
+                                                       .openMode = OPEN_MODE::SOURCE});
         REQUIRE_NO_ERROR(endpoint);
         Text key;
         REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
@@ -1704,19 +1603,14 @@ TEST_CASE(
 
     size_t checked = 0;
     for (const auto &one : (*table)["cases"]) {
-        if (one["service"].asString() != "rocketride.azure" ||
-            one["stateKey"].isNull())
-            continue;
+        if (one["service"].asString() != "rocketride.azure" || one["stateKey"].isNull()) continue;
         INFO(one["name"].asString());
         const auto accountName = one["old"]["accountName"].asString();
         const auto suffix = one["old"]["endpointSuffix"].asString();
 
-        REQUIRE(keyOf(false, one["stateKey"]) ==
-                oldBlobEndpointKey(SERVICE_MODE::SOURCE, accountName, suffix,
-                                   {}));
+        REQUIRE(keyOf(false, one["stateKey"]) == oldBlobEndpointKey(SERVICE_MODE::SOURCE, accountName, suffix, {}));
         REQUIRE(keyOf(true, one["stateKey"]) ==
-                oldBlobEndpointKey(SERVICE_MODE::TARGET, accountName, suffix,
-                                   "alpha/exports"));
+                oldBlobEndpointKey(SERVICE_MODE::TARGET, accountName, suffix, "alpha/exports"));
         ++checked;
     }
     REQUIRE(checked >= 2);

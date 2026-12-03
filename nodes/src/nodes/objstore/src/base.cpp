@@ -36,7 +36,6 @@
 
 namespace rocketride::store::filter::objstore::base {
 
-
 //-----------------------------------------------------------------
 /// @details
 ///		A NEW S3 CLIENT FROM THE NODE'S OWN CONNECTION, asked for from
@@ -55,8 +54,7 @@ namespace rocketride::store::filter::objstore::base {
 ///	@returns
 ///		Error or the new client
 //-----------------------------------------------------------------
-ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
-    const IServiceConfig &config) noexcept {
+ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(const IServiceConfig &config) noexcept {
     // Step 1: the connection's own fields, asked for from the server
     auto fields = egress::credentialFields(config, "s3"_tv);
     if (!fields) return fields.ccode();
@@ -121,8 +119,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
 
         bool letters = !named.empty();
         for (const auto c : named)
-            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
-                letters = false;
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) letters = false;
 
         if (!letters)
             return APERR(Ec::InvalidParam,
@@ -141,8 +138,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
     Text base;
     {
         const auto slash = address.find('/');
-        const Text authority =
-            slash == Text::npos ? address : address.substr(0, slash);
+        const Text authority = slash == Text::npos ? address : address.substr(0, slash);
         base = slash == Text::npos ? Text{} : address.substr(slash);
 
         // A path that begins with an empty segment is what a SECOND
@@ -180,8 +176,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
                                  "address");
                 port = rest.substr(1);
             }
-        } else if (const auto colon = authority.find(':');
-                   colon != Text::npos) {
+        } else if (const auto colon = authority.find(':'); colon != Text::npos) {
             host = authority.substr(0, colon);
             port = authority.substr(colon + 1);
         }
@@ -203,8 +198,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
                          "endpoint");
         for (size_t at = 1; at + 1 < host.size(); ++at) {
             const auto c = host[at];
-            const bool hex = (c >= '0' && c <= '9') ||
-                             (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
             if (!hex && c != ':' && c != '.')
                 return APERR(Ec::InvalidParam,
                              "This node's S3 connection's endpoint holds an "
@@ -212,9 +206,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
         }
     } else {
         for (const auto c : host) {
-            const bool word = (c >= '0' && c <= '9') ||
-                              (c >= 'a' && c <= 'z') ||
-                              (c >= 'A' && c <= 'Z');
+            const bool word = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
             if (!word && c != '.' && c != '-' && c != '_')
                 return APERR(Ec::InvalidParam,
                              "This node's S3 connection's endpoint holds a "
@@ -236,10 +228,8 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // A BASE PATH is allowed, because some S3-compatible gateways serve a
     // store under one, but only of bytes a path may hold
     for (const auto c : base) {
-        const bool word = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
-                          (c >= 'A' && c <= 'Z');
-        if (!word && c != '/' && c != '.' && c != '-' && c != '_' &&
-            c != '~' && c != '%')
+        const bool word = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (!word && c != '/' && c != '.' && c != '-' && c != '_' && c != '~' && c != '%')
             return APERR(Ec::InvalidParam,
                          "This node's S3 connection's endpoint holds a base "
                          "path with a character that cannot be in one");
@@ -248,8 +238,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // Step 5: THE OVERRIDE IS BUILT FROM WHAT WAS CHECKED, never from the
     // remainder of the input: the SDK is given this host, this port and
     // this base path, and nothing else of what a person typed
-    const Text served =
-        _ts(host, port.empty() ? Text{} : _ts(":", port), base);
+    const Text served = _ts(host, port.empty() ? Text{} : _ts(":", port), base);
 
     // A connection's own CA is the certificate TEXT, trusted BESIDE the
     // usual roots: the SDK replaces its trust set with the file it is
@@ -321,14 +310,13 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // connection says otherwise, and no redirect followed: a redirect
         // would carry the signature to wherever it pointed
         clientCfg.endpointOverride = served;
-        clientCfg.scheme =
-            clear ? Aws::Http::Scheme::HTTP : Aws::Http::Scheme::HTTPS;
+        clientCfg.scheme = clear ? Aws::Http::Scheme::HTTP : Aws::Http::Scheme::HTTPS;
         // ALWAYS VERIFIED. A connection could turn this off until this
-            // release; the field is gone from the form and the engine no
-            // longer reads it, so a stored "false" means nothing and an
-            // endpoint's certificate is always checked. Set rather than
-            // left to the SDK's default, so the line says what it is
-            clientCfg.verifySSL = true;
+        // release; the field is gone from the form and the engine no
+        // longer reads it, so a stored "false" means nothing and an
+        // endpoint's certificate is always checked. Set rather than
+        // left to the SDK's default, so the line says what it is
+        clientCfg.verifySSL = true;
 
         // ONE LINE WHEN THE TRAFFIC IS IN CLEAR and the connection holds a
         // key to sign with: a local emulator is the reason the form takes
@@ -348,35 +336,29 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
         if (held && applyCaFile)
             // Its own CA beside the engine's roots, never instead of them
             clientCfg.caFile = held->path();
-        clientCfg.followRedirects =
-            Aws::Client::FollowRedirectsPolicy::NEVER;
+        clientCfg.followRedirects = Aws::Client::FollowRedirectsPolicy::NEVER;
 
         // Step 5: a checksum only where the operation requires one
         // (PutObjectTagging, sent as a header), never a body the SDK
         // would send aws-chunked for one it chose to add; and no
         // response checksum asked for. Set here, so the environment's
         // AWS_REQUEST_CHECKSUM_CALCULATION never decides
-        clientCfg.checksumConfig.requestChecksumCalculation =
-            Aws::Client::RequestChecksumCalculation::WHEN_REQUIRED;
-        clientCfg.checksumConfig.responseChecksumValidation =
-            Aws::Client::ResponseChecksumValidation::WHEN_REQUIRED;
+        clientCfg.checksumConfig.requestChecksumCalculation = Aws::Client::RequestChecksumCalculation::WHEN_REQUIRED;
+        clientCfg.checksumConfig.responseChecksumValidation = Aws::Client::ResponseChecksumValidation::WHEN_REQUIRED;
 
         // Step 5b: a task the SDK runs on its own threads (an async call)
         // carries the binding current where it was submitted, so
         // the signer names it there as on the calling thread. The SDK's
         // own executor still runs it
-        clientCfg.executor =
-            Aws::MakeShared<BindingExecutor>(AllocTag, clientCfg.executor);
+        clientCfg.executor = Aws::MakeShared<BindingExecutor>(AllocTag, clientCfg.executor);
 
         // Step 6: path style (the bucket is the path's first segment),
         // signed with the connection's OWN keys. A session token rides with
         // them when the connection has one
-        Aws::Auth::AWSCredentials keys{std::string{accessKeyId},
-                                       std::string{secretAccessKey},
+        Aws::Auth::AWSCredentials keys{std::string{accessKeyId}, std::string{secretAccessKey},
                                        std::string{sessionToken}};
         std::shared_ptr<Aws::S3::S3Client> client = Aws::MakeShared<Aws::S3::S3Client>(
-            AllocTag, std::move(keys), clientCfg,
-            Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
+            AllocTag, std::move(keys), clientCfg, Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
             /*useVirtualAddressing*/ false);
 
         // THE CLIENT OWNS ITS CA FILE. The SDK reads caFile on every
@@ -390,8 +372,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // keeps the pair alive, so the file goes when the last user of THIS
         // client does and a rebuild cannot touch it
         if (held) {
-            auto pair = std::make_shared<
-                std::pair<std::shared_ptr<Aws::S3::S3Client>, egress::TrustBundle>>(
+            auto pair = std::make_shared<std::pair<std::shared_ptr<Aws::S3::S3Client>, egress::TrustBundle>>(
                 std::move(client), std::move(*held));
             return std::shared_ptr<Aws::S3::S3Client>(pair, pair->first.get());
         }
@@ -437,9 +418,7 @@ Error IBaseInstance::ensureClient() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IBaseEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
-    return Parent::beginEndpoint(openMode_);
-}
+Error IBaseEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept { return Parent::beginEndpoint(openMode_); }
 
 //-----------------------------------------------------------------
 /// @details
@@ -494,12 +473,10 @@ Error IBaseEndpoint::getConfigSubKey(Text &key) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
-                               const json::Value &taskConfig,
+Error IBaseEndpoint::setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                                const json::Value &serviceConfig) noexcept {
     // Let the parent decode everything first
-    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig))
-        return ccode;
+    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig)) return ccode;
 
     // Then parse the bucket out
     if (auto ccode = AWSConfig::__fromJson(config, m_storeConfig)) return ccode;
@@ -523,8 +500,7 @@ Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
 ///		path is /<bucket>/<key>, and a leading "/" would make an empty
 ///		segment (/bucket//key), which no store accepts
 //-----------------------------------------------------------------
-Error IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
-                                                 Text &prefixOrKey) noexcept {
+Error IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket, Text &prefixOrKey) noexcept {
     constexpr auto delimiter = '/';
 
     prefixOrKey = path;
@@ -558,10 +534,9 @@ Error IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
     // This is the only place a bucket name comes out of a path, which is
     // why the check is here and not at each of the operations
     if (!m_storeConfig.lists(bucket))
-        return APERR(Ec::InvalidParam,
-                     _ts("The bucket '", bucket,
-                         "' is not in buckets: list it there, and in the "
-                         "node's S3 connection, before the node reaches it"));
+        return APERR(Ec::InvalidParam, _ts("The bucket '", bucket,
+                                           "' is not in buckets: list it there, and in the "
+                                           "node's S3 connection, before the node reaches it"));
 
     return {};
 }
@@ -580,8 +555,7 @@ Error IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
 template <class S3Request>
 ErrorOr<S3Request> IBaseEndpoint::makeRequest(TextView path) noexcept {
     Text bucket, key;
-    if (auto ccode = extractBucketAndKeyFromPath(path, bucket, key))
-        return ccode;
+    if (auto ccode = extractBucketAndKeyFromPath(path, bucket, key)) return ccode;
 
     return S3Request().WithKey(key).WithBucket(bucket);
 }

@@ -38,7 +38,7 @@
 
 #if ROCKETRIDE_PLAT_WIN
 #include <fcntl.h>  // _O_BINARY, _O_WRONLY
-#include <io.h>  // _dup, _dup2, _write, _close, _get_osfhandle, _open_osfhandle
+#include <io.h>     // _dup, _dup2, _write, _close, _get_osfhandle, _open_osfhandle
 #else
 #include <fcntl.h>
 #include <poll.h>
@@ -61,8 +61,7 @@ void LineSplitter::feed(std::string_view in, std::string &out) noexcept {
         // piece. A '>' that starts a line, also after blanks, goes on with its
         // escape, so it needs room for both
         const bool escape = m_lineStart && ch == '>';
-        if (ch != '\n' && m_line.size() + (escape ? 2 : 1) > m_maxLine)
-            flush(out);
+        if (ch != '\n' && m_line.size() + (escape ? 2 : 1) > m_maxLine) flush(out);
 
         // Ended there, the line goes on in a piece's frame, where the '>'
         // starts nothing (flush cleared the line start): no escape
@@ -118,14 +117,11 @@ inline constexpr uint32_t Forever = 0xFFFFFFFF;
 const char *const NullDevice = "NUL";
 
 /// The OS handle under a C runtime descriptor
-HANDLE osHandle(int fd) noexcept {
-    return reinterpret_cast<HANDLE>(::_get_osfhandle(fd));
-}
+HANDLE osHandle(int fd) noexcept { return reinterpret_cast<HANDLE>(::_get_osfhandle(fd)); }
 
 /// Whether child processes inherit a descriptor's handle
 bool setInherit(int fd, bool inherit) noexcept {
-    return ::SetHandleInformation(osHandle(fd), HANDLE_FLAG_INHERIT,
-                                  inherit ? HANDLE_FLAG_INHERIT : 0) != 0;
+    return ::SetHandleInformation(osHandle(fd), HANDLE_FLAG_INHERIT, inherit ? HANDLE_FLAG_INHERIT : 0) != 0;
 }
 
 /// A copy of fd that no child process inherits, in fd's own mode
@@ -152,8 +148,7 @@ int rawCopy(int fd) noexcept {
 bool moveOnto(int src, int target) noexcept {
     if (!moveKeeping(src, target)) return false;
     if (!setInherit(target, true)) return false;
-    ::SetStdHandle(target == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE,
-                   osHandle(target));
+    ::SetStdHandle(target == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE, osHandle(target));
     return true;
 }
 
@@ -173,24 +168,18 @@ public:
         // Step 1: the server end, under a name nobody can guess, one instance
         std::random_device random;
         wchar_t name[128];
-        ::swprintf(
-            name, 128, L"\\\\.\\pipe\\rocketride-sink-%lu-%08x%08x%08x%08x",
-            ::GetCurrentProcessId(), random(), random(), random(), random());
-        m_read = ::CreateNamedPipeW(name,
-                                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED |
-                                        FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE |
-                                        PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                    1, 64 * 1024, 64 * 1024, 0, nullptr);
+        ::swprintf(name, 128, L"\\\\.\\pipe\\rocketride-sink-%lu-%08x%08x%08x%08x", ::GetCurrentProcessId(), random(),
+                   random(), random(), random());
+        m_read = ::CreateNamedPipeW(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                                    64 * 1024, 64 * 1024, 0, nullptr);
         if (m_read == INVALID_HANDLE_VALUE) return false;
 
         // Step 2: the write end; it must be this process's: a pipe's name
         // can be listed, and another process could have connected first
-        HANDLE write = ::CreateFileW(name, GENERIC_WRITE, 0, nullptr,
-                                     OPEN_EXISTING, 0, nullptr);
+        HANDLE write = ::CreateFileW(name, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         ULONG client = 0;
-        if (write == INVALID_HANDLE_VALUE ||
-            !::GetNamedPipeClientProcessId(m_read, &client) ||
+        if (write == INVALID_HANDLE_VALUE || !::GetNamedPipeClientProcessId(m_read, &client) ||
             client != ::GetCurrentProcessId()) {
             if (write != INVALID_HANDLE_VALUE) ::CloseHandle(write);
             close();
@@ -199,8 +188,7 @@ public:
 
         // Step 3: the read's event, and the write end as a descriptor
         m_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        writeFd = ::_open_osfhandle(reinterpret_cast<intptr_t>(write),
-                                    _O_WRONLY | _O_BINARY);
+        writeFd = ::_open_osfhandle(reinterpret_cast<intptr_t>(write), _O_WRONLY | _O_BINARY);
         if (!m_event || writeFd < 0) {
             if (writeFd < 0) ::CloseHandle(write);
             close();
@@ -216,16 +204,14 @@ public:
     /// read has completed, before its bytes are handed on; until then
     /// empty() counts the completed read as waiting (its event stays set),
     /// so drain never sees the bytes nowhere
-    long read(char *buf, size_t size, uint32_t timeoutMs, bool &timedOut,
-              std::atomic<bool> &busy) noexcept {
+    long read(char *buf, size_t size, uint32_t timeoutMs, bool &timedOut, std::atomic<bool> &busy) noexcept {
         timedOut = false;
         for (;;) {
             if (!m_inFlight) {
                 ::ResetEvent(m_event);
                 m_overlapped = {};
                 m_overlapped.hEvent = m_event;
-                if (!::ReadFile(m_read, buf, static_cast<DWORD>(size), nullptr,
-                                &m_overlapped) &&
+                if (!::ReadFile(m_read, buf, static_cast<DWORD>(size), nullptr, &m_overlapped) &&
                     ::GetLastError() != ERROR_IO_PENDING)
                     return 0;
                 m_inFlight = true;
@@ -237,8 +223,7 @@ public:
             m_inFlight = false;
             busy = true;
             DWORD got = 0;
-            if (!::GetOverlappedResult(m_read, &m_overlapped, &got, FALSE))
-                return 0;
+            if (!::GetOverlappedResult(m_read, &m_overlapped, &got, FALSE)) return 0;
             if (got > 0) return static_cast<long>(got);
             busy = false;
         }
@@ -248,8 +233,7 @@ public:
     /// completed that the reader has not taken yet
     bool empty() const noexcept {
         DWORD avail = 0;
-        if (!::PeekNamedPipe(m_read, nullptr, 0, nullptr, &avail, nullptr))
-            return true;
+        if (!::PeekNamedPipe(m_read, nullptr, 0, nullptr, &avail, nullptr)) return true;
         return avail == 0 && ::WaitForSingleObject(m_event, 0) != WAIT_OBJECT_0;
     }
 
@@ -268,9 +252,7 @@ private:
     bool m_inFlight = false;
 };
 
-long writeSome(int fd, const char *buf, size_t size) noexcept {
-    return ::_write(fd, buf, static_cast<unsigned>(size));
-}
+long writeSome(int fd, const char *buf, size_t size) noexcept { return ::_write(fd, buf, static_cast<unsigned>(size)); }
 #else
 const char *const NullDevice = "/dev/null";
 
@@ -282,9 +264,7 @@ int rawCopy(int fd) noexcept { return privateCopy(fd); }
 
 /// Put src on target (1 or 2); dup2 clears close-on-exec, so children inherit
 /// it
-bool moveOnto(int src, int target) noexcept {
-    return ::dup2(src, target) == target;
-}
+bool moveOnto(int src, int target) noexcept { return ::dup2(src, target) == target; }
 
 int closeFd(int fd) noexcept { return ::close(fd); }
 
@@ -311,12 +291,10 @@ public:
     /// busy is set once bytes are there and BEFORE they are taken out of the
     /// pipe: drain, which looks at the pipe and then at busy, never sees
     /// both empty while bytes are on their way to the reader
-    long read(char *buf, size_t size, uint32_t timeoutMs, bool &timedOut,
-              std::atomic<bool> &busy) noexcept {
+    long read(char *buf, size_t size, uint32_t timeoutMs, bool &timedOut, std::atomic<bool> &busy) noexcept {
         timedOut = false;
         pollfd p{m_read, POLLIN, 0};
-        const int wait =
-            timeoutMs == Forever ? -1 : static_cast<int>(timeoutMs);
+        const int wait = timeoutMs == Forever ? -1 : static_cast<int>(timeoutMs);
         for (;;) {
             const int n = ::poll(&p, 1, wait);
             if (n < 0 && errno == EINTR) continue;
@@ -363,13 +341,11 @@ long writeSome(int fd, const char *buf, size_t size) noexcept {
 /// progress, when given, counts the bytes as they go, and most caps one
 /// write: a blocking write to a pipe returns only once all it was given is
 /// taken, so progress moves once per write
-void writeAll(int fd, const std::string &data,
-              std::atomic<uint64_t> *progress = nullptr,
+void writeAll(int fd, const std::string &data, std::atomic<uint64_t> *progress = nullptr,
               size_t most = SIZE_MAX) noexcept {
     size_t done = 0;
     while (done < data.size()) {
-        const auto n = writeSome(fd, data.data() + done,
-                                 std::min(most, data.size() - done));
+        const auto n = writeSome(fd, data.data() + done, std::min(most, data.size() - done));
         if (n <= 0) return;
         done += static_cast<size_t>(n);
         if (progress) *progress += static_cast<uint64_t>(n);
@@ -379,9 +355,7 @@ void writeAll(int fd, const std::string &data,
 /// The process's exit has begun: exitBegun() was called, or a
 /// global cancel (the server's stop) is under way
 std::atomic<bool> g_exitBegun{false};
-bool exiting() noexcept {
-    return g_exitBegun.load() || rocketride::async::cancelled(true);
-}
+bool exiting() noexcept { return g_exitBegun.load() || rocketride::async::cancelled(true); }
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -569,14 +543,11 @@ void forward(Stream &stream, std::string &out) noexcept {
             // the exit frame
             const auto size = out.size();
             const auto wrote = stream.forwarder.write(out);
-            if (wrote == Forwarder::Wrote::Dropped)
-                stream.dropped.fetch_add(size);
-            if (wrote != Forwarder::Wrote::Out &&
-                !stream.stallWarned.exchange(true)) {
+            if (wrote == Forwarder::Wrote::Dropped) stream.dropped.fetch_add(size);
+            if (wrote != Forwarder::Wrote::Out && !stream.stallWarned.exchange(true)) {
                 auto guard = rocketride::log::consoleLock();
                 if (!g_stopped.load())
-                    LOG(Always, "Warning: the real stderr took nothing for",
-                        StallMs,
+                    LOG(Always, "Warning: the real stderr took nothing for", StallMs,
                         "ms after the exit began; what is written to stderr "
                         "is dropped from now on, so the exit is not held on "
                         "it");
@@ -602,8 +573,7 @@ void readLoop(Stream &stream) noexcept {
         bool expired = false;
         if (splitter.pending()) {
             const auto held =
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - lineStarted)
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lineStarted)
                     .count();
             // Past its deadline the line is ended now, before any more bytes
             // are read: a pipe that stays readable would otherwise keep it
@@ -612,10 +582,7 @@ void readLoop(Stream &stream) noexcept {
             waitMs = expired ? 0 : PartialMs - uint32_t(held);
         }
         bool timedOut = false;
-        const auto n = expired
-                           ? 0
-                           : stream.reader.read(buf.data(), buf.size(), waitMs,
-                                                timedOut, stream.busy);
+        const auto n = expired ? 0 : stream.reader.read(buf.data(), buf.size(), waitMs, timedOut, stream.busy);
         if (expired || timedOut) {
             stream.busy = true;
             splitter.flush(out);
@@ -632,8 +599,7 @@ void readLoop(Stream &stream) noexcept {
         stream.busy = true;
         const bool wasHeld = splitter.pending();
         splitter.feed({buf.data(), static_cast<size_t>(n)}, out);
-        if (splitter.pending() && (!wasHeld || !out.empty()))
-            lineStarted = std::chrono::steady_clock::now();
+        if (splitter.pending() && (!wasHeld || !out.empty())) lineStarted = std::chrono::steady_clock::now();
         stream.pending = splitter.pending();
         const bool wrote = !out.empty();
         forward(stream, out);
@@ -643,8 +609,7 @@ void readLoop(Stream &stream) noexcept {
         // rest is already waiting in the pipe. Its PartialMs start again once
         // the batch is out, so a line held while output is blocked is
         // delivered whole
-        if (wrote && splitter.pending())
-            lineStarted = std::chrono::steady_clock::now();
+        if (wrote && splitter.pending()) lineStarted = std::chrono::steady_clock::now();
         stream.busy = false;
     }
 
@@ -670,10 +635,8 @@ bool moveKeeping(int src, int target) noexcept {
     // raises STATUS_HANDLE_NOT_CLOSABLE in the closing thread, so the move
     // closes the handle as the C runtime does
     const HANDLE before = osHandle(target);
-    const bool keep =
-        !::IsDebuggerPresent() &&
-        ::SetHandleInformation(before, HANDLE_FLAG_PROTECT_FROM_CLOSE,
-                               HANDLE_FLAG_PROTECT_FROM_CLOSE) != 0;
+    const bool keep = !::IsDebuggerPresent() && ::SetHandleInformation(before, HANDLE_FLAG_PROTECT_FROM_CLOSE,
+                                                                       HANDLE_FLAG_PROTECT_FROM_CLOSE) != 0;
 
     // Step 2: the move; the C runtime frees target's slot even though the
     // close failed, then gives target a copy of src's handle
@@ -684,10 +647,7 @@ bool moveKeeping(int src, int target) noexcept {
     // failed it is still target's, so only the protection goes
     if (keep)
         ::SetHandleInformation(
-            before,
-            moved ? HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT
-                  : HANDLE_FLAG_PROTECT_FROM_CLOSE,
-            0);
+            before, moved ? HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT : HANDLE_FLAG_PROTECT_FROM_CLOSE, 0);
     return moved;
 }
 #endif
@@ -717,8 +677,7 @@ Error install() noexcept {
     for (int i = 0; i < 2; i++) {
         raw[i] = rawCopy(targets[i]);
         if (real < 0 || raw[i] < 0 || !g_streams[i].reader.open(writes[i])) {
-            const auto ccode =
-                APERR(errno, "The output sink could not be made", targets[i]);
+            const auto ccode = APERR(errno, "The output sink could not be made", targets[i]);
             unmake();
             return ccode;
         }
@@ -734,8 +693,7 @@ Error install() noexcept {
     FILE *protocolOut = ::fdopen(real, "w");
 #endif
     if (!protocolOut) {
-        const auto ccode =
-            APERR(errno, "The output sink could not open the real stdout");
+        const auto ccode = APERR(errno, "The output sink could not open the real stdout");
         unmake();
         return ccode;
     }
@@ -749,16 +707,14 @@ Error install() noexcept {
             if (!moveOnto(writes[i], targets[i])) failed = targets[i];
             closeFd(writes[i]);
         }
-        if (rocketride::log::options().logFile == stdout)
-            rocketride::log::options().logFile = protocolOut;
+        if (rocketride::log::options().logFile == stdout) rocketride::log::options().logFile = protocolOut;
         g_protocolOut.store(protocolOut, std::memory_order_release);
     }
     if (failed) {
         // The streams may be half moved: an engine that cannot keep node
         // output off its frames does not run (outside the lock, which the
         // fatality's own log line takes)
-        dev::fatality(_location, "The output sink could not take over", failed,
-                      errno);
+        dev::fatality(_location, "The output sink could not take over", failed, errno);
     }
 
     // Step 5: a reader per stream, for the life of the process
@@ -782,15 +738,12 @@ void drain(uint32_t boundMs) noexcept {
     // written on, no unfinished line held (the reader ends one within
     // PartialMs). The Windows read end is overlapped, so looking at it never
     // waits on the reader's read
-    const auto until =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
     int quiet = 0;
     while (std::chrono::steady_clock::now() < until) {
         bool idle = true;
         for (auto &stream : g_streams)
-            if (!stream.reader.empty() || stream.busy.load() ||
-                stream.pending.load())
-                idle = false;
+            if (!stream.reader.empty() || stream.busy.load() || stream.pending.load()) idle = false;
         if (!idle)
             quiet = 0;
         else if (++quiet == 2)
@@ -811,8 +764,7 @@ void close() noexcept {
 
 void settle(uint32_t boundMs) noexcept {
     if (!g_installed.load() || g_stopped.load()) return;
-    const auto until =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
 
     // Step 1: what the C runtime holds goes into the pipes, flushed on a
     // thread of its own and waited for until the deadline: a flush
@@ -833,9 +785,8 @@ void settle(uint32_t boundMs) noexcept {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
     // Step 2: everything in the pipes goes on, in what is left of the time
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          until - std::chrono::steady_clock::now())
-                          .count();
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
     if (left > 0) drain(static_cast<uint32_t>(left));
 
     // Step 3: what was dropped while the real stderr stalled is said before
@@ -857,8 +808,7 @@ void settle(uint32_t boundMs) noexcept {
             } catch (...) {
                 logged->store(true, std::memory_order_release);
             }
-            while (!logged->load(std::memory_order_acquire) &&
-                   std::chrono::steady_clock::now() < until)
+            while (!logged->load(std::memory_order_acquire) && std::chrono::steady_clock::now() < until)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
@@ -889,9 +839,7 @@ void uninstall() noexcept {
 
 bool installed() noexcept { return g_installed.load(); }
 
-FILE *protocolStream() noexcept {
-    return g_protocolOut.load(std::memory_order_acquire);
-}
+FILE *protocolStream() noexcept { return g_protocolOut.load(std::memory_order_acquire); }
 
 namespace testing {
 

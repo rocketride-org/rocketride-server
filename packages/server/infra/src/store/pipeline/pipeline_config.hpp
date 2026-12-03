@@ -34,9 +34,7 @@ public:
 
     json::Value &root() noexcept { return m_root; }
     void setRoot(json::Value root) noexcept;
-    json::Value &components() noexcept {
-        return m_root["pipeline"]["components"];
-    }
+    json::Value &components() noexcept { return m_root["pipeline"]["components"]; }
 
     /**
      * @brief Whether a component entry is a note, not a node.
@@ -52,8 +50,7 @@ public:
      * @param component One entry of the pipeline's components.
      */
     static bool isNote(const json::Value &component) noexcept {
-        return component.isObject() &&
-               component.lookup<Text>("provider", "") == "annotation";
+        return component.isObject() && component.lookup<Text>("provider", "") == "annotation";
     }
     bool hasSource() const noexcept;
     json::Value &source() noexcept { return components()[m_sourcePos]; }
@@ -63,8 +60,7 @@ public:
     Error validate(bool sourceRequired = true) noexcept;
     static Error validateComponent(const json::Value &component) noexcept;
 
-    static void addError(json::Value &root, const Error &ccode,
-                         TextView id = {}) noexcept;
+    static void addError(json::Value &root, const Error &ccode, TextView id = {}) noexcept;
     void addError(const Error &ccode, TextView id = {}) noexcept;
 
 private:

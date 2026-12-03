@@ -58,8 +58,7 @@ TEST_CASE("async::Queue") {
 
     std::vector<Thread> waiters;
     for (auto i = 0; i < 3; i++) {
-        auto &thr =
-            waiters.emplace_back(_location, _ts("Waiter #", i), waiterLoop);
+        auto &thr = waiters.emplace_back(_location, _ts("Waiter #", i), waiterLoop);
         thr.start();
     }
 

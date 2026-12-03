@@ -25,13 +25,10 @@
 
 namespace rocketride::file {
 
-APUTIL_DEFINE_ENUM(FsType, 0, 52, Auto = _begin, Adfs, Affs, Afpfs, Autofs,
-                   BinfmtMisc, Bpf, Cifs, Coda, Cgroup, Configfs, Cramfs,
-                   Debugfs, Devpts, Devtmpfs, Efs, Ext2, Ext3, Ext4, Fuse,
-                   Fusectl, FuseGvfsdFuse, FuseVmwareVmblock, Hfs, Hpfs,
-                   Hugetlbfs, Iso9660, Jfs, Minix, Mqueue, Msdos, Ncpfs, Nfs,
-                   Nfs4, Ntfs, Proc, Qnx4, Reiserfs, Romfs, Securityfs, Smbfs,
-                   Sqashfs, Sysfs, Sysv, Tmpfs, Udf, Ufs, Umsdos, Vfat, Xfs,
-                   Xiafs, Unknown);
+APUTIL_DEFINE_ENUM(FsType, 0, 52, Auto = _begin, Adfs, Affs, Afpfs, Autofs, BinfmtMisc, Bpf, Cifs, Coda, Cgroup,
+                   Configfs, Cramfs, Debugfs, Devpts, Devtmpfs, Efs, Ext2, Ext3, Ext4, Fuse, Fusectl, FuseGvfsdFuse,
+                   FuseVmwareVmblock, Hfs, Hpfs, Hugetlbfs, Iso9660, Jfs, Minix, Mqueue, Msdos, Ncpfs, Nfs, Nfs4, Ntfs,
+                   Proc, Qnx4, Reiserfs, Romfs, Securityfs, Smbfs, Sqashfs, Sysfs, Sysv, Tmpfs, Udf, Ufs, Umsdos, Vfat,
+                   Xfs, Xiafs, Unknown);
 
 }  // namespace rocketride::file
