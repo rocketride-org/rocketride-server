@@ -115,7 +115,7 @@ public:
 
     // For tests: start each thread through starter instead of Thread::start
     void setStarter(StarterType &&starter) noexcept {
-        m_starter = _mv(starter);
+        m_starter = std::move(starter);
     }
 
     // Force stops all the threads and deinits the queues

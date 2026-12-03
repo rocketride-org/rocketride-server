@@ -123,7 +123,7 @@ public:
     Error &&ccode() && noexcept(false) {
         if (!std::holds_alternative<Error>(*this))
             throw APERR(Ec::Bug, "Access of ccode when no ccode present");
-        return _mv(std::get<Error>(static_cast<ErrorOr &&>(*this)));
+        return std::move(std::get<Error>(static_cast<ErrorOr &&>(*this)));
     }
 
     // Value accessor, throws if ccode held
@@ -138,8 +138,8 @@ public:
     }
 
     ResultType &&value() && noexcept(false) {
-        if (!hasValue()) throw _mv(static_cast<ErrorOr &&>(*this).ccode());
-        return _mv(std::get<ResultType>(static_cast<ErrorOr &&>(*this)));
+        if (!hasValue()) throw std::move(static_cast<ErrorOr &&>(*this).ccode());
+        return std::move(std::get<ResultType>(static_cast<ErrorOr &&>(*this)));
     }
 
     // Deref, automatically forwards the -> along if the type supports it
@@ -163,7 +163,7 @@ public:
     ResultType &operator*() & noexcept(false) { return value(); }
 
     ResultType &&operator*() && noexcept(false) {
-        return _mv(static_cast<ErrorOr &&>(*this).value());
+        return std::move(static_cast<ErrorOr &&>(*this).value());
     }
 
     // No throw valueOr conditional return
@@ -172,8 +172,8 @@ public:
     }
 
     ResultType &&valueOr(ResultType &&def) && noexcept {
-        if (hasValue()) return _mv(static_cast<ErrorOr &&>(*this).value());
-        return _mv(def);
+        if (hasValue()) return std::move(static_cast<ErrorOr &&>(*this).value());
+        return std::move(def);
     }
 
     const ResultType &valueOr(const ResultType &def) const & noexcept {
@@ -189,7 +189,7 @@ public:
     // Result type casting
     template <typename T = ResultType, typename = IfNotNumeric<T>>
     [[nodiscard]] operator ResultType &&() && noexcept(false) {
-        return _mv(static_cast<ErrorOr &&>(*this).value());
+        return std::move(static_cast<ErrorOr &&>(*this).value());
     }
 
     template <typename T = ResultType, typename = IfNotNumeric<T>>
@@ -222,7 +222,7 @@ public:
     }
 
     [[nodiscard]] explicit operator Error &&() && noexcept(false) {
-        return _mv(static_cast<ErrorOr &&>(*this).check());
+        return std::move(static_cast<ErrorOr &&>(*this).check());
     }
 
     // Throws if error set

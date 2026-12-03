@@ -337,7 +337,7 @@ TrustBundle::~TrustBundle() noexcept {
 TrustBundle &TrustBundle::operator=(TrustBundle &&other) noexcept {
     if (this != &other) {
         if (m_path) file::remove(m_path);
-        m_path = _mv(other.m_path);
+        m_path = std::move(other.m_path);
         other.m_path = {};
     }
     return *this;
@@ -437,7 +437,7 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate,
                          "The CA bundle this engine trusts cannot be read, so "
                          "this connection's certificate cannot be added to "
                          "it");
-        bundle = _mv(*text);
+        bundle = std::move(*text);
         if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
     } else {
 #if !ROCKETRIDE_PLAT_WIN
@@ -508,7 +508,7 @@ Text operatorCertificates() noexcept {
     if (path.empty()) return {};
     auto text = file::fetchString(file::Path{path});
     if (!text) return {};
-    return _mv(*text);
+    return std::move(*text);
 }
 
 //-------------------------------------------------------------------------
@@ -550,7 +550,7 @@ ErrorOr<std::optional<TrustBundle>> connectionTrust(const json::Value &fields,
     // and takes the NEW message, chaining the old one, so message() would
     // have carried the field and lost what is wrong with the text
     if (!bundle) return bundle.ccode();
-    return std::optional<TrustBundle>{_mv(*bundle)};
+    return std::optional<TrustBundle>{std::move(*bundle)};
 }
 
 ErrorOr<std::optional<TrustBundle>> connectionTrust(const json::Value &fields) noexcept {
@@ -616,7 +616,7 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
             arguments["type"] = std::string(type);
             py::list names;
             for (const auto &scope : scopes) names.append(std::string(scope));
-            arguments["scopes"] = _mv(names);
+            arguments["scopes"] = std::move(names);
             arguments["node"] = std::string(node);
 
             // WHO IS ASKING, when a request is. A client built in

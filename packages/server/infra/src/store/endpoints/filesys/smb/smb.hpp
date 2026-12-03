@@ -450,7 +450,7 @@ public:
             MONERR(warning, Ec::Warning, "Could not get effective permissions");
 
         // Add the permissions and get a set number
-        auto permSetId = m_endpoint.permissionInfo.add(_mv(permSet));
+        auto permSetId = m_endpoint.permissionInfo.add(std::move(permSet));
 
         // Save them into the entry
         entry.permissionId(permSetId);

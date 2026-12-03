@@ -66,7 +66,7 @@ protected:
     ///		The results from the classification
     //-----------------------------------------------------------------
     void addResult(json::Value &value) noexcept {
-        m_results.emplace_back(_mv(value));
+        m_results.emplace_back(std::move(value));
     }
 
     //-----------------------------------------------------------------

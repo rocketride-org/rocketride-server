@@ -271,7 +271,7 @@ void IServiceFilterInstance::cb_open(py::object entry) noexcept(false) {
 
     // Keep a python reference to prevent the active Entry from being garbage
     // collected while the pipe/filter holds raw pointer `currentEntry`
-    pyCurrentEntry = _mv(entry);
+    pyCurrentEntry = std::move(entry);
 }
 
 void IServiceFilterInstance::cb_writeTagBeginObject() noexcept(false) {

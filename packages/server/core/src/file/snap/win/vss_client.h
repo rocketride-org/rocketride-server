@@ -36,10 +36,10 @@ public:
     VssClient(const VssClient&) = delete;
     VssClient& operator=(const VssClient&) = delete;
 
-    VssClient(VssClient&& client) noexcept { move(_mv(client)); }
+    VssClient(VssClient&& client) noexcept { move(std::move(client)); }
 
     decltype(auto) operator=(VssClient&& client) noexcept {
-        return move(_mv(client));
+        return move(std::move(client));
     }
 
     ~VssClient() noexcept;
@@ -65,8 +65,8 @@ public:
 private:
     VssClient& move(VssClient&& client) noexcept {
         if (&client == this) return *this;
-        m_type = _exch(client.m_type, {});
-        m_backup = _mv(client.m_backup);
+        m_type = std::exchange(client.m_type, {});
+        m_backup = std::move(client.m_backup);
         ASSERT(!client.m_backup);
         m_setId = _mvOpt(client.m_setId);
         ASSERT(!client.m_setId);

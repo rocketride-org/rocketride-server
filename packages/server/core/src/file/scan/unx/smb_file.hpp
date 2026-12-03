@@ -77,7 +77,7 @@ struct SmbFile final {
             if (!info) continue;
             if (m_dirOnly && !info->isDir) continue;
 
-            entry = _mv(*info);
+            entry = std::move(*info);
             return {};
         }
     }
@@ -112,7 +112,7 @@ struct SmbFile final {
 
     // Close a directory scan
     void close() noexcept {
-        if (auto h = _exch(m_handle, 0)) {
+        if (auto h = std::exchange(m_handle, 0)) {
             smb::client().closeDirectory(h);
             m_path = {};
             m_parentPath = {};

@@ -39,7 +39,7 @@ void init() noexcept {
 
 // Deinitialize the ciphers
 void deinit() noexcept {
-    if (!_exch(g_cryptoInitialized, false)) return;
+    if (!std::exchange(g_cryptoInitialized, false)) return;
 
     ERR_free_strings();
     EVP_cleanup();

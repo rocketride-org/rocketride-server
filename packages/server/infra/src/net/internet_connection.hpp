@@ -46,7 +46,7 @@ public:
 
     Error connect(const Text &address, uint16_t port,
                   const TlsConnection::Options options = {}) const noexcept {
-        return _visit(overloaded{[&](const Socket &type) noexcept {
+        return std::visit(overloaded{[&](const Socket &type) noexcept {
                                      return type.connect(address, port);
                                  },
                                  [&](const TlsConnection &type) noexcept {
@@ -57,7 +57,7 @@ public:
     }
 
     Error read(OutputData data) const noexcept {
-        return _visit(
+        return std::visit(
             overloaded{[&](const Socket &type) noexcept {
                            return type.read(std::forward<decltype(data)>(data));
                        },
@@ -68,7 +68,7 @@ public:
     }
 
     Error write(InputData data) noexcept {
-        return _visit(
+        return std::visit(
             overloaded{
                 [&](Socket &type) noexcept {
                     return type.write(std::forward<decltype(data)>(data));
@@ -80,7 +80,7 @@ public:
     }
 
     void close() const noexcept {
-        return _visit(
+        return std::visit(
             overloaded{[](const Socket &type) noexcept { return type.close(); },
                        [](const TlsConnection &type) noexcept {
                            return type.close();

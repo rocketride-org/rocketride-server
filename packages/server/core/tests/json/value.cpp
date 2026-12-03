@@ -238,7 +238,7 @@ TEST_CASE("json::Value") {
         child.append("beta");
 
         json::Value parent(json::arrayValue);
-        parent.append(_mv(child));
+        parent.append(std::move(child));
         REQUIRE(child.isNull());
         REQUIRE(parent.size() == 1u);
         REQUIRE(parent[0u].isArray());
@@ -254,8 +254,8 @@ TEST_CASE("json::Value") {
         }
         for (size_t d = 0; d < depth; ++d) {
             json::Value wrapper(json::arrayValue);
-            wrapper.append(_mv(cur));
-            cur = _mv(wrapper);
+            wrapper.append(std::move(cur));
+            cur = std::move(wrapper);
         }
 
         const json::Value *node = &cur;

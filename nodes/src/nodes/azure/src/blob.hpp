@@ -221,7 +221,7 @@ struct BlobConfig {
             if (auto problem = containerProblem(container); !problem.empty())
                 return APERR(Ec::InvalidParam, problem, container);
             if (!blobConfig.lists(container))
-                blobConfig.containers.push_back(_mv(container));
+                blobConfig.containers.push_back(std::move(container));
         }
 
         // A deleted resource is never reached: nothing more to check
@@ -331,8 +331,8 @@ inline std::shared_ptr<Client> ownTrust(
 
     auto pair = std::make_shared<
         std::pair<std::shared_ptr<Client>,
-                  std::shared_ptr<egress::TrustBundle>>>(_mv(held),
-                                                         _mv(trust));
+                  std::shared_ptr<egress::TrustBundle>>>(std::move(held),
+                                                         std::move(trust));
     return std::shared_ptr<Client>(pair, pair->first.get());
 }
 

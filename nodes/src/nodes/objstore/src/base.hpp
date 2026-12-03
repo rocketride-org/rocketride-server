@@ -110,7 +110,7 @@ struct AWSConfig {
                                  "name");
                 Text bucket = item.asString();
                 if (!awsConfig.lists(bucket))
-                    awsConfig.buckets.push_back(_mv(bucket));
+                    awsConfig.buckets.push_back(std::move(bucket));
             }
         }
 
@@ -189,7 +189,7 @@ class BindingExecutor : public Aws::Utils::Threading::Executor {
 public:
     explicit BindingExecutor(
         std::shared_ptr<Aws::Utils::Threading::Executor> inner) noexcept
-        : m_inner(inner ? _mv(inner)
+        : m_inner(inner ? std::move(inner)
                         : Aws::MakeShared<
                               Aws::Utils::Threading::DefaultExecutor>(
                               "ObjectStoreClient")) {}
@@ -201,8 +201,8 @@ public:
 protected:
     bool SubmitToThread(std::function<void()> &&task) override {
         return m_inner->Submit(
-            [binding = egress::currentBinding(), task = _mv(task)]() mutable {
-                egress::BindingScope scope{_mv(binding)};
+            [binding = egress::currentBinding(), task = std::move(task)]() mutable {
+                egress::BindingScope scope{std::move(binding)};
                 task();
             });
     }
@@ -340,7 +340,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     }
 
     // Create the error
-    return APERRLL(ServiceObjectStore, errorCode, _location, _mv(msg));
+    return APERRLL(ServiceObjectStore, errorCode, _location, std::move(msg));
 }
 
 template <typename Type>

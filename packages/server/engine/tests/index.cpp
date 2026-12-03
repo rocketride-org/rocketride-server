@@ -90,7 +90,7 @@ TEST_CASE("store::index") {
 
                 // Save it in the text list - we need to do this
                 // since the writeWords takes a view
-                words.push_back(_mv(word));
+                words.push_back(std::move(word));
             }
 
             REQUIRE_NO_ERROR(pipe->writeWords(words));

@@ -63,7 +63,7 @@ Error Task::search(const index::search::CompiledOps &ops) noexcept {
                         json::Value match;
                         match["docHash"] = _ts(docHash);
                         if (ctx.contexts())
-                            match["context"] = _mv(ctx.contexts());
+                            match["context"] = std::move(ctx.contexts());
                         MONITOR(info, match);
 
                         // Now we can increment this, we logged the info
@@ -80,7 +80,7 @@ Error Task::search(const index::search::CompiledOps &ops) noexcept {
             m_executor.deinit();
             return APERRT(task.ccode(), "Failed to spawn task");
         }
-        tasks << _mv(*task);
+        tasks << std::move(*task);
     }
 
     LOGT("Waiting on {,c} tasks", tasks.size());
@@ -133,7 +133,7 @@ Error Task::exec() noexcept {
                       "Failed to open word database stream");
 
     // Open the word db
-    if (auto ccode = m_wordDb.open(_mv(*wordDbStream)))
+    if (auto ccode = m_wordDb.open(std::move(*wordDbStream)))
         return MONERR(error, ccode, "Failed to open word database");
 
     LOGT("Successfully opened word db in", time::now() - start);
@@ -141,7 +141,7 @@ Error Task::exec() noexcept {
     // Validate and compile the ops
     LOGT("Selecting documents to search");
     auto ops = _call([&] {
-        return index::search::compileOps(m_wordDb, _mv(m_opCodes));
+        return index::search::compileOps(m_wordDb, std::move(m_opCodes));
     });
     if (!ops) return ops.ccode();
 
@@ -150,7 +150,7 @@ Error Task::exec() noexcept {
         _call([&] { return index::selectDocs(m_wordDb, *ops); });
     if (!docs) return docs.ccode();
 
-    m_docs = _mv(docs);
+    m_docs = std::move(docs);
     if (m_docs.empty()) {
         LOGT("No docs selected");
         return {};

@@ -105,7 +105,7 @@ public:
 
         // And return and move the held ccode out of the way to reset for next
         // start
-        return _mv(m_ctx->m_ccode);
+        return std::move(m_ctx->m_ccode);
     }
 
     // Sets the cancel flag, then joins on the thread

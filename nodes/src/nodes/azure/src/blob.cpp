@@ -114,7 +114,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         // roots, or none for the SDK's own trust (egress::connectionTrust)
         auto trusted = egress::connectionTrust(*fields);
         if (!trusted) return trusted.ccode();
-        std::optional<egress::TrustBundle> held = _mv(*trusted);
+        std::optional<egress::TrustBundle> held = std::move(*trusted);
 
         auto options = clientOptions(*fields, held);
         if (!options) return options.ccode();
@@ -122,7 +122,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         // The bundle becomes a HANDLE that each client built from it keeps
         // a copy of (ownTrust). The endpoint's own copy is replaced here,
         // and an earlier one lives on in whatever was built from it
-        auto trust = held ? std::make_shared<egress::TrustBundle>(_mv(*held))
+        auto trust = held ? std::make_shared<egress::TrustBundle>(std::move(*held))
                           : std::shared_ptr<egress::TrustBundle>{};
 
         // The provider's own address, signed with the connection's key.
@@ -134,14 +134,14 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
                     Azure::Storage::StorageSharedKeyCredential>(
                     std::string{account}, std::string{accountKey});
                 built = ownTrust(new Azure::Storage::Blobs::BlobServiceClient(
-                                     std::string{serviceUrl}, _mv(shared),
+                                     std::string{serviceUrl}, std::move(shared),
                                      *options),
                                  trust);
             }))
             return ccode;
 
-        m_client.m_trust = _mv(trust);
-        m_client.m_blobServiceClient = _mv(built);
+        m_client.m_trust = std::move(trust);
+        m_client.m_blobServiceClient = std::move(built);
     }
 
     // Prefix the include and exclude paths with the account label, as
@@ -313,7 +313,7 @@ static std::vector<std::string> pemBodies(TextView text) noexcept {
         for (auto at = begin + Begin.size(); at < end; ++at)
             if (!std::isspace((unsigned char)pem[at])) body += pem[at];
         if (body.empty()) return {};
-        bodies.push_back(_mv(body));
+        bodies.push_back(std::move(body));
     }
     return bodies;
 }

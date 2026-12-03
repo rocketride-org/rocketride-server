@@ -46,11 +46,11 @@ public:
     ResultQueue &operator=(ResultQueue &&) = delete;
 
     // Construct from a logical queue name
-    ResultQueue(Text name) noexcept : m_name(_mv(name)) {}
+    ResultQueue(Text name) noexcept : m_name(std::move(name)) {}
 
     // Create a result queue with threads
     ResultQueue(Text name, size_t threadCount, size_t maxDepth = 100) noexcept
-        : ResultQueue(_mv(name)) {
+        : ResultQueue(std::move(name)) {
         start(threadCount, maxDepth);
     }
 
@@ -107,7 +107,7 @@ public:
 
         // Populate the item and set its state to pending
         ASSERT(callback);
-        entry->get().callback = _mv(callback);
+        entry->get().callback = std::move(callback);
         setState(entry->get(), State::PENDING);
 
         return true;
@@ -191,7 +191,7 @@ public:
             // uncompleted entry
             if (entry.state != State::COMPLETED) break;
 
-            results.push_back(_mv(*entry.result));
+            results.push_back(std::move(*entry.result));
 
             // Set entry state to init and loop
             setState(entry, State::INIT);
@@ -213,7 +213,7 @@ public:
         stop();
 
         // Pre-reserve our flat index and entry max size
-        m_completionHandler = _mv(completionHandler);
+        m_completionHandler = std::move(completionHandler);
         m_entries.reserve(maxDepth);
         m_index.container.reserve(maxDepth);
 

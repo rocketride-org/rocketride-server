@@ -151,7 +151,7 @@ void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
     _block() {
         std::lock_guard<std::mutex> lock(m_lock);
         m_target = std::make_shared<LoaderTarget>();
-        m_target->endpoint = _mv(*endpoint);
+        m_target->endpoint = std::move(*endpoint);
     }
 }
 
@@ -179,7 +179,7 @@ void ILoader::endLoad() {
     LoaderTargetPtr target;
     _block() {
         std::lock_guard<std::mutex> lock(m_lock);
-        target = _mv(m_target);
+        target = std::move(m_target);
         m_target = {};
     }
     if (!target || !target->endpoint) return;
@@ -204,7 +204,7 @@ ILoader::~ILoader() {
     LoaderTargetPtr target;
     _block() {
         std::lock_guard<std::mutex> lock(m_lock);
-        target = _mv(m_target);
+        target = std::move(m_target);
         m_target = {};
     }
     if (!target || !target->endpoint) return;

@@ -301,7 +301,7 @@ private:
         if (!conn) return streamSetVoidPtrError(self, conn.ccode());
 
         // Grab the connection
-        self->m_conn = _mv(*conn);
+        self->m_conn = std::move(*conn);
 
         // Get the target handle to write to
         file::Path path;

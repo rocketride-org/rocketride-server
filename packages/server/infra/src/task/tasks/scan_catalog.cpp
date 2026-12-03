@@ -48,7 +48,7 @@ Error Task::ScanCatalog::packObject(const Entry &object, Text &line) noexcept {
     }
 
     // Build the result
-    json::Value result = _mv(_tj(object));
+    json::Value result = std::move(_tj(object));
 
     auto operation = Entry::OPERATION::ADD;
 

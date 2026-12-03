@@ -617,7 +617,7 @@ TEST_CASE("objstore: a connection's CA is read, and what it means on this "
     REQUIRE(!certificate.empty());
 
     const auto open = [&](json::Value fields) {
-        test::CredentialStandIn served{{{ConnectionType, _mv(fields)}}};
+        test::CredentialStandIn served{{{ConnectionType, std::move(fields)}}};
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         if (endpoint.hasCcode()) return endpoint.ccode();
@@ -630,7 +630,7 @@ TEST_CASE("objstore: a connection's CA is read, and what it means on this "
         auto fields = s3Connection(provider.url());
         fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
                                   "-----END CERTIFICATE-----\n";
-        const auto refused = open(_mv(fields));
+        const auto refused = open(std::move(fields));
         REQUIRE(refused);
         INFO(refused.message());
         REQUIRE(refused.message().find("no certificate that could be read") !=
@@ -644,7 +644,7 @@ TEST_CASE("objstore: a connection's CA is read, and what it means on this "
         // The stand-in speaks plain HTTP, so the CA is never used for a
         // handshake here: what this asserts is that naming one does not
         // stop the node reaching its store, on either platform
-        REQUIRE_NO_ERROR(open(_mv(fields)));
+        REQUIRE_NO_ERROR(open(std::move(fields)));
         REQUIRE_FALSE(provider.requests().empty());
     }
 
@@ -660,7 +660,7 @@ TEST_CASE("objstore: a connection's CA is read, and what it means on this "
         fields["verifyCertificate"] = false;
         fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
                                   "-----END CERTIFICATE-----\n";
-        const auto refused = open(_mv(fields));
+        const auto refused = open(std::move(fields));
         REQUIRE(refused);
         INFO(refused.message());
         REQUIRE(refused.message().find("CA certificate (optional)")
@@ -1620,7 +1620,7 @@ TEST_CASE("objstore: a connection that still holds the off switch meets a "
 
     rocketride::store::Path path{"photos"};
     const auto scan = [&](json::Value fields) {
-        test::CredentialStandIn served{{{ConnectionType, _mv(fields)}}};
+        test::CredentialStandIn served{{{ConnectionType, std::move(fields)}}};
         auto job = jobFor(objstoreService("source"));
         auto endpoint = sourceEndpoint(job);
         if (endpoint.hasCcode()) return endpoint.ccode();
@@ -1633,7 +1633,7 @@ TEST_CASE("objstore: a connection that still holds the off switch meets a "
         auto fields = s3Connection(tls.url());
         fields["verifyCertificate"] = false;
 
-        const auto refused = scan(_mv(fields));
+        const auto refused = scan(std::move(fields));
         REQUIRE(refused);
         INFO(refused.message());
 
@@ -1663,7 +1663,7 @@ TEST_CASE("objstore: a connection that still holds the off switch meets a "
         fields["verifyCertificate"] = false;
         fields["caCertificate"] = tls.issuerPem();
 
-        const auto answered = scan(_mv(fields));
+        const auto answered = scan(std::move(fields));
 #if ROCKETRIDE_PLAT_WIN
         // WINDOWS: this SDK build cannot apply a connection's CA at all -
         // caFile does nothing on its WinHTTP client, which the node says

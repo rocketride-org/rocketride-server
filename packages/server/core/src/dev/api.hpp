@@ -55,7 +55,7 @@ template <typename... DebugInfo>
     // error before any handler (the monitor's, or on Linux with --dumps
     // Crashpad's); a crash or a second fatality keeps it
     [[maybe_unused]] bool keepAbort = true;
-    if (!_exch(fatalityExecuting(), true)) {
+    if (!std::exchange(fatalityExecuting(), true)) {
         drainOutputForCrash();
         log::write(location, Color::Red,
                    "Fatal:", std::forward<DebugInfo>(info)..., '\n',

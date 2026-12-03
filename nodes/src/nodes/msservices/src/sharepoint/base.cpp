@@ -210,9 +210,9 @@ Error IFilterEndpoint::fetchConnection() noexcept {
     // as they are written (MsConfig::m_credentialLock says why)
     _block() {
         std::lock_guard guard{m_msConfig->m_credentialLock};
-        m_msConfig->m_connectionTenant = _mv(connectionTenant);
-        m_msConfig->m_clientId = _mv(clientId);
-        m_msConfig->m_clientSecret = _mv(clientSecret);
+        m_msConfig->m_connectionTenant = std::move(connectionTenant);
+        m_msConfig->m_clientId = std::move(clientId);
+        m_msConfig->m_clientSecret = std::move(clientSecret);
     }
     return {};
 }

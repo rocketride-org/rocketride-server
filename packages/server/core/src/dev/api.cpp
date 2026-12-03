@@ -77,7 +77,7 @@ void drainOutputForCrash() noexcept {
 
 size_t registerFatalityHandler(FatalityHandler &&handler) noexcept {
     auto slot = g_nextSlot++;
-    g_fatalityHandlers[slot] = _mv(handler);
+    g_fatalityHandlers[slot] = std::move(handler);
     return slot;
 }
 
@@ -116,10 +116,10 @@ Text createCrashDumpName(TextView extension) noexcept {
     // Include the version and build hash (if known), which helps with
     // identifying the corresponding symbols
     if (auto version = app::projectVersion())
-        components.emplace_back(_mv(version));
+        components.emplace_back(std::move(version));
 
     if (auto buildHash = app::buildHash())
-        components.emplace_back(_mv(buildHash));
+        components.emplace_back(std::move(buildHash));
 
     // Hostname
     components.emplace_back(plat::hostName());
@@ -133,7 +133,7 @@ Text createCrashDumpName(TextView extension) noexcept {
     components.emplace_back(_ts(async::processId()));
 
     // User prefix (if set)
-    if (auto p = crashDumpPrefix()) components.emplace_back(_mv(p));
+    if (auto p = crashDumpPrefix()) components.emplace_back(std::move(p));
 
     // .mdmp
     components.emplace_back(extension);

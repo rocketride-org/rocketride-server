@@ -94,7 +94,7 @@ Error init() noexcept {
     auto monitor = Factory::make<Monitor>(_location, type);
     if (!monitor) return monitor.ccode();
 
-    config::monitor() = _mv(*monitor);
+    config::monitor() = std::move(*monitor);
 
     // The App monitor's stdout carries its frames: node output on 1 and 2
     // goes through the output sink from here on, before Python starts

@@ -44,7 +44,7 @@ public:
 
     Error(const Error& errorCode, Location location) noexcept
         : Error(errorCode.m_code, location) {
-        makeChain(_mv(errorCode));
+        makeChain(std::move(errorCode));
     }
 
     template <typename... Msg>
@@ -55,16 +55,16 @@ public:
 
     Error(Error&& errorCode, Location location) noexcept
         : m_code(errorCode.m_code),
-          m_message(_mv(errorCode.m_message)),
-          m_trace(_mv(errorCode.m_trace)),
-          m_cachedWhat(_mv(errorCode.m_cachedWhat)),
-          m_chain(_mv(errorCode.m_chain)),
+          m_message(std::move(errorCode.m_message)),
+          m_trace(std::move(errorCode.m_trace)),
+          m_cachedWhat(std::move(errorCode.m_cachedWhat)),
+          m_chain(std::move(errorCode.m_chain)),
           m_location(location ? location : errorCode.m_location) {}
 
     template <typename... Msg>
     Error(Error&& errorCode, Location location, Msg&&... msg) noexcept
         : Error(errorCode.m_code, location, std::forward<Msg>(msg)...) {
-        makeChain(_mv(errorCode));
+        makeChain(std::move(errorCode));
     }
 
     bool isSet() const noexcept { return static_cast<bool>(m_code); }

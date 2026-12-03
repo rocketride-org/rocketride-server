@@ -67,12 +67,12 @@ public:
 
     ~FilePath() = default;
 
-    FilePath(FilePath &&path) noexcept { move(_mv(path)); }
+    FilePath(FilePath &&path) noexcept { move(std::move(path)); }
 
     FilePath(const FilePath &path) noexcept { copy(path); }
 
     FilePath &operator=(FilePath &&path) noexcept {
-        move(_mv(path));
+        move(std::move(path));
         return *this;
     }
 
@@ -81,7 +81,7 @@ public:
         return *this;
     }
 
-    FilePath(StrType &&path) noexcept : m_path(_mv(path)) { construct(); }
+    FilePath(StrType &&path) noexcept : m_path(std::move(path)) { construct(); }
 
     // Construct from something other then a FilePath, the goal here
     // is to do zero work besides copying a string on construction
@@ -207,13 +207,13 @@ private:
         auto first = true;
 
         for (auto &comp : comps) {
-            if (!_exch(first, false)) path.append(GenericSepChr);
+            if (!std::exchange(first, false)) path.append(GenericSepChr);
             path.append(comp);
         }
 
         if (moreComps) {
             for (auto &comp : moreComps->get()) {
-                if (!_exch(first, false)) path.append(GenericSepChr);
+                if (!std::exchange(first, false)) path.append(GenericSepChr);
                 path.append(comp);
             }
         }
@@ -628,7 +628,7 @@ private:
     auto move(FilePath &&path) noexcept {
         if (this == &path) return;
         reset();
-        m_path = _mv(path.m_path);
+        m_path = std::move(path.m_path);
         m_view = m_path;
     }
 

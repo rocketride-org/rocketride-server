@@ -53,11 +53,11 @@ public:
 
     File(const File &) = delete;
 
-    File(File &&file) noexcept { move(_mv(file)); }
+    File(File &&file) noexcept { move(std::move(file)); }
 
     File &operator=(const File &) = delete;
 
-    File &operator=(File &&file) noexcept { return move(_mv(file)); }
+    File &operator=(File &&file) noexcept { return move(std::move(file)); }
 
     Error close(bool flush = false) noexcept {
         if (flush && m_hFile) {
@@ -323,9 +323,9 @@ private:
         if (this == &file) return *this;
 
         close();
-        m_hFile = _mv(file.m_hFile);
-        m_hMap = _mv(file.m_hMap);
-        m_mappedSize = _exch(file.m_mappedSize, 0);
+        m_hFile = std::move(file.m_hFile);
+        m_hMap = std::move(file.m_hMap);
+        m_mappedSize = std::exchange(file.m_mappedSize, 0);
         return *this;
     }
 

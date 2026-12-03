@@ -59,7 +59,7 @@ ErrorOr<Context> create(const std::vector<file::Path> &paths,
         LOG(Snap, "Mapped volume mount name {} => {} => {}", path, mountPoint,
             volume);
 
-        pathMap[_mv(*volume)] = _mv(mountPoint);
+        pathMap[std::move(*volume)] = std::move(mountPoint);
     }
 
     if (auto ccode = client.startSnapset()) return ccode;
@@ -88,7 +88,7 @@ ErrorOr<Context> create(const std::vector<file::Path> &paths,
 
         // Now add it to the map, this maps Volume{GUID} =>
         // GLOBALROOT/Device/HarddiskVolumeShadowCopy18
-        auto &target = ctx.snaps[vol[0]] = _mv(snap);
+        auto &target = ctx.snaps[vol[0]] = std::move(snap);
         LOG(Snap, "Added snapshot map {} => {}", vol[0], target);
 
         // And update the mounts, this maps s:/ => Volume{GUID}
@@ -112,7 +112,7 @@ ErrorOr<Context> list(bool persist) noexcept {
     if (!snaps) return snaps.ccode();
     for (auto &&[vol, snap] : *snaps) {
         LOG(Snap, "Listed {} => {}", vol[0], snap);
-        ctx.snaps[vol[0]] = _mv(snap);
+        ctx.snaps[vol[0]] = std::move(snap);
     }
 
     if (auto ccode = buildMaps(ctx.snaps, ctx.vols, ctx.mounts)) return ccode;
@@ -133,7 +133,7 @@ Error buildMaps(const SnapMap &snaps, VolMap &vols, MountMap &mounts) noexcept {
                           snap);
         while (auto mount = scanner.next()) {
             LOG(Snap, "Adding mount {} => {}", mount, vol);
-            mounts[_mv(*mount)] = vol;
+            mounts[std::move(*mount)] = vol;
         }
     }
     return {};

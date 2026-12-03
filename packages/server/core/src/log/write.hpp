@@ -123,7 +123,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
         // If we had previously performed an in-place write,
         // write a new line since we're not an in-place write, and we
         // want to start at the right position
-        if (_exch(lastInPlaceLineLength(), 0)) write("\n");
+        if (std::exchange(lastInPlaceLineLength(), 0)) write("\n");
 
         writeHeader(header);
 
@@ -142,7 +142,7 @@ inline void writeEx(const FormatOptions &fmtOptions, Location location,
             }
 
             for (auto &&line : lines) {
-                if (header && !_exch(first, false)) {
+                if (header && !std::exchange(first, false)) {
                     if (!headerPrefix)
                         headerPrefix.emplace(
                             string::repeat(" ", header.size() + 1));

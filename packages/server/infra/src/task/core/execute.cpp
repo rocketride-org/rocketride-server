@@ -429,7 +429,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
 
     // At this point we need setup some global state from the top level options
     if (auto paths = value.lookup<config::Paths>("paths"))
-        config::paths() = _mv(paths);
+        config::paths() = std::move(paths);
 
     // Allow paths to be overridden from the command line
     if (PathsBase) config::paths() = static_cast<file::Path>(*PathsBase);
@@ -462,7 +462,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // Set the traces flags if defined
     if (levels) log::enableLevel(levels);
 
-    if (auto id = value.lookup<Text>("nodeId")) config::nodeId(false) = _mv(id);
+    if (auto id = value.lookup<Text>("nodeId")) config::nodeId(false) = std::move(id);
 
     // In case we crash, add the task id to the dump prefix. The prefix is a
     // component of a FILE NAME (the dump's, the JVM error log's), and the task
@@ -472,7 +472,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // becomes '_'
     if (auto taskId = value.lookup<Text>("taskId")) {
         Text prefix;
-        prefix = _mv(taskId);
+        prefix = std::move(taskId);
         for (auto &ch : prefix) {
             const bool fileSafe =
                 (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
@@ -480,7 +480,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
                 ch == '+' || ch == '-';
             if (!fileSafe) ch = '_';
         }
-        dev::crashDumpPrefix() = _mv(prefix);
+        dev::crashDumpPrefix() = std::move(prefix);
     }
 
     // Register the global nodeid variable too if set

@@ -30,7 +30,7 @@ template <>
 class Output<StreamPtr, AlwaysT> {
 public:
     Output(StreamPtr stream, std::optional<file::Path> path = {}) noexcept
-        : m_stream(_mv(stream)), m_path(_mv(path)) {}
+        : m_stream(std::move(stream)), m_path(std::move(path)) {}
 
     Size_t offset() const noexcept { return m_offset; }
 
@@ -66,7 +66,7 @@ template <>
 class Input<StreamPtr, AlwaysT> {
 public:
     Input(StreamPtr stream, std::optional<file::Path> path = {}) noexcept
-        : m_stream(_mv(stream)), m_path(_mv(path)) {}
+        : m_stream(std::move(stream)), m_path(std::move(path)) {}
 
     Size_t offset() const noexcept { return m_offset; }
 

@@ -32,9 +32,9 @@ public:
 
     Key(const Cipher &cipher, Buffer key, Text id = {}) noexcept
         : m_cipher(cipher),
-          m_key(_mv(key), m_cipher.keyLength()),
+          m_key(std::move(key), m_cipher.keyLength()),
           m_immutableId(_ts(immutableKeyId(m_key))),
-          m_id(_mv(id)) {
+          m_id(std::move(id)) {
         ASSERTD(m_key && m_immutableId);
 
         // Default the ID to the immutable ID
@@ -42,7 +42,7 @@ public:
     }
 
     Key(const Cipher &cipher, TextView hexKey, Text id = {}) noexcept(false)
-        : Key(cipher, hexDecode(hexKey), _mv(id)) {}
+        : Key(cipher, hexDecode(hexKey), std::move(id)) {}
 
     Key(const Key &) = default;
     Key(Key &&) = default;
@@ -70,7 +70,7 @@ public:
             APERRL_THROW(Crypto, Ec::InvalidParam, "Key is missing token");
 
         // Decrypt the key using the master key
-        return Key(engineCipher(), *engineDecrypt(token), _mv(id));
+        return Key(engineCipher(), *engineDecrypt(token), std::move(id));
     }
 
     Error __toJson(json::Value &value) const noexcept {

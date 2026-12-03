@@ -119,7 +119,7 @@ public:
     TrustBundle() = default;
     ~TrustBundle() noexcept;
 
-    TrustBundle(TrustBundle &&other) noexcept : m_path(_mv(other.m_path)) {
+    TrustBundle(TrustBundle &&other) noexcept : m_path(std::move(other.m_path)) {
         other.m_path = {};
     }
     TrustBundle &operator=(TrustBundle &&other) noexcept;
@@ -285,12 +285,12 @@ ROCKETRIDE_CORE_API SharedBinding exchangeBinding(SharedBinding binding) noexcep
 class BindingScope {
 public:
     explicit BindingScope(SharedBinding binding) noexcept
-        : m_previous(exchangeBinding(_mv(binding))) {}
+        : m_previous(exchangeBinding(std::move(binding))) {}
     explicit BindingScope(Text binding)
         : BindingScope(binding.empty()
                            ? SharedBinding{}
-                           : std::make_shared<const Text>(_mv(binding))) {}
-    ~BindingScope() noexcept { exchangeBinding(_mv(m_previous)); }
+                           : std::make_shared<const Text>(std::move(binding))) {}
+    ~BindingScope() noexcept { exchangeBinding(std::move(m_previous)); }
 
     BindingScope(const BindingScope &) = delete;
     BindingScope &operator=(const BindingScope &) = delete;

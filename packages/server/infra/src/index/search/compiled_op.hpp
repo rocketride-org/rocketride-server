@@ -30,7 +30,7 @@ struct CompiledOp : Op {
 public:
     _const auto LogLevel = Lvl::Search;
 
-    CompiledOp(const WordDbRead &db, Op &&op) noexcept(false) : Op(_mv(op)) {
+    CompiledOp(const WordDbRead &db, Op &&op) noexcept(false) : Op(std::move(op)) {
         // Validate word count
         switch (opCode) {
             case OpCode::In: {
@@ -47,7 +47,7 @@ public:
                 // Build a list of lists of case variations; a word from each
                 // list must exist in each document
                 if (auto variations = lookupWordVariations(db, uniqueWords))
-                    wordVariations = _mv(*variations);
+                    wordVariations = std::move(*variations);
                 break;
             }
 
@@ -61,7 +61,7 @@ public:
                 // Build a list of lists of case variations; a word from each
                 // list must exist in each document
                 if (auto variations = lookupWordVariations(db, words))
-                    wordVariations = _mv(*variations);
+                    wordVariations = std::move(*variations);
                 break;
 
             case OpCode::Any:
@@ -184,7 +184,7 @@ inline CompiledOps compileOps(const WordDbRead &db, Ops &&ops) noexcept(false) {
         }
 
         // Compile the op
-        CompiledOp compiledOp(db, _mv(op));
+        CompiledOp compiledOp(db, std::move(op));
 
         // Verify the simulated result stack has enough results to satisfy any
         // logical operation
@@ -201,7 +201,7 @@ inline CompiledOps compileOps(const WordDbRead &db, Ops &&ops) noexcept(false) {
         ++resultStackDepth;
 
         // Add the compiled operator
-        compiledOps.emplace_back(_mv(compiledOp));
+        compiledOps.emplace_back(std::move(compiledOp));
 
         // If the op is a Not operator, mark all of its children as not able to
         // have context

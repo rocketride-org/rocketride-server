@@ -67,7 +67,7 @@ public:
 
     // Constructs from a pre-allocated invoker object.
     explicit Callback(std::shared_ptr<InvokerBase> invoker) noexcept
-        : m_invoker(_mv(invoker)) {}
+        : m_invoker(std::move(invoker)) {}
 
     // Allocates a callback invoker object, arguments are copied.
     template <typename Func, typename... Args>
@@ -75,8 +75,8 @@ public:
         Invoker_CopiedArgs<Func, std::invoke_result_t<Func, Args...>, Args...>>
     allocateInvoker_CopyArgs(Func func, Args... args) noexcept {
         return std::make_shared<Invoker_CopiedArgs<
-            Func, std::invoke_result_t<Func, Args...>, Args...>>(_mv(func),
-                                                                 _mv(args)...);
+            Func, std::invoke_result_t<Func, Args...>, Args...>>(std::move(func),
+                                                                 std::move(args)...);
     }
 
     // Allocates a callback invoker object, arguments are perfect forwarded.
@@ -114,7 +114,7 @@ public:
     template <typename ResultT>
     ErrorOr<ResultT> result() const noexcept {
         return _call(
-            [&] { return _mv(std::any_cast<ResultT>(m_invoker->m_result)); });
+            [&] { return std::move(std::any_cast<ResultT>(m_invoker->m_result)); });
     }
 
 protected:
@@ -217,7 +217,7 @@ struct Callback::Invoker<
     Error invoke(Location location) noexcept override {
         return _callChk([&] {
             invokeInternal(m_args);
-            return _mv(std::any_cast<Error>(m_result));
+            return std::any_cast<Error>(m_result);
         });
     }
 
@@ -334,7 +334,7 @@ struct Callback::Invoker_CopiedArgs<
     Error invoke(Location location) noexcept override {
         return _callChk([&] {
             invokeInternal(m_args);
-            return _mv(std::any_cast<Error>(m_result));
+            return std::any_cast<Error>(m_result);
         });
     }
 

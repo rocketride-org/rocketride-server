@@ -38,7 +38,7 @@ ErrorOr<StreamPtr> makeStream(const Url &url) noexcept {
     if (!stream) return stream.ccode();
 
     // Convert to a shared ptr
-    StreamPtr shared = _mv(*stream);
+    StreamPtr shared = std::move(*stream);
 
     // And return it
     return shared;
@@ -83,7 +83,7 @@ ErrorOr<StreamPtr> openBufferedStream(const Url &url,
     if (!rawStream) return rawStream.ccode();
 
     // Get the stream ptr for it
-    StreamPtr rawStreamPtr = _mv(*rawStream);
+    StreamPtr rawStreamPtr = std::move(*rawStream);
 
     // Attempt the open first
     if (auto ccode = rawStreamPtr->open(url, mode)) return ccode;

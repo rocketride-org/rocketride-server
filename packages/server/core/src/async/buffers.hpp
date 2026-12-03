@@ -181,12 +181,12 @@ public:
         ASSERTD(!m_readerCurrent);
 
         if (buff.cursor && !force) {
-            m_readerCurrent = _mv(buff);
+            m_readerCurrent = std::move(buff);
             return {};
         } else {
             // Its a free buffer now so reset the cursor
             buff.resetCursor();
-            return m_free.push(_mv(buff));
+            return m_free.push(std::move(buff));
         }
     }
 
@@ -213,7 +213,7 @@ public:
                     Ec::Bug,
                     "writerPush called with an offset and force = false");
 
-            m_writerCurrent = _mv(buff);
+            m_writerCurrent = std::move(buff);
             return {};
         }
 
@@ -221,7 +221,7 @@ public:
         // consumer
         buff.resetCursor(buff.writerSizeUsed(), offset);
 
-        return m_used.push(_mv(buff));
+        return m_used.push(std::move(buff));
     }
 
     ErrorOr<Buffer> writerPop() noexcept {
@@ -238,7 +238,7 @@ public:
 
     auto cancel(Error ccode) noexcept {
         m_free.cancel(ccode);
-        m_used.cancel(_mv(ccode));
+        m_used.cancel(std::move(ccode));
         // Return error for chaining
         return ccode;
     }

@@ -37,7 +37,7 @@ namespace {
 template <typename Callback, typename Entry>
 inline decltype(auto) callbackExpand(Callback &&pred, Entry &entry) {
     if constexpr (traits::IsPairV<std::decay_t<Entry>>)
-        return pred(entry.first, _mv(entry.second));
+        return pred(entry.first, std::move(entry.second));
     else
         return pred(entry);
 };

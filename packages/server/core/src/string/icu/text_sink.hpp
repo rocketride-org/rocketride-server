@@ -46,7 +46,7 @@ public:
                 m_text += m_buffer;
                 m_buffer.clear();
             } else
-                m_text = _mv(m_buffer);
+                m_text = std::move(m_buffer);
         } else
             m_text += TextView(bytes, length);
     }
@@ -61,7 +61,7 @@ public:
         return m_buffer.data();
     }
 
-    StrType extract() noexcept { return _mv(m_text); }
+    StrType extract() noexcept { return std::move(m_text); }
 
 protected:
     StrType m_text;

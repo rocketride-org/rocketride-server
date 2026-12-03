@@ -119,11 +119,11 @@ template <class T>
 class Shared {
 public:
     Shared() = default;
-    explicit Shared(T value) : m_value(_mv(value)) {}
+    explicit Shared(T value) : m_value(std::move(value)) {}
 
     void set(T value) {
         std::lock_guard guard{m_lock};
-        m_value = _mv(value);
+        m_value = std::move(value);
     }
 
     T get() const {
@@ -705,8 +705,8 @@ struct PagedDrive {
     void answer(std::vector<test::StandInReply> answers,
                 std::map<size_t, test::StandInReply> later = {}) {
         std::lock_guard guard{lock};
-        pages = _mv(answers);
-        again = _mv(later);
+        pages = std::move(answers);
+        again = std::move(later);
     }
 
     /// How often page N was asked, read under the lock

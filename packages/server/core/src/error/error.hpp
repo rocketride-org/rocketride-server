@@ -111,7 +111,7 @@ inline void Error::makeChain(Error &&chain) noexcept {
     if (!chain) return;
 
     if (chain.m_location != m_location)
-        m_chain = std::make_shared<Error>(_mv(chain));
+        m_chain = std::make_shared<Error>(std::move(chain));
     else
         chain.reset();
 }

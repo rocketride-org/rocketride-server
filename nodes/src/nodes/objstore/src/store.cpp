@@ -75,7 +75,7 @@ Error IBaseInstance::open(Entry &entry) noexcept {
             endpoint.makeRequest<Aws::S3::Model::CreateMultipartUploadRequest>(
                 m_targetObjectUrl);
         if (!rqsOr) return rqsOr.ccode();
-        auto rqs = _mv(*rqsOr);
+        auto rqs = std::move(*rqsOr);
 
         // Send request to start multipart upload
         if (auto ccode = ensureClient()) return ccode;
@@ -156,7 +156,7 @@ Error IBaseInstance::close() noexcept {
                 Aws::S3::Model::CompleteMultipartUploadRequest>(
                 m_targetObjectUrl);
             if (!rqsOr) return rqsOr.ccode();
-            auto rqs = _mv(*rqsOr)
+            auto rqs = std::move(*rqsOr)
                            .WithUploadId(m_targetObjectUploadId)
                            .WithMultipartUpload(
                                m_targetObjectCompletedMultipartUpload);
@@ -181,7 +181,7 @@ Error IBaseInstance::close() noexcept {
                     .makeRequest<Aws::S3::Model::AbortMultipartUploadRequest>(
                         m_targetObjectUrl);
             if (!rqsOr) return rqsOr.ccode();
-            auto rqs = _mv(*rqsOr).WithUploadId(m_targetObjectUploadId);
+            auto rqs = std::move(*rqsOr).WithUploadId(m_targetObjectUploadId);
 
             // Send request to abort multipart upload
             if (auto ccode = ensureClient()) return ccode;
@@ -276,7 +276,7 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
             m_targetObjectUrl);
         if (!rqsOr) return rqsOr.ccode();
         auto rqs =
-            _mv(*rqsOr)
+            std::move(*rqsOr)
                 .WithUploadId(m_targetObjectUploadId)
                 .WithPartNumber(static_cast<int>(
                     m_targetObjectCompletedMultipartUpload.GetParts().size() +
@@ -306,7 +306,7 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
                     m_targetObjectCompletedMultipartUpload.GetParts().size() +
                     1))
                 .WithETag(res.GetResult().GetETag());
-        m_targetObjectCompletedMultipartUpload.AddParts(_mv(completedPart));
+        m_targetObjectCompletedMultipartUpload.AddParts(std::move(completedPart));
 
         m_targetObjectUploadSize += m_targetObjectDataBuffer.size();
 
@@ -335,7 +335,7 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
         auto rqsOr = endpoint.makeRequest<Aws::S3::Model::PutObjectRequest>(
             m_targetObjectUrl);
         if (!rqsOr) return rqsOr.ccode();
-        auto rqs = _mv(*rqsOr).WithContentLength(
+        auto rqs = std::move(*rqsOr).WithContentLength(
             m_targetObjectDataBuffer.size());
 
         // Set request body with current data
@@ -385,7 +385,7 @@ Error IBaseInstance::setMetadata() noexcept {
     auto grqsOr = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(
         m_targetObjectUrl);
     if (!grqsOr) return grqsOr.ccode();
-    auto grqs = _mv(*grqsOr);
+    auto grqs = std::move(*grqsOr);
     auto grqsOutcome = m_streamClient->GetObjectTagging(grqs);
 
     // tagging is not available on S3-compatible, for example on Wasabi
@@ -415,7 +415,7 @@ Error IBaseInstance::setMetadata() noexcept {
             endpoint.makeRequest<Aws::S3::Model::PutObjectTaggingRequest>(
                 m_targetObjectUrl);
         if (!prqsOr) return prqsOr.ccode();
-        auto prqs = _mv(*prqsOr).WithTagging(tagging);
+        auto prqs = std::move(*prqsOr).WithTagging(tagging);
 
         auto res = m_streamClient->PutObjectTagging(prqs);
         if (!res.IsSuccess()) {
@@ -451,7 +451,7 @@ Error IBaseInstance::isObjectUpdateNeeded() noexcept {
     auto grqsOr = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(
         m_targetObjectUrl);
     if (!grqsOr) return grqsOr.ccode();
-    auto grqs = _mv(*grqsOr);
+    auto grqs = std::move(*grqsOr);
     auto grqsOutcome = m_streamClient->GetObjectTagging(grqs);
     if (!grqsOutcome.IsSuccess()) {
         LOGT("Couldn't get tag information for the AWS object",

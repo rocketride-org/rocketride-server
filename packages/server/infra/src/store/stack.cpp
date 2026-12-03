@@ -235,7 +235,7 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
     // The head region; a cycle in it surfaces here.
     auto head = computeLifecycleOrder(connections, SOURCE, controlRoots);
     if (!head) return head.ccode();
-    regions.head = _mv(*head);
+    regions.head = std::move(*head);
 
     // ownerOf maps each region member to the root that owns its lifecycle
     // (SOURCE = the head). The head claims first; a node reached by a control
@@ -293,7 +293,7 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
         }
 
         if (!region->empty())
-            regions.control.emplace_back(rootIndex, _mv(*region));
+            regions.control.emplace_back(rootIndex, std::move(*region));
     }
 
     // A control root that owns a sub-pipeline must not itself be data-fed: its
@@ -371,7 +371,7 @@ ErrorOr<PipelineStack> computePipelineStack(
             collect("control", "classType", node.controls);
 
             byId.emplace(id, nodes.size());
-            nodes.push_back(_mv(node));
+            nodes.push_back(std::move(node));
         }
     }
 
@@ -458,7 +458,7 @@ ErrorOr<PipelineStack> computePipelineStack(
                 posInClass[u] = members.size();
                 members.push_back(u);
             }
-            classes.push_back(_mv(members));
+            classes.push_back(std::move(members));
             worklist.push(cid);
         }
 
@@ -555,7 +555,7 @@ ErrorOr<PipelineStack> computePipelineStack(
                             posInClass[v] = newMembers.size();
                             newMembers.push_back(v);
                         }
-                        classes.push_back(_mv(newMembers));
+                        classes.push_back(std::move(newMembers));
                         worklist.push(newColor);
                     }
                 } else {
@@ -580,7 +580,7 @@ ErrorOr<PipelineStack> computePipelineStack(
                             posInClass[v] = kept.size();
                             kept.push_back(v);
                         }
-                        classes[oldColor] = _mv(kept);
+                        classes[oldColor] = std::move(kept);
                     }
 
                     if (hasUntouched) {
@@ -592,7 +592,7 @@ ErrorOr<PipelineStack> computePipelineStack(
                             color[v] = newColor;
                             posInClass[v] = idx;
                         }
-                        classes.push_back(_mv(untouchedMembers));
+                        classes.push_back(std::move(untouchedMembers));
                         worklist.push(newColor);
                     }
                     for (size_t m = 0; m < groups.size(); ++m) {
@@ -608,7 +608,7 @@ ErrorOr<PipelineStack> computePipelineStack(
                             posInClass[v] = newMembers.size();
                             newMembers.push_back(v);
                         }
-                        classes.push_back(_mv(newMembers));
+                        classes.push_back(std::move(newMembers));
                         worklist.push(newColor);
                     }
                 }
@@ -677,7 +677,7 @@ ErrorOr<PipelineStack> computePipelineStack(
         std::vector<std::string> dfsStack;
         dfsStack.push_back(startId);
         while (!dfsStack.empty()) {
-            std::string fromId = _mv(dfsStack.back());
+            std::string fromId = std::move(dfsStack.back());
             dfsStack.pop_back();
             if (!walked.insert(fromId).second) continue;
             add(fromId);
@@ -749,7 +749,7 @@ ErrorOr<PipelineStack> computePipelineStack(
                 wire(node.controls, entry.controls);
             }
         }
-        stack.components.push_back(_mv(entry));
+        stack.components.push_back(std::move(entry));
     }
 
     // Step 5: the shape hash over the ordered (provider, inputs, controls)
@@ -762,20 +762,20 @@ ErrorOr<PipelineStack> computePipelineStack(
             json::Value pair(json::arrayValue);
             pair.append(edge.first);
             pair.append(edge.second.c_str());
-            inputs.append(_mv(pair));
+            inputs.append(std::move(pair));
         }
         json::Value controls(json::arrayValue);
         for (const auto &edge : entry.controls) {
             json::Value pair(json::arrayValue);
             pair.append(edge.first);
             pair.append(edge.second.c_str());
-            controls.append(_mv(pair));
+            controls.append(std::move(pair));
         }
         json::Value row(json::arrayValue);
         row.append(entry.provider.c_str());
-        row.append(_mv(inputs));
-        row.append(_mv(controls));
-        shape.append(_mv(row));
+        row.append(std::move(inputs));
+        row.append(std::move(controls));
+        shape.append(std::move(row));
     }
     const auto &mocks = pipeline["avoidMocks"];
     bool avoidMocks = false;
@@ -794,7 +794,7 @@ ErrorOr<PipelineStack> computePipelineStack(
     }
     json::Value identity(json::arrayValue);
     identity.append(avoidMocks);
-    identity.append(_mv(shape));
+    identity.append(std::move(shape));
     stack.hash = hashOf(identity.stringify());
 
     return stack;
@@ -966,8 +966,8 @@ Error IServiceEndpoint::buildConnections() noexcept {
 
     auto regions = computeLifecycleRegions(connections, invoked, nodeLabels);
     if (!regions) return regions.ccode();
-    lifecycleOrder = _mv(regions->head);
-    controlLifecycleOrders = _mv(regions->control);
+    lifecycleOrder = std::move(regions->head);
+    controlLifecycleOrders = std::move(regions->control);
 
     // And done
     return {};
@@ -1125,14 +1125,14 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
     // Grab the logical endpoint type
     Text logicalEndpoint;
     if (auto res = getLogicalType(config.serviceConfig))
-        logicalEndpoint = _mv(*res);
+        logicalEndpoint = std::move(*res);
     else
         return res.ccode();
 
     // Grab the physical endpoint type
     Text physicalEndpoint;
     if (auto res = getPhysicalType(config.serviceConfig))
-        physicalEndpoint = _mv(*res);
+        physicalEndpoint = std::move(*res);
     else
         return res.ccode();
 

@@ -32,7 +32,7 @@ public:
     using BackingT = file::stream::Stream<StreamT>;
 
     Input(const BackingT &backing, std::optional<file::Path> path = {}) noexcept
-        : m_backing(backing), m_path(_mv(path)) {}
+        : m_backing(backing), m_path(std::move(path)) {}
 
     void setOffset(uint64_t offset) const noexcept(false) {
         m_backing.get().setOffset(offset);
@@ -76,7 +76,7 @@ public:
     using BackingT = file::stream::Stream<StreamT>;
 
     Output(BackingT &backing, std::optional<file::Path> path = {}) noexcept
-        : m_backing(backing), m_path(_mv(path)) {}
+        : m_backing(backing), m_path(std::move(path)) {}
 
     uint64_t offset() const noexcept(false) { return m_backing.get().offset(); }
 

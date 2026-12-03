@@ -126,7 +126,7 @@ Text liveCertificate() {
     const auto *path = std::getenv("RR_LIVE_AZURITE_CA");
     if (!path) return {};
     auto text = file::fetchString(file::Path{Text{path}});
-    return text ? _mv(*text) : Text{};
+    return text ? std::move(*text) : Text{};
 }
 
 //-------------------------------------------------------------------------

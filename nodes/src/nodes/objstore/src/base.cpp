@@ -261,7 +261,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // roots, or none for the SDK's own trust (egress::connectionTrust)
     auto trusted = egress::connectionTrust(*fields);
     if (!trusted) return trusted.ccode();
-    std::optional<egress::TrustBundle> held = _mv(*trusted);
+    std::optional<egress::TrustBundle> held = std::move(*trusted);
 
     // WHETHER caFile CAN BE APPLIED, decided here rather than inside the
     // lambda below: _call is a macro, so the whole lambda is one of its
@@ -375,7 +375,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
                                        std::string{secretAccessKey},
                                        std::string{sessionToken}};
         std::shared_ptr<Aws::S3::S3Client> client = Aws::MakeShared<Aws::S3::S3Client>(
-            AllocTag, _mv(keys), clientCfg,
+            AllocTag, std::move(keys), clientCfg,
             Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
             /*useVirtualAddressing*/ false);
 
@@ -392,7 +392,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
         if (held) {
             auto pair = std::make_shared<
                 std::pair<std::shared_ptr<Aws::S3::S3Client>, egress::TrustBundle>>(
-                _mv(client), _mv(*held));
+                std::move(client), std::move(*held));
             return std::shared_ptr<Aws::S3::S3Client>(pair, pair->first.get());
         }
         return client;
@@ -424,7 +424,7 @@ Error IBaseInstance::ensureClient() noexcept {
     auto clientOr = getClient(endpoint.config);
     if (!clientOr) return clientOr.ccode();
 
-    m_streamClient = _mv(*clientOr);
+    m_streamClient = std::move(*clientOr);
 
     return {};
 }

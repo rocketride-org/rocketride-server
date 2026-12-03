@@ -42,7 +42,7 @@ public:
             Callback &&cb) noexcept
         : ChildOf<Executor>(executor),
           RunCtx(location, name),
-          m_callback(_mv(cb)) {
+          m_callback(std::move(cb)) {
         LOGTL(m_location, "Constructed");
     }
 
@@ -135,7 +135,7 @@ private:
 
         m_state = state;
         if (ccode)
-            m_ccode = _mv(*ccode);
+            m_ccode = std::move(*ccode);
         else if (state == ItemState::Complete)
             m_ccode = {};
 
