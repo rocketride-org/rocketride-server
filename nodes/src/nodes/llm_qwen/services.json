@@ -1013,7 +1013,10 @@
 				"notIn": [
 					"https://dashscope-us.aliyuncs.com/compatible-mode/v1",
 					"https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-					"https://dashscope.aliyuncs.com/compatible-mode/v1"
+					"https://dashscope.aliyuncs.com/compatible-mode/v1",
+					"https://dashscope-us.aliyuncs.com:443/compatible-mode/v1",
+					"https://dashscope-intl.aliyuncs.com:443/compatible-mode/v1",
+					"https://dashscope.aliyuncs.com:443/compatible-mode/v1"
 				],
 				"message": "this node now reaches only DashScope's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			}

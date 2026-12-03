@@ -817,6 +817,11 @@ def test_a_named_url_never_carries_its_credentials():
         ('http://token@gpu.lan:8000/v1', 'http://gpu.lan:8000/v1'),
         ('https://host.example/v1', 'https://host.example/v1'),
         ('${ROCKETRIDE_SERVER_URL}', '${ROCKETRIDE_SERVER_URL}'),
+        # URL-like but unparsable (an unmatched bracket; userinfo or a query with no scheme
+        # and host): what in it is a secret cannot be told, so a fixed marker is named
+        ('https://user:secret@[::1/v1?key=sk-123#part', '(a URL that could not be parsed; open the pipe to see it)'),
+        ('user:secret@host.example/v1', '(a URL that could not be parsed; open the pipe to see it)'),
+        ('host.example/v1?key=sk-123', '(a URL that could not be parsed; open the pipe to see it)'),
     ):
         result, _ = _provider({'model': 'm', 'base_url': stored}, **rules)
         messages = [w['message'] for w in result.warnings]

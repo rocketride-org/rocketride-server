@@ -349,7 +349,11 @@ def _named_value(value: Any) -> str:
 
     The message is shown to the person and may be logged, so a URL loses its
     userinfo, query and fragment (``https://user:secret@host/v1?key=x`` is
-    named ``https://host/v1``); any other value is named as written.
+    named ``https://host/v1``). A value that is URL-like but cannot be parsed
+    as one (an unmatched ``[``, or userinfo or a query with no scheme and
+    host) is named by a fixed marker instead, since what in it is a secret
+    cannot be told. Any other value (a region, a ``${...}``) is named as
+    written.
 
     Args:
         value: The stored value.
@@ -361,10 +365,16 @@ def _named_value(value: Any) -> str:
     try:
         parts = urlsplit(text)
     except ValueError:
-        return text
+        return _UNPARSABLE_URL
     if parts.scheme and parts.netloc:
         return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+    if '@' in text or '?' in text or '#' in text:
+        return _UNPARSABLE_URL
     return text
+
+
+#: What a warning names in place of a URL-like value that cannot be parsed (and so cannot be redacted).
+_UNPARSABLE_URL = '(a URL that could not be parsed; open the pipe to see it)'
 
 
 def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List[Any]:

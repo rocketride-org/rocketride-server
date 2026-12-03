@@ -77,6 +77,8 @@ def test_an_old_pipe_names_the_region_it_used_too():
         'https://dashscope.aliyuncs.com/compatible-mode/v1',
         'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/',
         ' HTTPS://DASHSCOPE-US.ALIYUNCS.COM/compatible-mode/v1 ',
+        # The explicit HTTPS port is the same endpoint
+        'https://dashscope-intl.aliyuncs.com:443/compatible-mode/v1',
     ],
 )
 def test_a_dashscope_endpoint_converts_and_is_named(url):
