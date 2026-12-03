@@ -1058,6 +1058,21 @@ def test_an_allow_rule_holds_on_every_structural_reading_as_well_as_on_the_raw_p
     assert rules.matcher(('b',)).permits(GET, '/b/x/a', _headers(), [], (), ())
     # raw matches ^/b/x, but a router resolves it to /b/y: not allowed
     assert not rules.matcher(('b',)).permits(GET, '/b/x/../y', _headers(), [], (), ('/b/y',))
+    # an escaped dot segment is a dot segment to a router that decodes first: a narrower allow holds against it
+    narrow = parse_type(
+        'acme',
+        bearer(
+            'https://store.example.com',
+            names=('apikey',),
+            scoped=True,
+            allow=[{'url': '^/($scopes)/x(/|$)'}],
+            objectPaths=['/{scope}/{object*}'],
+        ),
+    )
+    check_request(narrow, ('b',), GET, '/b/x/a', _headers())
+    for path in ('/b/x/%2E%2E/y', '/b/x/%2e%2e/y', '/b/x/%252E%252E/y', '/b/x/.%2E/y', '/b/x/%2E./y'):
+        with pytest.raises(Refused):
+            check_request(narrow, ('b',), GET, path, _headers())
     # Cloud Storage's one-segment name keeps its %2F escaped in the structural reading, so it still matches
     gcs = _shipped('google_storage')
     check_request(gcs, ('photos',), GET, '/storage/v1/b/photos/o/a%2F..%2Fb.txt', _headers())

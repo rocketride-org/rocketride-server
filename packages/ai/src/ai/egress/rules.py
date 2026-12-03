@@ -793,14 +793,35 @@ def worst_reading(path: str, merged: bool = False) -> str:
     return _resolved(_SLASHES.sub('/', text) if merged else text)
 
 
+def _dot_segment(segment: str) -> str:
+    """
+    A path segment as a dot segment when it decodes (once or more, any case) to ``.`` or ``..``; else as it is.
+
+    Args:
+        segment: One raw segment.
+
+    Returns:
+        ``.``, ``..``, or the segment unchanged.
+    """
+    text = segment
+    while True:
+        decoded = unquote(text, encoding='latin-1')
+        if decoded == text:
+            break
+        text = decoded
+    return text if text in ('.', '..') else segment
+
+
 def structural_readings(path: str) -> Tuple[str, ...]:
     """
     A raw path as a router reads its structure, its escapes left as they are: dots resolved, slashes kept and merged.
 
     An allow rule must hold on each of these as well as on the raw path: an
     object-level allow (``^/($scopes)/.``) reading ``/photos/a/..`` raw would
-    let through what a router reads as ``/photos/``, the bucket itself. Escapes
-    stay escaped here, so a name's ``%2F`` is still one segment
+    let through what a router reads as ``/photos/``, the bucket itself. A
+    segment that decodes to ``.`` or ``..`` (``%2E%2E``, any case, single or
+    repeated escaping) is resolved as one; every other escape stays escaped
+    here, so a name's ``%2F`` is still one segment
     (Cloud Storage's ``^.../o/[^/]+$``); the escaped spellings are judged by
     :func:`object_path_verdict` on :func:`worst_reading`.
 
@@ -810,7 +831,9 @@ def structural_readings(path: str) -> Tuple[str, ...]:
     Returns:
         The readings, each once, the path itself left out.
     """
-    text = path.replace('\\', '/')
+    # A segment that decodes to "." or ".." (%2E%2E, %2e., %252E%252E) is a dot segment to a router that
+    # decodes before it resolves; any other escape stays as it is (a one-segment name's %2F included)
+    text = '/'.join(_dot_segment(segment) for segment in path.replace('\\', '/').split('/'))
     found = []
     for reading in (_resolved(text), _resolved(_SLASHES.sub('/', text))):
         if reading != path and reading not in found:
