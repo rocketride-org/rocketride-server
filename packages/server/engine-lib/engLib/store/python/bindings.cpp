@@ -1534,10 +1534,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // parent instance is serving; a tree is never named by its id from
         // Python, so a node joins only a tree it holds an instance of, and
         // only while that instance's binding lasts (R325)
+        // The pipe comes back as a handle held to the new binding (R351): a
+        // kept sub-pipe used after its putPipe() acts for no caller, as a
+        // node's own handle does
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
-               py::object parentObject) -> IServiceFilterInstance & {
+               py::object parentObject) -> py::object {
                 // The tree to join, read off the parent; 0 starts one
                 const uint64_t traceId = parentTree(parentObject);
 
@@ -1564,24 +1567,42 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 if (refusal) throw *refusal;
                 if (!result) throw result.ccode();
 
-                // Get the ServicePipe
+                // The pipe, held to the binding just stamped onto it
                 auto pipe = *result;
-
-                // Return a reference to it
-                return *pipe;
+                return makeBoundInstance(pipe.get(), pipe->generation.load());
             },
-            py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
-            py::return_value_policy::reference)
+            py::arg("traceLevel") = py::none(), py::arg("parent") = py::none())
 
         .PYBIND_FUNCTION(
             putPipe,
-            [](IServiceEndpoint &self, IServiceFilterInstance &pipe) -> void {
+            [](IServiceEndpoint &self, py::object pipeObject) -> void {
+                // The pipe to give back: a handle getPipe() returned, while
+                // its binding lasts (given back once, its slot may already
+                // serve another caller, whose binding this would end), or a
+                // raw pipe
+                ServicePipe pipe;
+                if (py::isinstance<BoundInstance>(pipeObject)) {
+                    const auto &bound =
+                        pipeObject.cast<const BoundInstance &>();
+                    auto instance = bound.state->instance.lock();
+                    if (!bound.state->live(instance.get()))
+                        throw APERR(Ec::InvalidCommand,
+                                    "putPipe: this pipe was already put back; "
+                                    "its slot may be serving another call");
+                    pipe = instance->pipe;
+                } else if (py::isinstance<IServiceFilterInstance>(pipeObject)) {
+                    pipe = pipeObject.cast<IServiceFilterInstance &>().pipe;
+                } else {
+                    throw py::type_error(
+                        "putPipe: pipe must be a pipe getPipe returned");
+                }
+
                 // Return the pipe to the endpoint for reuse, letting others
                 // run meanwhile; a binding's teardown failure (an endInstance
                 // that raised) is this call's error, like getPipe's
                 auto ccode = [&] {
                     engine::python::UnlockPython unlock;
-                    return self.putPipe(pipe.pipe);
+                    return self.putPipe(pipe);
                 }();
                 if (ccode) throw ccode;
             })

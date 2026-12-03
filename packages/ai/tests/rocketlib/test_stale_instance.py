@@ -411,6 +411,51 @@ loader.endLoad()
     assert any('the pipe is quarantined until it ends' in line for line in lines)
 
 
+def test_a_sub_pipe_kept_past_its_put_acts_for_no_caller(tmp_path):
+    """
+    A pipe from getPipe is held to its binding: kept and used after putPipe, or put back twice, it is refused (R351, item 4a).
+
+    Before, getPipe returned the slot's raw pipe: a kept one wrote into
+    whichever binding the slot served next, and a second putPipe ended that
+    other caller's binding.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+from rocketlib import getObject
+
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+pipe = target.getPipe('none')
+print(f'TYPE {type(pipe).__name__}', flush=True)
+pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+case('inside-write', lambda: pipe.writeText('inside'))
+pipe.close()
+target.putPipe(pipe)
+case('kept-write', lambda: pipe.writeText('stale'))
+case('put-twice', lambda: target.putPipe(pipe))
+second = target.getPipe('none')
+second.open(getObject(obj={'url': 'discord://1/3', 'name': 'two'}))
+case('kept-after-reuse', lambda: pipe.writeText('stale'))
+case('put-the-other-callers', lambda: target.putPipe(pipe))
+case('second-write', lambda: second.writeText('second'))
+second.close()
+target.putPipe(second)
+loader.endLoad()
+""",
+        check=True,
+    )
+    assert next(line for line in lines if line.startswith('TYPE ')) == 'TYPE IBoundInstance'
+    assert _case(lines, 'inside-write') == 'written'
+    assert _case(lines, 'kept-write') == 'refused RuntimeError'
+    assert _case(lines, 'kept-after-reuse') == 'refused RuntimeError'
+    for name in ('put-twice', 'put-the-other-callers'):
+        assert _case(lines, name).startswith('refused '), name
+    # The refused put did not end the caller now on the slot
+    assert _case(lines, 'second-write') == 'written'
+
+
 # ---------------------------------------------------------------------------
 # The handle carries the instance's API, member for member
 # ---------------------------------------------------------------------------
