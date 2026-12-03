@@ -27,3 +27,6 @@ pre-commit:
     ruff-format:
       glob: '**/*.py'
       run: ruff format --check {staged_files}
+    clang-format:
+      glob: '**/*.{h,hpp,c,cc,cpp,ipp,inl}'
+      run: clang-format --dry-run --Werror {staged_files}
