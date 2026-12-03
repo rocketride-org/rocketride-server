@@ -138,6 +138,9 @@ _ESCAPE = re.compile(r'%([0-9A-Fa-f]{2})')
 #: routes, so a deny rule reads the path with them decoded as well (R337).
 _UNRESERVED = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~')
 
+#: A run of slashes, which a router may merge into one before it resolves dots.
+_SLASHES = re.compile(r'/{2,}')
+
 #: A literal segment of an object path template (``objectPaths``).
 _LITERAL_SEGMENT = re.compile(r'[A-Za-z0-9._~-]+')
 
@@ -760,17 +763,22 @@ def _resolved(path: str) -> str:
     return '/' + '/'.join(out)
 
 
-def worst_reading(path: str) -> str:
+def worst_reading(path: str, merged: bool = False) -> str:
     """
     A raw path as the most lenient router could read it: decoded until nothing changes, ``\\`` as ``/``, dots resolved.
 
     The reading an object path's scope must survive (R261): whichever way a
     store's router reads an object name (escapes decoded once or more, a
-    backslash as a separator, dot segments resolved), it cannot reach
-    another bucket. A deny rule reads it too, so an escape cannot dodge one.
+    backslash as a separator, runs of slashes merged or kept, dot segments
+    resolved), it cannot reach another bucket. A deny rule reads it too, so
+    an escape cannot dodge one.
 
     Args:
         path: The raw path, from its first ``/``, without the query.
+        merged: Merge each run of slashes into one before the dots are
+            resolved, as nginx's ``merge_slashes`` and many gateways in
+            front of a store do: ``/b/a//../../x`` is ``/x`` so read, where
+            kept it is ``/b/x``.
 
     Returns:
         The reading; its characters are the bytes the escapes stood for, read as latin-1.
@@ -781,16 +789,18 @@ def worst_reading(path: str) -> str:
         if decoded == text:
             break
         text = decoded
-    return _resolved(text.replace('\\', '/'))
+    text = text.replace('\\', '/')
+    return _resolved(_SLASHES.sub('/', text) if merged else text)
 
 
 def _climbs(name: str) -> bool:
     """
     Whether an object's name, read as the most lenient router reads it, steps above its own root with ``..``.
 
-    Decoded until nothing changes, ``\\`` read as ``/``: ``../x``,
-    ``a/../../x`` and ``../b/x`` (out of the root and back in) climb;
-    ``a/../b`` and ``a//..`` do not (an empty segment is one a ``..`` takes).
+    Decoded until nothing changes, ``\\`` read as ``/``, and an empty
+    segment no level at all (a router may merge slashes before it resolves
+    dots): ``../x``, ``a/../../x``, ``../b/x`` (out of the root and back
+    in) and ``a//../../x`` climb; ``a/../b`` and ``a//..`` do not.
 
     Args:
         name: The raw name after its scope (and the template's literals).
@@ -810,7 +820,7 @@ def _climbs(name: str) -> bool:
             if depth == 0:
                 return True
             depth -= 1
-        elif segment != '.':
+        elif segment not in ('.', ''):
             depth += 1
     return False
 
@@ -891,12 +901,13 @@ class ObjectVerdict:
             :func:`path_ambiguity` judges it whole.
         refusal: Why it is refused, a sentence's start naming the reason;
             None when it may go on.
-        reading: Its :func:`worst_reading`, which a deny rule reads as well.
+        readings: Its :func:`worst_reading` with slashes kept and merged,
+            which a deny rule reads as well.
     """
 
     fits: bool
     refusal: Optional[str] = None
-    reading: str = ''
+    readings: Tuple[str, ...] = ()
 
 
 def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict:
@@ -909,10 +920,12 @@ def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict
     decoded, is a target :func:`usable_target` takes and holds no ``%``
     (``%24root`` is ``$root``); nothing before it is escaped. The name is
     refused only for an escaped NUL, a ``%`` that starts no escape, and a
-    climb: under :func:`worst_reading` the path must still start with the
-    same literal segments and scope, and no ``..`` in the name may step above
-    the name's own root (:func:`_climbs`: ``../x``, ``a/../../x``, ``../b/x``
-    and their escaped spellings climb; ``a/../b`` and ``a%2F..%2Fb`` do not).
+    climb: under :func:`worst_reading`, with slashes kept and with them
+    merged (a router may merge them before it resolves dots), the path must
+    still start with the same literal segments and scope, and no ``..`` in
+    the name may step above the name's own root (:func:`_climbs`: ``../x``,
+    ``a/../../x``, ``../b/x``, ``a//../../x`` and their escaped spellings
+    climb; ``a/../b`` and ``a%2F..%2Fb`` do not).
 
     Args:
         path: The raw path, from its first ``/``, without the query.
@@ -934,7 +947,7 @@ def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict
         name = '/'.join(segments[name_at:])
         if not name:
             continue
-        reading = worst_reading(path)
+        readings = (worst_reading(path), worst_reading(path, merged=True))
 
         # The scope: one decoding is all a router can make of it
         scope = segments[scope_at]
@@ -944,25 +957,26 @@ def object_path_verdict(path: str, paths: Sequence[ObjectPath]) -> ObjectVerdict
                 True,
                 'The bucket segment is empty, a dot segment, or holds a "/", "\\", "%" or '
                 'control character once decoded',
-                reading,
+                readings,
             )
 
         # The name: forwarded as it was sent, refused only where no store or router can be trusted with it
         if _BAD_PERCENT.search(name):
             return ObjectVerdict(
-                True, 'The object name holds a "%" that starts no escape (a "%" is written %25)', reading
+                True, 'The object name holds a "%" that starts no escape (a "%" is written %25)', readings
             )
-        if '\x00' in reading:
+        if any('\x00' in reading for reading in readings):
             return ObjectVerdict(
-                True, 'The object name holds an escaped NUL (%00), which no store takes in a name', reading
+                True, 'The object name holds an escaped NUL (%00), which no store takes in a name', readings
             )
         # The prefix as the reading holds it: the literals are bare, the scope decoded once (it holds no % after)
         fixed = '/'.join([*segments[:scope_at], once, *segments[scope_at + 1 : name_at]]) + '/'
-        if not reading.startswith(fixed) or _climbs(name):
+        # On both readings, slashes kept and merged: a router of either kind must find the same bucket
+        if any(not reading.startswith(fixed) for reading in readings) or _climbs(name):
             return ObjectVerdict(
-                True, "The object name climbs above its bucket with '..'; such a name cannot be sent safely", reading
+                True, "The object name climbs above its bucket with '..'; such a name cannot be sent safely", readings
             )
-        return ObjectVerdict(True, None, reading)
+        return ObjectVerdict(True, None, readings)
     return ObjectVerdict(False)
 
 
