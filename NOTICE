@@ -22,7 +22,6 @@ Key dependencies and their licenses:
     - ICU (Unicode License)
     - cpprestsdk (MIT)
     - tinyxml2 (Zlib)
-    - replxx (BSD-2-Clause)
     - range-v3 (BSL-1.0)
     - date (MIT)
     - FastPFor (Apache-2.0)
