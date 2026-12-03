@@ -327,7 +327,10 @@ static Text reversedRange(const std::string &pattern) {
             const auto start = at;
             std::optional<uint32_t> low, high;
             at = classMember(pattern, at, low);
-            if (at + 1 >= pattern.size() || pattern[at] != '-' ||
+
+            // A member with no value starts no range: its "-" is itself, and
+            // the next member may start one
+            if (!low || at + 1 >= pattern.size() || pattern[at] != '-' ||
                 pattern[at + 1] == ']')
                 continue;
             at = classMember(pattern, at + 1, high);

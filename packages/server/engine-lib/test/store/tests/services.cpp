@@ -2522,6 +2522,8 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"(^/c/[a]/[z-a])", "z-a"},
             // A named element's "]" does not end the class
             {R"(^/c/[[:alpha:]z-a])", "z-a"},
+            // ... and a member with no value starts no range
+            {R"(^/c/[[:alpha:]-z-a])", "z-a"},
         };
         for (const auto &[pattern, range] : reversed) {
             INFO(pattern);
