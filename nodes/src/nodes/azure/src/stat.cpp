@@ -39,10 +39,11 @@ namespace engine::store::filter::azure {
 ///		ErrorOr<bool>
 ///         - where
 ///             Error if there are some errors
-///             true  if the blob is gone: the storage account's own 404,
-///             and nothing else (providerNotFound); false if it exists. A
-///             refusal (the proxy's, or a 401 or 403), any other status and
-///             a transport failure are errors, never a deletion
+///             true  if the blob is gone: the storage account's own 404
+///             for the blob, its container there (blobGone), and nothing
+///             else; false if it exists. A missing container, a refusal
+///             (the proxy's, or a 401 or 403), any other status and a
+///             transport failure are errors, never a deletion
 //---------------------------------------------------------------------
 ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     LOGT("Checking existence of Azure object '{}'", object.fileName());
@@ -66,7 +67,7 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
                    pathName);
         return false;
     } catch (const Azure::Core::RequestFailedException &failure) {
-        if (providerNotFound(failure)) {
+        if (endpoint.blobGone(failure, *blobContainerClient)) {
             MONERR(warning, Ec::Warning,
                    "Azure blob check for existance: blob '", pathName,
                    "' doesn't exist");

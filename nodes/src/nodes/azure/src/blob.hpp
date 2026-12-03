@@ -305,6 +305,18 @@ public:
     }
 
     //-----------------------------------------------------------------
+    /// Whether a failed request says the blob itself is gone (and only
+    /// that is a deletion): a 404 from the storage account, not the
+    /// proxy, whose error code is BlobNotFound, or that carries no code
+    /// while its container is there. A missing container (a deleted,
+    /// renamed or mistyped one: ContainerNotFound) is an error, or every
+    /// blob in it would read as deleted
+    //-----------------------------------------------------------------
+    bool blobGone(
+        const Azure::Core::RequestFailedException &failure,
+        const Azure::Storage::Blobs::BlobContainerClient &container) noexcept;
+
+    //-----------------------------------------------------------------
     /// Request Policies
     //-----------------------------------------------------------------
     ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
@@ -356,6 +368,14 @@ private:
     std::unordered_map<Text,
                        Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
         m_accessPolicies;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Whether each container is there, by its URL, as blobGone found
+    ///		it: asked once per container for the endpoint's life, and only
+    ///		when a 404 carried no error code
+    //-----------------------------------------------------------------
+    std::unordered_map<std::string, bool> m_containerThere;
 };
 
 //-------------------------------------------------------------------------

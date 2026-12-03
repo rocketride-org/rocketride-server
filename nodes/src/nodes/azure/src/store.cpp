@@ -310,14 +310,15 @@ Error IFilterInstance::isObjectUpdateNeeded() noexcept {
             _location, "Checking for changes Azure object", [&]() -> Error {
                 auto blob = blobContainerClient->GetBlobClient(pathName);
 
-                // Only the storage account's own 404 says the blob is not
-                // there to replace; a refusal or a transport failure fails
-                // this object (providerNotFound), as a skip marks it
+                // Only the storage account's own 404 for the blob says it is
+                // not there to replace (blobGone); a missing container, a
+                // refusal or a transport failure fails this object, as a
+                // skip marks it
                 Azure::Storage::Blobs::Models::BlobProperties blobValues;
                 try {
                     blobValues = blob.GetProperties().Value;
                 } catch (const Azure::Core::RequestFailedException &failure) {
-                    if (!providerNotFound(failure)) {
+                    if (!endpoint.blobGone(failure, *blobContainerClient)) {
                         currentEntry->completionCode(requestError(
                             _location, "Checking the Azure blob", failure));
                         return {};

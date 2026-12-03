@@ -66,10 +66,12 @@ The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment
 The Blob client retries a timeout, a throttle (429) or a server error (500,
 502, 503, 504) up to three times; a proxy refusal (400 or 403) fails at once.
 
-Only the storage account's own 404 reads as a blob that is gone. A refusal (the
-proxy's, which it marks with `x-rr-proxy: refused`, or a 401 or 403), any other
-status and a transport failure are errors, never a deletion, so nothing that
-syncs deletions acts on files that are still there.
+Only the storage account's own 404 for the blob reads as a blob that is gone:
+error code `BlobNotFound`, or no code while the blob's container is there (asked
+once per container). A missing container (`ContainerNotFound`: deleted, renamed
+or mistyped), a refusal (the proxy's, which it marks with `x-rr-proxy: refused`,
+or a 401 or 403), any other status and a transport failure are errors, never a
+deletion, so nothing that syncs deletions acts on files that are still there.
 
 Under Kubernetes the hop to the proxy is TLS, and the node trusts the proxy's CA
 bundle. The Blob client can trust exactly one certificate, so a bundle of more

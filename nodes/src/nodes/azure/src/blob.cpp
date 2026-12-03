@@ -217,6 +217,62 @@ IFilterEndpoint::clientOptions(
     return options;
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a failed request says the blob itself is gone. Azure names
+///		a 404's cause in x-ms-error-code, a HEAD's included (the SDK reads
+///		it into ErrorCode): BlobNotFound is the blob gone, ContainerNotFound
+///		(or any other code) is not. A 404 with no code is decided by the
+///		container: one GetProperties per container for the endpoint's
+///		life, cached, and only a container that answered is there. Any
+///		doubt reads as not gone, so the caller reports an error
+///	@param[in]	failure
+///		The SDK's exception
+///	@param[in]	container
+///		The blob's container
+//-------------------------------------------------------------------------
+bool IFilterEndpoint::blobGone(
+    const Azure::Core::RequestFailedException &failure,
+    const Azure::Storage::Blobs::BlobContainerClient &container) noexcept {
+    // The storage account's own 404, never the proxy's
+    if (!providerNotFound(failure)) return false;
+
+    // Its code, when it gave one
+    if (failure.ErrorCode == "BlobNotFound") return true;
+    if (!failure.ErrorCode.empty()) return false;
+
+    // No code: the blob is gone only if its container is there
+    std::string key;
+    try {
+        key = container.GetUrl();
+    } catch (...) {
+        return false;
+    }
+    {
+        auto lock = m_lock.lock();
+        auto known = m_containerThere.find(key);
+        if (known != m_containerThere.end()) return known->second;
+    }
+
+    bool there = false;
+    bool decided = false;
+    try {
+        container.GetProperties();
+        there = decided = true;
+    } catch (const Azure::Core::RequestFailedException &probe) {
+        // Only the account's own 404 decides the container is not there; a
+        // refusal or a failure decides nothing, and is asked again
+        decided = providerNotFound(probe);
+    } catch (...) {
+    }
+
+    if (decided) {
+        auto lock = m_lock.lock();
+        m_containerThere[key] = there;
+    }
+    return there;
+}
+
 //-----------------------------------------------------------------
 /// @details
 ///		Make static, finalized configs

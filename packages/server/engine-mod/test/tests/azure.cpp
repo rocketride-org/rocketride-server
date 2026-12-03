@@ -112,6 +112,8 @@ std::vector<std::pair<Text, Text>> blobHeaders() {
             {"x-ms-request-server-encrypted", "true"},
             {"x-ms-lease-state", "available"},
             {"x-ms-lease-status", "unlocked"},
+            {"x-ms-has-immutability-policy", "false"},
+            {"x-ms-has-legal-hold", "false"},
             {"x-ms-request-id", "00000000-0000-0000-0000-000000000001"},
             {"x-ms-version", "2026-06-06"}};
 }
@@ -656,7 +658,9 @@ TEST_CASE(
         }
     }
 
-    SECTION("only the storage account's own 404 is a deleted blob") {
+    SECTION(
+        "only the storage account's own 404 for the blob is a deleted blob") {
+        // BlobNotFound in a container that is there
         rig.proxy.reply([](const test::StandInRequest &) {
             auto headers = blobHeaders();
             headers.emplace_back("x-ms-error-code", "BlobNotFound");
@@ -666,6 +670,53 @@ TEST_CASE(
         REQUIRE_NO_ERROR(missing);
         REQUIRE(missing.value());
         REQUIRE(rig.proxy.requests().size() == 1);
+    }
+
+    SECTION("a missing container is an error, never its blobs deleted") {
+        // ContainerNotFound: a deleted, renamed or mistyped container
+        rig.proxy.reply([](const test::StandInRequest &) {
+            auto headers = blobHeaders();
+            headers.emplace_back("x-ms-error-code", "ContainerNotFound");
+            return test::StandInReply{404, headers, {}};
+        });
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
+                      "Checking the Azure blob");
+        // Its code decides: the container is not asked about
+        REQUIRE(rig.proxy.requests().size() == 1);
+    }
+
+    SECTION("a 404 with no code is decided by the container, asked once") {
+        // The container is gone too: an error
+        rig.proxy.reply([](const test::StandInRequest &) {
+            return test::StandInReply{404, blobHeaders(), {}};
+        });
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
+                      "Checking the Azure blob");
+        auto requests = rig.proxy.requests();
+        REQUIRE(requests.size() == 2);
+        REQUIRE(requests[1].method == "HEAD");
+        REQUIRE(requests[1].path == "/h/azure_blob/alpha");
+        REQUIRE(requests[1].params()["restype"] == "container");
+        requireEgress(requests);
+
+        // Known for the endpoint's life: the next 404 asks no more
+        rig.proxy.clear();
+        REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
+                      "Checking the Azure blob");
+        REQUIRE(rig.proxy.requests().size() == 1);
+    }
+
+    SECTION(
+        "a 404 with no code in a container that is there is a deleted blob") {
+        rig.proxy.reply([](const test::StandInRequest &request) {
+            if (request.params().count("restype"))
+                return test::StandInReply{200, blobHeaders(), {}};
+            return test::StandInReply{404, blobHeaders(), {}};
+        });
+        auto missing = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(missing);
+        REQUIRE(missing.value());
+        REQUIRE(rig.proxy.requests().size() == 2);
     }
 
     SECTION("a server error is retried, then is an error") {
