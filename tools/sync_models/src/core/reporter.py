@@ -327,7 +327,7 @@ def format_pr_body(report: SyncReport) -> str:
             )
             lines.append('')
             for key, field_name, old_val, new_val, reason in pr.limits_held:
-                was = 'new branch' if old_val is None else f'{old_val}'
+                was = 'none' if old_val is None else f'{old_val}'
                 lines.append(f'- `{key}` — `{field_name}`: {was} → {new_val} ({reason})')
             lines.append('')
 

@@ -822,8 +822,10 @@ class CloudProvider(ABC):
             for key, field, old, new in merge_result.updated
             if node.records(field)
         ]
+        # A protected branch is never marked (patch() leaves it), so it is not reported as deprecated
+        report.deprecated = [key for key in merge_result.deprecated if key not in protected]
         changed = {key for key, *_rest in report.updated} | set(report.deprecated)
-        unrecorded = {key for key, *_rest in merge_result.updated}
+        unrecorded = {key for key, *_rest in merge_result.updated} | (set(merge_result.deprecated) - changed)
         report.unchanged_count = len((set(merge_result.unchanged) | unrecorded) - changed)
 
         # A node whose every model branch supplies a leaf the sync does not write (a
@@ -889,7 +891,7 @@ class CloudProvider(ABC):
         kept = []
         for key, profile in report.added:
             wanted = {name: profile[name] for name in names if profile.get(name) is not None}
-            reasons = held_limits({}, wanted)
+            reasons = held_limits({}, wanted, new_branch=True)
             if not reasons:
                 kept.append((key, profile))
                 continue

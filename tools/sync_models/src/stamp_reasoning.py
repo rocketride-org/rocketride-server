@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from core.merger import _is_reasoning_model, _load_openrouter_cache  # noqa: E402
-from core.patcher import patch, read_selector  # noqa: E402
+from core.patcher import FormatError, patch, read_selector  # noqa: E402
 
 _PATHS = [
     'nodes/src/nodes/llm_ollama/services.json',
@@ -30,28 +30,37 @@ def main() -> int:
     """
     Stamp ``reasoning`` on every reasoning model's branch in the files listed in ``_PATHS``.
 
+    A file the patcher refuses (read or written) is reported and left as it is;
+    the other files are still stamped.
+
     Returns:
-        Exit code (always 0)
+        Exit code: 0, or 1 when any file was refused
     """
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     _load_openrouter_cache()
+    failed = False
     for path in _PATHS:
-        selector = read_selector(path)
-        if 'reasoning' not in selector.constants:
-            print(f'  {path}: no branch pins a reasoning constant; skipped')
-            continue
-        profiles = selector.profiles()
-        changed = False
-        for model_id, profile in profiles.items():
-            capabilities = profile.get('capabilities') or {}
-            if _is_reasoning_model(model_id) and not capabilities.get('reasoning'):
-                profile['capabilities'] = {**capabilities, 'reasoning': True}
-                changed = True
+        try:
+            selector = read_selector(path)
+            if 'reasoning' not in selector.constants:
+                print(f'  {path}: no branch pins a reasoning constant; skipped')
+                continue
+            profiles = selector.profiles()
+            stamped = []
+            for model_id, profile in profiles.items():
+                capabilities = profile.get('capabilities') or {}
+                if _is_reasoning_model(model_id) and not capabilities.get('reasoning'):
+                    profile['capabilities'] = {**capabilities, 'reasoning': True}
+                    stamped.append(model_id)
+            if stamped:
+                patch(path, profiles)
+            for model_id in stamped:
                 print(f'  {path}: {model_id} → reasoning=true')
-        if changed:
-            patch(path, profiles)
-    return 0
+        except FormatError as error:
+            print(f'  {path}: ERROR: {error}', file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

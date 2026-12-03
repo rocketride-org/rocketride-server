@@ -711,9 +711,10 @@ class TestSwappedOutputTokens:
         target = tmp_path / rel
         target.parent.mkdir(parents=True)
         target.write_bytes((repo_root / rel).read_bytes())
-        profiles = get_profiles(str(target))
-        profiles['gpt-4o']['modelOutputTokens'] = profiles['gpt-4o']['modelTotalTokens']
-        patcher_patch(str(target), profiles)
+        # Seeded by hand: patch() itself holds an output that grows past 2x
+        node = patcher.read_selector(str(target))
+        output = patcher._constant_entries(node.branches['gpt-4o'])['modelOutputTokens'].get('default')
+        target.write_text(node.text[: output.start] + '128000' + node.text[output.end :], encoding='utf-8')
 
         errors, _ = sync_models.check_swapped_outputs(tmp_path, ['llm_openai'], sync_models._load_config())
         assert errors == [('llm_openai', 'gpt-4o', 128000)]

@@ -236,21 +236,26 @@ class TestBranchWriter:
         result = patch(str(path), profiles)
         assert result == _TWO_BRANCHES.replace('"default": 2000', '"default": 2500')
 
-    def test_a_missing_limit_is_inserted_in_place(self, tmp_path):
-        path = _write(
-            tmp_path,
-            _TWO_BRANCHES.replace(
-                ',\n\t\t\t\t\t\t{ "name": "modelOutputTokens", "type": "constant", "default": 200 }', ''
-            ),
-        )
+    def test_a_missing_constant_is_inserted_in_place(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES)
         profiles = get_profiles(str(path))
-        profiles['m-a']['modelOutputTokens'] = 300
         profiles['m-a']['capabilities'] = {'reasoning': True}
         result = patch(str(path), profiles)
         assert result == _TWO_BRANCHES.replace(
             '"default": 200 }',
-            '"default": 300 },\n\t\t\t\t\t\t{ "name": "reasoning", "type": "constant", "default": true }',
+            '"default": 200 },\n\t\t\t\t\t\t{ "name": "reasoning", "type": "constant", "default": true }',
         )
+
+    def test_a_missing_limit_has_no_baseline_and_is_refused(self, tmp_path):
+        text = _TWO_BRANCHES.replace(
+            ',\n\t\t\t\t\t\t{ "name": "modelOutputTokens", "type": "constant", "default": 200 }', ''
+        )
+        path = _write(tmp_path, text)
+        profiles = get_profiles(str(path))
+        profiles['m-a']['modelOutputTokens'] = 300
+        with pytest.raises(FormatError, match='no current value'):
+            patch(str(path), profiles)
+        assert path.read_text(encoding='utf-8') == text
 
     def test_crlf_line_endings_are_kept(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES.replace('\n', '\r\n'))
@@ -523,7 +528,7 @@ class TestConfig:
 # A refusal is the provider's error, in a dry run as in an applied one
 # =============================================================================
 
-#: A hand-added title-only branch on a node whose branches pin limits: the writer cannot add one to it
+#: A hand-added title-only branch on a node whose branches pin limits: it has no baseline for any
 _TITLE_ONLY = """{
 \t"properties": [
 \t\t{
@@ -545,14 +550,34 @@ _TITLE_ONLY = """{
 """
 
 
+#: Branches written on one line: the writer cannot insert a new one in that layout
+_ONE_LINE = """{
+\t"properties": [
+\t\t{ "name": "model", "enum": { "m-a": { "title": "M A", "properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 2000 }, { "name": "modelOutputTokens", "type": "constant", "default": 200 }] }, "custom": { "title": "Custom", "properties": ["x.customModel"] } } }
+\t]
+}
+"""
+
+
 class TestRefusalIsAnError:
+    def test_the_title_only_branch_is_held_not_written(self, tmp_path):
+        # The reviewer's first scenario: limits for a branch that has none have no baseline
+        path = _write(tmp_path, _TITLE_ONLY)
+        report = _sync(path, [{'id': 'm-a', 'context_window': 2000}, {'id': 'm-x', 'context_window': 5000}])
+        assert report.error is None and report.updated == []
+        assert [entry[:4] for entry in report.limits_held] == [
+            ('m-x', 'modelTotalTokens', None, 5000),
+            ('m-x', 'modelOutputTokens', None, 4096),
+        ]
+        assert path.read_text(encoding='utf-8') == _TITLE_ONLY
+
     @pytest.mark.parametrize('apply', [False, True])
     def test_a_refused_write_fails_the_run_and_writes_nothing(self, tmp_path, monkeypatch, capsys, apply):
-        path = _write(tmp_path, _TITLE_ONLY)
-        listing = [{'id': 'm-a', 'context_window': 2000}, {'id': 'm-x', 'context_window': 5000}]
+        path = _write(tmp_path, _ONE_LINE)
+        listing = [{'id': 'm-a', 'context_window': 2000}, {'id': 'm-n', 'context_window': 100000}]
 
         class Provider(_Listing):
-            """The registry's class for the run: lists m-a and m-x."""
+            """The registry's class for the run: lists m-a and a new m-n."""
 
             provider_name = 'llm_openai'
 
@@ -568,8 +593,8 @@ class TestRefusalIsAnError:
 
         assert sync_models.main() == 1
         out = capsys.readouterr().out
-        assert '[llm_openai] ERROR' in out and 'lists no properties' in out
-        assert path.read_text(encoding='utf-8') == _TITLE_ONLY
+        assert '[llm_openai] ERROR' in out and 'not one per line' in out
+        assert path.read_text(encoding='utf-8') == _ONE_LINE
 
 
 class TestNoMarkIsLifted:
@@ -602,39 +627,108 @@ class TestReportNamesOnlyWhatIsWritten:
 # =============================================================================
 
 
+#: A branch whose output is half its window
+_HALF = """{
+\t"properties": [
+\t\t{
+\t\t\t"name": "model",
+\t\t\t"enum": {
+\t\t\t\t"m-a": {
+\t\t\t\t\t"title": "M A",
+\t\t\t\t\t"properties": [
+\t\t\t\t\t\t{ "name": "modelTotalTokens", "type": "constant", "default": TOTAL },
+\t\t\t\t\t\t{ "name": "modelOutputTokens", "type": "constant", "default": OUTPUT }
+\t\t\t\t\t]
+\t\t\t\t},
+\t\t\t\t"custom": { "title": "Custom", "properties": ["x.customModel"] }
+\t\t\t}
+\t\t}
+\t]
+}
+"""
+
+
+def _pair(total, output) -> str:
+    """The one-branch file above with these limits."""
+    return _HALF.replace('TOTAL', str(total)).replace('OUTPUT', str(output))
+
+
+_T, _O = 'modelTotalTokens', 'modelOutputTokens'
+
+
 class TestLimitHold:
     @pytest.mark.parametrize(
-        'current, wanted, held',
+        'current, wanted, new_branch, held',
         [
-            # (a) output above the context window: the current one, or the new one when it changes
-            ({'modelTotalTokens': 1000, 'modelOutputTokens': 100}, {'modelOutputTokens': 2000}, ['modelOutputTokens']),
-            (
-                {'modelTotalTokens': 4000, 'modelOutputTokens': 100},
-                {'modelTotalTokens': 1000, 'modelOutputTokens': 2000},
-                ['modelOutputTokens'],
-            ),
-            # (b) more than 10x up, or below a tenth
-            (
-                {'modelTotalTokens': 100000, 'modelOutputTokens': 100},
-                {'modelOutputTokens': 1001},
-                ['modelOutputTokens'],
-            ),
-            ({'modelTotalTokens': 100000, 'modelOutputTokens': 100}, {'modelTotalTokens': 9999}, ['modelTotalTokens']),
-            ({'modelTotalTokens': 1000}, {'modelTotalTokens': 10001}, ['modelTotalTokens']),
-            # a new branch whose output exceeds its own window
-            ({}, {'modelTotalTokens': 1000, 'modelOutputTokens': 2000}, ['modelOutputTokens']),
-            # ordinary changes, exactly 10x included
-            (
-                {'modelTotalTokens': 1000, 'modelOutputTokens': 100},
-                {'modelTotalTokens': 2000, 'modelOutputTokens': 1000},
-                [],
-            ),
-            ({'modelTotalTokens': 1000}, {'modelTotalTokens': 10000}, []),
-            ({}, {'modelTotalTokens': 1000, 'modelOutputTokens': 1000}, []),
+            # The resulting pair: output above the window, whichever limit moved
+            ({_T: 1000, _O: 100}, {_O: 1200}, False, [_O]),
+            ({_T: 128000, _O: 64000}, {_T: 32000}, False, [_T]),  # a lowered window under an unchanged output
+            ({_T: 128000, _O: 100000}, {_T: 50000, _O: 5000}, False, [_O, _T]),  # output held, so the window too
+            ({_T: 128000, _O: 64000}, {_T: 32000, _O: 60000}, False, [_O, _T]),  # both move, still inconsistent
+            # The window: more than 10x up, or below a tenth
+            ({_T: 1000}, {_T: 10001}, False, [_T]),
+            ({_T: 100000, _O: 100}, {_T: 9999}, False, [_T]),
+            # The output: more than 2x up, or below a tenth
+            ({_T: 100000, _O: 8192}, {_O: 16385}, False, [_O]),
+            ({_T: 100000, _O: 8192}, {_O: 819}, False, [_O]),
+            # No baseline: a limit the branch does not hold, or holds as 0
+            ({_T: 100000}, {_O: 4096}, False, [_O]),
+            ({_T: 100000, _O: 0}, {_O: 4096}, False, [_O]),
+            ({}, {_T: 1000, _O: 100}, False, [_O, _T]),
+            # A new branch: only its own pair counts
+            ({}, {_T: 1000, _O: 2000}, True, [_O, _T]),
+            ({}, {_T: 1000, _O: 1000}, True, []),
+            # Ordinary changes, exactly 10x up for the window and exactly 2x for the output included
+            ({_T: 1000, _O: 100}, {_T: 2000, _O: 200}, False, []),
+            ({_T: 1000}, {_T: 10000}, False, []),
+            ({_T: 100000, _O: 8192}, {_O: 16384}, False, []),
+            ({_T: 128000, _O: 64000}, {_T: 64000}, False, []),
         ],
     )
-    def test_which_changes_are_held(self, current, wanted, held):
-        assert sorted(patcher.held_limits(current, wanted)) == held
+    def test_which_changes_are_held(self, current, wanted, new_branch, held):
+        assert sorted(patcher.held_limits(current, wanted, new_branch=new_branch)) == held
+
+    @pytest.mark.parametrize(
+        'total, output, listed, held',
+        [
+            # The reviewer's bypass: the window falls 4x under an unchanged output
+            (128000, 64000, {'context_window': 32000}, [(_T, 128000, 32000)]),
+            # The output is held (below a tenth), so the lowered window cannot be written under it
+            (
+                128000,
+                100000,
+                {'context_window': 50000, 'max_output_tokens': 5000},
+                [(_O, 100000, 5000), (_T, 128000, 50000)],
+            ),
+            # An output of 0 has no baseline
+            (128000, 0, {'max_output_tokens': 8192}, [(_O, 0, 8192)]),
+            # An output more than doubling
+            (128000, 8192, {'max_output_tokens': 16385}, [(_O, 8192, 16385)]),
+        ],
+    )
+    def test_a_sync_holds_it_and_leaves_the_file(self, tmp_path, total, output, listed, held):
+        path = _write(tmp_path, _pair(total, output))
+        report = _sync(path, [{'id': 'm-a', **listed}])
+        assert report.error is None and report.updated == []
+        assert sorted(entry[1:4] for entry in report.limits_held) == sorted(held)
+        assert path.read_text(encoding='utf-8') == _pair(total, output)
+
+    def test_a_missing_window_is_held_whatever_the_output(self, tmp_path):
+        # m-a lost its window by hand; m-b still pins one, so the node carries the kind
+        text = _TWO_BRANCHES.replace(
+            '\t\t\t\t\t\t{ "name": "modelTotalTokens", "type": "constant", "default": 2000 },\n', ''
+        )
+        path = _write(tmp_path, text)
+        report = _sync(path, [{'id': 'm-a', 'context_window': 32000}, {'id': 'm-b'}])
+        assert [entry[:4] for entry in report.limits_held] == [('m-a', _T, None, 32000)]
+        assert path.read_text(encoding='utf-8') == text
+
+    def test_an_ordinary_change_is_written(self, tmp_path):
+        path = _write(tmp_path, _pair(128000, 8192))
+        report = _sync(path, [{'id': 'm-a', 'context_window': 200000, 'max_output_tokens': 16384}])
+        assert report.limits_held == []
+        assert sorted(report.updated) == [('m-a', _O, 8192, 16384), ('m-a', _T, 128000, 200000)]
+        assert path.read_text(encoding='utf-8') == _pair(200000, 16384)
 
     def test_a_sync_holds_them_and_writes_the_rest(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
@@ -647,34 +741,43 @@ class TestLimitHold:
         report = _sync(path, listing)
 
         assert report.error is None
-        assert ('m-a', 'modelTotalTokens', 2000, 3000) in report.updated
-        assert ('m-a', 'modelOutputTokens', 200, 300) in report.updated
+        assert ('m-a', _T, 2000, 3000) in report.updated
+        assert ('m-a', _O, 200, 300) in report.updated
         assert [entry[:4] for entry in report.limits_held] == [
-            ('m-b', 'modelOutputTokens', 100, 5000),
-            ('m-n', 'modelOutputTokens', None, 2000),
+            ('m-b', _O, 100, 5000),
+            ('m-n', _T, None, 1000),
+            ('m-n', _O, None, 2000),
         ]
         assert [key for key, _profile in report.added] == ['m-c']
         written = get_profiles(str(path))
-        assert (written['m-a']['modelTotalTokens'], written['m-a']['modelOutputTokens']) == (3000, 300)
-        assert written['m-b']['modelOutputTokens'] == 100
+        assert (written['m-a'][_T], written['m-a'][_O]) == (3000, 300)
+        assert written['m-b'][_O] == 100
         assert 'm-n' not in written and 'm-c' in written
         assert 'Held for a human' in format_pr_body(SyncReport(providers=[report]))
 
     def test_a_tenfold_move_on_a_sync_is_held(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
         report = _sync(path, [{'id': 'm-a', 'context_window': 25000}, {'id': 'm-b'}])
-        assert [entry[:4] for entry in report.limits_held] == [('m-a', 'modelTotalTokens', 2000, 25000)]
-        assert get_profiles(str(path))['m-a']['modelTotalTokens'] == 2000
+        assert [entry[:4] for entry in report.limits_held] == [('m-a', _T, 2000, 25000)]
+        assert get_profiles(str(path))['m-a'][_T] == 2000
 
     def test_patch_refuses_a_held_change(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
         profiles = get_profiles(str(path))
-        profiles['m-a']['modelOutputTokens'] = 50000
+        profiles['m-a'][_O] = 50000
         with pytest.raises(FormatError, match='holds a limit change'):
             patch(str(path), profiles)
+        # The reviewer's bypass, at the backstop: a window lowered 4x under an unchanged output
+        (tmp_path / 'bypass').mkdir()
+        bypass = _write(tmp_path / 'bypass', _pair(128000, 64000))
+        lowered = get_profiles(str(bypass))
+        lowered['m-a'][_T] = 32000
+        with pytest.raises(FormatError, match='would exceed the context window'):
+            patch(str(bypass), lowered)
+        assert bypass.read_text(encoding='utf-8') == _pair(128000, 64000)
         profiles = get_profiles(str(path))
         profiles['m-z'] = _new('m-z', total=1000, modelOutputTokens=2000)
-        with pytest.raises(FormatError, match='exceeds the context window'):
+        with pytest.raises(FormatError, match='would exceed the context window'):
             patch(str(path), profiles)
         assert path.read_text(encoding='utf-8') == _TWO_BRANCHES
 
@@ -693,6 +796,12 @@ class TestLimitHold:
                 {'gemini-flash-latest': (1048576, 943718, 'Google Gemini Flash Latest', None, False)},
                 65536,
             ),
+            (
+                'llm_deepseek',
+                'deepseek-v4-flash-0731',
+                {'deepseek-v4-flash-0731': (1048576, 943718, 'DeepSeek: V4 Flash 0731', None, True)},
+                131072,
+            ),
         ],
     )
     def test_the_reviewers_examples_are_held_in_a_dry_run(self, monkeypatch, provider, model_id, cached, old):
@@ -705,8 +814,64 @@ class TestLimitHold:
         report = sync_models.sync_provider(provider, config, _REPO_ROOT, apply=False, model_sources=['openrouter'])
 
         assert report.error is None
-        assert [entry[:4] for entry in report.limits_held] == [(model_id, 'modelOutputTokens', old, cached_out(cached))]
-        assert not [entry for entry in report.updated if entry[0] == model_id and entry[1] == 'modelOutputTokens']
+        assert [entry[:4] for entry in report.limits_held] == [(model_id, _O, old, cached_out(cached))]
+        assert not [entry for entry in report.updated if entry[0] == model_id and entry[1] == _O]
+
+
+class TestProtectedDeprecationIsNotReported:
+    def test_a_protected_branch_a_call_retired_is_neither_marked_nor_reported(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES)
+        node = read_selector(str(path))
+        report = _Listing([])._run_merge(
+            report=base.ProviderReport(provider='t'),
+            api_models=[{'id': 'm-a'}, {'id': 'm-b'}],
+            current_profiles=node.profiles(),
+            title_mappings={},
+            output_token_overrides={},
+            default_output_tokens=4096,
+            extra_profile_fields={},
+            apply=True,
+            services_json_path=str(path),
+            model_sources=['provider'],
+            global_protected_profiles=['custom', 'm-b'],
+            retired_models={'m-a': 'gone', 'm-b': 'gone'},
+            node=node,
+        )
+        assert report.deprecated == ['m-a']
+        assert _enum(path)['m-a']['title'] == 'M A (deprecated)'
+        assert _enum(path)['m-b']['title'] == 'M B'
+
+
+class TestStampReasoningRefusal:
+    def test_a_refused_file_is_reported_and_the_rest_are_stamped(self, tmp_path, monkeypatch, capsys):
+        import stamp_reasoning
+
+        # A node that pins reasoning, with a hand-added title-only branch the stamp cannot edit
+        bad = tmp_path / 'bad.json'
+        bad.write_text(
+            _TITLE_ONLY.replace('"m-x": { "title": "M X" }', '"qwen3:x": { "title": "Q X" }').replace(
+                '"default": 200 }',
+                '"default": 200 },\n\t\t\t\t\t\t{ "name": "reasoning", "type": "constant", "default": true }',
+            ),
+            encoding='utf-8',
+        )
+        good = _copy(tmp_path, 'llm_ollama')
+        text = good.read_text(encoding='utf-8')
+        last = read_selector(str(good)).branches['qwen3:latest'].get('properties').items[-1]
+        good.write_text(
+            text[: last.end]
+            + ',\n\t\t\t\t\t\t{ "name": "reasoning", "type": "constant", "default": true }'
+            + text[last.end :],
+            encoding='utf-8',
+        )
+        before = bad.read_bytes()
+        monkeypatch.setattr(stamp_reasoning, '_PATHS', [str(bad), str(good)])
+
+        assert stamp_reasoning.main() == 1
+
+        assert 'ERROR' in capsys.readouterr().err
+        assert bad.read_bytes() == before
+        assert (get_profiles(str(good))['deepseek-r1:7b'].get('capabilities') or {}).get('reasoning')
 
 
 def cached_out(cached):

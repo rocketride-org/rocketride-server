@@ -83,6 +83,9 @@ _TOKEN_CONSTANTS = ('modelTotalTokens', 'modelOutputTokens')
 #: A limit that would move by more than this factor, either way, is held for a human
 LIMIT_FACTOR = 10
 
+#: An output limit that would grow by more than this factor is held for a human
+OUTPUT_GROWTH_FACTOR = 2
+
 
 class FormatError(ValueError):
     """A services file this tool does not read or write: refused, and left untouched."""
@@ -187,39 +190,62 @@ def _profile_constants(profile: Dict[str, Any], names: Iterable[str]) -> Dict[st
     return out
 
 
-def held_limits(current: Dict[str, Any], wanted: Dict[str, Any]) -> Dict[str, str]:
+def held_limits(current: Dict[str, Any], wanted: Dict[str, Any], new_branch: bool = False) -> Dict[str, str]:
     """
     Name the token-limit changes a sync holds for a human instead of writing.
 
-    A limit change is held when (a) the output limit would exceed the context
-    window (the new window when that changes too and is not held, else the
-    current one), or (b) a limit would grow more than ``LIMIT_FACTOR`` times or
-    shrink below ``1 / LIMIT_FACTOR`` of its current value. Sources get these
-    wrong (an output limit reported as the window, a window in the wrong unit),
-    and a wrong limit breaks every call to the model. A new branch has no
-    current values, so only (a) applies to it.
+    Sources get limits wrong (an output limit reported as the window, a window
+    in the wrong unit), and a wrong limit breaks every call to the model. A
+    change to an existing branch's limit is held when:
+
+    - the limit has no baseline (the branch holds none, or 0): nothing says the
+      new value is plausible;
+    - the context window would grow more than ``LIMIT_FACTOR`` times, or either
+      limit would shrink below ``1 / LIMIT_FACTOR`` of its current value;
+    - the output limit would grow more than ``OUTPUT_GROWTH_FACTOR`` times;
+    - the RESULTING pair (each limit as written, or as it stands when its change
+      is not written) would have the output above the window. Then every change
+      not yet held is held too, so the branch keeps a consistent pair: a lowered
+      window under an unchanged output is held, and so is a lowered window under
+      an output that is held itself.
+
+    A new branch has no current values: only the last rule applies, to its own pair.
 
     Args:
         current: The branch's limits as the file holds them (empty for a new branch)
         wanted: The limits the sync would write
+        new_branch: True for a branch the file does not have yet
 
     Returns:
         field -> why it is held, for each held change
     """
+    changed = {
+        name: wanted[name]
+        for name in _TOKEN_CONSTANTS
+        if wanted.get(name) is not None and wanted[name] != current.get(name)
+    }
     held: Dict[str, str] = {}
-    for name in _TOKEN_CONSTANTS:
-        old, new = current.get(name), wanted.get(name)
-        if new is None or old == new or not isinstance(old, int) or old <= 0:
+    for name, new in changed.items():
+        if new_branch:
             continue
-        if new > old * LIMIT_FACTOR or new * LIMIT_FACTOR < old:
-            held[name] = f'{old:,} → {new:,} moves more than {LIMIT_FACTOR}x'
-    output = wanted.get('modelOutputTokens')
-    if output is not None and output != current.get('modelOutputTokens') and 'modelOutputTokens' not in held:
-        total = current.get('modelTotalTokens')
-        if 'modelTotalTokens' not in held and wanted.get('modelTotalTokens') is not None:
-            total = wanted['modelTotalTokens']
-        if isinstance(total, int) and output > total:
-            held['modelOutputTokens'] = f'output {output:,} exceeds the context window {total:,}'
+        old = current.get(name)
+        if not isinstance(old, int) or isinstance(old, bool) or old <= 0:
+            held[name] = f'no current value to compare {new:,} with'
+            continue
+        growth = OUTPUT_GROWTH_FACTOR if name == 'modelOutputTokens' else LIMIT_FACTOR
+        if new > old * growth:
+            held[name] = f'{old:,} → {new:,} grows more than {growth}x'
+        elif new * LIMIT_FACTOR < old:
+            held[name] = f'{old:,} → {new:,} shrinks below a tenth'
+
+    # The pair as the file would hold it after the write
+    result = {
+        name: changed[name] if name in changed and name not in held else current.get(name) for name in _TOKEN_CONSTANTS
+    }
+    total, output = result['modelTotalTokens'], result['modelOutputTokens']
+    if isinstance(total, int) and isinstance(output, int) and output > total:
+        for name in changed:
+            held.setdefault(name, f'output {output:,} would exceed the context window {total:,}')
     return held
 
 
@@ -503,9 +529,9 @@ class ModelSelector:
             return {}
         return {name: entry.get('default').value for name, entry in _constant_entries(branch).items()}
 
-    def _refuse_held_limits(self, key: str, current: Dict[str, Any], wanted: Dict[str, Any]) -> None:
+    def _refuse_held_limits(self, key: str, current: Dict[str, Any], wanted: Dict[str, Any], new: bool = False) -> None:
         """Refuse a write carrying a limit change ``held_limits`` holds: the backstop for the sync's own hold."""
-        held = held_limits(current, wanted)
+        held = held_limits(current, wanted, new_branch=new)
         if held:
             reasons = '; '.join(f'{name} {reason}' for name, reason in held.items())
             raise FormatError(f'sync_models holds a limit change of {key!r} in {self.path} for a human: {reasons}')
@@ -557,7 +583,7 @@ class ModelSelector:
             self._refuse_held_limits(key, self.current_constants(key), wanted)
             edits.extend(self._constant_edits(branch, wanted))
         for key in new_keys:
-            self._refuse_held_limits(key, {}, _profile_constants(updated_profiles[key], self.constants))
+            self._refuse_held_limits(key, {}, _profile_constants(updated_profiles[key], self.constants), new=True)
         if new_keys:
             edits.append(self._insertion(sorted(new_keys), updated_profiles))
         if not edits:
