@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -43,6 +44,7 @@ from ai.egress.rules import (
     parse_body_targets,
     parse_rules,
     path_ambiguity,
+    pattern_grammar,
     query_pairs,
     reversed_range,
     scopes_alternation,
@@ -205,9 +207,13 @@ def test_the_refusal_of_a_target_names_the_field_never_the_value():
     assert all(f'"{part}"' in target_refusal('scopes') for part in ('/', '\\', '%', '.', '..'))
 
 
-def test_scopes_become_one_group_whatever_the_author_wrote_around_them():
-    rules = _rules(allow=[{'url': '^/c/$scopes/x$'}], scoped=True)
-    # without the group, "a|b" would split the whole expression in two
+def test_scopes_stand_only_as_a_whole_group_as_the_engine_reads_them():
+    # the engine refused a bare $scopes and the proxy took it (R330): both refuse it now
+    for url in ('^/c/$scopes/x$', '^/c/(x$scopes)', '^/c/[$scopes]'):
+        with pytest.raises(RuleError, match='must hold \\$scopes as a whole group'):
+            parse_rules([{'url': url}], 'allow', allow=True)
+    rules = _rules(allow=[{'url': '^/c/($scopes)/x$'}], scoped=True)
+    # the alternation stays inside the group: "a|b" does not split the expression in two
     assert _permits(rules, GET, '/c/b/x', targets=('a', 'b'))
     assert not _permits(rules, GET, '/c/b', targets=('a', 'b'))
 
@@ -297,23 +303,28 @@ REVERSED_RANGES = [
     (r'^/c/[[:alpha:]-z-a]', 'z-a'),
 ]
 
+#: Patterns with no reversed range that the grammar refuses for another reason (R330): a "-" after a
+#: range, and a POSIX class.
+CLASSES_OUTSIDE_THE_GRAMMAR = [
+    (r'^/c/[a-z-0]', 'has a - in a class that is neither a range nor its first or last member'),
+    (r'^/c/[[:alpha:]a-z]', 'has a [ inside a class'),
+    (r'^/c/[[:digit:]]', 'has a [ inside a class'),
+]
+
 #: Patterns that still load: an escaped "-" is no range, an escaped "]" starts one, "-" first or
-#: last is itself, a "-" after a range is itself, a negated class, an escaped "[" opens no class.
+#: last is itself, a negated class, an escaped "[" opens no class.
 CLASSES_THAT_LOAD = [
     r'^/c/[a\-z]',
     r'^/c/[\]-a]',
     r'^/c/[\]a]',
     r'^/c/[-a]',
     r'^/c/[a-]',
-    r'^/c/[a-z-0]',
     r'^/c/[^/]+$',
     r'^/c/[\--/]',
     r'^/c/[+--]',
     r'^/c/[\x41-\x5a]',
     r'^/c/[a-a]',
     r'^/c/\[z-a\]',
-    r'^/c/[[:alpha:]a-z]',
-    r'^/c/[[:digit:]]',
 ]
 
 
@@ -343,11 +354,151 @@ def test_a_class_with_no_reversed_range_loads(pattern):
     parse_rules([{'url': pattern}], 'allow', allow=True)
 
 
-def test_a_range_ending_in_a_class_escape_is_left_to_re2_which_refuses_it():
-    # MSVC's and libc++'s std::regex refuse it too: the engine says "is not a regular expression"
+@pytest.mark.parametrize('pattern, refusal', CLASSES_OUTSIDE_THE_GRAMMAR)
+def test_a_class_with_no_reversed_range_outside_the_grammar_is_refused_by_it(pattern, refusal):
+    assert reversed_range(pattern) is None
+    assert pattern_grammar(pattern).startswith(f'"{pattern}" {refusal}')
+    with pytest.raises(RuleError, match=re.escape(refusal)):
+        parse_rules([{'url': pattern}], 'allow', allow=True)
+
+
+def test_a_range_ending_in_a_class_escape_is_refused_by_the_grammar():
+    # no reversed range to find; the grammar refuses it in the engine's words, before RE2 is asked
     assert reversed_range(r'^/c/[a-\d]') is None
-    with pytest.raises(RuleError, match='linear time'):
+    with pytest.raises(RuleError, match='has a range with a class escape such as'):
         parse_rules([{'url': r'^/c/[a-\d]'}], 'allow', allow=True)
+
+
+#: Patterns inside the grammar both regex engines read alike (R330): one of each construct it takes.
+#: The engine's test "a pattern outside the grammar is refused" loads the same list.
+GRAMMAR_TAKES = [
+    r'^/',
+    r'^/a.b$',
+    r'^/v1\.0/\(x\)\[y\]\{z\}\*\+\?\|\^\$\/\-\!\#',
+    r'^/\d+\D\w*\W?\bx\B',
+    r'^/\n\r\t\f\v\x41\x7f',
+    r'^/(a|b)(?:c|)()',
+    r'^/(?:a(b(c)))',
+    r'^/a*?b+?c??d{2}e{2,}f{2,5}g{0,1000}?',
+    r'^/[^/]+[$][a-z0-9_.-][-a][a-][\]\[\-\\][\d\w\D\W][\n-\r][\x00-\x7f][.$|()*+?{}^]',
+    r'^/c/($scopes)(/|$)',
+    r'^/c/(?:$scopes)/?$',
+    r'^(/a)?$',
+    r'^ x',
+]
+
+#: Patterns outside it, and the refusal each gets in both parsers (after ``"<pattern>" ``).
+GRAMMAR_REFUSES = [
+    ('^/\x01', 'holds a control or non-ASCII character'),
+    ('^/\t', 'holds a control or non-ASCII character'),
+    ('^/é', 'holds a control or non-ASCII character'),
+    ('^/[é]', 'holds a control or non-ASCII character'),
+    ('^/\\é', 'holds a control or non-ASCII character'),
+    ('^/\\', 'ends with a lone \\'),
+    (r'^/(a)\1', 'uses a backreference'),
+    (r'^/(?<n>a)\k<n>', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    (r'^/\s', 'uses the escape \\s, which not every regex engine reads alike'),
+    (r'^/\S', 'uses the escape \\S, which not every regex engine reads alike'),
+    (r'^/\p{L}', 'uses the escape \\p, which not every regex engine reads alike'),
+    (r'^/\Qa\E', 'uses the escape \\Q, which not every regex engine reads alike'),
+    (r'^/a\z', 'uses the escape \\z, which not every regex engine reads alike'),
+    (r'^/\Aa', 'uses the escape \\A, which not every regex engine reads alike'),
+    (r'^/\a', 'uses the escape \\a, which not every regex engine reads alike'),
+    (r'^/\u0041', 'uses the escape \\u, which not every regex engine reads alike'),
+    (r'^/\cJ', 'uses the escape \\c, which not every regex engine reads alike'),
+    (r'^/\012', 'uses the escape \\0, which not every regex engine reads alike'),
+    (r'^/\_', 'uses the escape \\_, which not every regex engine reads alike'),
+    (r'^/[\b]', 'uses the escape \\b, which not every regex engine reads alike'),
+    (r'^/[\1]', 'uses the escape \\1, which not every regex engine reads alike'),
+    (r'^/\x{41}', 'has a \\x escape that is not two hex digits of an ASCII character'),
+    (r'^/\x80', 'has a \\x escape that is not two hex digits of an ASCII character'),
+    (r'^/\x4', 'has a \\x escape that is not two hex digits of an ASCII character'),
+    (r'^/\$scopes', 'escapes a $ before a name: write [$] for the character'),
+    (r'^/c/$scopes', 'must hold $scopes as a whole group: ($scopes)'),
+    (r'^/c/[$scopes]', 'must hold $scopes as a whole group: ($scopes)'),
+    (r'^/c/($scopes|x)', 'must hold $scopes as a whole group: ($scopes)'),
+    (r'^/c/($apikey)', 'names $apikey: a rule may name only $scopes'),
+    (r'^/(?i)a', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    (r'^/(?s:.)', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    (r'^/(?P<n>a)', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    (r'^/(?', 'uses a (? form other than (?:, which a linear-time engine refuses'),
+    ('^/' + '(' * 65 + ')' * 65, 'nests groups deeper than 64 levels'),
+    (r'^/a)', 'closes a group it never opened'),
+    (r'^/a|b', 'has an alternative outside a group, which is not anchored'),
+    (r'^/(a', 'leaves a group or a class open'),
+    (r'^/[a', 'leaves a group or a class open'),
+    (r'^/[^', 'leaves a group or a class open'),
+    (r'^*', 'has a repeat with nothing before it to repeat'),
+    (r'^/a$*', 'has a repeat with nothing before it to repeat'),
+    (r'^/\b+', 'has a repeat with nothing before it to repeat'),
+    (r'^/(*a)', 'has a repeat with nothing before it to repeat'),
+    (r'^/(a|*)', 'has a repeat with nothing before it to repeat'),
+    (r'^/a**', 'has a repeat with nothing before it to repeat'),
+    (r'^/a*+', 'has a repeat with nothing before it to repeat'),
+    (r'^/a{2}{3}', 'has a repeat with nothing before it to repeat'),
+    (r'^/a???', 'has a repeat with nothing before it to repeat'),
+    (r'^{2}', 'has a repeat with nothing before it to repeat'),
+    (r'^/a{', 'has a lone {: write \\{ for the character'),
+    (r'^/a{,3}', 'has a lone {: write \\{ for the character'),
+    (r'^/a{x}', 'has a lone {: write \\{ for the character'),
+    (r'^/a{2,3', 'has a lone {: write \\{ for the character'),
+    (r'^/a}', 'has a lone }: write \\} for the character'),
+    (r'^/a]', 'has a lone ]: write \\] for the character'),
+    (r'^/a{1001}', 'has a repeat count above 1000, or with its least above its most'),
+    (r'^/a{2,1001}', 'has a repeat count above 1000, or with its least above its most'),
+    (r'^/a{99999999999999999999}', 'has a repeat count above 1000, or with its least above its most'),
+    (r'^/a{3,2}', 'has a repeat count above 1000, or with its least above its most'),
+    (r'^/[]a]', 'has a class that is empty or starts with ] (write \\] for the character)'),
+    (r'^/[^]a]', 'has a class that is empty or starts with ] (write \\] for the character)'),
+    (r'^/[]', 'has a class that is empty or starts with ] (write \\] for the character)'),
+    (
+        r'^/[[:alpha:]]',
+        'has a [ inside a class (write \\[ for the character; a POSIX class such as [:alpha:] is not read alike)',
+    ),
+    (
+        r'^/[a[]',
+        'has a [ inside a class (write \\[ for the character; a POSIX class such as [:alpha:] is not read alike)',
+    ),
+    (
+        r'^/[a-c-e]',
+        'has a - in a class that is neither a range nor its first or last member (write \\- for the character)',
+    ),
+    (r'^/[\d-z]', 'has a range with a class escape such as \\d at one end'),
+    (r'^/[a-\w]', 'has a range with a class escape such as \\d at one end'),
+]
+
+
+@pytest.mark.parametrize('pattern', GRAMMAR_TAKES)
+def test_a_pattern_inside_the_grammar_loads(pattern):
+    assert pattern_grammar(pattern) is None
+    parse_rules([{'url': pattern}], 'allow', allow=True)
+
+
+@pytest.mark.parametrize('pattern, refusal', GRAMMAR_REFUSES)
+def test_a_pattern_outside_the_grammar_is_refused_in_the_engines_words(pattern, refusal):
+    message = f'"{pattern}" {refusal}'
+    assert pattern_grammar(pattern) == message
+    with pytest.raises(RuleError) as refused:
+        parse_rules([{'url': pattern}], 'allow', allow=True)
+    assert str(refused.value) == f"allow rule 1's url {message}"
+
+
+def test_the_grammar_reads_every_expression_of_a_rule():
+    for rule, where in [
+        ({'header': {'x-mode': r'^\s'}}, 'deny rule 1\'s header "x-mode" "^\\s"'),
+        ({'query': {'comp': r'^\s'}}, 'deny rule 1\'s query "comp" "^\\s"'),
+        ({'queryNames': r'^\s'}, 'deny rule 1\'s queryNames "^\\s"'),
+    ]:
+        with pytest.raises(RuleError) as refused:
+            parse_rules([rule], 'deny', allow=False)
+        assert str(refused.value) == f'{where} uses the escape \\s, which not every regex engine reads alike'
+
+
+def test_a_pattern_longer_than_the_engine_takes_is_refused():
+    pattern = '^/' + 'a' * 1023
+    with pytest.raises(RuleError, match='is of 1025 characters: a pattern is at most 1024'):
+        parse_rules([{'url': pattern}], 'allow', allow=True)
+    parse_rules([{'url': pattern[:-1]}], 'allow', allow=True)
 
 
 def test_every_shared_rule_pattern_passes_both_parsers_checks():
@@ -657,9 +808,11 @@ def test_a_dot_segment_the_tool_rules_alone_would_take_is_why_the_ambiguity_chec
     assert not _permits(API_KEY_TOOL_RULES['v0'], POST, '/v1/chats/abc/../x')
 
 
-def test_every_alternative_is_matched_from_the_paths_start():
-    # the engine refuses an alternative outside a group; matched from the start, one could not float anyway
-    rules = _rules(deny=[{'url': '^/admin|/keys'}])
+def test_an_alternative_outside_a_group_is_refused_as_the_engine_refuses_it():
+    # the proxy took one and matched it from the path's start (R330): both parsers refuse it now
+    with pytest.raises(RuleError, match='has an alternative outside a group, which is not anchored'):
+        parse_rules([{'url': '^/admin|/keys'}], 'deny', allow=False)
+    rules = _rules(deny=[{'url': '^(/admin|/keys)'}])
     assert not _permits(rules, GET, '/keys/1')
     assert _permits(rules, GET, '/v1/keys/1')
 
@@ -1017,7 +1170,8 @@ def test_an_entry_finds_values_at_every_one_of_its_paths():
         ({'url': '^/q', 'paths': ['/a'], 'header': {}}, 'holds header'),
         ({'paths': ['/a']}, 'regular expression'),
         ({'url': '/q', 'paths': ['/a']}, 'anchored'),
-        ({'url': '^/(a)\\1', 'paths': ['/a']}, 'linear time'),
+        ({'url': '^/(a)\\1', 'paths': ['/a']}, 'uses a backreference'),
+        ({'url': '^/(a{1000}){1000}', 'paths': ['/a']}, 'linear time'),
         ({'url': '^/c/($scopes)', 'paths': ['/a']}, 'only in a rule'),
         ({'url': '^/q', 'method': 'post', 'paths': ['/a']}, 'method'),
         ({'url': '^/q', 'method': [], 'paths': ['/a']}, 'method'),
