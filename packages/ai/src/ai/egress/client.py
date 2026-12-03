@@ -190,6 +190,42 @@ class Credential:
         return {CREDENTIAL_HEADER: self.key, ENGINE_HEADER: self.token}
 
 
+#: The one ALPN list the shared context offers.
+SHARED_ALPN = ('http/1.1',)
+
+
+class _PinnedAlpnContext(ssl.SSLContext):
+    """
+    A TLS context whose ALPN list is fixed when it is built: a client's later change to it is ignored.
+
+    httpcore sets the ALPN list on the context it is given at every TLS
+    connect (``['http/1.1', 'h2']`` for an HTTP/2 client, ``['http/1.1']``
+    otherwise). On a context every client shares, an HTTP/2 client's list
+    could be the one an HTTP/1.1-only client's handshake offers, and a
+    server that picks h2 then gets HTTP/1.1 on an h2 connection. Pinned to
+    HTTP/1.1, every client negotiates HTTP/1.1, which every client speaks
+    (httpcore uses h2 only when the handshake selected it).
+    """
+
+    def set_alpn_protocols(self, alpn_protocols: Iterable[str]) -> None:
+        """Ignored: the list stays the one the context was built with."""
+        return None
+
+
+def _new_shared_context() -> ssl.SSLContext:
+    """
+    A context as ``ssl.create_default_context()`` builds one for a client, with its ALPN list pinned.
+
+    Returns:
+        The context: TLS client, certificates and host names verified, the
+        system's default CA certificates loaded, ALPN ``http/1.1``.
+    """
+    context = _PinnedAlpnContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs(ssl.Purpose.SERVER_AUTH)
+    ssl.SSLContext.set_alpn_protocols(context, list(SHARED_ALPN))
+    return context
+
+
 _ssl_lock = threading.Lock()
 _ssl_contexts: Dict[Optional[str], ssl.SSLContext] = {}
 
@@ -197,6 +233,9 @@ _ssl_contexts: Dict[Optional[str], ssl.SSLContext] = {}
 def shared_ssl_context(ca: Optional[str] = None) -> ssl.SSLContext:
     """
     The process's one TLS context (per extra CA bundle), built once.
+
+    Its ALPN list is pinned to HTTP/1.1 (:class:`_PinnedAlpnContext`), so the
+    clients that share it never change what one another's handshakes offer.
 
     Args:
         ca: An extra CA bundle to trust (our CA under k8s), or None.
@@ -207,7 +246,7 @@ def shared_ssl_context(ca: Optional[str] = None) -> ssl.SSLContext:
     with _ssl_lock:
         context = _ssl_contexts.get(ca)
         if context is None:
-            context = ssl.create_default_context()
+            context = _new_shared_context()
             if ca:
                 context.load_verify_locations(cafile=ca)
             _ssl_contexts[ca] = context

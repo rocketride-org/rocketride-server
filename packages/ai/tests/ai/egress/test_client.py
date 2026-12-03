@@ -164,6 +164,116 @@ def test_every_client_shares_one_tls_context():
     assert a.verify is b.verify is shared_ssl_context()
 
 
+def test_the_shared_context_verifies_as_the_default_context_does():
+    # pinning ALPN changes nothing else: a client context that checks
+    # certificates and host names against the system's CAs
+    shared, default = shared_ssl_context(), __import__('ssl').create_default_context()
+    assert shared.verify_mode == default.verify_mode
+    assert shared.check_hostname is default.check_hostname is True
+    assert shared.verify_flags == default.verify_flags
+    assert shared.options == default.options
+    assert shared.minimum_version == default.minimum_version
+    assert shared.cert_store_stats()['x509_ca'] == default.cert_store_stats()['x509_ca']
+
+
+def _tls_server_offering_h2(tmp_path):
+    """A TLS server on loopback that offers h2 and http/1.1 and reports what each handshake selected."""
+    import datetime
+    import ipaddress
+    import socket
+    import ssl
+    import threading
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(hours=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_file, key_file = tmp_path / 'cert.pem', tmp_path / 'key.pem'
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    # TLS 1.2, where the server's handshake ends before the client's: under
+    # 1.3 a client that closes at once can reset the socket while the server
+    # still writes its session tickets, failing a handshake that chose fine
+    server_context.maximum_version = ssl.TLSVersion.TLSv1_2
+    server_context.load_cert_chain(cert_file, key_file)
+    server_context.set_alpn_protocols(['h2', 'http/1.1'])
+    listener = socket.create_server(('127.0.0.1', 0))
+    selected = []
+
+    def serve():
+        while True:
+            try:
+                raw, _ = listener.accept()
+            except OSError:
+                return
+            # the selection is recorded once the handshake is done; how the
+            # client then closes (a reset, no close_notify) is not judged
+            raw.settimeout(10)
+            try:
+                tls = server_context.wrap_socket(raw, server_side=True)
+            except (OSError, ssl.SSLError):
+                selected.append('failed')
+                raw.close()
+                continue
+            selected.append(tls.selected_alpn_protocol())
+            try:
+                tls.close()
+            except (OSError, ssl.SSLError):
+                pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener, str(cert_file), selected
+
+
+def test_an_http2_clients_alpn_list_never_reaches_the_shared_contexts_handshakes(tmp_path):
+    # R98 item 34: httpcore sets the ALPN list on the context at every TLS
+    # connect; an HTTP/2 client's list on the shared context must not be what
+    # another client's handshake offers, so every handshake selects http/1.1
+    import socket
+    import time
+
+    listener, ca, selected = _tls_server_offering_h2(tmp_path)
+    try:
+        context = shared_ssl_context(ca)
+        # what httpcore does for an HTTP/2 client, then a handshake on the context
+        context.set_alpn_protocols(['http/1.1', 'h2'])
+        port = listener.getsockname()[1]
+        with socket.create_connection(('127.0.0.1', port), timeout=10) as raw:
+            with context.wrap_socket(raw, server_hostname='127.0.0.1') as tls:
+                assert tls.selected_alpn_protocol() == 'http/1.1'
+        # and through httpcore itself: an HTTP/2 httpx client on the shared context
+        with httpx.Client(verify=context, http2=True, trust_env=False, timeout=10) as client:
+            with pytest.raises(httpx.HTTPError):
+                # the stand-in answers no request; the handshake is what is judged
+                client.get(f'https://127.0.0.1:{port}/')
+        # the server records each handshake after the client's own: wait for both
+        deadline = time.monotonic() + 10
+        while len(selected) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        listener.close()
+    assert selected[:2] == ['http/1.1', 'http/1.1']
+
+
 def test_a_database_url_never_carries_a_password():
     url = db_url(ProxyEndpoints.from_task_file(_section()), _account(), 'sales db', ['read'])
     assert url == f'postgresql+psycopg2://{HEX}~work~read@127.0.0.1:7481/sales%20db'
