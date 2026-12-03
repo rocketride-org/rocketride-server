@@ -73,7 +73,10 @@ dropped when it is converted. Configuration validation checks the option diction
 only; it sends nothing to Reducto.
 
 The node pins `reductoai` 0.27.0. Each request keeps the SDK's own timeout: one hour,
-with five seconds to connect.
+with five seconds to connect. The egress proxy, though, waits at most 300 seconds for
+Reducto to start answering, so for now a parse that takes longer fails, naming the
+proxy's reason (see *Output and failure behavior*), until the proxy takes a longer wait
+for Reducto.
 
 ## Notes
 
