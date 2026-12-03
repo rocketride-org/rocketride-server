@@ -633,6 +633,10 @@ TLS_REFUSED = [
         'has a "tls" verify, which only a type whose requests are signed may name: any other would send its '
         'secret to whoever answers',
     ),
+    (
+        {'ca': '$url', 'verify': '$url'},
+        'has a "tls" whose ca and verify both read $url: a CA\'s text and the verify switch are two fields',
+    ),
     ({'ca': '$nope'}, 'reads $nope, which is none of its fields'),
     (
         {'ca': '$apikey'},

@@ -279,6 +279,13 @@ def test_the_shipped_stores_read_their_ca_and_verify_switch():
         assert (tls.ca, tls.verify) == ('caCertificate', 'verifyCertificate')
 
 
+def test_one_field_named_for_both_ca_and_verify_is_refused_on_a_signing_type_too():
+    # s3 signs, so verify is its to name: the refusal is the one field read as both
+    schema = {**fixture_schemas()['s3'], 'tls': {'ca': '$caCertificate', 'verify': '$caCertificate'}}
+    with pytest.raises(Exception, match='whose ca and verify both read \\$caCertificate'):
+        parse_type('s3', schema)
+
+
 def test_a_connections_tls_fields_are_checked_as_it_is_saved():
     ctype = parse_type('azure_blob', fixture_schemas()['azure_blob'])
     assert tls_field_problem(ctype, {'caCertificate': 'nope'}) == (

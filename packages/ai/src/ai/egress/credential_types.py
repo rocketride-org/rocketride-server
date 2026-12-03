@@ -1214,7 +1214,8 @@ def _tls(
     roots; ``verify`` a boolean field that, false, turns the certificate
     check off: only on a type whose requests are signed, since the key never
     travels (only a signature), where any other type's secret would go to
-    whoever answers. Both are plain fields, listed and shown. The same check
+    whoever answers. Both are plain fields, listed and shown, and two: one
+    field cannot be both a CA's text and a switch. The same check
     as the engine's (services.cpp, checkTypeShape and checkTlsFields), in
     the same words.
 
@@ -1228,8 +1229,9 @@ def _tls(
         The fields; None when the type has no ``tls``.
 
     Raises:
-        CredentialTypeError: Another form, a field it does not have or a
-            secret one, ``verify`` on a type that does not sign, or a frame type.
+        CredentialTypeError: Another form, one field named for both, a field
+            it does not have or a secret one, ``verify`` on a type that does
+            not sign, or a frame type.
     """
     # Absent is none; present, even null, is checked (the engine refuses "tls": null too)
     if 'tls' not in schema:
@@ -1247,6 +1249,12 @@ def _tls(
         if not isinstance(value, str) or not value.startswith('$') or not value[1:]:
             raise CredentialTypeError(f'{where} {_TLS_FORM}')
         names[key] = value[1:]
+    # A CA's PEM text and a true/false switch: one field cannot hold both
+    if names.get('ca') is not None and names.get('ca') == names.get('verify'):
+        raise CredentialTypeError(
+            f'{where} has a "tls" whose ca and verify both read ${names["ca"]}: '
+            "a CA's text and the verify switch are two fields"
+        )
     if 'verify' in names and not any(p.kind == 'sign' for p in placements):
         raise CredentialTypeError(
             f'{where} has a "tls" verify, which only a type whose requests are signed may name: '

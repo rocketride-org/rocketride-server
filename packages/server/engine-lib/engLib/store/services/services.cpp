@@ -2470,9 +2470,10 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
 
     // The store's own TLS (O7): {"ca": "$field", "verify": "$field"}, each a
     // field of the type (collected into refs, checked once the fields are
-    // expanded); "verify" only on a type whose requests are signed, since
-    // any other would send its secret to whoever answers. The same check as
-    // the proxy's _tls (credential_types.py), in the same words
+    // expanded), and two (a CA's text and a switch); "verify" only on a type
+    // whose requests are signed, since any other would send its secret to
+    // whoever answers. The same check as the proxy's _tls
+    // (credential_types.py), in the same words
     if (decl.isMember("tls")) {
         const auto &tls = decl["tls"];
         const char *form =
@@ -2491,6 +2492,11 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                 return form;
             refs.push_back(Text{value.asString().substr(1)});
         }
+        if (tls.isMember("ca") && tls.isMember("verify") &&
+            tls["ca"].asString() == tls["verify"].asString())
+            return _ts("has a \"tls\" whose ca and verify both read ",
+                       tls["ca"].asString(),
+                       ": a CA's text and the verify switch are two fields");
         bool signs = false;
         for (const auto &entry : decl["auth"])
             if (entry.isObject() && entry["type"].isString() &&

@@ -2985,6 +2985,9 @@ TEST_CASE("store::Services::credentialTypes") {
              "has a \"tls\" verify, which only a type whose requests are "
              "signed may name: any other would send its secret to whoever "
              "answers"},
+            {R"js({"ca": "$url", "verify": "$url"})js"_json,
+             "has a \"tls\" whose ca and verify both read $url: a CA's text "
+             "and the verify switch are two fields"},
             {R"js({"ca": "$nope"})js"_json,
              "reads $nope, which is none of its fields"},
             {R"js({"ca": "$apikey"})js"_json,
