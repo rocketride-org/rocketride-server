@@ -89,9 +89,22 @@ struct TlsIdentity {
     TlsIdentity(TlsIdentity &&other) noexcept
         : key(std::exchange(other.key, nullptr)),
           cert(std::exchange(other.cert, nullptr)) {}
-    ~TlsIdentity() {
+    TlsIdentity &operator=(TlsIdentity &&other) noexcept {
+        if (this != &other) {
+            release();
+            key = std::exchange(other.key, nullptr);
+            cert = std::exchange(other.cert, nullptr);
+        }
+        return *this;
+    }
+    ~TlsIdentity() { release(); }
+
+    /// Frees what it holds, leaving it empty
+    void release() noexcept {
         if (cert) X509_free(cert);
         if (key) EVP_PKEY_free(key);
+        cert = nullptr;
+        key = nullptr;
     }
 
     explicit operator bool() const noexcept { return key && cert; }
