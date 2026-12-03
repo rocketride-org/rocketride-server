@@ -619,6 +619,15 @@ def test_an_odd_blob_name_reaches_azure_byte_for_byte_and_signed_over_that_path(
     assert [url for _, url, _, _ in service.seen] == [f'{BLOB}/photos/{name}']
 
 
+@pytest.mark.parametrize(
+    'query', ['restype=container&comp=list&prefix=a%20b+c', 'restype=container&comp=list&prefix=%7E']
+)
+def test_a_listings_query_reaches_azure_byte_for_byte_and_signed_over_it(live_signer, query):
+    responses, service = asyncio.run(_relay([('GET', f'/h/azure_blob/photos?{query}', VERSIONED, None)]))
+    assert [r.status_code for r in responses] == [200]
+    assert [url for _, url, _, _ in service.seen] == [f'{BLOB}/photos?{query}']
+
+
 @pytest.mark.parametrize('container', ['$root', '$web', '$logs'])
 def test_a_dollar_container_reaches_its_blobs_as_either_sdk_sends_it(live_signer, container):
     # A7: the C++ SDK sends "$web" as it is, the Python SDK as %24web
