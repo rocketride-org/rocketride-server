@@ -807,6 +807,22 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
+    ///		Returns the egress section of the launch line this engine
+    ///		read from its stdin at start-up (R294): the proxy's
+    ///		addresses and this launch's token, held in memory, never
+    ///		on disk. None when the engine was started without a launch
+    ///		line or its line carries no section. The Python data server
+    ///		builds its gateway from it (data_server.node_gateway); the
+    ///		task file holds the addresses alone
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(launchEgress, []() -> py::object {
+        auto section = engine::launch::egress();
+        if (!section.isObject()) return py::none();
+        return pyjson::jsonToDict(section);
+    });
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Releases the IGlobals of one global key on every node of
     ///		this engine: a slot no binding holds ends now, a held one
     ///		at its last binding's release. The data channel calls this

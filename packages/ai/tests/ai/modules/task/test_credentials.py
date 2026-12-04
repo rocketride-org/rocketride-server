@@ -57,6 +57,7 @@ from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.egress.label import Label
 from ai.egress.rules import target_refusal
 from ai.modules.task import task_engine
+from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
@@ -1412,7 +1413,8 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     The value is what the proxy URL and label are built from (node, control,
     url, host, port, user, verify, scope names); the keyring row it runs on
     (its id, name and fields) and the targets kept for the proxy's rules stay
-    on the control. The launch's own token rides the ``egress`` block only.
+    on the control. The launch's own token rides the launch line only, never
+    the file's ``egress`` block (R294).
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _proxied()
@@ -1423,7 +1425,8 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
 
     # The bytes the subprocess runtime writes to its 0600 task file
     egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
-    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress)
+    line = LaunchLine()
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress, line=line)
     task = json.loads(data)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
@@ -1441,7 +1444,9 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
         'verify',
     ]
     assert all('credential' not in config for node, config in written.items() if node != 'store_1')
-    assert task['egress'] == egress and data.count(b'launch-tok') == 1
+    assert task['egress'] == {key: value for key, value in egress.items() if key != 'token'}
+    assert b'launch-tok' not in data and task['launchLine'] == 1
+    assert line.egress == egress and line.encode().count(b'launch-tok') == 1
 
     # Nothing of the keyring row: not its id, its name nor any of its fields
     for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):

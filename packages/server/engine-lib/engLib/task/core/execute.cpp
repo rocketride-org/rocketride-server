@@ -42,6 +42,13 @@ static application::Opt OutputArgs{"--args"};
 ///		Complete json task configuration
 //-------------------------------------------------------------------------
 Error executeTask(const file::Path &path, json::Value &value) noexcept {
+    // The launch's secrets (R293, R294): a task that says a launch line is
+    // due gets the line's egress section and env, in memory, before anything
+    // reads them (egress::install below, the pipeline's config.env), and
+    // before the macros are expanded, as when they were in the file. Without
+    // its line it does not run; the cause is the task's error
+    if (auto ccode = launch::merge(value)) return ccode;
+
     // Expand any macros
     value.expandTree(config::vars());
 
