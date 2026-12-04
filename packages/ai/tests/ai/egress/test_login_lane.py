@@ -641,6 +641,35 @@ def test_a_connections_root_certificate_is_trusted_by_its_own_context_only():
     assert again.context is theirs.context and not _trusts(again, 'Provider Root CA')
 
 
+async def test_the_operators_bundle_is_trusted_by_every_login_context_as_on_the_relays(tmp_path):
+    """RR_EGRESS_CA_BUNDLE: a database a corporate CA signed is verified, in a shared context and a login's own."""
+    from ai.egress.trust import OperatorRoots
+
+    corp = tmp_path / 'corp.pem'
+    corp.write_text(_root('Corp Root CA'))
+    roots = OperatorRoots(files=(str(corp),))
+    shared = TlsPolicy.for_upstream('db.corp.example', PUBLIC, 'verify-full', True, None, None, roots)
+    own = TlsPolicy.for_upstream('db.corp.example', PUBLIC, 'verify-full', True, _root('Provider Root CA'), None, roots)
+    ca = TlsPolicy.for_upstream('10.0.0.7', PRIVATE, 'verify-ca', False, None, None, roots)
+    assert all(_trusts(policy, 'Corp Root CA') for policy in (shared, own, ca))
+    assert _trusts(own, 'Provider Root CA')
+    # Without the bundle nothing trusts it, and the shared context is not the one that does
+    plain = TlsPolicy.for_upstream('db.corp.example', PUBLIC, 'verify-full', True)
+    assert not _trusts(plain, 'Corp Root CA') and plain.context is not shared.context
+
+    # The lane passes the service's bundle into every login it authorizes
+    lane = LoginLane(
+        _Identity(),
+        _Types(_ctype()),
+        allow_private=True,
+        hosted=False,
+        resolver=_resolver('127.0.0.1'),
+        roots=roots,
+    )
+    _, upstream = await lane.authorize('postgres', f'postgres/{_label("write")}', 'sales', ENGINE)
+    assert _trusts(upstream.tls, 'Corp Root CA')
+
+
 @pytest.mark.parametrize(
     'rootcert, problem',
     [

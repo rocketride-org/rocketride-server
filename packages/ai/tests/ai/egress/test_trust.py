@@ -52,6 +52,7 @@ from ai.egress.trust import (
     grpc_context,
     http_context,
     operator_roots,
+    verified_context,
 )
 
 EVERY_NAME = (OPERATOR_BUNDLE, *LEGACY_BUNDLES)
@@ -172,12 +173,14 @@ def test_each_name_is_trusted_by_both_relays_beside_their_roots(pki, name):
     roots = operator_roots({name: str(ca)})
     assert _verifies(http_context(roots), leaf), 'HTTP relay'
     assert _verifies(grpc_context(roots), leaf), 'gRPC relay'
+    assert _verifies(verified_context(roots), leaf), 'login lane'
 
 
 def test_without_a_bundle_neither_relay_trusts_a_private_ca(pki):
     _, leaf = pki
     assert not _verifies(http_context(OperatorRoots()), leaf)
     assert not _verifies(grpc_context(OperatorRoots()), leaf)
+    assert not _verifies(verified_context(OperatorRoots()), leaf)
 
 
 @pytest.mark.parametrize('name', EVERY_NAME)
@@ -185,7 +188,7 @@ def test_a_bundle_never_removes_a_root(pki, tmp_path, name):
     # Every root trusted without the variable is trusted with it: the bundle is only added
     ca, _ = pki
     roots = operator_roots({name: str(ca)})
-    for build in (http_context, grpc_context):
+    for build in (http_context, grpc_context, verified_context):
         before = {c['subject'] for c in build(OperatorRoots()).get_ca_certs()}
         after = {c['subject'] for c in build(roots).get_ca_certs()}
         assert before <= after and len(after) == len(before) + 1, build.__name__

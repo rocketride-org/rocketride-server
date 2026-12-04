@@ -176,6 +176,25 @@ def http_context(roots: OperatorRoots, ca_pem: str = '', verify: bool = True) ->
     return context
 
 
+def verified_context(roots: OperatorRoots) -> ssl.SSLContext:
+    """
+    The base of every context but the HTTP relay's: the system's roots, the operator's beside them, the certificate and its name checked.
+
+    The gRPC relay's (:func:`grpc_context`) and the login lane's
+    (``login.lane``, which loosens it per sslmode) start here, so both trust
+    what the operator's bundle adds.
+
+    Args:
+        roots: The operator's bundles.
+
+    Returns:
+        A new context.
+    """
+    context = ssl.create_default_context()
+    roots.add_to(context)
+    return context
+
+
 def grpc_context(
     roots: OperatorRoots, ca_pem: str = '', ca_file: Optional[str] = None, alpn: Sequence[str] = ('h2',)
 ) -> ssl.SSLContext:
@@ -191,8 +210,7 @@ def grpc_context(
     Returns:
         The context.
     """
-    context = ssl.create_default_context()
-    roots.add_to(context)
+    context = verified_context(roots)
     if ca_file:
         context.load_verify_locations(cafile=ca_file)
     if ca_pem:

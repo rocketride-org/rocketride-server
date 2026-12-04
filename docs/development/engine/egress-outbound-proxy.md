@@ -55,4 +55,8 @@ resolve public names.
 - **`NO_PROXY`.** Comma-separated, case-insensitive: `*` sends everything direct; a name matches itself and
   every name under it (`example.com` and `.example.com` both cover `api.example.com`); `host:port` matches that
   port only; an address or a CIDR block (`10.0.0.0/8`, `2001:db8::/32`) matches the address a name resolves to.
-- **Database logins** (PostgreSQL, MySQL) never went through an HTTP proxy, and still do not.
+- **Database logins** (PostgreSQL, MySQL) never went through an HTTP proxy, and still do not. The clients the
+  database nodes used before (libpq, PyMySQL, mysql-connector) read no proxy variable, so a login went straight
+  to the database; sending it through the proxy would refuse logins that work today (many proxies allow
+  `CONNECT` to port 443 only, and an `ALL_PROXY` of `socks5://` set for other tools would stop every login).
+  The bundle in [what the proxy trusts](egress-tls.md) does apply to them.

@@ -70,6 +70,7 @@ from ..credential_types import CredentialType, CredentialTypes, FieldMissing
 from ..destination import DestinationRefused, IPAddress, NameUnresolved, resolve_destination
 from ..identity import EngineRef, Grant, Identity, IdentityError
 from ..label import LabelError, parse_label
+from ..trust import OperatorRoots, verified_context
 
 # =============================================================================
 # CONSTANTS
@@ -210,6 +211,7 @@ class TlsPolicy:
         hosted: bool,
         rootcert: Optional[str] = None,
         client: Optional['ClientCert'] = None,
+        roots: OperatorRoots = OperatorRoots(),
     ) -> 'TlsPolicy':
         """
         The policy for one upstream (R75; D5).
@@ -232,6 +234,8 @@ class TlsPolicy:
             rootcert: The connection's ``sslrootcert`` field (PEM), or None.
             client: The connection's client certificate (``sslcert``,
                 ``sslkey``, ``sslpassword``), presented on the TLS hop; None for none.
+            roots: The operator's CA bundles (``trust.operator_roots``),
+                trusted beside the system's where the certificate is checked.
 
         Returns:
             The policy.
@@ -254,11 +258,14 @@ class TlsPolicy:
         # A root certificate given with require means the CA is checked, as libpq reads it
         if mode == 'require' and rootcert:
             mode = 'verify-ca'
-        return cls(mode, _context(mode, rootcert, client), host if mode != 'disable' else None)
+        return cls(mode, _context(mode, rootcert, client, roots), host if mode != 'disable' else None)
 
 
 def _context(
-    mode: str, rootcert: Optional[str] = None, client: Optional['ClientCert'] = None
+    mode: str,
+    rootcert: Optional[str] = None,
+    client: Optional['ClientCert'] = None,
+    roots: OperatorRoots = OperatorRoots(),
 ) -> Optional[ssl.SSLContext]:
     """
     The SSL context for one sslmode.
@@ -267,6 +274,7 @@ def _context(
         mode: One of :data:`SSLMODES`.
         rootcert: PEM certificates trusted beside the system's roots, where the certificate is checked.
         client: The connection's client certificate and key, presented to the database; None for none.
+        roots: The operator's CA bundles, trusted beside the system's roots.
 
     Returns:
         ``verify-full``: the default context, the certificate and its name
@@ -285,11 +293,11 @@ def _context(
     # costs milliseconds on the proxy's loop); one with either gets a context
     # of its own, never shared: a client key must never serve another login
     if not custom_root and client is None:
-        shared = _SHARED_CONTEXTS.get(mode)
+        shared = _SHARED_CONTEXTS.get((mode, roots))
         if shared is None:
-            shared = _SHARED_CONTEXTS[mode] = _build_context(mode)
+            shared = _SHARED_CONTEXTS[(mode, roots)] = _build_context(mode, roots)
         return shared
-    context = _build_context(mode)
+    context = _build_context(mode, roots)
     if custom_root:
         if not isinstance(rootcert, str) or len(rootcert) > MAX_ROOTCERT:
             raise LoginRefused('bad_sslrootcert', rootcert_problem(rootcert) or 'sslrootcert is not usable')
@@ -388,22 +396,24 @@ def _remove_cert_directory(directory: str, paths: Iterable[str]) -> None:
         _log.error('The login lane could not remove its client certificate directory %s', directory)
 
 
-#: The one context per mode for logins with no root certificate of their own (never holds a custom root)
-_SHARED_CONTEXTS: Dict[str, ssl.SSLContext] = {}
+#: The one context per mode and operator bundle set, for logins with no root or client certificate
+#: of their own (never holds a connection's root)
+_SHARED_CONTEXTS: Dict[Tuple[str, OperatorRoots], ssl.SSLContext] = {}
 
 
-def _build_context(mode: str) -> ssl.SSLContext:
+def _build_context(mode: str, roots: OperatorRoots) -> ssl.SSLContext:
     """
-    A new SSL context for one sslmode that uses TLS, with the system's roots.
+    A new SSL context for one sslmode that uses TLS: the system's roots and the operator's (``trust.verified_context``).
 
     Args:
         mode: One of :data:`SSLMODES` but ``disable``.
+        roots: The operator's CA bundles.
 
     Returns:
         ``verify-full``: the certificate and its name checked. ``verify-ca``:
         the certificate checked, not its name. Others: encryption, no check.
     """
-    context = ssl.create_default_context()
+    context = verified_context(roots)
     if mode == 'verify-full':
         return context
     context.check_hostname = False
@@ -480,6 +490,17 @@ class LoginLane:
         extra_refused: The cluster's own ranges (pods, services), refused as well (R98 item 32).
         resolver: ``socket.getaddrinfo``'s shape, for tests.
         connect_timeout: Seconds to reach one upstream address.
+        roots: The operator's CA bundles (``trust.operator_roots``): a
+            database's certificate a corporate CA signed is trusted, as on the
+            relays.
+
+    The lane connects DIRECT, never through the operator's proxy: unlike the
+    HTTP and gRPC relays, it reads no ``HTTPS_PROXY``, ``ALL_PROXY`` or
+    ``NO_PROXY``. The clients the database nodes used before the conversion
+    (libpq, PyMySQL, mysql-connector) never read a proxy variable, so a login
+    went direct; tunnelling it would refuse logins that work (a proxy that
+    allows CONNECT to 443 only, as Squid's default does; an ``ALL_PROXY``
+    of socks5 set for other tools).
     """
 
     def __init__(
@@ -492,6 +513,7 @@ class LoginLane:
         extra_refused: Iterable[str] = (),
         resolver: Callable[..., Any] = socket.getaddrinfo,
         connect_timeout: float = CONNECT_TIMEOUT,
+        roots: OperatorRoots = OperatorRoots(),
     ) -> None:
         """Build the lane; it holds no socket until a terminator tracks one."""
         self._identity = identity
@@ -501,6 +523,7 @@ class LoginLane:
         self._extra_refused = tuple(extra_refused)
         self._resolver = resolver
         self._connect_timeout = connect_timeout
+        self._roots = roots
         self._by_engine: Dict[str, Set[asyncio.StreamWriter]] = {}
         self._by_control: Dict[str, Set[asyncio.StreamWriter]] = {}
         # Sessions by the keyring row their grant came from (only those from one)
@@ -733,7 +756,7 @@ class LoginLane:
         client = client_cert_of(grant.value)
         sslmode = grant.value('sslmode')
         policies = [
-            TlsPolicy.for_upstream(host, addresses, sslmode, self._hosted, rootcert, client)
+            TlsPolicy.for_upstream(host, addresses, sslmode, self._hosted, rootcert, client, self._roots)
             for host, _, addresses in resolved
         ]
 
@@ -1115,7 +1138,7 @@ def client_cert_problem(cert: Any, key: Any, password: Any = '') -> Optional[str
         return 'sslcert, sslkey and sslpassword are text'
     if not cert.strip() or not key.strip():
         return 'sslcert and sslkey are a client certificate and its key: both or neither'
-    return load_client_cert(_build_context('verify-full'), ClientCert(cert, key, password or ''))
+    return load_client_cert(_build_context('verify-full', OperatorRoots()), ClientCert(cert, key, password or ''))
 
 
 def rootcert_problem(value: Any) -> Optional[str]:

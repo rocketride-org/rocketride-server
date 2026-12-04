@@ -9,6 +9,8 @@ certificate. This page says what the proxy trusts, and how to make it trust a pr
 - **HTTP services** (model providers, S3, Azure Blob, Google Cloud Storage and the rest): the
   [certifi](https://pypi.org/project/certifi/) bundle of public roots.
 - **gRPC services** (Milvus): the operating system's trusted roots.
+- **Database logins** (PostgreSQL, MySQL) with `sslmode` `verify-ca` or `verify-full`: the operating system's
+  trusted roots, and a connection's own `sslrootcert` beside them.
 
 ## A private CA for the whole deployment
 

@@ -470,6 +470,8 @@ class EgressService:
                     allow_private=self._allow_private,
                     hosted=self._hosted,
                     extra_refused=self._extra_refused,
+                    # the operator's bundles trusted beside the system's; never its proxy (LoginLane's docstring)
+                    roots=roots,
                 )
                 login_host = '127.0.0.1' if self._host == 'localhost' else self._host
                 logins = {}

@@ -349,3 +349,68 @@ async def test_a_database_that_refuses_select_1_fails_the_test_naming_its_sqlsta
     async with server:
         states = await mysql_login.probe(_open, _upstream('mysql', port, DB_USER, DB_PASSWORD), [b'SELECT 1'])
     assert states == ['42000']
+
+
+# ==== The lane connects direct ============================================================
+
+
+async def test_a_login_goes_direct_whatever_the_proxy_variables_say(monkeypatch):
+    """
+    HTTPS_PROXY, HTTP_PROXY and ALL_PROXY (socks5) set: a database login still dials the checked address itself.
+
+    Pinned on purpose: libpq, PyMySQL and mysql-connector never read a proxy
+    variable, so before the conversion a login went direct; tunnelling it
+    would refuse logins that work (a proxy allowing CONNECT to 443 only, as
+    Squid's default does; a socks5 ALL_PROXY set for other tools). The HTTP
+    and gRPC relays honour the proxy; the login lane does not.
+    """
+    import ai.egress.login.lane as lane_module
+
+    for name in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'):
+        monkeypatch.setenv(name, 'http://127.0.0.1:9')
+    monkeypatch.setenv('ALL_PROXY', 'socks5://127.0.0.1:9')
+    monkeypatch.delenv('NO_PROXY', raising=False)
+    monkeypatch.delenv('no_proxy', raising=False)
+
+    database = await PgDatabase().start()
+    dialled = []
+    real_open = asyncio.open_connection
+
+    async def open_connection(host, port, *args, **kwargs):
+        # The lane's dial, recorded, then sent to the stand-in database on this machine
+        dialled.append((host, port))
+        return await real_open('127.0.0.1', database.port, *args, **kwargs)
+
+    monkeypatch.setattr(lane_module.asyncio, 'open_connection', open_connection)
+
+    class PublicLane(LoginLane):
+        """Every name resolves to a public address: one the relays would send through the proxy."""
+
+        __test__ = False
+
+        def __init__(self):
+            super().__init__(
+                None,
+                None,
+                allow_private=False,
+                hosted=False,
+                resolver=lambda host, port, *a, **k: [(2, 1, 6, '', ('93.184.216.34', port))],
+            )  # type: ignore[arg-type]
+
+    async def grant_for(scope):
+        return Grant(
+            '=control/' + '0' * 32,
+            'connection-test',
+            'postgres',
+            'postgres://db.example.com:5432',
+            {},
+            fields={'user': 'app', 'password': PASSWORD},
+            targets=(scope,),
+        )
+
+    answer = await run_connection_test(
+        _login_type(read_tier=False), ('sales',), grant_for=grant_for, client=None, lane=PublicLane()
+    )
+    assert answer['ok'] is True, answer
+    # The checked address itself, on the database's port: never the proxy's 127.0.0.1:9
+    assert dialled == [('93.184.216.34', 5432)]
