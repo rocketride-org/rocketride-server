@@ -48,11 +48,13 @@ from ai.common.database.statements import (
     BOUND_SETTINGS,
     MAX_STATEMENT_CHARS,
     ROWS_CURSOR,
+    ROWS_FETCH,
     ROWS_NONE,
     ROWS_RETURNING,
     SESSION_ADVISORY_LOCKS,
     StatementError,
     driver_sql,
+    fetch_statement,
     first_keyword,
     one_statement,
     one_wire_statement,
@@ -153,9 +155,12 @@ def test_the_first_keywords_are_read_from_the_tokens():
         ('SELECT t.into FROM t', ROWS_CURSOR),
         ('SELECT insert(g) FROM t', ROWS_CURSOR),
         ('SELECT a FROM t FOR UPDATE', ROWS_CURSOR),
-        # Anything no other route claims goes through DECLARE (fail closed): FETCH and EXECUTE are refused there
-        ('FETCH ALL FROM c', ROWS_CURSOR),
-        ('EXECUTE p', ROWS_CURSOR),
+        # A FETCH from the node's own cursor has a route of its own; MOVE returns no rows; EXECUTE, were it allowed
+        # (EXECUTE_REFUSED), is sent as it is
+        ('FETCH ALL FROM c', ROWS_FETCH),
+        ('fetch 10 from c', ROWS_FETCH),
+        ('MOVE ALL FROM c', ROWS_NONE),
+        ('EXECUTE p', ROWS_NONE),
         ('WITH RECURSIVE c(x) AS (SELECT 1) SEARCH DEPTH FIRST BY x SET o SELECT * FROM c', ROWS_CURSOR),
         # DML: rows only through RETURNING, wrapped and LIMITed
         ('INSERT INTO t VALUES (1) RETURNING a', ROWS_RETURNING),
@@ -176,6 +181,93 @@ def test_the_first_keywords_are_read_from_the_tokens():
 )
 def test_a_statements_rows_are_read_by_construction(sql, route):
     assert row_route(parse_statement(sql)) == route
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'FETCH c',
+        'FETCH FROM c',
+        'FETCH NEXT FROM c',
+        'FETCH PRIOR IN c',
+        'FETCH FIRST c',
+        'FETCH LAST FROM c',
+        'FETCH ABSOLUTE -3 FROM c',
+        'FETCH RELATIVE 5 FROM c',
+        'FETCH FORWARD FROM c',
+        'FETCH BACKWARD FROM c',
+    ],
+)
+def test_a_fetch_of_one_row_is_sent_as_it_is(sql):
+    statement = parse_statement(sql)
+    assert fetch_statement(statement, 26) is statement
+
+
+@pytest.mark.parametrize(
+    'sql, sent',
+    [
+        ('FETCH 10 FROM c', 'FETCH FORWARD 10 FROM c'),
+        ('FETCH -10 FROM c', 'FETCH BACKWARD 10 FROM c'),
+        ('FETCH +7 IN c', 'FETCH FORWARD 7 IN c'),
+        ('FETCH FORWARD 5 FROM c', 'FETCH FORWARD 5 FROM c'),
+        ('FETCH BACKWARD 5 FROM c', 'FETCH BACKWARD 5 FROM c'),
+        ('FETCH FORWARD -5 FROM c', 'FETCH BACKWARD 5 FROM c'),
+        ('FETCH BACKWARD -5 FROM c', 'FETCH FORWARD 5 FROM c'),
+        ('FETCH 0x10 FROM c', 'FETCH FORWARD 16 FROM c'),
+        ('FETCH 010 FROM c', 'FETCH FORWARD 10 FROM c'),
+        # Held to the limit (the cap plus one): ALL in every direction, and a count past it
+        ('FETCH ALL FROM c', 'FETCH FORWARD 26 FROM c'),
+        ('FETCH FORWARD ALL FROM c', 'FETCH FORWARD 26 FROM c'),
+        ('FETCH BACKWARD ALL FROM c', 'FETCH BACKWARD 26 FROM c'),
+        ('FETCH 1_000_000 FROM c', 'FETCH FORWARD 26 FROM c'),
+        ('fetch backward 99 /* c */ from "My Cursor"', 'FETCH BACKWARD 26 from "My Cursor"'),
+        # A cursor named like a keyword, quoted: its name is never ALL
+        ('FETCH ALL FROM "all"', 'FETCH FORWARD 26 FROM "all"'),
+        ('FETCH 3 FROM "all"', 'FETCH FORWARD 3 FROM "all"'),
+    ],
+)
+def test_a_fetch_count_or_all_is_held_to_the_limit(sql, sent):
+    # Failing first (Proxy's audit): FETCH went through DECLARE, which cannot take it, so a node's own cursor was
+    # refused; before the doors FETCH ALL was read whole
+    assert fetch_statement(parse_statement(sql), 26).text == sent
+
+
+def test_an_unclamped_fetch_count_would_be_sent_and_is_not():
+    # The mutation pair: a count within the limit is kept, one past it is cut to it
+    assert fetch_statement(parse_statement('FETCH 26 FROM c'), 26).text == 'FETCH FORWARD 26 FROM c'
+    assert fetch_statement(parse_statement('FETCH 27 FROM c'), 26).text == 'FETCH FORWARD 26 FROM c'
+
+
+@pytest.mark.parametrize('sql', ['FETCH 1.5 FROM c', 'FETCH 1e3 FROM c', 'FETCH FORWARD .5 FROM c'])
+def test_a_fetch_count_that_is_no_whole_number_is_refused(sql):
+    with pytest.raises(StatementError, match='whole number'):
+        fetch_statement(parse_statement(sql), 26)
+
+
+def test_execute_of_a_prepared_statement_is_refused_naming_what_to_send(monkeypatch):
+    for read_path in (False, True):
+        with pytest.raises(StatementError, match='send the statement itself') as caught:
+            refuse_statement(parse_statement('EXECUTE p(1)'), read_path=read_path, in_transaction=False)
+        assert 'EXECUTE' in str(caught.value) and 'pooler' in str(caught.value)
+    # The mutation pair: with EXECUTE_REFUSED reversed (Rod's decisions item 53) it is taken, and sent as it is
+    monkeypatch.setattr(statements, 'EXECUTE_REFUSED', False)
+    refuse_statement(parse_statement('EXECUTE p(1)'), read_path=False, in_transaction=False)
+    assert row_route(parse_statement('EXECUTE p(1)')) == ROWS_NONE
+
+
+def test_the_returning_wrapper_bounds_its_bytes_on_the_server():
+    # A5-ii: the LIMIT bounds rows only; the guard sends no row after the one whose running size passes the cap
+    wrapped = returning_statement(parse_statement('INSERT INTO t VALUES ($1) RETURNING a'), 11, max_bytes=500)
+    assert wrapped.text == (
+        'WITH rr_returning AS (INSERT INTO t VALUES ($1) RETURNING a) SELECT * FROM (SELECT rr_returning.*, '
+        'pg_catalog.octet_length(rr_returning::pg_catalog.text) AS rr_row_bytes, '
+        'pg_catalog.sum(pg_catalog.octet_length(rr_returning::pg_catalog.text)) OVER (ROWS BETWEEN UNBOUNDED '
+        'PRECEDING AND CURRENT ROW) AS rr_total_bytes FROM rr_returning) rr_guarded WHERE rr_total_bytes - '
+        'rr_row_bytes <= 500 LIMIT 11'
+    )
+    assert statement_count(wrapped.text) == 1 and driver_sql(wrapped, [7], 'postgresql')[1] == {'p1': 7}
+    # The mutation pair: with no byte cap, rows only
+    assert 'rr_total_bytes' not in returning_statement(parse_statement('DELETE FROM t RETURNING a'), 11).text
 
 
 def test_dml_returning_is_wrapped_with_a_limit_and_its_own_with_list_kept():
@@ -610,6 +702,57 @@ def test_live_postgres_declares_every_query_and_refuses_a_modifying_with(live_po
             assert len(cur.fetchall()) == 4
             cur.execute('SELECT count(*) FROM rr_wrap')
             assert cur.fetchone()[0] == 50
+    finally:
+        conn.rollback()
+        conn.autocommit = True
+
+
+def test_live_postgres_guards_the_returning_wrappers_bytes(live_postgres):
+    # A5-ii: a RETURNING row read as text (rr_returning::text) works, and no row after the crossing one is sent,
+    # while the DML still runs whole
+    _, conn = live_postgres
+    conn.autocommit = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute('CREATE TEMP TABLE rr_guard (a int, b text)')
+            statement = parse_statement(
+                "INSERT INTO rr_guard SELECT g, repeat('x', 100) FROM generate_series(1, 50) g RETURNING a, b"
+            )
+            cur.execute(returning_statement(statement, 51, max_bytes=1000).text)
+            rows = cur.fetchall()
+            assert 5 <= len(rows) < 50
+            assert rows[-1][-1] > 1000 and all(row[-1] <= 1000 for row in rows[:-1])
+            assert all(row[-2] > 100 for row in rows)
+            cur.execute('SELECT count(*) FROM rr_guard')
+            assert cur.fetchone()[0] == 50
+    finally:
+        conn.rollback()
+        conn.autocommit = True
+
+
+def test_live_postgres_refuses_the_wrapper_for_a_views_rules_and_answers_it_unwrapped(live_postgres):
+    # The fact the database door's retry rests on: a multi-statement DO INSTEAD rule cannot run in a data-modifying
+    # WITH (0A000, "... rules are not supported for data-modifying statements in WITH"); unwrapped it is answered
+    psycopg2, conn = live_postgres
+    conn.autocommit = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute('CREATE TEMP TABLE rr_base (a int)')
+            cur.execute('CREATE TEMP TABLE rr_log (a int)')
+            cur.execute('CREATE TEMP VIEW rr_view AS SELECT a FROM rr_base')
+            cur.execute(
+                'CREATE RULE rr_insert AS ON INSERT TO rr_view DO INSTEAD '
+                '(INSERT INTO rr_base VALUES (new.a) RETURNING rr_base.a; INSERT INTO rr_log VALUES (new.a))'
+            )
+            statement = parse_statement('INSERT INTO rr_view VALUES (7) RETURNING a')
+            cur.execute('SAVEPOINT rr_s')
+            with pytest.raises(psycopg2.Error) as caught:
+                cur.execute(returning_statement(statement, 5).text)
+            assert caught.value.pgcode == '0A000'
+            assert 'rules are not supported for data-modifying statements in WITH' in str(caught.value)
+            cur.execute('ROLLBACK TO SAVEPOINT rr_s')
+            cur.execute(statement.text)
+            assert cur.fetchall() == [(7,)]
     finally:
         conn.rollback()
         conn.autocommit = True

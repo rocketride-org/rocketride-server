@@ -146,10 +146,17 @@ READ ONLY transaction refuses whatever writes):
   ``WITH`` list kept in front. A data-modifying statement in ``WITH`` always
   runs to its end whatever the outer query reads (PostgreSQL, "WITH queries",
   data-modifying statements), so what it changes is what it changed before;
-  libpq holds at most cap + 1 rows of it.
+  libpq holds at most cap + 1 rows of it. Where the relation's rules keep
+  PostgreSQL from running it inside WITH, the database door sends it again
+  unwrapped, its one unbounded case.
+- :data:`ROWS_FETCH`: a FETCH from a cursor the node declared itself: a count
+  or ALL becomes ``FETCH FORWARD|BACKWARD <min(n, cap + 1)>``
+  (:func:`fetch_statement`); a direction that moves one row is sent as it is.
 - :data:`ROWS_NONE`: a statement the grammar gives no rows (DML without
-  RETURNING, DDL, SET, a ``SELECT ... INTO``) or one row of a utility
-  (``SHOW``, ``CALL``, an ``EXPLAIN``'s plan): sent as it is.
+  RETURNING, DDL, SET, MOVE, a ``SELECT ... INTO``) or one row of a utility
+  (``SHOW``, ``CALL``, an ``EXPLAIN``'s plan): sent as it is. EXECUTE of a
+  prepared statement is refused (:data:`EXECUTE_REFUSED`); were it allowed it
+  would come here, unbounded.
 
 The rules
 =========
@@ -178,7 +185,8 @@ keyword), on EVERY path:
   ...) end with the transaction and stay allowed.
 
 and on the read, explain and cursor paths also ``SAVEPOINT``, ``RELEASE``,
-``ROLLBACK TO``, ``CALL`` and ``DO``. Each refusal is a ``ValueError`` whose
+``ROLLBACK TO``, ``CALL`` and ``DO``; and, while :data:`EXECUTE_REFUSED` holds, ``EXECUTE``
+of a prepared statement on every path. Each refusal is a ``ValueError`` whose
 words name the rule.
 
 What a DO block or a volatile function can still do in a read
@@ -303,16 +311,32 @@ ROWS_CURSOR = 'cursor'
 ROWS_RETURNING = 'returning'
 #: As it is: no rows by its grammar, or one row of a utility.
 ROWS_NONE = 'none'
+#: A FETCH from a cursor the node declared: a count or ALL held to ``cap + 1`` rows (:func:`fetch_statement`).
+ROWS_FETCH = 'fetch'
+
+#: FETCH's directions that move one row whatever follows (ABSOLUTE and RELATIVE take a position, not a count).
+_FETCH_ONE_ROW: FrozenSet[str] = frozenset({'next', 'prior', 'first', 'last', 'absolute', 'relative'})
 
 #: The name of the door's own CTE around a statement whose rows ``DECLARE`` cannot take.
 RETURNING_NAME = 'rr_returning'
 
+#: The byte guard's two columns after a RETURNING wrapper's own (:func:`returning_statement`): the row's size as
+#: text, and the running size of the rows up to it. The reader strips both before it shapes a row.
+RETURNING_ROW_BYTES = 'rr_row_bytes'
+RETURNING_TOTAL_BYTES = 'rr_total_bytes'
+
 #: The first keywords of a data-modifying statement: rows only through a RETURNING clause.
 _DML_WORDS: FrozenSet[str] = frozenset({'insert', 'update', 'delete', 'merge'})
 
+#: Whether EXECUTE of a prepared statement is refused on every path. Under PgBouncer's transaction pooling a
+#: prepared statement does not survive from one call to the next, and its rows could not be bounded before they are
+#: read. Rod's decisions item 53 may reverse it: then False, and EXECUTE is sent as it is (ROWS_NONE).
+EXECUTE_REFUSED = True
+
 #: The first keywords of a statement that returns no rows by PostgreSQL's grammar (DDL, utilities), or one row of
-#: a utility (SHOW, CALL) or a plan (EXPLAIN). Anything not here and not DML goes through DECLARE (fail closed):
-#: FETCH and EXECUTE among it, whose rows the door cannot bound otherwise.
+#: a utility (SHOW, CALL) or a plan (EXPLAIN), and EXECUTE of a prepared statement when EXECUTE_REFUSED allows it
+#: (its rows, then, are not bounded before they are read). Anything not here and not DML or FETCH goes through
+#: DECLARE (fail closed).
 _NO_ROWS_FIRST: FrozenSet[str] = frozenset(
     {
         'alter',
@@ -330,6 +354,7 @@ _NO_ROWS_FIRST: FrozenSet[str] = frozenset(
         'discard',
         'do',
         'drop',
+        'execute',
         'explain',
         'grant',
         'import',
@@ -1269,7 +1294,7 @@ def row_route(statement: Statement) -> str:
         statement: The statement.
 
     Returns:
-        :data:`ROWS_CURSOR`, :data:`ROWS_RETURNING` or :data:`ROWS_NONE` (see the module docstring).
+        :data:`ROWS_CURSOR`, :data:`ROWS_RETURNING`, :data:`ROWS_FETCH` or :data:`ROWS_NONE` (see the module docstring).
     """
     main, modifying_head = 0, False
     # Step 1: a WITH's main statement, past its CTEs; a list not read cleanly goes through DECLARE (fail closed)
@@ -1284,9 +1309,11 @@ def row_route(statement: Statement) -> str:
     if first in _DML_WORDS:
         returning = any(statement.word(index) == 'returning' for index in _top_level(statement, main))
         return ROWS_RETURNING if returning else ROWS_NONE
-    # Step 3: DDL and the utilities that return no rows, or one
+    # Step 3: DDL and the utilities that return no rows, or one; a FETCH from the node's own cursor, held to the cap
     if main == 0 and first in _NO_ROWS_FIRST:
         return ROWS_NONE
+    if main == 0 and first == 'fetch':
+        return ROWS_FETCH
     # Step 4: SELECT ... INTO creates a table and returns nothing
     if first == 'select' and _select_into(statement, main):
         return ROWS_NONE
@@ -1294,7 +1321,7 @@ def row_route(statement: Statement) -> str:
     return ROWS_RETURNING if modifying_head else ROWS_CURSOR
 
 
-def returning_statement(statement: Statement, limit: int) -> Statement:
+def returning_statement(statement: Statement, limit: int, *, max_bytes: Optional[int] = None) -> Statement:
     """
     A :data:`ROWS_RETURNING` statement wrapped so libpq holds at most ``limit`` of its rows.
 
@@ -1304,22 +1331,117 @@ def returning_statement(statement: Statement, limit: int) -> Statement:
     WITH must sit at the top level). Its placeholders are kept for
     :func:`driver_sql`.
 
+    With ``max_bytes`` the rows are also bounded in bytes on the server
+    (review A5), the way the graph door guards a ``$params`` plan: each row
+    carries its own size and the running size up to it, as text
+    (:data:`RETURNING_ROW_BYTES`, :data:`RETURNING_TOTAL_BYTES`, the last
+    two columns), and a row is sent only while the rows BEFORE it stay
+    within ``max_bytes``::
+
+        WITH rr_returning AS (<statement>)
+        SELECT * FROM (SELECT rr_returning.*,
+                              octet_length(rr_returning::text) AS rr_row_bytes,
+                              sum(octet_length(rr_returning::text)) OVER (ROWS BETWEEN UNBOUNDED PRECEDING
+                                                                          AND CURRENT ROW) AS rr_total_bytes
+                         FROM rr_returning) rr_guarded
+         WHERE rr_total_bytes - rr_row_bytes <= <max_bytes> LIMIT <limit>
+
+    So nothing past the row whose running size passes the cap is sent, and
+    the reader refuses that row (its running size is over) as it reads it.
+    The crossing row itself is sent whole: one row is the remaining bound.
+    The data-modifying statement still runs to its end on the server.
+
     Args:
         statement: The statement, :data:`ROWS_RETURNING` by :func:`row_route`.
         limit: The most rows to read: the cap plus one, so an overflow is seen.
+        max_bytes: The byte cap of the result, or None for rows only.
 
     Returns:
         The wrapped statement.
     """
     text = statement.text
     main = _with_main(statement) if statement.word(0) == 'with' else None
-    tail = f' SELECT * FROM {RETURNING_NAME} LIMIT {int(limit)}'
+    if max_bytes is None:
+        tail = f' SELECT * FROM {RETURNING_NAME} LIMIT {int(limit)}'
+    else:
+        size = f'pg_catalog.octet_length({RETURNING_NAME}::pg_catalog.text)'
+        running = f'pg_catalog.sum({size}) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)'
+        tail = (
+            f' SELECT * FROM (SELECT {RETURNING_NAME}.*, {size} AS {RETURNING_ROW_BYTES}, {running} AS '
+            f'{RETURNING_TOTAL_BYTES} FROM {RETURNING_NAME}) rr_guarded WHERE {RETURNING_TOTAL_BYTES} - '
+            f'{RETURNING_ROW_BYTES} <= {int(max_bytes)} LIMIT {int(limit)}'
+        )
     if main:
         head, body = text[: statement.span(main - 1)[1]], text[statement.span(main)[0] :]
         wrapped = f'{head}, {RETURNING_NAME} AS ({body}){tail}'
     else:
         wrapped = f'WITH {RETURNING_NAME} AS ({text}){tail}'
     return _parse(wrapped, statement.dialect)
+
+
+def _fetch_count(statement: Statement, index: int) -> int:
+    """
+    The FETCH count at ``index``: a plain integer as PostgreSQL reads one (decimal, 0x, 0o, 0b, underscores).
+
+    Raises:
+        StatementError: Any other number (a fraction, an exponent): the door cannot hold it to the cap.
+    """
+    start, end = statement.span(index)
+    digits = statement.text[start:end].replace('_', '')
+    try:
+        return int(digits, 10) if digits.isdigit() else int(digits, 0)
+    except ValueError:
+        raise StatementError(
+            'A FETCH count must be a whole number (or ALL): the door reads at most the result cap of a cursor, and '
+            'this count is no whole number it can read.'
+        ) from None
+
+
+def fetch_statement(statement: Statement, limit: int) -> Statement:
+    """
+    A :data:`ROWS_FETCH` statement held to ``limit`` rows (review A5): a FETCH from a cursor the node declared.
+
+    - NEXT, PRIOR, FIRST, LAST, ABSOLUTE n, RELATIVE n, a bare FORWARD or
+      BACKWARD, and no direction move one row each: the statement as it is.
+    - A count (``n``, ``-n``, ``FORWARD n``, ``BACKWARD n``) and ALL (``ALL``,
+      ``FORWARD ALL``, ``BACKWARD ALL``) become ``FETCH FORWARD|BACKWARD
+      <min(|n|, limit)>`` and the original text from the token after the count
+      (FROM or IN and the cursor's name, verbatim); a sign sets the
+      direction. ``limit`` is the cap plus one, so a result over the cap is
+      still seen to overflow, while libpq holds no more than ``limit`` rows.
+
+    Args:
+        statement: The statement, :data:`ROWS_FETCH` by :func:`row_route`.
+        limit: The most rows to fetch.
+
+    Returns:
+        The statement to send.
+
+    Raises:
+        StatementError: A count that is no whole number.
+    """
+    # Step 1: the direction; one that moves one row is sent as it is
+    index, forward = 1, True
+    direction = statement.word(index)
+    if direction in _FETCH_ONE_ROW:
+        return statement
+    if direction in ('forward', 'backward'):
+        forward, index = direction == 'forward', index + 1
+    # Step 2: a signed count, or ALL; neither is one row (a bare FORWARD or BACKWARD, or none at all)
+    sign = statement.punct(index)
+    if sign in ('+', '-') and statement.kind(index + 1) == NUMBER:
+        index += 1
+        forward = forward if sign == '+' else not forward
+    if statement.kind(index) == NUMBER:
+        rows = abs(_fetch_count(statement, index))
+    elif statement.word(index) == 'all':
+        rows = limit
+    else:
+        return statement
+    # Step 3: the count held to the limit, then the rest as written
+    rest = statement.text[statement.span(index + 1)[0] :] if index + 1 < len(statement) else ''
+    text = f'FETCH {"FORWARD" if forward else "BACKWARD"} {min(rows, int(limit))}'
+    return _parse(f'{text} {rest}' if rest else text, statement.dialect)
 
 
 # ==== The rules ==============================================================
@@ -1478,6 +1600,12 @@ def refuse_statement(statement: Statement, *, read_path: bool, in_transaction: b
     # Step 5: a read takes no procedure and no anonymous block
     if read_path and statement.first_keyword in ('call', 'do'):
         raise StatementError('A read, explain or cursor takes no CALL or DO.')
+    # Step 6: EXECUTE of a prepared statement, while EXECUTE_REFUSED holds (Rod's decisions item 53)
+    if EXECUTE_REFUSED and statement.first_keyword == 'execute':
+        raise StatementError(
+            'This door refuses EXECUTE of a prepared statement: send the statement itself (with $1..$n and its '
+            'values) instead. A prepared statement does not survive the connection pooler from one call to the next.'
+        )
 
 
 __all__ = [
@@ -1489,7 +1617,11 @@ __all__ = [
     'PUNCT',
     'QUOTED',
     'RETURNING_NAME',
+    'RETURNING_ROW_BYTES',
+    'RETURNING_TOTAL_BYTES',
+    'EXECUTE_REFUSED',
     'ROWS_CURSOR',
+    'ROWS_FETCH',
     'ROWS_NONE',
     'ROWS_RETURNING',
     'SEMICOLON',
@@ -1500,6 +1632,7 @@ __all__ = [
     'StatementError',
     'Token',
     'driver_sql',
+    'fetch_statement',
     'first_keyword',
     'one_statement',
     'one_wire_statement',
