@@ -35,6 +35,7 @@ server adds no deadline; the probe advertises ``submit``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock
@@ -207,6 +208,57 @@ async def test_a_close_that_carries_the_objects_error_counts_the_binding_failed(
     control = await _attach(ts, ADDRESS, _caller(), 'task.data')
     assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 0, 1)
     assert control.stats.failedSize == 5
+
+
+@pytest.mark.asyncio
+async def test_a_submits_round_trip_is_in_flight_from_its_open_to_its_close(catalog, engines, deployments, monkeypatch):
+    """R190: billing's busy is a request in flight: an inline submit is in flight on its engine from its open to its close.
+
+    On the code before, nothing bracketed it (busy meant a binding open).
+    """
+    in_flight: List[str] = []
+    sent: List[tuple] = []
+
+    @contextlib.contextmanager
+    def bracket(self, control_key):
+        in_flight.append(control_key)
+        try:
+            yield
+        finally:
+            in_flight.remove(control_key)
+
+    async def send(self, request):
+        sent.append((request['arguments']['subcommand'], list(in_flight)))
+        if request['arguments']['subcommand'] == 'open':
+            return {'body': {'pipeId': 1, 'traceId': 99}}
+        return {'body': {}}
+
+    monkeypatch.setattr(TaskEngine, 'request_in_flight', bracket)
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'hello')
+    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
+
+    assert sent == [(subcommand, [control.key]) for subcommand in ('open', 'write', 'close')]
+    assert in_flight == []
+
+
+@pytest.mark.asyncio
+async def test_a_submits_tree_is_bound_to_its_binding(catalog, engines, deployments, data_path, monkeypatch):
+    """R327: the round trip's tree is its binding's on the engine, so the binding's end makes it final.
+
+    On the code before, the server kept no binding-to-tree map.
+    """
+    bound: List[tuple] = []
+    monkeypatch.setattr(
+        TaskEngine, 'bind_tree', lambda self, correlation_id, trace_ref: bound.append((correlation_id, trace_ref))
+    )
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'hello')
+
+    assert bound == [(data_path[0][2]['correlationId'], '99')]
 
 
 @pytest.mark.asyncio

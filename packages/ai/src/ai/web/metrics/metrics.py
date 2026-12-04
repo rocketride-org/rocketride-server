@@ -106,6 +106,13 @@ from typing import Any, Callable, Dict, Optional
 #: is kept out of a bucket that would otherwise be created again and never close
 CONST_DELIVERED_TRACES = 65536
 
+#: The only timers ``add_time_to`` books onto a named request tree: the CPU of
+#: a request's child processes and of its threads' stopwatches, which
+#: ``rocketlib.process`` measures outside the request's own context. Any other
+#: key named onto a tree goes to the engine totals alone, attributed to nobody,
+#: so no node can book work onto another caller's request through it
+CONST_TRACE_TIMERS = frozenset({'cpu_child', 'cpu_thread'})
+
 
 # ============================================================================
 # METRICS MANAGER
@@ -264,7 +271,13 @@ class MetricsManager:
 
         Booked to the engine's totals as well, like ``add_time``. Used where
         the work being charged runs outside the request's own context (a
-        child process the request started, a thread's stopwatch).
+        child process the request started, a thread's stopwatch). Only the
+        keys ``rocketlib.process`` books there (``CONST_TRACE_TIMERS``) reach
+        the named tree; any other key reaches the totals alone. A tree's
+        GPU figures are billed to its caller, and a trace id is a plain
+        counter, so a GPU key named onto any tree here would bill a
+        neighbour's caller; GPU work books onto its own request through
+        ``add_time``, on the request's context.
 
         Args:
             trace_id: The engine's bare traceId.
@@ -273,7 +286,8 @@ class MetricsManager:
         with self._lock:
             for name, ms in timers.items():
                 self._timers[name] = self._timers.get(name, 0.0) + ms
-                self._book_trace('timers', name, ms, trace_id)
+                if name in CONST_TRACE_TIMERS:
+                    self._book_trace('timers', name, ms, trace_id)
 
     def hold_trace_open(self, trace_id: int) -> None:
         """

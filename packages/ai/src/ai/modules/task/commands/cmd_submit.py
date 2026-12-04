@@ -344,6 +344,9 @@ class SubmitCommands(DAPConn):
                 version=version,
                 app_id=control.app_id,
             )
+            # The tree is the round trip's binding's on the engine: it is
+            # final when the binding ends (R327)
+            task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
             succeeded = False
             try:
@@ -385,7 +388,11 @@ class SubmitCommands(DAPConn):
             if session is not None:
                 require_session(self, epoch, _SESSION_CHANGED)
             self._server.admit_binding(control, task, correlation_id, caller)
-            return await _round_trip()
+            # In flight from the open's send to the close's answer: the
+            # engine's CPU meanwhile is billable work (R190), as a streamed
+            # pipe's frames are (cmd_data's forward)
+            with task.request_in_flight(control.key):
+                return await _round_trip()
         finally:
             pending = closing['close']
             if pending is not None and not pending.done():

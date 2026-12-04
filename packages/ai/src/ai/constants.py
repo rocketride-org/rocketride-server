@@ -58,6 +58,12 @@ CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
+# Usage the ledger could not write is retried with a backoff, never dropped (R308): the longest wait between two
+# retries during an outage (the waits double from one billing report interval up to this)
+CONST_USAGE_RETRY_MAX_SECONDS = 300.0
+# How long an engine's end waits for its last usage writes before it hands what is unwritten to the server
+# process's carrier, which keeps retrying it (R308)
+CONST_USAGE_FINAL_FLUSH_SECONDS = 5.0
 
 # =============================================================================
 # Billing API Configuration

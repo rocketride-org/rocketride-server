@@ -322,6 +322,84 @@ async def test_a_binding_is_its_controls_from_before_its_first_frame_until_it_en
 
 
 @pytest.mark.asyncio
+async def test_every_frame_is_in_flight_on_its_engine_from_its_send_to_its_answer(catalog, engines, monkeypatch):
+    """R190: billing's busy is a request in flight: each frame is bracketed on its engine's metrics around its send alone.
+
+    A standalone tool call, an open, a write and a close: four brackets,
+    each closed before the next frame, so an open pipe between its frames is
+    idle. On the code before, no frame was bracketed (busy meant a binding
+    open).
+    """
+    events = []
+
+    async def send(self, request):
+        arguments = request['arguments']
+        events.append(('send', arguments['subcommand']))
+        if arguments.get('subcommand') == 'open':
+            return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    metrics = MagicMock(name='metrics')
+    metrics.request_began.side_effect = lambda key: events.append(('began', key))
+    metrics.request_ended.side_effect = lambda key: events.append(('ended', key))
+    control.task._task_metrics = metrics
+    conn = _data_conn(ts, control)
+
+    await _frame(conn, subcommand='tool', tool='dialect', nodeId='db_1', input={}, token=control.control_id)
+    slot = await _opened(ts, conn)
+    await _frame(conn, subcommand='write', pipeId=slot, data=b'x')
+    await _frame(conn, subcommand='close', pipeId=slot)
+
+    key = control.key
+    assert events == [
+        event
+        for subcommand in ('tool', 'open', 'write', 'close')
+        for event in (('began', key), ('send', subcommand), ('ended', key))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_bindings_tree_is_final_on_its_engine_when_the_binding_ends(catalog, engines, monkeypatch):
+    """R327: the tree a standalone tool call or an open answered with is ended in the metrics when its binding ends.
+
+    The tool call's binding ends with its frame, so its tree ends then; the
+    pipe's tree ends at its close, not at its open or write. On the code
+    before, the server ended no tree: the snapshot's own mark closed it.
+    """
+
+    async def send(self, request):
+        subcommand = request['arguments']['subcommand']
+        if subcommand == 'open':
+            return {'body': {'pipeId': 1, 'traceId': self.trace_ref(7)}}
+        if subcommand == 'tool':
+            return {'body': {'traceId': self.trace_ref(8)}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    metrics = MagicMock(name='metrics')
+    control.task._task_metrics = metrics
+    conn = _data_conn(ts, control)
+
+    def ended():
+        return [call.args for call in metrics.end_tree.call_args_list]
+
+    await _frame(conn, subcommand='tool', tool='dialect', nodeId='db_1', input={}, token=control.control_id)
+    assert ended() == [(8,)]
+    slot = await _opened(ts, conn)
+    await _frame(conn, subcommand='write', pipeId=slot, data=b'x')
+    assert ended() == [(8,)]
+    await _frame(conn, subcommand='close', pipeId=slot)
+    assert ended() == [(8,), (7,)]
+
+
+@pytest.mark.asyncio
 async def test_a_standalone_tool_frame_with_a_control_id_is_the_controls(catalog, engines, engine_log):
     """A ``=control/`` token on a standalone ``tool`` frame is a control id: the registry hit and the caller check, no resolution."""
     ts = _server()
