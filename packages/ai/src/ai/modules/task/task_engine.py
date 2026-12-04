@@ -3239,10 +3239,18 @@ class TaskEngine(DAPBase):
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
         # this control drains). Idempotent: events stamped at ingress or at
-        # their build site pass through unchanged
-        for writer in writers.values():
-            if writer is not None:
-                self.raise_log_seq_floor(writer.last_seq + 1)
+        # their build site pass through unchanged, with one exception. An
+        # event BUILT before its continuum was opened (build_event numbers at
+        # once, and a new engine counts from 1) carries a seq the continuum
+        # already recorded: the first status of every run of a restored
+        # stream was written as seq 1, in the middle of a stream thousands
+        # of events long, and a reader's seq-ordered search then lost it. It
+        # is numbered again here, the delivery point, before any log or any
+        # client has seen it
+        recorded_through = max((writer.last_seq for writer in writers.values() if writer is not None), default=0)
+        self.raise_log_seq_floor(recorded_through + 1)
+        if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and body['logSeq'] <= recorded_through:
+            del body['logSeq']
         self.stamp_log_event(message)
 
         # Step 5: one copy per receiving control, carrying its controlId (the

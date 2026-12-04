@@ -815,3 +815,66 @@ async def test_a_snapshot_queued_behind_the_connections_order_is_judged_by_the_c
     await asyncio.wait_for(subscribing, 5)
 
     listener.send_event.assert_not_awaited()
+
+
+# =============================================================================
+# THE NUMBER OF AN EVENT BUILT BEFORE ITS CONTINUUM WAS OPENED
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_event_built_before_its_continuum_opened_is_numbered_after_what_it_recorded(catalog, engines):
+    """A new engine counts from 1: the first event it builds for a restored stream takes the stream's next seq."""
+    # A control whose continuum already holds 5000 events, found only when the event is forwarded
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(5000)
+
+    async def run_log_for(key):
+        """The control's restored continuum."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+
+    # The engine builds its event (and numbers it) before the continuum is known
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    assert began['body']['logSeq'] <= 5000
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # Recorded and delivered above everything the continuum holds, never inside it
+    assert [event['body']['logSeq'] for event in writer.appended] == [5001]
+    sent = [call.kwargs['event']['body']['logSeq'] for call in ts.broadcast_task_event.await_args_list]
+    assert sent == [5001]
+    # And the engine's next event follows it
+    following = engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)
+    assert following['body']['logSeq'] == 5002
+
+
+@pytest.mark.asyncio
+async def test_an_event_numbered_above_its_continuum_keeps_its_number(catalog, engines):
+    """The stamp stays idempotent where it may: an event already above what the continuum recorded is not renumbered."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(3)
+
+    async def run_log_for(key):
+        """The control's continuum, three events long."""
+        return writer
+
+    engine._run_log_for = run_log_for
+    ts.broadcast_task_event = AsyncMock()
+    engine.raise_log_seq_floor(40)
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain'}, id=engine.id
+    )
+    built_as = began['body']['logSeq']
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    assert built_as >= 40
+    assert [event['body']['logSeq'] for event in writer.appended] == [built_as]
