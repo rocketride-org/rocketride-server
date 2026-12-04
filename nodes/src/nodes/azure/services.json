@@ -217,6 +217,9 @@
 		// The old endpoint key, byte for byte (blob.cpp:102-109 @ a4a7e1e2c2: the account name, "/",
 		// the endpoint suffix, its default when unset; a target adds "/<storePath>" in the node): it
 		// named every object URL, so a converted node keeps it while its connection is for that account
+		// A value set from a ${ROCKETRIDE_*} variable stays a reference in the pin, with no store: a
+		// run fills it as it fills every node's config, and the store comes from that key (the old
+		// node keyed by the value the server filled in, so an unchanged value keeps the old key)
 		"stateKey": {
 			"requires": ["parameters.accountName"],
 			"key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",

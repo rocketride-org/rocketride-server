@@ -1913,8 +1913,16 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     author's own making (another store's key, store patterns wider than the
     key's own store) gives no key, and a log line says so.
 
+    A pin with no ``store`` was kept from a ``${ROCKETRIDE_*}`` variable
+    (``task_convert._Component.state_key_deferred``). It arrives filled by
+    the run's own substitution, as every node's config is, and its store is
+    the one the rule makes from that key (``task_convert.pin_store``): while
+    the variable holds the value the old node ran with, the key is the old
+    one; an unset variable gives no key.
+
     Args:
-        pin: The node's stored pin: ``{"key": template, "store": [patterns]}``.
+        pin: The node's pin as the run filled it: ``{"key": template, "store": [patterns]}``,
+            or ``{"key": template}`` for one kept from a variable.
         account: The keyring row the node runs on (its non-secret fields only).
         rule: The node's ``legacy.stateKey`` rule (``task_convert.state_key_rule``).
 
@@ -1925,12 +1933,18 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     """
     if not isinstance(pin, Mapping):
         return None
-    template, patterns = pin.get('key'), pin.get('store')
-    if not isinstance(template, str) or not template or not isinstance(patterns, list):
+    template = pin.get('key')
+    if not isinstance(template, str) or not template:
         return None
-    from .task_convert import converter_pin
+    # A pin kept from a variable (no store) reaches here as the run's own substitution filled it
+    # (TaskControl.caller_config): a reference still in it names a variable this run does not set
+    if '${' in template:
+        warning('A stored endpoint key pin names a variable this run does not set; the node keys by its connection')
+        return None
+    from .task_convert import pin_store
 
-    if not converter_pin(rule, pin):
+    patterns = pin_store(rule, pin)
+    if patterns is None:
         warning('A stored endpoint key pin is not one the conversion makes; the node keys by its connection')
         return None
 

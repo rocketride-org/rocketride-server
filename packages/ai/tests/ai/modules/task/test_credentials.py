@@ -1516,6 +1516,81 @@ def test_a_pin_is_filled_only_when_it_is_one_the_conversion_makes(monkeypatch):
     )
 
 
+def test_a_pin_kept_from_a_variable_is_derived_from_the_value_the_run_resolves(monkeypatch):
+    """
+    A pin whose url was a ${ROCKETRIDE_*} variable is derived at the run, never given up (the parity ruling).
+
+    The run resolves the variable with the very substitution every node's config gets (resolve_pipeline_env, as
+    TaskControl.caller_config fills the stored config), and the key and store come from the node's own rule over that
+    value. The same value gives the key a written url pinned, byte for byte; a changed one gives a new key, held only
+    while the run's connection is for the new store; an unset one gives none.
+    """
+    from ai.egress.keyring import AccountRef
+    from ai.modules.task import task_credentials
+    from ai.modules.task.pipeline import resolve_pipeline_env
+    from ai.modules.task.task_credentials import fill_state_key
+
+    monkeypatch.setattr(
+        task_credentials,
+        'load_credential_types',
+        lambda: {
+            's3': {
+                'properties': [
+                    {'name': 'endpoint', 'path': 'endpoint'},
+                    {'name': 'region', 'path': 'region'},
+                    {'name': 'accessKeyId', 'path': 'accessKeyId'},
+                    {'name': 'secretAccessKey', 'path': 'secretAccessKey', 'secret': True},
+                ]
+            }
+        },
+    )
+
+    def connection(endpoint):
+        return AccountRef(
+            row_id='r',
+            scope='user',
+            provider='s3',
+            name='Store',
+            origin='',
+            fields={'endpoint': endpoint, 'accessKeyId': 'AKIAMINE'},
+            scopes=(),
+        )
+
+    def run(pin, env):
+        # What a run's config holds: the stored config through the run's own substitution
+        return resolve_pipeline_env({'config': {'stateKey': pin}}, env)['config']['stateKey']
+
+    minio = connection('https://minio.lan')
+    other = connection('https://other.lan')
+    aws = connection('https://s3.us-east-1.amazonaws.com')
+    kept = {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
+    written = {'key': 'https://minio.lan//{=accessKeyId}', 'store': ['minio.lan']}
+
+    # The same value: the key a written url pinned
+    same = fill_state_key(run(kept, {'ROCKETRIDE_S3_URL': 'https://minio.lan/'}), minio, S3_STATE_RULE)
+    assert same == fill_state_key(written, minio, S3_STATE_RULE) == 'https://minio.lan//AKIAMINE'
+    # A changed value: a new key, and only for a connection to that store
+    changed = run(kept, {'ROCKETRIDE_S3_URL': 'https://other.lan/'})
+    assert fill_state_key(changed, minio, S3_STATE_RULE) is None
+    assert fill_state_key(changed, other, S3_STATE_RULE) == 'https://other.lan//AKIAMINE'
+    # An empty value: the old node's default store, AWS
+    assert fill_state_key(run(kept, {'ROCKETRIDE_S3_URL': ''}), aws, S3_STATE_RULE) == '/AKIAMINE'
+    # Unset: no key
+    assert fill_state_key(run(kept, {}), minio, S3_STATE_RULE) is None
+
+    # Forged: the variable form gives nothing the rule would not make for the resolved value
+    env = {'ROCKETRIDE_S3_URL': 'https://minio.lan/'}
+    for forged in (
+        {'key': 'https://minio.lan//AKIAOTHER'},
+        {'key': '${ROCKETRIDE_S3_URL}/AKIAOTHER'},
+        {'key': '${ROCKETRIDE_S3_URL}/{=region}'},
+        {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}', 'store': ['.lan']},
+        {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}', 'store': 'minio.lan'},
+        {'key': '${OTHER_SECRET}/{=accessKeyId}'},
+    ):
+        assert fill_state_key(run(forged, env), minio, S3_STATE_RULE) is None, forged
+
+
 #: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
 PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 

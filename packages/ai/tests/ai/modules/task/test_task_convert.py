@@ -2004,12 +2004,13 @@ def test_no_pin_is_made_from_what_the_old_node_could_not_have_keyed_by(rule, con
 
 
 def test_a_pin_the_old_values_cannot_make_is_noted_never_dropped_silently():
-    """An old url set from a variable gives no key: the conversion says so, so the full rescan is not a surprise."""
+    """A value no run can fill gives no key: the conversion says so, so the full rescan is not a surprise."""
     worker = task_convert._Component('store_1', 'objstore', {}, {'stateKey': S3_RULE})
-    converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}})
-    assert 'stateKey' not in converted
-    assert len(notes) == 1
-    assert 'parameters.url' in notes[0] and 'scans its store in full once' in notes[0]
+    for unreadable in ('https://{=secretAccessKey}', '${HOME}/s3', '${ROCKETRIDE_S3_URL}{x}'):
+        converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': unreadable}})
+        assert 'stateKey' not in converted, unreadable
+        assert len(notes) == 1, unreadable
+        assert 'parameters.url' in notes[0] and 'scans its store in full once' in notes[0]
     # A pin it can make is noted by nothing
     converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': 'https://minio.lan/'}})
     assert converted['stateKey']['store'] == ['minio.lan'] and notes == []
@@ -2025,10 +2026,43 @@ def test_a_converted_pipeline_says_which_node_lost_its_endpoint_key():
     def with_rule(provider):
         return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
 
-    result = convert_pipeline(pipe({'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}), with_rule)
+    result = convert_pipeline(pipe({'parameters': {'url': 'https://{=secretAccessKey}'}}), with_rule)
     assert 'stateKey' not in config_of(result)
     noted = [w for w in result.warnings if 'parameters.url' in w['message']]
     assert noted and noted[0]['id'] == 'chunker_1'
+
+
+def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
+    """
+    A url set from a ${ROCKETRIDE_*} variable keeps its pin, the variable kept for a run to fill (the parity ruling).
+
+    A run fills it with the same substitution the old node's config had (resolve_pipeline_env), so while the value is
+    unchanged the key is the old one, byte for byte; only a changed value gives a new key, as it did for the old node.
+    """
+    worker = task_convert._Component('store_1', 'objstore', {}, {'stateKey': S3_RULE})
+    converted, notes = task_convert._pinned({}, worker, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}})
+    # No store: a run derives it from the key it resolves, through the node's own rule
+    assert converted['stateKey'] == {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
+    assert len(notes) == 1
+    assert 'parameters.url' in notes[0] and 'kept while' in notes[0] and 'changes' in notes[0]
+    # Part of a url too
+    converted, _ = task_convert._pinned({}, worker, {'parameters': {'url': 'https://${ROCKETRIDE_S3_HOST}:9000/'}})
+    assert converted['stateKey'] == {'key': 'https://${ROCKETRIDE_S3_HOST}:9000//{=accessKeyId}'}
+    # Azure's account name
+    azure = task_convert._Component('store_1', 'azure', {}, {'stateKey': AZURE_RULE})
+    converted, notes = task_convert._pinned({}, azure, {'parameters': {'accountName': '${ROCKETRIDE_AZURE_ACCOUNT}'}})
+    assert converted['stateKey'] == {'key': '${ROCKETRIDE_AZURE_ACCOUNT}/blob.core.windows.net'}
+    assert 'parameters.accountName' in notes[0]
+
+    # Through the whole conversion
+    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+
+    def with_rule(provider):
+        return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
+
+    result = convert_pipeline(pipe({'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}), with_rule)
+    assert config_of(result)['stateKey'] == {'key': '${ROCKETRIDE_S3_URL}/{=accessKeyId}'}
+    assert [w for w in result.warnings if 'kept while' in w['message']]
 
 
 def test_the_well_formed_check_names_a_bad_state_key_rule():

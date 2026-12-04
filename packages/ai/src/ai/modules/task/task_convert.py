@@ -109,6 +109,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, 
 from urllib.parse import urlsplit, urlunsplit
 
 from .address import SEGMENT_PATTERN
+from .pipeline import ALLOWED_ENV_PREFIX
+from .pipeline import PLACEHOLDER as ENV_PLACEHOLDER
 
 # ============================================================================
 # Constants
@@ -541,16 +543,42 @@ def store_pattern(address: str) -> str:
     return f'{host}:{port}' if port is not None and str(port) not in _DEFAULT_PORTS else host
 
 
-def _state_template(template: Any, config: Mapping[str, Any]) -> Optional[str]:
+def _run_filled(value: Any) -> bool:
+    """
+    Whether a stored value is text whose only braces are ``${ROCKETRIDE_*}`` references a run fills.
+
+    A run fills them with ``pipeline.resolve_pipeline_env``, the substitution
+    every node's config gets (``TaskControl.caller_config``), so the value the
+    old node ran with is the one a run makes from them again.
+
+    Args:
+        value: A value the stored config holds.
+
+    Returns:
+        True for text holding at least one such reference and no other brace.
+    """
+    if not isinstance(value, str):
+        return False
+    names = ENV_PLACEHOLDER.findall(value)
+    if not names or not all(name.startswith(ALLOWED_ENV_PREFIX) for name in names):
+        return False
+    rest = ENV_PLACEHOLDER.sub('', value)
+    return '{' not in rest and '}' not in rest
+
+
+def _state_template(template: Any, config: Mapping[str, Any], keep_references: bool = False) -> Optional[str]:
     """
     A ``legacy.stateKey`` template filled from the stored config; its ``{=field}`` placeholders are left for the server.
 
     A path holds a string or nothing: anything else, or a string that holds a
     brace (it could pass for a placeholder the server fills), makes no key.
+    With ``keep_references``, a value whose only braces are ``${ROCKETRIDE_*}``
+    references (:func:`_run_filled`) is kept as written, for a run to fill.
 
     Args:
         template: The rule's template.
         config: The stored (old) config.
+        keep_references: Keep a run-filled value's references as written.
 
     Returns:
         The text, or None when the template is no string or a value cannot be read as one.
@@ -567,6 +595,8 @@ def _state_template(template: Any, config: Mapping[str, Any]) -> Optional[str]:
         value = _get_path(config, path)
         if value is None:
             return default or ''
+        if keep_references and _run_filled(value):
+            return value
         if not isinstance(value, str) or '{' in value or '}' in value:
             failed = True
             return ''
@@ -891,17 +921,61 @@ class _Component:
             patterns = [entry.lower() for entry in fallback]
         return {'key': key, 'store': patterns}
 
+    def state_key_deferred(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], str]]:
+        """
+        The old endpoint key kept for a run to finish, when a value it reads was set from a ``${ROCKETRIDE_*}`` variable.
+
+        The conversion cannot read the variable, but the old node never did
+        either: the server filled it (``resolve_pipeline_env``) before the
+        node made its key. A run fills it the same way, so the pin keeps the
+        reference as written, ``{"key": template}`` with no ``store``: a run
+        derives the store from the key it resolves, through this very rule
+        (``converter_pin``). While the variable holds the value it had, the
+        key is the old one, byte for byte; a changed value gives a new key,
+        and the old node would have rescanned too. Only when every value the
+        store template reads is one the key template reads too, so the
+        resolved key alone names the store.
+
+        Args:
+            config: The stored (old) config.
+
+        Returns:
+            ``(pin, path)``: the pin and the first path read from a variable;
+            None when :meth:`state_key` makes the pin itself, or no run can.
+        """
+        rule = self.legacy.get('stateKey')
+        if not isinstance(rule, dict) or set(rule) - STATE_KEY_RULE_MEMBERS:
+            return None
+        required = rule.get('requires', [])
+        if not isinstance(required, list) or any(
+            not isinstance(_get_path(config, path), str) or not _get_path(config, path) for path in required
+        ):
+            return None
+        key_template, store_template = rule.get('key'), rule.get('store')
+        if not isinstance(key_template, str) or not isinstance(store_template, str):
+            return None
+
+        def read(template: str) -> List[str]:
+            return [match.group(2) for match in _STATE_PLACEHOLDER.finditer(template) if not match.group(1)]
+
+        if not set(read(store_template)) <= set(read(key_template)):
+            return None
+        filled = [path for path in read(key_template) if _run_filled(_get_path(config, path))]
+        key = _state_template(key_template, config, keep_references=True)
+        if not filled or not key or _state_template(store_template, config, keep_references=True) is None:
+            return None
+        return {'key': key}, filled[0]
+
     def state_key_unread(self, config: Mapping[str, Any]) -> Optional[str]:
         """
         Why no old endpoint key could be kept for a config the old node did run with, or None.
 
-        A value the key or store template reads that holds a brace (an
-        environment reference such as ``${ROCKETRIDE_S3_URL}``, which the
-        conversion cannot resolve) makes no pin (:func:`_state_template`).
-        The node then keys by its connection: one full scan, and every object
-        under a new URL. That is said, never left silent. The variable is
-        resolved only by a run, and the key it would have made is gone by
-        then: the pin is never made later.
+        A value the key or store template reads that holds a brace no run
+        fills (a placeholder the server would read as its own, a variable
+        outside ``ROCKETRIDE_*``) makes no pin (:func:`_state_template`), and
+        neither does :meth:`state_key_deferred`. The node then keys by its
+        connection: one full scan, and every object under a new URL. That is
+        said, never left silent.
 
         Args:
             config: The stored (old) config.
@@ -1499,8 +1573,13 @@ def state_key_rule(provider: Any) -> Optional[Dict[str, Any]]:
 
 
 def converter_pin(rule: Any, pin: Any) -> bool:
+    """Whether a stored pin is exactly one this rule's conversion makes (:func:`pin_store` gives its store)."""
+    return pin_store(rule, pin) is not None
+
+
+def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
     """
-    Whether a stored pin is exactly one this rule's conversion makes, for some old config (O14/A9).
+    The store patterns a stored pin holds for, when the pin is exactly one this rule's conversion makes (O14/A9).
 
     A pin sits in the node's config, which a pipe's author can write. The
     engine keys the node's delta state by it, in a key store every caller of
@@ -1510,21 +1589,27 @@ def converter_pin(rule: Any, pin: Any) -> bool:
     conversion's own pins are taken: the key is parsed back through the
     rule's key template (each ``{path}`` a brace-free value, each
     ``{=field}`` as written), and the rule's own ``state_key`` over those
-    values must give this very key and these very store patterns.
+    values must give this very key and these very store patterns. A pin with
+    no ``store`` (:meth:`_Component.state_key_deferred`: a key a run filled
+    from a variable) takes the store the rule makes from its key; its key
+    must still be exactly the rule's, and a reference a run left unfilled
+    (the variable unset) holds a brace, so it parses as no key.
 
     Args:
         rule: The node's ``legacy.stateKey`` rule (:func:`state_key_rule`).
         pin: The stored pin: ``{"key": template, "store": [patterns]}``.
 
     Returns:
-        True only for a pin the rule makes; False for anything else, a
+        The patterns for a pin the rule makes; None for anything else, a
         missing rule included.
     """
     if not isinstance(rule, dict) or not isinstance(pin, Mapping):
-        return False
+        return None
     template, key, store = rule.get('key'), pin.get('key'), pin.get('store')
-    if not isinstance(template, str) or not isinstance(key, str) or not isinstance(store, list):
-        return False
+    if not isinstance(template, str) or not isinstance(key, str):
+        return None
+    if 'store' in pin and not isinstance(store, list):
+        return None
     paths: List[str] = []
     pattern, at = '', 0
     for match in _STATE_PLACEHOLDER.finditer(template):
@@ -1538,16 +1623,20 @@ def converter_pin(rule: Any, pin: Any) -> bool:
     pattern += re.escape(template[at:])
     found = re.fullmatch(pattern, key)
     if found is None:
-        return False
+        return None
     config: Dict[str, Any] = {}
     for index, path in enumerate(paths):
         value = found.group(f'v{index}')
         known = _get_path(config, path)
         if known is not None and known != value:
-            return False
+            return None
         _set_path(config, path, value)
     made = _Component('pin', 'pin', {}, {'stateKey': rule}).state_key(config)
-    return made == {'key': key, 'store': store}
+    if made is None or made['key'] != key:
+        return None
+    if 'store' not in pin:
+        return made['store']
+    return store if made['store'] == store else None
 
 
 # ============================================================================
@@ -1586,6 +1675,13 @@ def _pinned(
         pin = worker.state_key(stored)
         if pin is not None:
             converted[STATE_KEY_FIELD] = pin
+        elif (deferred := worker.state_key_deferred(stored)) is not None:
+            converted[STATE_KEY_FIELD], path = deferred
+            notes.append(
+                f'its old endpoint key is kept while {path} holds the value it had: it is set from a variable a run '
+                'fills, and if that value changes the node scans its store in full once and its objects get new '
+                'URLs, as the old node would have'
+            )
         else:
             unread = worker.state_key_unread(stored)
             if unread is not None:
