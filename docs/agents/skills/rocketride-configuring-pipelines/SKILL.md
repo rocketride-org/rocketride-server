@@ -40,10 +40,12 @@ For every node in the approved topology, in order:
    "config": { "model": "gpt-5", "apikey": "sk-...", "max_tokens": 4096 }
    ```
    Three bugs in one line: an **`apikey` the LLM schema no longer has** (literal or
-   `${ROCKETRIDE_*}`, it is dropped with a warning and never used: remove it and choose a
-   connection for the node), **no `profile` wrapper**,
-   and **`max_tokens` is not a real field** (the schema calls it `modelTotalTokens`). Fetch the
-   schema, then copy the `<Good>` shape — never type config from memory.
+   `${ROCKETRIDE_*}`, it is never used: remove it and choose a connection for the node),
+   **no `profile` wrapper**, and **`max_tokens` is not a real field** (the schema calls it
+   `modelTotalTokens`). On conversion, a dropped `apikey` is removed with a warning only when
+   the rest of the config is valid; on this line it is dropped silently and the conversion
+   fails on `max_tokens` until that field is removed. Fetch the schema, then copy the `<Good>`
+   shape — never type config from memory.
 4. **Run the 9-point checklist as a gate** (full list in `PIPELINE_ANTIPATTERNS.md`). State each
    item yes/no for this node before moving on — do not skip and claim "applied":
    > Node `<id>`: 1 ext✓ 2 components-order✓ 3 literal-guid✓ 4 source-match✓ 5 unique-id✓
