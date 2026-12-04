@@ -148,6 +148,8 @@ class _Upstream:
 
     def __init__(self) -> None:
         self.requests: List[Dict[str, Any]] = []
+        # Answers in place of Reducto's, by the path's last segment: (status, headers, JSON body)
+        self.answers: Dict[str, Any] = {}
 
     def __enter__(self) -> '_Upstream':
         upstream = self
@@ -166,8 +168,14 @@ class _Upstream:
                     }
                 )
                 reply = {'file_id': 'reducto://f1'} if self.path.endswith('/upload') else _PARSED
+                status, extra = 200, {}
+                answer = upstream.answers.get(self.path.rsplit('/', 1)[-1])
+                if answer is not None:
+                    status, extra, reply = answer
                 data = json.dumps(reply).encode()
-                self.send_response(200)
+                self.send_response(status)
+                for name, value in extra.items():
+                    self.send_header(name, value)
                 self.send_header('content-type', 'application/json')
                 self.send_header('content-length', str(len(data)))
                 self.end_headers()
@@ -360,6 +368,65 @@ def test_an_upload_and_its_parse_reach_the_connections_url_with_the_label_and_no
     # Each request carries the SDK's one hour (five seconds to connect), not httpx's 5 s default
     hour = {'connect': 5.0, 'read': 3600, 'write': 3600, 'pool': 3600}
     assert iglobal.timeouts == [hour, hour]
+
+
+# =============================================================================
+# A failed parse fails, naming why (R344 L3: it used to come back as empty text)
+# =============================================================================
+
+
+def test_a_parse_the_egress_proxy_refuses_fails_with_the_proxys_reason(node, monkeypatch):
+    refusal = {'error': 'upstream_timeout', 'message': 'reducto did not answer the egress proxy in time'}
+    with _Upstream() as upstream:
+        upstream.answers['parse'] = (504, {'x-rr-proxy': 'refused'}, refusal)
+        iglobal = _started(node, monkeypatch, upstream)
+        with pytest.raises(RuntimeError) as failed:
+            iglobal.parser.parse(b'%PDF-1.7 a', {'parse_mode': False}, 'long.pdf')
+
+    assert str(failed.value) == (
+        'Reducto could not parse long.pdf: the egress proxy refused it: reducto did not answer the egress proxy in time'
+    )
+    # The proxy's own address never reaches the message
+    assert '127.0.0.1' not in str(failed.value) and '/h/reducto' not in str(failed.value)
+
+
+def test_a_refusal_by_reducto_fails_naming_its_status(node, monkeypatch):
+    with _Upstream() as upstream:
+        upstream.answers['upload'] = (401, {}, {'detail': 'Invalid API key'})
+        iglobal = _started(node, monkeypatch, upstream)
+        with pytest.raises(RuntimeError, match=r'^Reducto could not parse a\.pdf: Reducto answered HTTP 401$'):
+            iglobal.parser.parse(b'%PDF-1.7 a', {'parse_mode': False}, 'a.pdf')
+
+
+def test_the_document_fails_with_the_reason_instead_of_writing_nothing(node, monkeypatch):
+    # The instance's end-of-stream handler marks the object with the parse's failure
+    instance_module = importlib.import_module('nodes.reducto.IInstance')
+    failed, written = [], []
+    with _Upstream() as upstream:
+        upstream.answers['parse'] = (403, {'x-rr-proxy': 'refused'}, {'error': 'request_not_allowed', 'message': 'no'})
+        iglobal = _started(node, monkeypatch, upstream)
+        instance = instance_module.IInstance.__new__(instance_module.IInstance)
+        instance.IGlobal = iglobal
+        instance.current_object = SimpleNamespace(fileName='a.pdf', completionCode=failed.append)
+        instance.instance = SimpleNamespace(
+            hasListener=lambda lane: True, writeText=written.append, writeTable=written.append
+        )
+        monkeypatch.setattr(instance_module.IInstance, 'settings', {'parse_mode': False}, raising=False)
+        instance.document_data = b'%PDF-1.7 a'
+        with pytest.raises(RuntimeError):
+            instance._process_document(instance.document_data)
+
+    assert written == []
+
+
+def test_the_node_refuses_to_start_while_reducto_base_url_is_set(node, monkeypatch):
+    # R344 L7: a pipe that reached the EU or AU platform, or its own Reducto, is never moved silently
+    monkeypatch.setenv('REDUCTO_BASE_URL', 'https://eu.platform.reducto.ai')
+    iglobal = _iglobal(node, monkeypatch, egress_credential('http://127.0.0.1:7480/h/reducto'))
+    with pytest.raises(RuntimeError) as refused:
+        iglobal.beginGlobal()
+    assert 'REDUCTO_BASE_URL is set' in str(refused.value) and 'eu.platform' not in str(refused.value)
+    assert iglobal.parser is None
 
 
 # =============================================================================

@@ -49,6 +49,8 @@ Each search attempt has a 30-second timeout; timeouts, connection errors, 429 an
 responses are retried (four attempts in all, with exponential waits). A redirect is not
 followed: a 3xx from Tavily comes back as a failed search.
 
+A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Tavily request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
+
 ## Upstream docs
 
 - [Tavily API documentation](https://docs.tavily.com/)

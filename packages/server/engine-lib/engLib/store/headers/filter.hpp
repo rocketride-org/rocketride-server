@@ -451,9 +451,11 @@ public:
     size_t filterLevel = 0;
 
     //-----------------------------------------------------------------
-    /// Indicates whether this pipe is available or not
+    /// Indicates whether this pipe is available or not. Atomic: a
+    /// node's handle (R325) reads it from any thread, while getPipe()
+    /// and putPipe() write it under the endpoint's stack lock
     //-----------------------------------------------------------------
-    bool busy = false;
+    std::atomic<bool> busy{false};
 
     //-----------------------------------------------------------------
     // Binding lifetime (plan 4.1 rule 2)

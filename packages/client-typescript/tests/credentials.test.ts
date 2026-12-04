@@ -103,6 +103,13 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1' });
 	});
 
+	it('test sends the targets named, and returns each target\'s result', async () => {
+		const result = { ok: false, available: true, message: 'failed: HTTP 404, NoSuchBucket', results: [{ scope: 'docs', ok: false, status: 404, code: 'NoSuchBucket', message: 'HTTP 404, NoSuchBucket' }] };
+		const client = fakeClient(result);
+		expect(await new CredentialsApi(client).test('row-1', ['docs'])).toEqual(result);
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1', scopes: ['docs'] });
+	});
+
 	it('list sends no filter by default and unwraps the list', async () => {
 		const client = fakeClient({ credentials: [record] });
 		expect(await new CredentialsApi(client).list()).toEqual([record]);
@@ -140,6 +147,12 @@ describe('CredentialsApi', () => {
 		const client = fakeClient(record);
 		await new CredentialsApi(client).update('row-1', { name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' } });
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' } });
+	});
+
+	it('update sends the scopes a form loaded beside those it saves (R254)', async () => {
+		const client = fakeClient(record);
+		await new CredentialsApi(client).update('row-1', { fields: { 'url': 'https://q2.example.com', 'scopes': ['docs', 'new'] }, scopesLoaded: ['docs', 'old'] });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', fields: { 'url': 'https://q2.example.com', 'scopes': ['docs', 'new'] }, scopesLoaded: ['docs', 'old'] });
 	});
 
 	it('delete sends the credential and resolves to undefined', async () => {

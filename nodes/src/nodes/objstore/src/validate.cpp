@@ -63,8 +63,36 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
         return {};
     };
 
+    // For the aws service, the characters Amazon S3 has ever taken in a
+    // bucket's name: letters of either case, digits, '.', '-' and '_', up to
+    // 255 (the check above). Today's rules are stricter (3 to 63 lowercase),
+    // but S3 still serves legacy us-east-1 buckets named before 2018 by the
+    // older ones, so nothing those take is refused here; a space or any other
+    // character never named a bucket. An S3-compatible store (objstore)
+    // keeps the looser check above: its names are the store's to rule on
+    // (R333)
+    const auto verifyAwsBucket = localfcn()->Error {
+        for (const auto &bucket : m_storeConfig.buckets) {
+            if (bucket.empty())
+                return APERR(Ec::Error, "An Amazon S3 bucket name is empty");
+            for (const auto chr : bucket)
+                if (!((chr >= 'a' && chr <= 'z') ||
+                      (chr >= 'A' && chr <= 'Z') ||
+                      (chr >= '0' && chr <= '9') || chr == '.' || chr == '-' ||
+                      chr == '_'))
+                    return APERR(Ec::Error,
+                                 "An Amazon S3 bucket name can only hold "
+                                 "letters, numbers, periods, hyphens and "
+                                 "underscores:",
+                                 bucket);
+        }
+        return {};
+    };
+
     // Run the verifications
     if (auto ccode = verifyBucket()) return ccode;
+    if (m_type == "aws")
+        if (auto ccode = verifyAwsBucket()) return ccode;
 
     // Run the test if needed
     return Parent::validateConfig(syntaxOnly);

@@ -103,6 +103,18 @@ Aws::Client::AWSError<Aws::Client::CoreErrors> ProxyS3Client::BuildAWSError(
         if ((*parsed)["message"].isString())
             message = refusalText((*parsed)["message"].asString());
     }
+    // A HEAD's answer has no body (a stat): the proxy names its code and
+    // sentence in a header too, "<code>: <sentence>"
+    if (!code && !message && response->HasHeader("x-rr-proxy-error")) {
+        const auto reason = refusalText(response->GetHeader("x-rr-proxy-error"));
+        const auto colon = reason.find(": ");
+        if (colon == Text::npos)
+            message = reason;
+        else {
+            code = reason.substr(0, colon);
+            message = reason.substr(colon + 2);
+        }
+    }
     error.SetExceptionName(code ? code : Text{"refused"});
     error.SetMessage(message);
 

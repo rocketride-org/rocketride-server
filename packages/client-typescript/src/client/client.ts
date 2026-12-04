@@ -1594,7 +1594,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell `{ pipe }`)
 	 * @param options.source - Optional override for the source component ID
 	 * @returns Promise resolving to validation result with errors, warnings,
-	 *          and resolved component
+	 *          and resolved component; `credentials` (when any node needs one) says, per node,
+	 *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
 	 * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
 	 * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
 	 *         a pipeline that fails validation resolves, with its problems in `errors`

@@ -75,6 +75,22 @@ struct BlobConfig {
 
     //---------------------------------------------------------------------
     /// @details
+    ///		Whether a container is one of the account's system containers:
+    ///		$root (the account's default), $web (a static website) and
+    ///		$logs (the service's own logs). The node read them before E5;
+    ///		a connection allows them by name like any other, and the proxy
+    ///		judges them as the SDK sends them, $web or %24web (R344 group 6,
+    ///		replacing R334's refusal)
+    ///	@param[in]	container
+    ///		The container's name
+    //---------------------------------------------------------------------
+    static bool isSystemContainer(TextView container) noexcept {
+        return container == "$root" || container == "$web" ||
+               container == "$logs";
+    }
+
+    //---------------------------------------------------------------------
+    /// @details
     ///		Why an account label is not in the storage account's form (3 to
     ///		24 lowercase letters and digits), or empty when it is
     ///	@param[in]	account
@@ -94,7 +110,7 @@ struct BlobConfig {
     /// @details
     ///		Why a container name is not one Azure takes (3 to 63 lowercase
     ///		letters, digits and single hyphens, starting and ending with a
-    ///		letter or digit), or empty when it is
+    ///		letter or digit, or a system container's), or empty when it is
     ///	@param[in]	container
     ///		The container's name
     //---------------------------------------------------------------------
@@ -102,6 +118,8 @@ struct BlobConfig {
         const auto lowerCaseOrNum = [](char chr) {
             return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
         };
+
+        if (isSystemContainer(container)) return {};
 
         if (container.size() < 3)
             return "Container name must be at least 3 characters";
@@ -194,6 +212,21 @@ struct BlobConfig {
         // A deleted resource is never reached: nothing more to check
         if (blobConfig.deleted) return {};
 
+        // A target's store path names the container it writes: with none
+        // listed, that one is named, so the person knows what to add (a pipe
+        // converted from one that wrote with no include paths lists none)
+        // (R334)
+        if (blobConfig.containers.empty() &&
+            serviceConfig.serviceMode == SERVICE_MODE::TARGET &&
+            !serviceConfig.storePath.empty()) {
+            const Text container = Path{serviceConfig.storePath.front()}[0];
+            return APERR(
+                Ec::InvalidParam,
+                _ts("The store path writes into the container '", container,
+                    "', which containers does not list: list it "
+                    "there, and in the node's Azure Blob Storage "
+                    "connection in Settings > Agent Connections"));
+        }
         if (blobConfig.containers.empty())
             return APERR(Ec::InvalidParam,
                          "Missing the containers this node reaches (its "

@@ -174,13 +174,12 @@ class IServiceEndpoint(Protocol):
         Args:
             traceLevel: 'none' / 'metadata' / 'summary' / 'full'; None binds at the
                 endpoint default (the task file's pipelineTraceLevel).
-            parent: None mints a new id and starts a request tree; an instance joins
-                the tree its slot is serving now: the pipe reports the same traceId
-                and inherits its trace level. A tree is never named by its id, and a
-                tree no pipe holds any more is refused. The instance is the slot's,
-                not the binding's: one kept after its binding ended names the tree
-                its slot serves now (the same as its sendSSE), so join only from
-                inside the call.
+            parent: None mints a new id and starts a request tree; a node's
+                ``self.instance`` joins the tree its binding serves: the pipe
+                reports the same traceId and inherits its trace level. A tree is
+                never named by its id, and a tree no pipe holds any more is
+                refused. An instance kept after its call ended is refused
+                (RuntimeError, R325): it acts for no caller any more.
         """
         ...
 
@@ -1523,7 +1522,10 @@ class IInstanceBase:
 
     IEndpoint: IEndpointBase = None  #: Endpoint instance for communication.
     IGlobal: IGlobalBase = None  #: The IGlobal of this binding's CONTROL, assigned by the engine.
-    instance: IFilterInstance = None  #: Instance data reference.
+    #: The engine's filter instance for this binding, through a handle
+    #: (``engLib.IBoundInstance``) that forwards to it while this call lasts
+    #: and refuses any use once its pipe is put back (R325).
+    instance: IFilterInstance = None
 
     # An instance lives exactly ONE binding (plan 4.1 rule 2): the engine
     # constructs it on the binding's first touch, binds the pipe's caller
@@ -1710,10 +1712,10 @@ class IInstanceBase:
         """
         Capture this binding for a worker thread or asyncio task.
 
-        The ids read off ``self.instance`` follow the binding that is CURRENT on
-        the pipe; a thread the node spawns outlives that and would read the next
-        holder's. Take the logger inside the call and use it from the worker
-        instead: ``sendSSE`` names the captured binding. ``debug`` / ``warning`` /
+        ``self.instance`` refuses any use once the call's pipe is put back
+        (R325); a thread the node spawns can outlive that. Take the logger
+        inside the call and use it from the worker instead: ``sendSSE`` names
+        the captured binding. ``debug`` / ``warning`` /
         ``error`` write to the engine log, which carries no binding, exactly like
         the module-level functions; they are on the logger so a worker holds one
         object for all its output.
@@ -2493,10 +2495,17 @@ def _patch_classes():
         self.control(param.lane, control, nodeId=component_id)
         return control.result
 
-    # Add to the actual C++ class
+    # Add to the actual C++ classes: a node's own instance, and the handle its
+    # IInstance holds it through (R325), which carries the same API
     from engLib import IFilterInstance as Impl_IFilterInstance
 
     Impl_IFilterInstance.invoke = invoke
+    try:
+        from engLib import IBoundInstance as Impl_IBoundInstance
+    except ImportError:  # an engine from before R325
+        Impl_IBoundInstance = None
+    if Impl_IBoundInstance is not None:
+        Impl_IBoundInstance.invoke = invoke
 
 
 # Apply patches
