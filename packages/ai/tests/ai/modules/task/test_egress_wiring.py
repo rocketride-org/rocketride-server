@@ -55,6 +55,14 @@ import pytest
 from rocketride import TASK_STATE
 
 import ai.egress.service
+from ai.account.server_bus import (
+    TOPIC_EGRESS_FORGET_ROW,
+    MemoryServerBus,
+    ServerBus,
+    Subscribers,
+    encode_message,
+    install_server_bus,
+)
 from ai.egress.http_relay import Traffic
 from ai.egress.identity import Grant
 from ai.egress.keyring import keyring_backend, set_keyring_backend
@@ -63,12 +71,28 @@ from ai.egress.usage import Usage
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_metrics import TaskMetrics
 from ai.modules.task import task_credentials
+from ai.modules.task.commands.cmd_credentials import CredentialsCommands
 from ai.modules.task.task_server import ControlRegistry, EgressStartError, TaskServer
 
 from . import test_task_engine as engine_tests
 
 CONTROL_ID = '=control/' + 'a' * 32
 OTHER_CONTROL_ID = '=control/' + 'b' * 32
+
+
+@pytest.fixture(autouse=True)
+def bus():
+    """
+    A fresh in-process server bus for every test (R320).
+
+    ``start_egress`` subscribes the server to the process's bus, so a test
+    that starts a proxy and never shuts it down would otherwise leave its
+    subscription for every later test in the process to deliver to.
+    """
+    fresh = MemoryServerBus()
+    install_server_bus(fresh)
+    yield fresh
+    install_server_bus(None)
 
 
 class _LaunchStop(Exception):
@@ -342,6 +366,262 @@ def test_forgetting_a_keyring_row_reaches_the_proxy_and_a_failure_is_logged_nami
     # its type alone: an error's text could quote what the row held
     assert len(said) == 1 and 'row-2' in said[0] and 'TimeoutError' in said[0]
     assert 'sk-SECRET' not in said[0] and 'busy' not in said[0]
+
+
+# ---------------------------------------------------------------------------
+# A keyring row's forget reaches every server process (R320)
+# ---------------------------------------------------------------------------
+
+
+class _RowService:
+    """A stand-in for ``EgressService`` that records, in one order shared by every process, each row it forgot."""
+
+    ports = {'http': 7480}
+
+    def __init__(self, name: str, order: List[Any]) -> None:
+        self.name = name
+        self.order = order
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def forget_row(self, row_id: str) -> None:
+        self.order.append((self.name, row_id))
+
+
+class _WireBus(ServerBus):
+    """
+    A networked bus as the SaaS one behaves, in one test process.
+
+    Every publish goes out as its encoded envelope and comes back through
+    ``Subscribers.deliver_encoded`` to every subscriber, the publisher's own
+    process included, as Redis pub/sub does. ``order`` records each publish
+    in the same list the services write, so a test reads what happened
+    first; ``reconnect`` is the transport getting its connection back.
+    """
+
+    def __init__(self, order: List[Any]) -> None:
+        self.order = order
+        self.subscribers = Subscribers()
+
+    def publish(self, topic, payload, *, sender):
+        self.order.append(('published', dict(payload)['row_id']))
+        self.subscribers.deliver_encoded(encode_message(topic, payload, sender))
+
+    def subscribe(self, topic, handler, *, on_gap=None):
+        return self.subscribers.add(topic, handler, on_gap)
+
+    def reconnect(self) -> None:
+        self.subscribers.gap()
+
+
+def _process(monkeypatch, name: str, order: List[Any], config: Optional[Dict[str, Any]] = None) -> TaskServer:
+    """
+    One server process, booted as eaas.run boots it: start_egress built ``_RowService(name)``, then subscribe_egress_bus.
+
+    The bus the test installed before calling this stands for the one
+    ``account.init_account`` installs between the two.
+    """
+    service = _RowService(name, order)
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: service)
+    ts = _server(config={} if config is None else config)
+    ts.start_egress()
+    ts.subscribe_egress_bus()
+    return ts
+
+
+async def _command_forgets(ts: TaskServer, row_id: str) -> None:
+    """The keyring command's step, as ``rrext_credentials`` runs it after an update or a delete: done when it returns."""
+    await CredentialsCommands._egress_forget_row(SimpleNamespace(_server=ts), row_id)
+
+
+async def test_the_proxy_hears_the_bus_installed_after_it_started_and_before_subscribe_egress_bus(monkeypatch, bus):
+    """
+    The boot's order: the proxy starts with the task module, init_account then installs the deployment's bus.
+
+    The subscription must be on that later bus, the one every process
+    shares, and not on the in-process one that was current when the proxy
+    started.
+    """
+    order: List[Any] = []
+    service = _RowService('B', order)
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: service)
+    b = _server(config={})
+
+    # server.use('task'): the proxy starts while the in-process bus is current, and subscribes to nothing
+    b.start_egress()
+    assert b._bus_unsubscribe is None
+
+    # account.init_account installs the deployment's bus; eaas.run then subscribes
+    shared = _WireBus(order)
+    install_server_bus(shared)
+    b.subscribe_egress_bus()
+
+    shared.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, sender='another-server-process')
+    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-0'}, sender='another-server-process')
+
+    # heard on the shared bus; nothing left on the in-process one
+    assert order == [('published', 'row-1'), ('B', 'row-1')]
+
+
+async def test_a_rows_forget_on_one_server_process_drops_its_grants_on_every_other(monkeypatch):
+    """
+    Process A forgets the row in its own proxy before the command answers, then publishes it; B drops it too.
+
+    And A, hearing its own message back from the bus, does not forget it a
+    second time.
+    """
+    order: List[Any] = []
+    install_server_bus(_WireBus(order))
+    a = _process(monkeypatch, 'A', order)
+    _process(monkeypatch, 'B', order)
+    _process(monkeypatch, 'C', order)
+
+    await _command_forgets(a, 'row-1')
+
+    # A's own proxy first, then the publish, then every other process, once each
+    assert order == [('A', 'row-1'), ('published', 'row-1'), ('B', 'row-1'), ('C', 'row-1')]
+
+
+async def test_a_server_process_alone_forgets_once_and_hears_another_processs_forget(monkeypatch, bus):
+    """The OSS case (one process, the in-process bus): its own message is skipped; one from another sender is applied."""
+    order: List[Any] = []
+    a = _process(monkeypatch, 'A', order)
+
+    a.egress_forget_row('row-1')
+    assert order == [('A', 'row-1')]
+
+    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-2'}, sender='another-server-process')
+    assert order == [('A', 'row-1'), ('A', 'row-2')]
+
+
+async def test_a_publish_that_fails_does_not_fail_the_command_and_is_a_loud_error_by_its_type(monkeypatch):
+    """The local forget stands and the command answers; the error names the failure and the TTL, never the payload."""
+
+    class _DownBus(MemoryServerBus):
+        def publish(self, topic, payload, *, sender):
+            raise ConnectionError(
+                f'the bus is down while sending {dict(payload)["row_id"]}: sk-SECRET'
+            )  # gitleaks:allow
+
+    loud: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.error', loud.append)
+    install_server_bus(_DownBus())
+    order: List[Any] = []
+    a = _process(monkeypatch, 'A', order)
+
+    await _command_forgets(a, 'row-9f1')
+
+    assert order == [('A', 'row-9f1')]
+    assert len(loud) == 1 and 'ConnectionError' in loud[0] and '60 s grant TTL' in loud[0]
+    assert 'row-9f1' not in loud[0] and 'sk-SECRET' not in loud[0] and 'down' not in loud[0]
+
+
+async def test_a_bad_message_from_the_bus_never_reaches_a_proxy(monkeypatch):
+    """What the bus carries is data: a payload with another field, or no row id, is dropped before any forget."""
+    order: List[Any] = []
+    wire = _WireBus(order)
+    install_server_bus(wire)
+    _process(monkeypatch, 'B', order)
+
+    wire.subscribers.deliver_encoded(
+        json.dumps({'topic': TOPIC_EGRESS_FORGET_ROW, 'sender': 'x', 'payload': {'row_id': 'r', 'secret': 'sk'}})
+    )
+    wire.subscribers.deliver_encoded(
+        json.dumps({'topic': TOPIC_EGRESS_FORGET_ROW, 'sender': 'x', 'payload': {'row_id': ''}})
+    )
+    assert order == []
+
+    # and a good one does, so the two above were refused for their shape
+    wire.subscribers.deliver_encoded(encode_message(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-1'}, 'x'))
+    assert order == [('B', 'row-1')]
+
+
+async def test_a_forget_a_proxy_fails_to_apply_from_the_bus_is_a_warning_by_its_type(monkeypatch, bus):
+    order: List[Any] = []
+    b = _process(monkeypatch, 'B', order)
+    said: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+
+    def failing(row_id):
+        raise TimeoutError(f'the proxy loop is busy with {row_id}: sk-SECRET')  # gitleaks:allow (a fixture)
+
+    b._egress.forget_row = failing
+
+    bus.publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'row-7'}, sender='another-server-process')
+
+    assert len(said) == 1 and 'TimeoutError' in said[0]
+    assert 'row-7' not in said[0] and 'sk-SECRET' not in said[0]
+
+
+async def test_a_bus_that_reconnects_after_a_gap_says_forgets_may_be_lost_within_the_grant_ttl(monkeypatch):
+    order: List[Any] = []
+    wire = _WireBus(order)
+    install_server_bus(wire)
+    _process(monkeypatch, 'B', order)
+    said: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+
+    wire.reconnect()
+
+    assert len(said) == 1
+    assert TOPIC_EGRESS_FORGET_ROW in said[0] and 'gap' in said[0] and '60 s grant TTL' in said[0]
+
+
+async def test_a_stopped_proxy_leaves_the_bus(monkeypatch):
+    """Before its shutdown B hears A's forget; after it, B is off the bus and only A forgets."""
+    order: List[Any] = []
+    install_server_bus(_WireBus(order))
+    a = _process(monkeypatch, 'A', order)
+    b = _process(monkeypatch, 'B', order)
+
+    await _command_forgets(a, 'row-1')
+    await b.shutdown()
+    await _command_forgets(a, 'row-2')
+
+    assert order == [
+        ('A', 'row-1'),
+        ('published', 'row-1'),
+        ('B', 'row-1'),
+        ('A', 'row-2'),
+        ('published', 'row-2'),
+    ]
+    assert b._bus_unsubscribe is None
+
+
+async def test_a_server_with_its_proxy_turned_off_subscribes_to_nothing_and_still_tells_the_others(monkeypatch):
+    """No proxy here, nothing to forget here; the processes that run one still hear the row."""
+    order: List[Any] = []
+    install_server_bus(_WireBus(order))
+    off = _process(monkeypatch, 'OFF', order, config={'egress': {'enabled': False}})
+    _process(monkeypatch, 'B', order)
+
+    await _command_forgets(off, 'row-1')
+
+    assert off._bus_unsubscribe is None
+    assert order == [('published', 'row-1'), ('B', 'row-1')]
+
+
+async def test_a_bus_that_cannot_subscribe_is_a_loud_error_and_the_server_still_boots(monkeypatch):
+    """The proxy runs; it hears no other process's forget, which the error says is bounded by the grant TTL."""
+
+    class _Refusing(MemoryServerBus):
+        def subscribe(self, topic, handler, *, on_gap=None):
+            raise ConnectionError('the bus is down: sk-SECRET')  # gitleaks:allow (a fixture)
+
+    loud: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.error', loud.append)
+    install_server_bus(_Refusing())
+
+    ts = _process(monkeypatch, 'A', [])
+
+    assert isinstance(ts._egress, _RowService)
+    assert ts._bus_unsubscribe is None
+    assert len(loud) == 1 and 'ConnectionError' in loud[0] and '60 s grant TTL' in loud[0]
+    assert 'sk-SECRET' not in loud[0]
 
 
 # ---------------------------------------------------------------------------

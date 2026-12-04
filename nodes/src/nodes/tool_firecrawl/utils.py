@@ -43,9 +43,11 @@ def firecrawl_wrapper(fn: Callable[..., Any]) -> Any:
 
     A 429 is tried at most ``RATE_LIMIT_ATTEMPTS`` times, waiting what its
     Retry-After asks (at most ``RATE_LIMIT_MAX_WAIT_SEC``) or 5 seconds without
-    one, then raised. A 5xx is retried at most five times, 5 seconds apart, then
-    raised. The status is the failed answer's (``FirecrawlError.status_code``);
-    any other error is raised at once.
+    one, then raised. A 5xx other than a 502 is retried at most five times, 5
+    seconds apart, then raised. A 502 is raised at once: ``firecrawl_api._post``
+    has already given it firecrawl-py's three tries, and retrying it here as
+    well sent up to 18 requests per call (R331). The status is the failed
+    answer's (``FirecrawlError.status_code``); any other error is raised at once.
 
     Args:
         fn (Callable[..., Any]): lambda function to be wrapped.
@@ -72,6 +74,11 @@ def firecrawl_wrapper(fn: Callable[..., Any]) -> Any:
                 )
                 time.sleep(delay)
                 continue
+            if e.status_code == 502:
+                # One retry layer for a 502: the transport retry closest to the
+                # request, which already made firecrawl-py's three attempts
+                debug(f'Error `{msg}` encountered after the transport retry, not retried again')
+                raise
             if 500 <= e.status_code <= 599:
                 retry_count += 1
                 if retry_count <= max_retries:

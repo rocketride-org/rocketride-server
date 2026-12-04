@@ -47,6 +47,15 @@ debugging your code.
    seeder from its deploy tooling instead of at startup, with that tool's
    own update policy.)
 
+The app's `.pipe` files take a parallel path, so a seeded app can run its own
+pipes by reference the way a deployed one does. The register step copies them,
+at their paths inside the app, into `dist/server/static/apps/<appId>.source/`,
+a folder beside the bundle that is never served. The seed records them as the
+version's pipes and stores their bytes with it. A changed pipe alone counts as
+a changed build. Versions seeded before seeds recorded pipes refuse a
+by-reference run until the app is seeded again: the engine does that at its
+next start, and RocketRide Cloud with one `saas:seed --reseed`.
+
 What follows from that:
 
 - **A rebuild alone changes nothing a browser sees.** The engine keeps serving
