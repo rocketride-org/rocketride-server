@@ -120,6 +120,18 @@ A resolved type holds, as the engine hands it over:
   ``hostLabels`` (1 to 4, default 1, only beside a template) is how many
   labels the field may hold. The suffix is always appended, so no value
   leaves the provider's domain; an empty field takes its declared default.
+- ``connect``: the hosts a labelled CONNECT tunnel (open egress,
+  :mod:`ai.egress.connect`) for a connection of this type may reach, and no
+  other (R295): 1 to 16 host patterns, each a host name of two or more
+  lowercase DNS labels (``files.1drv.com``), one with a leading dot for it and
+  every name under it (``.files.1drv.com``), or one ``$field`` leading the
+  first label, then optional literal text in that label and a suffix of two or
+  more labels (``$tenant.sharepoint.com``, ``$tenant-my.sharepoint.com``). The
+  field is one of the type's plain fields; at tunnel time its value must be one
+  DNS label, or the pattern matches nothing (:meth:`ConnectHost.matches`). A
+  provider's second host its node reaches with no key (SharePoint's
+  pre-authenticated download and upload URLs) is reached so, bound to the
+  connection's own tenant.
 
 A login type (plan §18 R75) is one with a ``protocol``: the database wire
 protocol its connections speak (``postgres``, ``mysql``, ``mariadb``). The
@@ -239,6 +251,8 @@ SCHEMA_KEYS = frozenset(
         'timeouts',
         # The groups of fields a connection holds exactly one of
         'oneOf',
+        # The hosts a labelled CONNECT tunnel for a connection of the type may reach (R295)
+        'connect',
     }
 )
 
@@ -403,6 +417,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'scopeListing',
         'defaultPort',
         'oneOf',
+        'connect',
     }
 )
 
@@ -451,6 +466,30 @@ _HOST_LABELS = {
 
 #: What a person may paste in front of a host template's labels.
 _PASTED_SCHEME = re.compile(r'^https?://', re.IGNORECASE)
+
+#: One DNS label: what a ``connect`` pattern's field must hold at tunnel time, and that value and the
+#: pattern's literal text after it together.
+_ONE_LABEL = re.compile(_DNS_LABEL)
+
+#: A ``connect`` pattern (R295): a leading dot, or one ``$field`` leading the first label and literal
+#: text after it in that label (``-`` first, a letter or digit last); then two or more DNS labels.
+_CONNECT_PATTERN = re.compile(
+    r'(?:(\.)|\$(' + FIELD_NAME + r')((?:-[a-z0-9-]*[a-z0-9])?)\.)?(' + _DNS_LABEL + r'(?:\.' + _DNS_LABEL + r')+)'
+)
+
+#: The most host patterns a type's ``connect`` lists.
+MAX_CONNECT_HOSTS = 16
+
+#: Why a type's ``connect`` is not one the proxy can judge a tunnel by: the words the engine's parser
+#: (services.cpp, checkConnect and resolveCredentialType) writes too.
+_CONNECT_FORM = f'has a "connect" that is not a list of 1 to {MAX_CONNECT_HOSTS} host patterns'
+_CONNECT_ENTRY = (
+    'has a "connect" entry {index} that is not a host pattern: a host name of two or more lowercase '
+    'DNS labels ("files.1drv.com"), one with a leading dot for it and every name under it '
+    '(".files.1drv.com"), or one $field leading its first label ("$tenant.sharepoint.com", '
+    '"$tenant-my.sharepoint.com"), with no scheme, port, path or "*"'
+)
+_CONNECT_SECRET = 'has a "connect" that reads ${field}, a field with "secret": true - a host is read from a plain field'
 
 
 class CredentialTypeError(ValueError):
@@ -923,6 +962,56 @@ class HostTemplate:
     default: str = ''
 
 
+@dataclass(frozen=True)
+class ConnectHost:
+    """
+    One host pattern of a type's ``connect``: where a labelled tunnel for a connection of the type may go (R295).
+
+    Attributes:
+        text: The pattern as declared (``$tenant-my.sharepoint.com``).
+        host: The fixed DNS labels: the whole name, or those after the leading dot or the field's label.
+        under: A leading dot: the name itself and every name under it match.
+        field: The plain field whose value leads the first label; ``''`` for none.
+        rest: Literal text after the field's value in that label (``-my``); ``''`` for none.
+    """
+
+    text: str
+    host: str
+    under: bool = False
+    field: str = ''
+    rest: str = ''
+
+    def matches(self, host: str, value_of: Callable[[str], Optional[str]]) -> bool:
+        """
+        Whether a tunnel's host is this pattern, resolved with a connection's fields.
+
+        The field's value is lowercased and must then be one DNS label
+        (``[a-z0-9]``, ``-`` inside, 63 at most: no dot, never empty), and
+        with :attr:`rest` after it still one; anything else matches nothing,
+        so no value reaches beyond the one label the pattern leaves it.
+
+        Args:
+            host: The tunnel's host, lowercased.
+            value_of: A connection's field by short name, or None when it holds none.
+
+        Returns:
+            True when the host is the pattern's.
+        """
+        # A name exactly, or (a leading dot) the name and every name under it
+        if not self.field:
+            return host == self.host or (self.under and host.endswith('.' + self.host))
+
+        # The field's value: ASCII first, so lowercasing cannot make a letter of another (U+212A)
+        value = value_of(self.field)
+        if not isinstance(value, str) or not value.isascii():
+            return False
+        label = value.lower()
+        if not _ONE_LABEL.fullmatch(label) or not _ONE_LABEL.fullmatch(label + self.rest):
+            return False
+        resolved = f'{label}{self.rest}.{self.host}'
+        return len(resolved) <= MAX_HOST and host == resolved
+
+
 #: The longest connect timeout a type may set, in seconds.
 MAX_CONNECT_TIMEOUT = 600
 
@@ -1078,6 +1167,10 @@ class CredentialType:
             target could stand for; None when it has none.
         one_of: The groups of fields a connection holds exactly one of
             (``oneOf``), each by short name; empty when it has none.
+        connect_hosts: The hosts a labelled CONNECT tunnel for a connection
+            of the type may reach, and no other (``connect``, R295); empty
+            when the type lists none, and open egress judges its tunnels as
+            any label's.
     """
 
     name: str
@@ -1112,6 +1205,7 @@ class CredentialType:
     test: Optional[TypeTest] = None
     test_list: Optional[TypeTest] = None
     one_of: Tuple[Tuple[str, ...], ...] = ()
+    connect_hosts: Tuple[ConnectHost, ...] = ()
 
     def region(self, region_id: Any) -> Optional[Region]:
         """
@@ -1730,6 +1824,62 @@ def _default_port(
             f'{where} has a "defaultPort", which only a type whose origin is a connection\'s field ("$field") takes'
         )
     return ports
+
+
+def _connect(schema: Mapping[str, Any], where: str, fields: Tuple[str, ...]) -> Tuple[ConnectHost, ...]:
+    """
+    A type's ``connect``: the hosts a labelled CONNECT tunnel for a connection of the type may reach (R295).
+
+    1 to :data:`MAX_CONNECT_HOSTS` patterns, each a host name of two or more
+    lowercase DNS labels, one with a leading dot (the suffix itself and every
+    name under it), or one ``$field`` leading the first label, then optional
+    literal text in that label (``-my``) and a suffix of two or more labels; at
+    most 253 characters. A scheme, a port, a path, a ``*``, an upper-case
+    letter, a trailing dot or a second ``$`` is none. The field is one of the
+    type's plain fields: a secret one would let a tunnel's host spell the
+    secret. Every entry's form is checked before any field, as the engine
+    checks them (services.cpp, checkConnect, then resolveCredentialType once
+    the fields are expanded), in the same words. A login type takes none
+    (``_HTTP_ONLY_KEYS``).
+
+    Args:
+        schema: The type as the engine resolved it.
+        where: What a refusal names.
+        fields: Its fields' short names.
+
+    Returns:
+        The patterns, in declaration order; empty when the type has no ``connect``.
+
+    Raises:
+        CredentialTypeError: Not a list of 1 to 16, an entry that is not a
+            pattern, a field the type does not have, or a secret one.
+    """
+    # Present is checked, as the engine checks it: a null is no list, never "none"
+    if 'connect' not in schema:
+        return ()
+    raw = schema['connect']
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_CONNECT_HOSTS:
+        raise CredentialTypeError(f'{where} {_CONNECT_FORM}')
+
+    # Step 1: each entry's form, a field named or not
+    hosts: List[ConnectHost] = []
+    for index, text in enumerate(raw):
+        found = _CONNECT_PATTERN.fullmatch(text) if isinstance(text, str) and len(text) <= MAX_HOST else None
+        if found is None:
+            raise CredentialTypeError(f'{where} {_CONNECT_ENTRY.format(index=index + 1)}')
+        dot, name, rest, host = found.groups()
+        hosts.append(ConnectHost(text, host, under=dot is not None, field=name or '', rest=rest or ''))
+
+    # Step 2: each field one of the type's plain ones
+    sealed: Set[str] = set()
+    _field_names(schema.get('properties'), [], where, secret=sealed)
+    for pattern in hosts:
+        if pattern.field and pattern.field not in fields:
+            raise CredentialTypeError(f'{where} reads ${pattern.field}, which is none of its fields')
+    for pattern in hosts:
+        if pattern.field in sealed:
+            raise CredentialTypeError(f'{where} {_CONNECT_SECRET.format(field=pattern.field)}')
+    return tuple(hosts)
 
 
 def scope_pattern_refusal(ctype: 'CredentialType', targets: Iterable[str], field: str) -> Optional[str]:
@@ -2581,6 +2731,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 8g: its own upstream timeouts, where its provider is slower than the relay's defaults
     timeouts = _timeouts(schema, where, protocol=None)
 
+    # Step 8h: the hosts a labelled CONNECT tunnel for its connection may reach (R295)
+    connect_hosts = _connect(schema, where, fields)
+
     # Step 9: what its rules judge is what the relay holds when it judges: a
     # request is judged before a token is minted (with a stand-in where the
     # minted fields go, so a refused request mints nothing) and before it is
@@ -2663,6 +2816,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         grpc_metadata=grpc_metadata,
         unprefixed=unprefixed,
         one_of=one_of,
+        connect_hosts=connect_hosts,
     )
 
     # Step 10: each test judged by the very function a live request is, so a test

@@ -110,7 +110,7 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 32> TypeKeys{
+static constexpr std::array<const char *, 33> TypeKeys{
     "label",        "description",  "properties",    "origin",
     "auth",         "allow",        "deny",          "bodyTargets",
     "usage",        "includeUsage", "clientBase",    "authorize",
@@ -119,7 +119,7 @@ static constexpr std::array<const char *, 32> TypeKeys{
     "unprefixed",   "grpcMetadata", "objectPaths",   "tls",
     "test",         "testList",     "customOrigin",  "scopePatterns",
     "scopeListing", "defaultPort",  "timeouts",
-    "oneOf"};
+    "oneOf",        "connect"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -866,6 +866,102 @@ static bool isHostTemplate(const json::Value &decl) {
     const std::string origin = decl["origin"].asString();
     return !origin.empty() && origin[0] != '$' &&
            origin.find('$') != std::string::npos;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The most host patterns a type's "connect" lists, and the longest
+///		pattern (a host name's 253 characters)
+//-------------------------------------------------------------------------
+static constexpr size_t MaxConnectHosts = 16;
+static constexpr size_t MaxConnectHost = 253;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The field a "connect" pattern's first label starts with: the name
+///		after its leading "$", empty when it starts with none
+///	@param[in] pattern
+///		The pattern as authored
+//-------------------------------------------------------------------------
+static Text connectField(const std::string &pattern) {
+    if (pattern.empty() || pattern[0] != '$') return {};
+    size_t end = 1;
+    while (end < pattern.size() && isNameChar(pattern[end])) ++end;
+    return Text{pattern.substr(1, end - 1)};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is text a "connect" host pattern (R295)? A host name of two or more
+///		lowercase DNS labels ("files.1drv.com"), one with a leading dot for
+///		it and every name under it (".files.1drv.com"), or one "$field"
+///		leading the first label, then optional literal text in that label
+///		("-" first, a letter or digit last) and a suffix of two or more
+///		labels ("$tenant.sharepoint.com", "$tenant-my.sharepoint.com"); at
+///		most 253 characters. The same form as the proxy's _CONNECT_PATTERN
+///		(credential_types.py)
+///	@param[in] pattern
+///		The pattern as authored
+//-------------------------------------------------------------------------
+static bool isConnectPattern(const std::string &pattern) {
+    if (pattern.empty() || pattern.size() > MaxConnectHost) return false;
+    if (pattern[0] == '.') return isDnsLabels(pattern.substr(1), 2);
+    if (pattern[0] != '$') return isDnsLabels(pattern, 2);
+
+    // One field leading the first label, then that label's literal rest
+    if (pattern.size() < 2 || !isNameStart(pattern[1])) return false;
+    size_t end = 2;
+    while (end < pattern.size() && isNameChar(pattern[end])) ++end;
+    const auto dot = pattern.find('.', end);
+    if (dot == std::string::npos) return false;
+    const auto rest = pattern.substr(end, dot - end);
+    if (!rest.empty()) {
+        if (rest.size() < 2 || rest.front() != '-' || rest.back() == '-')
+            return false;
+        for (const auto c : rest)
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  c == '-'))
+                return false;
+    }
+    return isDnsLabels(pattern.substr(dot + 1), 2);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "connect": the hosts a labelled CONNECT tunnel for a
+///		connection of the type may reach (R295), 1 to MaxConnectHosts
+///		patterns (isConnectPattern). Each field a pattern reads is collected
+///		into refs, checked once the fields are expanded (one of the type's,
+///		and a plain one, in resolveCredentialType). The same check as the
+///		proxy's _connect (credential_types.py), in the same words
+///	@param[in] connect
+///		The member as authored
+///	@param[out] refs
+///		The fields its patterns read
+//-------------------------------------------------------------------------
+static Text checkConnect(const json::Value &connect, std::vector<Text> &refs) {
+    if (!connect.isArray() || connect.empty() ||
+        connect.size() > MaxConnectHosts)
+        return _ts("has a \"connect\" that is not a list of 1 to ",
+                   MaxConnectHosts, " host patterns");
+    std::vector<Text> fields;
+    size_t index = 0;
+    for (const auto &entry : connect) {
+        ++index;
+        if (!entry.isString() || !isConnectPattern(entry.asString()))
+            return _ts(
+                "has a \"connect\" entry ", index,
+                " that is not a host pattern: a host name of two or more "
+                "lowercase DNS labels (\"files.1drv.com\"), one with a "
+                "leading dot for it and every name under it "
+                "(\".files.1drv.com\"), or one $field leading its first label "
+                "(\"$tenant.sharepoint.com\", \"$tenant-my.sharepoint.com\"), "
+                "with no scheme, port, path or \"*\"");
+        if (auto field = connectField(entry.asString()))
+            fields.push_back(_mv(field));
+    }
+    for (auto &field : fields) refs.push_back(_mv(field));
+    return {};
 }
 
 //-------------------------------------------------------------------------
@@ -1655,13 +1751,13 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 22> HttpOnlyKeys{
+static constexpr std::array<const char *, 23> HttpOnlyKeys{
     "allow",        "deny",         "bodyTargets",   "clientBase",
     "usage",        "includeUsage", "authorize",     "token",
     "refresh",      "transport",    "grpcServices",  "unprefixed",
     "grpcMetadata", "objectPaths",  "tls",           "test",
     "testList",     "customOrigin", "scopePatterns", "scopeListing", "defaultPort",
-    "oneOf"};
+    "oneOf",        "connect"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2825,6 +2921,12 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
         refs.push_back(Text{custom.asString().substr(1)});
     }
 
+    // The hosts a labelled CONNECT tunnel for a connection of the type may
+    // reach (R295): each pattern's field collected into refs, checked once
+    // the fields are expanded. A login type takes none (HttpOnlyKeys)
+    if (decl.isMember("connect"))
+        if (auto wrong = checkConnect(decl["connect"], refs)) return wrong;
+
     // The port a connection's own URL goes to when it names none: one port
     // for every scheme (Qdrant's 6333), or an object of ports by scheme, a
     // scheme it does not name keeping its own 443 or 80 (Milvus's
@@ -3564,6 +3666,17 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			{"connect": seconds, "read": seconds}: the proxy's own wait to reach
 //			the provider (1-600), and between an answer's bytes (1-86400, an
 //			HTTP type's only), where the provider is slower than its defaults.
+//		"connect" (optional):
+//			["files.1drv.com", ".files.1drv.com", "$tenant.sharepoint.com",
+//			 "$tenant-my.sharepoint.com", ...]: 1 to 16 hosts a labelled
+//			CONNECT tunnel (the proxy's open egress) for a connection of the
+//			type may reach, and no other (R295): a host name of two or more
+//			lowercase DNS labels, one with a leading dot for it and every name
+//			under it, or one "$field" (a plain field of the type) leading the
+//			first label, then optional literal text in that label and a
+//			suffix of two or more labels. No scheme, port, path or "*". The
+//			proxy matches a field's value only when it is one DNS label, on
+//			port 443 only. A login type takes none.
 //		"objectPaths" (optional):
 //			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
 //			1 to 8 paths where the provider takes an object's name as data
@@ -4660,6 +4773,22 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
             return refuse(_ts("has a \"customOrigin\" that reads $", field,
                               ", a field with \"secret\": true - an origin is "
                               "a plain field"));
+    }
+
+    // A "connect" host is read from a plain field (R295): a secret one would
+    // let a tunnel's host spell the secret. The same check as the proxy's
+    // _connect (credential_types.py), in the same words
+    if (decl.isMember("connect")) {
+        std::vector<Text> secret;
+        collectSecretNames(*fields, secret);
+        for (const auto &entry : decl["connect"]) {
+            const auto field = connectField(entry.asString());
+            if (field &&
+                std::find(secret.begin(), secret.end(), field) != secret.end())
+                return refuse(_ts("has a \"connect\" that reads $", field,
+                                  ", a field with \"secret\": true - a host is "
+                                  "read from a plain field"));
+        }
     }
 
     // The region field is the engine's to add; a host template reads a

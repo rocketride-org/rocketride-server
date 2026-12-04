@@ -73,6 +73,7 @@ from .types_fixture import (
     REGIONS,
     arangoish,
     bearer,
+    connecting,
     field,
     fixture_schemas,
     fixture_types,
@@ -2780,6 +2781,113 @@ def test_the_shipped_slow_providers_wait_as_their_nodes_clients_did():
     assert shipped['reducto'] == (None, 3600) and shipped['twelvelabs'] == (None, 600)
     assert shipped['apify'] == (None, 3600) and shipped['firecrawl'] == (None, 3600)
     assert shipped['openai'] == (None, None)
+
+
+# ==== The hosts a labelled tunnel may reach (R295) ======================================
+
+#: Forms of ``connect`` both parsers take on an HTTP type (url, apikey): host names, suffixes, and
+#: the plain url field leading a first label. The engine's test "a connect member is checked in the
+#: proxy's words" reads the same lists.
+CONNECT_TAKEN = [
+    ['files.1drv.com'],
+    ['.files.1drv.com'],
+    ['$url.sharepoint.com', '$url-my.sharepoint.com'],
+    ['api.example.com', '.example.net', '$url.example.org'],
+    ['$url-0--a.x-1.example'],
+]
+
+#: The words both refuse a ``connect`` that is not a list of 1 to 16 with.
+CONNECT_FORM = 'has a "connect" that is not a list of 1 to 16 host patterns'
+
+
+def _connect_entry(index):
+    """The words both refuse a ``connect`` entry with, naming it by its place from 1."""
+    return (
+        f'has a "connect" entry {index} that is not a host pattern: a host name of two or more lowercase '
+        'DNS labels ("files.1drv.com"), one with a leading dot for it and every name under it '
+        '(".files.1drv.com"), or one $field leading its first label ("$tenant.sharepoint.com", '
+        '"$tenant-my.sharepoint.com"), with no scheme, port, path or "*"'
+    )
+
+
+#: Forms both refuse on that type, and the refusal each gets.
+CONNECT_REFUSED = [
+    (None, CONNECT_FORM),
+    ('files.1drv.com', CONNECT_FORM),
+    ([], CONNECT_FORM),
+    ({}, CONNECT_FORM),
+    ([1], _connect_entry(1)),
+    ([''], _connect_entry(1)),
+    (['https://files.1drv.com'], _connect_entry(1)),
+    (['files.1drv.com:443'], _connect_entry(1)),
+    (['files.1drv.com/path'], _connect_entry(1)),
+    (['*.files.1drv.com'], _connect_entry(1)),
+    (['Files.1drv.com'], _connect_entry(1)),
+    (['files.1drv.com.'], _connect_entry(1)),
+    (['localhost'], _connect_entry(1)),
+    (['.com'], _connect_entry(1)),
+    (['$url'], _connect_entry(1)),
+    (['$url.com'], _connect_entry(1)),
+    (['$.example.com'], _connect_entry(1)),
+    (['$url$apikey.example.com'], _connect_entry(1)),
+    (['x$url.example.com'], _connect_entry(1)),
+    (['$url-.example.com'], _connect_entry(1)),
+    (['$url-My.example.com'], _connect_entry(1)),
+    (['$url*.example.com'], _connect_entry(1)),
+    (['files.1drv.com', '.com'], _connect_entry(2)),
+    (['$nope.example.com'], 'reads $nope, which is none of its fields'),
+    (
+        ['$apikey.example.com'],
+        'has a "connect" that reads $apikey, a field with "secret": true - a host is read from a plain field',
+    ),
+]
+
+
+@pytest.mark.parametrize('connect', CONNECT_TAKEN)
+def test_a_connect_form_both_parsers_take_is_read(connect):
+    read = parse_type('acme', bearer(connect=connect)).connect_hosts
+    assert tuple(host.text for host in read) == tuple(connect)
+
+
+@pytest.mark.parametrize('connect, refusal', CONNECT_REFUSED)
+def test_a_connect_form_both_parsers_refuse_is_refused_in_the_engines_words(connect, refusal):
+    assert refusal in str(_refused(bearer(connect=connect)))
+
+
+def test_a_connect_list_holds_16_hosts_at_most_and_each_253_characters():
+    # Both parsers: 16 taken and 17 refused; a name of 255 characters (four 63-letter labels) refused
+    hosts = [f'h{index}.example.com' for index in range(17)]
+    assert len(parse_type('acme', bearer(connect=hosts[:16])).connect_hosts) == 16
+    assert CONNECT_FORM in str(_refused(bearer(connect=hosts)))
+    assert _connect_entry(1) in str(_refused(bearer(connect=['.'.join(['a' * 63] * 4)])))
+
+
+def test_a_login_type_takes_no_connect_and_a_type_without_one_lists_none():
+    _refused(login(connect=['files.1drv.com']), name='acme_db', match='holds connect, which a login type does not take')
+    assert parse_type('acme', bearer()).connect_hosts == ()
+
+
+def test_a_connect_hosts_field_matches_one_dns_label_of_its_value_only():
+    # $tenant-my.sharepoint.com: the value lowercased, one label, with "-my" after it still one
+    (tenant, mine) = parse_type('sp', connecting()).connect_hosts
+    fields = {'tenant': 'Contoso'}
+    assert tenant.matches('contoso.sharepoint.com', fields.get)
+    assert mine.matches('contoso-my.sharepoint.com', fields.get)
+    assert not tenant.matches('fabrikam.sharepoint.com', fields.get)
+    assert not tenant.matches('x.contoso.sharepoint.com', fields.get)
+    for value in ('', 'con.toso', 'contoso.evil.com', '-contoso', 'contoso-', 'con toso', 'a' * 64, 'Kcontoso', None):
+        assert not tenant.matches(f'{value}.sharepoint.com'.lower(), {'tenant': value}.get), value
+    # 61 letters and "-my" is 64: past one label, so the second pattern matches nothing
+    assert tenant.matches(f'{"a" * 61}.sharepoint.com', {'tenant': 'a' * 61}.get)
+    assert not mine.matches(f'{"a" * 61}-my.sharepoint.com', {'tenant': 'a' * 61}.get)
+
+
+def test_a_connect_host_name_and_suffix_match_as_platform_hosts_do():
+    (name, dotted) = parse_type('od', bearer(connect=['files.1drv.com', '.files.1drv.com'])).connect_hosts
+    nothing = {}.get
+    assert name.matches('files.1drv.com', nothing) and not name.matches('a.files.1drv.com', nothing)
+    assert dotted.matches('files.1drv.com', nothing) and dotted.matches('a.b.files.1drv.com', nothing)
+    assert not dotted.matches('evilfiles.1drv.com', nothing) and not dotted.matches('files.1drv.com.evil', nothing)
 
 
 # ==== A Basic credential, and a type a connection holds one way of (graph_arango) ====

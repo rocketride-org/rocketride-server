@@ -34,8 +34,9 @@ before the types existed, ported, and the types added since (``s3``,
 answer, so it cannot drift from the shared file. Outside the engine, tests
 that need the engine's types patch ``load_credential_types`` to read it
 (:func:`use_fixture_types`). :func:`kind` builds a type of the same shape for
-one test, :func:`login` a login type, and :func:`arangoish` one with a Basic
-placement beside a bearer one, kept apart by its ``oneOf``.
+one test, :func:`login` a login type, :func:`arangoish` one with a Basic
+placement beside a bearer one, kept apart by its ``oneOf``, and
+:func:`connecting` one whose labelled tunnels reach its ``connect`` hosts only.
 """
 
 from __future__ import annotations
@@ -264,6 +265,23 @@ def arangoish(auth: Any = None, **extra: Any) -> Dict[str, Any]:
     schema = kind(placements, names=ARANGO_FIELDS, oneOf=[['user'], ['token']])
     schema.update(extra)
     return {key: value for key, value in schema.items() if value is not None}
+
+
+#: The hosts a SharePoint-like type's labelled tunnels reach (R295): a tenant's two, by its own field.
+SHAREPOINT_HOSTS = ['$tenant.sharepoint.com', '$tenant-my.sharepoint.com']
+
+
+def connecting(connect: Any = None, **extra: Any) -> Dict[str, Any]:
+    """
+    A type whose labelled CONNECT tunnels reach its ``connect`` hosts only: its key, and a plain ``tenant`` field.
+
+    Args:
+        connect: Its ``connect``; :data:`SHAREPOINT_HOSTS` by default.
+        **extra: Its other members.
+    """
+    schema = kind(BEARER, 'https://graph.microsoft.com', names=('apikey', 'tenant'), **extra)
+    schema['connect'] = copy.deepcopy(SHAREPOINT_HOSTS if connect is None else connect)
+    return schema
 
 
 def use_fixture_types(monkeypatch: Any) -> CredentialTypes:

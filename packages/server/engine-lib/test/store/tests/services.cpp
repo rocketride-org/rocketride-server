@@ -3326,6 +3326,105 @@ TEST_CASE("store::Services::credentialTypes") {
             "call carries its own deadline, and a login connection has none");
     }
 
+    SECTION("a connect member is checked in the proxy's words") {
+        // The hosts a labelled CONNECT tunnel for a connection of the type
+        // may reach (R295). The proxy's CONNECT_TAKEN and CONNECT_REFUSED
+        // (test_credential_types.py) are the same lists, and its _connect
+        // refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js(["files.1drv.com"])js"_json,
+            R"js([".files.1drv.com"])js"_json,
+            R"js(["$url.sharepoint.com", "$url-my.sharepoint.com"])js"_json,
+            R"js(["api.example.com", ".example.net", "$url.example.org"])js"_json,
+            R"js(["$url-0--a.x-1.example"])js"_json,
+        };
+        for (const auto &connect : taken) {
+            INFO(connect.toStyledString());
+            auto type = ownType();
+            type["connect"] = connect;
+            auto def = resolveDefinition(credentialNode(type));
+            REQUIRE_NO_ERROR(def);
+            CHECK(def->serviceSchema["credentials"]["connect"] == connect);
+        }
+
+        const std::string form =
+            "has a \"connect\" that is not a list of 1 to 16 host patterns";
+        const auto entry = [](size_t index) -> std::string {
+            return _ts("has a \"connect\" entry ", index,
+                       " that is not a host pattern: a host name of two or "
+                       "more lowercase DNS labels (\"files.1drv.com\"), one "
+                       "with a leading dot for it and every name under it "
+                       "(\".files.1drv.com\"), or one $field leading its first "
+                       "label (\"$tenant.sharepoint.com\", "
+                       "\"$tenant-my.sharepoint.com\"), with no scheme, port, "
+                       "path or \"*\"");
+        };
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js(null)js"_json, form},
+            {R"js("files.1drv.com")js"_json, form},
+            {R"js([])js"_json, form},
+            {R"js({})js"_json, form},
+            {R"js([1])js"_json, entry(1)},
+            {R"js([""])js"_json, entry(1)},
+            {R"js(["https://files.1drv.com"])js"_json, entry(1)},
+            {R"js(["files.1drv.com:443"])js"_json, entry(1)},
+            {R"js(["files.1drv.com/path"])js"_json, entry(1)},
+            {R"js(["*.files.1drv.com"])js"_json, entry(1)},
+            {R"js(["Files.1drv.com"])js"_json, entry(1)},
+            {R"js(["files.1drv.com."])js"_json, entry(1)},
+            {R"js(["localhost"])js"_json, entry(1)},
+            {R"js([".com"])js"_json, entry(1)},
+            {R"js(["$url"])js"_json, entry(1)},
+            {R"js(["$url.com"])js"_json, entry(1)},
+            {R"js(["$.example.com"])js"_json, entry(1)},
+            {R"js(["$url$apikey.example.com"])js"_json, entry(1)},
+            {R"js(["x$url.example.com"])js"_json, entry(1)},
+            {R"js(["$url-.example.com"])js"_json, entry(1)},
+            {R"js(["$url-My.example.com"])js"_json, entry(1)},
+            {R"js(["$url*.example.com"])js"_json, entry(1)},
+            {R"js(["files.1drv.com", ".com"])js"_json, entry(2)},
+            {R"js(["$nope.example.com"])js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js(["$apikey.example.com"])js"_json,
+             "has a \"connect\" that reads $apikey, a field with \"secret\": "
+             "true - a host is read from a plain field"},
+        };
+        for (const auto &[connect, refusal] : refused) {
+            INFO(connect.toStyledString());
+            auto type = ownType();
+            type["connect"] = connect;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+
+        // 16 hosts at most, and 253 characters a host: the proxy's
+        // test_a_connect_list_holds_16_hosts_at_most_and_each_253_characters
+        auto sixteen = ownType();
+        sixteen["connect"] = json::Value{json::arrayValue};
+        for (int index = 0; index < 16; ++index)
+            sixteen["connect"].append(_ts("h", index, ".example.com"));
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(sixteen)));
+        auto seventeen = sixteen;
+        seventeen["connect"].append("h16.example.com");
+        REQUIRE_ERROR(resolveDefinition(credentialNode(seventeen)),
+                      Ec::InvalidParam, form.c_str());
+        const std::string label(63, 'a');
+        auto longHost = ownType();
+        longHost["connect"] = json::Value{json::arrayValue};
+        longHost["connect"].append(label + "." + label + "." + label + "." +
+                                   label);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(longHost)),
+                      Ec::InvalidParam, entry(1).c_str());
+
+        // A login type takes none: its lane reads no tunnel
+        auto database = loginType();
+        database["connect"] = R"js(["files.1drv.com"])js"_json;
+        REQUIRE_ERROR(resolveDefinition(credentialNode(database)),
+                      Ec::InvalidParam,
+                      "has \"connect\", which a login type (one with a "
+                      "\"protocol\") does not take");
+    }
+
     SECTION(
         "a login type's connect timeout is under its login budget, in the "
         "proxy's words") {
