@@ -44,7 +44,7 @@ Usage:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Sequence
 
 from .types.credentials import (
     AgentConnections,
@@ -168,18 +168,25 @@ class CredentialsApi:
             'rrext_credentials', subcommand='allow', credentialId=credential_id, scopes=list(scopes)
         )
 
-    async def test(self, credential_id: str) -> CredentialTestResult:
+    async def test(self, credential_id: str, scopes: Optional[Sequence[str]] = None) -> CredentialTestResult:
         """
-        Run a credential's test: one cheap request to its provider.
+        Run a credential's test: one cheap request to its provider, through the egress proxy, for each target (at most ten).
 
         Args:
             credential_id: An active connection of one of the person's levels.
+            scopes: The targets to test (a node's own); None, the
+                connection's own. A pattern among them runs the type's
+                listing test.
 
         Returns:
-            Whether the provider accepted it, and why not; ``available`` is
-            False when its type has no test yet.
+            Whether the provider accepted it, and why not, per target;
+            ``available`` is False when its type has no test.
         """
-        return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id)
+        if scopes is None:
+            return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id)
+        return await self._client.call(
+            'rrext_credentials', subcommand='test', credentialId=credential_id, scopes=list(scopes)
+        )
 
     # =========================================================================
     # MANAGING

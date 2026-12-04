@@ -113,6 +113,7 @@ and ``list`` answers it both as ``scopes`` and under ``fields``.
 import asyncio
 import copy
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import (
@@ -139,6 +140,7 @@ from ai.egress.credential_types import (
     credential_types,
     load_credential_types,
     normalize_connection_fields,
+    tls_field_problem,
 )
 from ai.egress.keyring import (
     AccountRef,
@@ -152,10 +154,12 @@ from ai.egress.keyring import (
 from ai.egress.login.lane import rootcert_problem
 from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
+from ai.egress.signers import SigningError
 from rocketlib import warning
 
+from .. import services_catalog
 from ..address import validate_segment
-from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, is_dev_key
+from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
 from ..types import TaskError
 
 if TYPE_CHECKING:
@@ -171,6 +175,13 @@ STATUSES = ('active', 'disabled', 'auth_required')
 #: The statuses ``update`` sets.
 SETTABLE_STATUSES = ('active', 'disabled')
 
+#: The connections a Test is running for: one at a time each, since a Test spends a real request
+#: with the real key (R344 group 4b).
+_TESTING: Set[str] = set()
+
+#: A target no single name stands for (a pattern, or every target): its Test is the type's listing.
+_PATTERN = re.compile(r'[*?[]')
+
 #: The one refusal for a credential the caller may not use: gone, disabled,
 #: another org's, another person's or another team's are not told apart.
 NOT_YOURS = 'No credential with that id is yours to use'
@@ -183,6 +194,9 @@ NOT_YOURS_TO_CHANGE = 'No credential with that id is yours to change'
 #: The refusal of a credential to add when the connection signed in again, or
 #: out, while the role check ran: the check no longer speaks for the caller.
 SESSION_CHANGED = 'The session changed while the request ran, so nothing was added'
+
+#: A connection's Test refused because the session changed while its connection was looked up.
+TEST_SESSION_CHANGED = 'The session changed while the request ran, so the connection was not tested'
 
 #: The one refusal of a choice for a level the caller may not choose for: a
 #: team they do not administer, a team of another org and no team at all are
@@ -749,6 +763,12 @@ def _check_declared(
     ctype = credential_types().get(kind)
     if fields is None or ctype is None:
         return None if fields is None else dict(fields)
+
+    # A store's own TLS (O7): a CA that loads and a verify switch that is true
+    # or false, refused here so the form says so, not at the first request
+    found = tls_field_problem(ctype, fields)
+    if found is not None:
+        raise _refuse(f'fields.{found[0]}', found[1])
     held = kept or {}
     unchanged = {name for name, value in fields.items() if name in held and held[name] == value}
     try:
@@ -757,7 +777,51 @@ def _check_declared(
         )
     except ConnectionFieldError as error:
         raise _refuse(f'fields.{error.field}', str(error)) from None
-    return {name: fields[name] if name in unchanged else normalized[name] for name in fields}
+    result = {name: fields[name] if name in unchanged else normalized[name] for name in fields}
+
+    # A signing type's endpoint its requests could not be judged under (a path of its own, an AWS
+    # bucket's virtual host) is refused here, as the form saves it, by the same check the proxy runs
+    # at every request: never left to the first run's 400 (R344 O5)
+    problem = _signed_origin_problem(ctype, {**held, **result})
+    if problem is not None:
+        raise _refuse(f'fields.{ctype.origin_field}', problem)
+    return result
+
+
+def _signed_origin_problem(ctype: Any, fields: Mapping[str, Any]) -> Optional[str]:
+    """
+    Why a signing type's endpoint is one its signer refuses, or None.
+
+    The signer's ``check_origin`` reads the endpoint and the ``sign``
+    placement's values; only the values written from non-secret fields are
+    rendered here (an account name, never a key), which is all an origin
+    check reads.
+
+    Args:
+        ctype: The credential type, as served.
+        fields: The connection's non-secret fields as they will be held.
+
+    Returns:
+        The signer's sentence, or None when the type does not sign, names no
+        endpoint field, or the endpoint is one its signer takes.
+    """
+    signing = getattr(ctype, 'signing', None)
+    origin_field = getattr(ctype, 'origin_field', None)
+    if signing is None or not origin_field:
+        return None
+    origin = fields.get(origin_field)
+    if not isinstance(origin, str) or not origin.strip():
+        return None
+    values: Dict[str, str] = {}
+    for name, template in signing.values:
+        given = [fields.get(field) for field in template.names]
+        if all(isinstance(value, str) for value in given):
+            values[name] = ''.join(part for pair in zip(template.literals, [*given, '']) for part in pair)
+    try:
+        signing.signer.check_origin(origin.strip(), values)
+    except SigningError as error:
+        return str(error)
+    return None
 
 
 async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
@@ -1549,14 +1613,64 @@ class CredentialsCommands(DAPConn):
         caller = self._credentials_caller()
         row_id = _credential_id(args.get('credentialId'))
         row = await _owned(_backend(), await self._credentials_reach(caller), row_id)
+        named = args.get('scopes')
+        if named is not None and (not isinstance(named, list) or not all(isinstance(s, str) and s for s in named)):
+            raise _refuse('scopes', 'scopes is a list of the target names to test, each non-empty text')
 
-        # A credential type (services.credentials.json) has no test request
-        # to declare yet, so the answer is that there is no test: not a
-        # failure, which a person would read as a bad credential
-        return self.build_response(
-            request,
-            body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},
-        )
+        # A type that declares no test has none: not a failure, which a person
+        # would read as a bad credential
+        ctype = credential_types().get(row.provider)
+        if ctype is None or (ctype.test is None and ctype.test_list is None):
+            return self.build_response(
+                request,
+                body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},
+            )
+        service = getattr(self._server, '_egress', None)
+        if service is None:
+            return self.build_response(
+                request,
+                body={
+                    'ok': False,
+                    'available': False,
+                    'message': 'This server runs no egress proxy, so a connection cannot be tested here',
+                },
+            )
+
+        # The targets: the ones named (a node's own), else the connection's own less the
+        # scope names its nodes declare (read, points_read: no target a request may name),
+        # as a per-call node's grant leaves them out. A pattern or every target is no name
+        # a request can carry: the type's listing test then
+        if named is not None:
+            targets = list(named)
+        else:
+            catalog = (await services_catalog.get_definitions()).get('services') or {}
+            names = declared_names(row.provider, catalog)
+            targets = [scope for scope in row.scopes if isinstance(scope, str) and scope not in names]
+        listing = any(_PATTERN.search(target) for target in targets)
+
+        # The lookups awaited: the Test sends the stored key only while the session is still the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(TEST_SESSION_CHANGED)
+
+        # A Test spends a real request with the real key: one at a time per connection. One
+        # already running is no verdict on the connection, so it is "not available" now
+        if row_id in _TESTING:
+            return self.build_response(
+                request,
+                body={'ok': False, 'available': False, 'message': 'A test of this connection is already running'},
+            )
+        _TESTING.add(row_id)
+        try:
+            answer = await service.test_connection(
+                row.provider,
+                row_id,
+                [] if listing else targets,
+                listing=listing,
+                audit=lambda line: self.debug_message(f'[egress] {line}'),
+            )
+        finally:
+            _TESTING.discard(row_id)
+        return self.build_response(request, body=answer)
 
     # =========================================================================
     # MANAGING: create, list, update, delete

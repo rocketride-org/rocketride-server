@@ -407,3 +407,36 @@ def test_frames_are_counted_with_only_the_image_lane_wired():
 
     assert inst.instance.docs == []
     assert _begin_names(inst) == ['clip.frame0.png', 'clip.frame1.png', 'clip.frame2.png', 'clip.frame3.png']
+
+
+# ---------------------------------------------------------------------------
+# A frame decoded after the call ended (R325)
+# ---------------------------------------------------------------------------
+
+
+class _Decoder:
+    """Stand-in for the extractor: counts the calls that end its decoding."""
+
+    def __init__(self):
+        self.ended = 0
+
+    def end_decoding(self):
+        self.ended += 1
+
+
+def test_end_instance_ends_the_decoder_and_a_late_frame_reaches_no_caller():
+    """
+    A stream whose END never came leaves ffmpeg decoding after the call; endInstance ends it.
+
+    A frame the data thread still delivers afterwards writes nothing: the
+    instance's pipe may already serve another caller.
+    """
+    inst = _instance()
+    decoder = _Decoder()
+    inst._reader = decoder
+
+    inst.endInstance()
+    assert decoder.ended == 1 and inst._reader is None
+
+    inst._frame_callback(_png(), 0, 0.0)
+    assert (inst.instance.docs, inst.instance.images, inst.instance.tables) == ([], [], [])
