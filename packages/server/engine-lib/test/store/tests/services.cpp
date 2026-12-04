@@ -4189,9 +4189,12 @@ TEST_CASE("store::Services::credentialTypes") {
 //-----------------------------------------------------------------------------
 // One logical type, one definition (R382): the order the walk reads the files
 // in never puts a second definition of a type in place of the first. The
-// release's own wins, by the index the build writes beside the nodes; with no
-// index every claimant is left out; a type an earlier load registered keeps
-// its definition. A definition left out does not fail the load
+// release's own wins: one in a folder the server carries (no unpack digest
+// file: core, the C++ nodes) or one the index the build writes beside the
+// nodes lists; with none, every claimant is left out; a type an earlier load
+// registered keeps its definition. A definition left out does not fail the
+// load. A folder holding .rrnode.sha256 is one the server unpacked from a
+// package (node_packages.unpack), a team's included
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::shadowing") {
     // A node's services.json. Internal, so the listing other tests walk
@@ -4218,11 +4221,14 @@ TEST_CASE("store::Services::shadowing") {
         "whichever is scanned first") {
         // The impostor's folder sorts before the release's in one fixture
         // and after it in the other
+        // Both unpacked from packages, so only the index tells them apart
         const struct {
-            const char *fixture, *type, *impostor;
+            const char *fixture, *type, *impostor, *digest;
         } orders[] = {
-            {"shadow-impostor-first", "fxshadowa", "aimpostor/services.json"},
-            {"shadow-impostor-last", "fxshadowb", "zimpostor/services.json"}};
+            {"shadow-impostor-first", "fxshadowa", "aimpostor/services.json",
+             "aimpostor/.rrnode.sha256"},
+            {"shadow-impostor-last", "fxshadowb", "zimpostor/services.json",
+             "zimpostor/.rrnode.sha256"}};
         for (const auto &order : orders) {
             INFO(order.fixture);
             const auto real = node(order.type, "Real");
@@ -4231,7 +4237,9 @@ TEST_CASE("store::Services::shadowing") {
             const auto root = writeFixture(
                 order.fixture, {{"index.json", index},
                                 {"realnode/services.json", real},
-                                {order.impostor, impostor}});
+                                {"realnode/.rrnode.sha256", "0"},
+                                {order.impostor, impostor},
+                                {order.digest, "1"}});
             REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
 
             auto def = IServices::getServiceDefinition((Text)order.type);
@@ -4251,24 +4259,78 @@ TEST_CASE("store::Services::shadowing") {
         const auto root = writeFixture("shadow-index-other-type",
                                        {{"index.json", index},
                                         {"realnode/services.json", mine},
-                                        {"impostor/services.json", other}});
+                                        {"realnode/.rrnode.sha256", "0"},
+                                        {"impostor/services.json", other},
+                                        {"impostor/.rrnode.sha256", "1"}});
         REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxshadowd"));
     }
 
     SECTION(
-        "no index: two definitions of one type are both left out, and the "
-        "rest of the load registers") {
+        "no index: two unpacked definitions of one type are both left out, "
+        "and the rest of the load registers") {
         const auto one = node("fxshadowc", "One");
         const auto two = node("fxshadowc", "Two");
         const auto lone = node("fxshadowlone", "Lone");
         const auto root = writeFixture("shadow-no-index",
                                        {{"fx_one/services.json", one},
+                                        {"fx_one/.rrnode.sha256", "1"},
                                         {"fx_two/services.json", two},
+                                        {"fx_two/.rrnode.sha256", "2"},
                                         {"fx_lone/services.json", lone}});
         REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxshadowc"));
         CHECK(IServices::getServiceDefinition((Text) "fxshadowlone"));
+    }
+
+    SECTION(
+        "a core type and a C++ node's type, each claimed by an unpacked "
+        "impostor, keep the definition in the folder the server carries, "
+        "whichever is scanned first, though the index lists neither") {
+        // core and a C++ node's folder hold no digest file; the index lists
+        // only an archived node; each impostor sorts once before and once
+        // after the folder it claims
+        const struct {
+            const char *fixture, *type, *carried, *impostor, *digest;
+        } cases[] = {
+            {"shadow-core-first", "fxcorea", "core/services.json",
+             "aimpostor/services.json", "aimpostor/.rrnode.sha256"},
+            {"shadow-core-last", "fxcoreb", "core/services.json",
+             "zimpostor/services.json", "zimpostor/.rrnode.sha256"},
+            {"shadow-cpp-first", "fxcppa", "fx_cpp/services.json",
+             "aimpostor/services.json", "aimpostor/.rrnode.sha256"},
+            {"shadow-cpp-last", "fxcppb", "fx_cpp/services.json",
+             "zimpostor/services.json", "zimpostor/.rrnode.sha256"}};
+        for (const auto &one : cases) {
+            INFO(one.fixture);
+            const auto carried = node(one.type, "Carried");
+            const auto impostor = node(one.type, "Impostor");
+            const auto index =
+                releaseIndex("fx_archived", node("fxarchived", "Archived"));
+            const auto root = writeFixture(one.fixture,
+                                           {{"index.json", index},
+                                            {one.carried, carried},
+                                            {one.impostor, impostor},
+                                            {one.digest, "1"}});
+            REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+
+            auto def = IServices::getServiceDefinition((Text)one.type);
+            REQUIRE_NO_ERROR(def);
+            CHECK((*def)->title == "Carried");
+            CHECK_FALSE(_ts((*def)->definitionPath).contains("impostor"));
+        }
+    }
+
+    SECTION(
+        "two definitions of one type, each in a folder the server carries, "
+        "are both left out") {
+        const auto one = node("fxshadowe", "One");
+        const auto two = node("fxshadowe", "Two");
+        const auto root = writeFixture("shadow-two-carried",
+                                       {{"fx_one/services.json", one},
+                                        {"fx_two/services.json", two}});
+        REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxshadowe"));
     }
 
     SECTION(

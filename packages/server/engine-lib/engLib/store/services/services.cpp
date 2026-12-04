@@ -5973,11 +5973,32 @@ static json::Value readReleaseIndex(const Path &root) {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Is this definition the release's own? It is when its file is
-///		<root>/<package folder>/<file name> for a package and services file
-///		the index lists, and the text the index holds for that file
-///		declares the same logical type: its protocol with "://" off, as
-///		parseDefinition reads it
+///		The file the server's unpack writes into every node folder it
+///		unpacks from a package (node_packages.DIGEST_FILE, the package's
+///		digest): a folder without one is a folder the server carries. A
+///		change to one name is a change to both
+//-------------------------------------------------------------------------
+static constexpr const char *UnpackedDigestFile = ".rrnode.sha256";
+
+//-------------------------------------------------------------------------
+/// @details
+///		Is this definition the release's own? It is when its package
+///		folder, the first one under the root, is one the server carries,
+///		or when the release's index lists its file:
+///		- a folder the server carries holds no UnpackedDigestFile. The
+///		  server's unpack (node_packages.unpack) writes that file into
+///		  every package folder it unpacks, after the package's own files,
+///		  so a package can neither leave it out nor replace it with one of
+///		  its own; it refuses a package holding any file outside its own
+///		  folder; and it never unpacks over a folder that holds none. So no
+///		  unpacked package, a team's included, can make its own folder or
+///		  another read as one the server carries. This is what makes core
+///		  and the C++ nodes the release's own: the index lists only the
+///		  archived nodes;
+///		- the index lists <root>/<package folder>/<file name> for a package
+///		  and services file, and the text the index holds for that file
+///		  declares the same logical type: its protocol with "://" off, as
+///		  parseDefinition reads it
 ///	@param[in] index
 ///		The release's index (readReleaseIndex)
 ///	@param[in] root
@@ -5996,6 +6017,10 @@ static bool isReleaseDefinition(const json::Value &index, const Path &root,
     Text name;
     for (auto at = root.count() + 1; at < path.count(); ++at)
         name = name ? _ts(name, "/", path.at(at)) : _ts(path.at(at));
+
+    // In a folder the server carries: no package the server unpacked
+    // leaves its folder without the digest file
+    if (!file::exists(root / package / UnpackedDigestFile)) return true;
 
     // Listed by the index
     if (!index.isObject() || !index.isMember("nodes")) return false;
@@ -6023,11 +6048,11 @@ static bool isReleaseDefinition(const json::Value &index, const Path &root,
 ///		never decides which:
 ///		- defined once, and not registered yet: kept;
 ///		- defined more than once: the release's own is kept, the one
-///		  definition whose file the release's index lists
-///		  (isReleaseDefinition), and every other claimant is left out.
-///		  When the index names none of them (there is no index in a dev
-///		  tree or a test run) or more than one, every claimant is left
-///		  out;
+///		  definition in a folder the server carries or whose file the
+///		  release's index lists (isReleaseDefinition), and every other
+///		  claimant is left out. When none of them is the release's, or
+///		  more than one is (in a dev tree every folder is one the server
+///		  carries), every claimant is left out;
 ///		- already registered by an earlier load (only the engine tests
 ///		  load twice): the registered definition stays and every
 ///		  newcomer is left out.

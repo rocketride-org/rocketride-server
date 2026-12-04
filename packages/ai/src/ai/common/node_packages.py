@@ -47,7 +47,9 @@ class NodePackageInvalid(RuntimeError):
 # Prefix of the folders a package is unpacked into before it takes its node's name
 _STAGING = '.rrnode-staging-'
 
-# Written into an unpacked node: the digest of the package it came from
+# Written into an unpacked node: the digest of the package it came from. A folder without it is one the
+# server carries, which the engine's nodes scan also reads (services.cpp, UnpackedDigestFile, R382): a
+# change to one name is a change to both
 DIGEST_FILE = '.rrnode.sha256'
 
 # How often a rename is tried, and the pause between tries. On Windows a virus scanner or the
