@@ -96,6 +96,15 @@ def stack():
 
     http_port = core.add_tcp_listener('http-echo', http_echo, '127.0.0.1').port
 
+    async def http_all(reader, writer):
+        # a plain-HTTP destination that answers, once its sender half-closes, with every byte it received
+        data = await reader.read(-1)
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(data) + data)
+        await writer.drain()
+        writer.close()
+
+    http_all_port = core.add_tcp_listener('http-all', http_all, '127.0.0.1').port
+
     # a destination that resets the connection once a request arrives. A plain
     # socket, because asyncio's abort() shuts the socket down (a FIN) before it
     # closes it; SO_LINGER 0 and a bare close send the reset alone
@@ -134,6 +143,7 @@ def stack():
             'real_port': real_port,
             'echo': echo_port,
             'http': http_port,
+            'http_all': http_all_port,
             'reset': reset_port,
             'dead': dead_port,
             'asked': asked,
@@ -428,8 +438,8 @@ def behind_proxy(stack):
             await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
             writer.close()
             return
-        # a request in absolute form: answered here, its head as the body
-        body = head.encode('latin-1')
+        # a request in absolute form: answered here, once its sender half-closes, with every byte received
+        body = head.encode('latin-1') + await reader.read(-1)
         writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(body) + body)
         await writer.drain()
         writer.close()
@@ -594,3 +604,71 @@ def test_a_tunnel_never_names_a_host_other_than_the_one_given():
     assert connect_request(proxy, 'api.example.com', 443).startswith(b'CONNECT api.example.com:443 HTTP/1.1')
     with pytest.raises(UpstreamProxyError, match='not ASCII'):
         connect_request(proxy, 'meta\xaddata.goog', 443)
+
+
+# ==== A forwarded plain-HTTP request: exactly its framed body (item 2, Egres's audit) ===================
+
+#: A second request pipelined after the first: a forward proxy would route it by its own line, unchecked
+_SMUGGLED = 'GET http://169.254.169.254/latest/meta-data/ HTTP/1.1' + CRLF + 'Host: 169.254.169.254' + CRLF + CRLF
+
+
+def _forwarded(port, payload):
+    """Send a payload, half-close, and return what the destination saw (its answer's body) and the status line."""
+    conn = socket.create_connection(('127.0.0.1', port), timeout=10)
+    with conn:
+        conn.sendall(payload.encode('latin-1'))
+        conn.shutdown(socket.SHUT_WR)
+        data = b''
+        while chunk := conn.recv(65536):
+            data += chunk
+    head, _, body = data.partition(b'\r\n\r\n')
+    return head.split(b'\r\n')[0].decode(), body.decode('latin-1')
+
+
+@pytest.fixture(params=['direct', 'through the operators proxy'])
+def forward_path(request, stack, behind_proxy):
+    if request.param == 'direct':
+        return stack['port'], f'echo.test:{stack["http_all"]}'
+    return behind_proxy['port'], 'far.test'
+
+
+def _request(method, host, *headers):
+    lines = [f'{method} http://{host}/a HTTP/1.1', f'Host: {host}', f'Proxy-Authorization: Bearer {LABEL}']
+    return CRLF.join([*lines, f'x-rr-engine: {TOKEN}', *headers]) + CRLF + CRLF
+
+
+@pytest.mark.parametrize(
+    'headers, body, sent',
+    [
+        ((), '', ''),
+        (('Content-Length: 5',), 'hello', 'hello'),
+        (('Transfer-Encoding: chunked',), '5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n', '5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n'),
+    ],
+    ids=['no body', 'content-length', 'chunked'],
+)
+def test_a_pipelined_second_request_never_reaches_the_destination(forward_path, headers, body, sent):
+    port, host = forward_path
+    status, seen = _forwarded(port, _request('POST' if body else 'GET', host, *headers) + body + _SMUGGLED)
+    assert status.startswith('HTTP/1.1 200')
+    # exactly one request line and its body; the second request, and the metadata address, never
+    assert seen.count('HTTP/1.1' + CRLF) == 1 and seen.endswith(CRLF + CRLF + sent)
+    assert '169.254.169.254' not in seen and 'meta-data' not in seen
+
+
+@pytest.mark.parametrize(
+    'headers, words',
+    [
+        (('Content-Length: 5', 'Transfer-Encoding: chunked'), 'both Content-Length and Transfer-Encoding'),
+        (('Transfer-Encoding: gzip, chunked',), 'chunked or with a Content-Length'),
+        (('Content-Length: 5', 'Content-Length: 6'), 'not one number'),
+    ],
+    ids=['cl and te', 'another coding', 'two lengths'],
+)
+def test_a_request_whose_body_framing_is_ambiguous_is_refused_before_anything_is_sent(
+    forward_path, behind_proxy, headers, words
+):
+    port, host = forward_path
+    before = len(behind_proxy['heads'])
+    status, body = _forwarded(port, _request('POST', host, *headers) + 'hello' + _SMUGGLED)
+    assert status.startswith('HTTP/1.1 400') and words in body
+    assert behind_proxy['heads'][before:] == []

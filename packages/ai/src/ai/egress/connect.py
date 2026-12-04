@@ -327,6 +327,103 @@ def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, byte
     return url.hostname.lower(), port, ('\r\n'.join(out) + '\r\n\r\n').encode('latin-1')
 
 
+#: The longest chunk-size line of a chunked request body (its size in hex, any extensions).
+_MAX_CHUNK_LINE = 4096
+
+
+def _body_framing(head: bytes) -> Tuple[str, int]:
+    """
+    How a plain-HTTP request's body is framed, from its head: so exactly that body is forwarded, and nothing after it.
+
+    Args:
+        head: The request head, without the final blank line.
+
+    Returns:
+        ``('length', n)`` for ``Content-Length: n`` (0 with neither header),
+        ``('chunked', 0)`` for ``Transfer-Encoding: chunked``.
+
+    Raises:
+        ValueError: Both headers (RFC 9112 6.3: a request smuggling's
+            shape), a coding other than chunked alone, or a Content-Length
+            that is not one number.
+    """
+    lengths: List[str] = []
+    codings: List[str] = []
+    for line in head.decode('latin-1').split('\r\n')[1:]:
+        name, _, value = line.partition(':')
+        name = name.strip().lower()
+        if name == 'content-length':
+            lengths.extend(part.strip() for part in value.split(','))
+        elif name == 'transfer-encoding':
+            codings.extend(part.strip().lower() for part in value.split(',') if part.strip())
+    if lengths and codings:
+        raise ValueError('A request with both Content-Length and Transfer-Encoding is not forwarded')
+    if codings:
+        if codings != ['chunked']:
+            raise ValueError('A request body is forwarded chunked or with a Content-Length, nothing else')
+        return 'chunked', 0
+    if not lengths:
+        return 'length', 0
+    if len(set(lengths)) != 1 or not lengths[0].isdigit():
+        raise ValueError("A request's Content-Length is not one number")
+    return 'length', int(lengths[0])
+
+
+async def _forward_body(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, framing: Tuple[str, int]) -> None:
+    """
+    Send on exactly one request's body, as its head framed it, then half-close: the engine's side is read no more.
+
+    A second request pipelined after it (or bytes a disagreeing framing
+    would read as one) never reaches the destination: through the
+    operator's proxy it would be routed by its own request line, unchecked;
+    direct, its own Host could name another site on the checked address.
+    A body that breaks off or breaks its framing closes the destination's
+    side, so it never sees a partial request as whole.
+
+    Args:
+        reader: The engine's connection, past the request head.
+        writer: The destination's (or the operator's proxy's).
+        framing: :func:`_body_framing`'s answer.
+    """
+    kind, length = framing
+    try:
+        if kind == 'length':
+            left = length
+            while left:
+                chunk = await reader.read(min(_CHUNK, left))
+                if not chunk:
+                    raise asyncio.IncompleteReadError(b'', left)
+                writer.write(chunk)
+                await writer.drain()
+                left -= len(chunk)
+        else:
+            while True:
+                line = await reader.readuntil(b'\r\n')
+                size_text = line[:-2].split(b';', 1)[0].strip()
+                if not 0 < len(size_text) <= 16 or len(line) > _MAX_CHUNK_LINE:
+                    raise ValueError('a chunk size line')
+                size = int(size_text, 16)
+                writer.write(line)
+                if size == 0:
+                    # the trailer section, up to its blank line
+                    while True:
+                        trailer = await reader.readuntil(b'\r\n')
+                        writer.write(trailer)
+                        if trailer == b'\r\n':
+                            break
+                    break
+                data = await reader.readexactly(size + 2)
+                if data[-2:] != b'\r\n':
+                    raise ValueError('a chunk ends with CRLF')
+                writer.write(data)
+                await writer.drain()
+        await writer.drain()
+        if writer.can_write_eof():
+            writer.write_eof()
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, ConnectionError, OSError):
+        writer.close()
+
+
 async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, source: asyncio.StreamWriter) -> None:
     """
     Copy one direction of a tunnel until it ends, then half-close the other side.
@@ -413,11 +510,14 @@ def connect_handler(
             # Step 2: a CONNECT tunnel, or one plain-HTTP request in absolute form
             # (what a client sends through HTTP_PROXY for an http:// URL)
             forward: Optional[bytes] = None
+            framing: Tuple[str, int] = ('length', 0)
             try:
                 if method == 'CONNECT':
                     host, port = _split_target(target)
                 else:
                     host, port, forward = _forward_head(method, target, head[:-4])
+                    # the one body sent on with it: its framing, judged before anything is sent
+                    framing = _body_framing(head[:-4])
             except ValueError as error:
                 writer.write(_reply(400, 'Bad Request', 'bad_target', str(error)))
                 return
@@ -523,12 +623,13 @@ def connect_handler(
                 )
                 return
 
-            # Step 6b: one plain-HTTP request: its rewritten head, its body, and
-            # its response; the connection ends with the response, so a client
-            # cannot reuse it for another host
+            # Step 6b: one plain-HTTP request: its rewritten head, exactly its
+            # framed body, and its response; nothing the engine sends after the
+            # body is read (a pipelined request), and the connection ends with
+            # the response, so a client cannot reuse it for another host
             upstream_writer.write(forward)
             await upstream_writer.drain()
-            body = asyncio.ensure_future(_pump(reader, upstream_writer, writer))
+            body = asyncio.ensure_future(_forward_body(reader, upstream_writer, framing))
             try:
                 await _pump(upstream_reader, writer, upstream_writer)
             finally:
