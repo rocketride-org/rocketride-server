@@ -30,7 +30,7 @@ import pytest
 from ai.egress.credential_types import parse_type
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
-from ai.egress.task_identity import TaskIdentity, granted_scopes
+from ai.egress.task_identity import TaskIdentity, _origin, granted_scopes
 
 from .types_fixture import bearer, login, types_of
 
@@ -331,6 +331,19 @@ async def test_the_labels_scopes_are_what_the_store_is_asked_for():
 
 STORE = parse_type('store', bearer(scoped=True))
 PLAIN = parse_type('plain', bearer())
+BUCKETS = parse_type(
+    'buckets',
+    bearer(scoped=True, allow=[{'url': '^/c/($scopes)/.'}], objectPaths=['/c/{scope}/{object*}'], scopePatterns=True),
+)
+
+
+def test_a_configured_nodes_buckets_are_granted_by_name_or_by_a_pattern_of_its_connection():
+    # a converted pipe's own pattern is granted only when its connection holds the same one, or "*"
+    asked = ('logs-a', 'other', 'logs-*', 'logs-b*')
+    assert granted_scopes(BUCKETS, ['logs-*'], (), asked) == ((), ('logs-a', 'logs-*'))
+    assert granted_scopes(BUCKETS, ['*'], (), asked) == ((), asked)
+    # a type that takes no patterns: "logs-*" is the name it spells
+    assert granted_scopes(STORE, ['logs-*'], (), asked) == ((), ('logs-*',))
 
 
 def test_a_grant_is_the_nodes_ask_within_the_connections_scopes():
@@ -386,3 +399,33 @@ def test_a_connection_of_a_type_without_scopes_allows_nothing():
     assert granted_scopes(PLAIN, ['read'], (), ('docs',)) == ((), ())
     with pytest.raises(IdentityError):
         granted_scopes(PLAIN, ['read'], ('read',), ())
+
+
+# ==== A connection's own origin (customOrigin) ============================================
+
+
+def _custom():
+    """A fixed-origin type that lets a connection name its own (customEndpoint)."""
+    return parse_type(
+        'acme',
+        bearer('https://api.example.com', names=('apikey', 'customEndpoint'), customOrigin='$customEndpoint'),
+    )
+
+
+def test_a_connection_s_own_origin_replaces_the_types_and_empty_it_is_the_types():
+    assert _origin(_custom(), {'customEndpoint': 'https://api.example.internal/base/'}) == (
+        'https://api.example.internal/base'
+    )
+    assert _origin(_custom(), {'customEndpoint': '  '}) == 'https://api.example.com'
+    assert _origin(_custom(), {}) == 'https://api.example.com'
+
+
+@pytest.mark.parametrize('value', ['ftp://x.example', 'https://u@x.example', 'not a url', 'https://x.example/?q'])
+def test_a_connection_s_own_origin_that_is_not_one_is_refused_naming_the_field(value):
+    with pytest.raises(IdentityError) as refused:
+        _origin(_custom(), {'customEndpoint': value})
+    assert (
+        refused.value.code == 'bad_origin'
+        and 'customEndpoint' in str(refused.value)
+        and value not in str(refused.value)
+    )

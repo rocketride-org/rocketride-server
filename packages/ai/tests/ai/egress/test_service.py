@@ -345,6 +345,16 @@ def test_stopping_drops_every_cached_grant(upstream):
     assert not service._identity._grants
 
 
+def test_stopping_closes_each_connections_own_tls_client(upstream):
+    # O7: a connection's own CA (or its check off) has a client of its own; the stop closes it
+    # beside the shared ones, and none is built after
+    service = EgressService(holds=lambda engine, control: True, types=TYPES, allow_private=True, workers=1)
+    service.start()
+    clients = service._tls_clients
+    service.stop()
+    assert clients is not None and clients._closed and not clients._clients
+
+
 def test_by_default_a_connection_cannot_aim_the_proxy_at_its_own_machine(upstream):
     # no doors setting reaches the service: a private or loopback origin is refused
     held = {('e1', CONTROL_ID)}

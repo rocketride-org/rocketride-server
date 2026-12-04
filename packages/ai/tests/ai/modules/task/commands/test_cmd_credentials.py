@@ -1718,6 +1718,29 @@ async def test_a_stores_bad_tls_fields_are_refused_in_the_form(keyring, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_custom_endpoint_that_is_no_url_is_refused_in_the_form_and_one_that_is_kept(keyring, monkeypatch):
+    """A connection's own origin (customOrigin) is checked as it is saved, not at the first request."""
+    from ....egress.types_fixture import fixture_schemas
+
+    schemas = {'reducto': {**fixture_schemas()['reducto'], 'type': 'reducto'}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+    with pytest.raises(TaskError, match='customEndpoint is an http or https URL') as refused:
+        await _call(
+            _conn(),
+            'create',
+            **_create_args(type='reducto', fields={'customEndpoint': 'eu.platform'}, secretFields={'apikey': APIKEY}),
+        )
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields.customEndpoint')
+
+    good = {'customEndpoint': 'https://eu.platform.reducto.ai'}
+    await _call(_conn(), 'create', **_create_args(type='reducto', fields=good, secretFields={'apikey': APIKEY}))
+    assert keyring.created[0]['fields']['customEndpoint'] == good['customEndpoint']
+
+
+@pytest.mark.asyncio
 async def test_update_takes_only_declared_fields_and_keeps_what_it_does_not_send(keyring):
     conn = _conn()
     for arguments, field in (
@@ -3671,3 +3694,33 @@ async def test_an_egress_proxy_that_cannot_be_told_still_answers_success_and_log
     assert server.forgotten == ['own', 'own']
     assert len(said) == 2 and all('own' in line for line in said)
     _no_secret(said)
+
+
+@pytest.mark.asyncio
+async def test_a_buckets_pattern_is_kept_and_one_that_is_not_a_pattern_is_refused_in_the_form(keyring, monkeypatch):
+    """A connection's bucket may be a pattern (logs-*, * for every bucket); a broken one is refused as it is saved."""
+    from ....egress.types_fixture import fixture_schemas
+
+    schemas = {'s3': {**fixture_schemas()['s3'], 'type': 's3', 'scopePatterns': True}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    base = {'endpoint': 'https://minio.example.com', 'region': 'us-east-1', 'accessKeyId': 'AKIA'}
+
+    for scopes, field in ((['logs-*', 'logs-[a'], 'fields.scopes'),):
+        with pytest.raises(TaskError) as refused:
+            await _call(
+                _conn(),
+                'create',
+                **_create_args(type='s3', fields={**base, 'scopes': scopes}, secretFields={'secretAccessKey': APIKEY}),
+            )
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        assert 'holds a pattern where a "[" opens a class it never closes' in str(refused.value)
+    assert keyring.created == []
+
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(type='s3', fields={**base, 'scopes': ['logs-*', '*']}, secretFields={'secretAccessKey': APIKEY}),
+    )
+    assert keyring.created[0]['scopes'] == ('logs-*', '*')

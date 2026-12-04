@@ -472,7 +472,7 @@ class EgressService:
     def _shutdown(self) -> None:
         """Close the clients, then stop the core; the caller holds the lifecycle lock."""
         # Step 1: nothing running
-        core, clients, sweeper = self._core, self._clients, self._sweeper
+        core, clients, sweeper, tls_clients = self._core, self._clients, self._sweeper, self._tls_clients
         self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
         self._lane, self._grpc, self._sockets, self._tls_clients = None, None, None, None
         if core is None:
@@ -483,10 +483,16 @@ class EgressService:
             core.call_soon(sweeper.cancel)
 
         # Step 3: the clients, so a long stream still open ends now
-        # rather than holding the listener's close for its full wait
+        # rather than holding the listener's close for its full wait: the
+        # shared ones, and each connection's own CA's or with the check off (O7)
         for client in clients:
             try:
                 core.call(client.aclose(), _CALL_WAIT)
+            except Exception:
+                pass
+        if tls_clients is not None:
+            try:
+                core.call(tls_clients.aclose(), _CALL_WAIT)
             except Exception:
                 pass
         core.stop()
