@@ -114,9 +114,11 @@ export function startPipelineDiscovery(fs: WorkspaceFs, options: IPipelineDiscov
 					...(sc.provider !== undefined ? { provider: sc.provider } : {}),
 				}))
 				.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+			const name = typeof parsed.pipeline?.name === 'string' ? parsed.pipeline.name.trim() : '';
 			entries.push({
 				path: relativePath,
 				...(parsed.projectId !== undefined ? { projectId: parsed.projectId } : {}),
+				...(name ? { name } : {}),
 				sources,
 			});
 		}

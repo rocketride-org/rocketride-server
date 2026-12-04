@@ -790,7 +790,9 @@ export const Explorer: React.FC<IExplorerProps> = ({ config, entries, statuses =
 				} else {
 					// ── File row ──────────────────────────────────────────────
 					const file = child as ExplorerEntry;
-					const displayName = getDisplayName(file.path);
+					// The document's own name when it carries one (a pipeline's
+					// `name`); rename still edits the FILE name (getDisplayName)
+					const displayName = file.label || getDisplayName(file.path);
 					const hasChildren = (file.children?.length ?? 0) > 0;
 					const isFileExpanded = expandedFiles.has(file.path);
 					const isFileSelected = selectedPath === file.path;

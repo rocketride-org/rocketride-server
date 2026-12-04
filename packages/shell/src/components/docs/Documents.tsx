@@ -228,7 +228,7 @@ export type Public<T> = { [K in keyof T]: T[K] };
  * v5-era app's Documents instance would stop type-checking against the live
  * components. Listing it here makes it optional where that matters.
  */
-export type LateDocumentsVerbs = 'requestCloseEditor' | 'requestCloseGroup' | 'saveActiveDocument' | 'flushPersistence';
+export type LateDocumentsVerbs = 'requestCloseEditor' | 'requestCloseGroup' | 'saveActiveDocument' | 'flushPersistence' | 'setLabel';
 
 /**
  * A Documents instance as components must ACCEPT one: everything the frozen
@@ -1238,6 +1238,30 @@ export class Documents {
 			return { ...prev, editors, documents: { ...rest, [path]: { ...d, uri: path, dirty: false, isNew: false } } };
 		});
 		return true;
+	}
+
+	/**
+	 * Set the tab label of every editor showing `uri`, for a document that
+	 * names itself (a pipeline's `name`, as an app's manifest names the
+	 * app). The URI's file name is the label until this is called; an empty
+	 * label goes back to it. A URI with no open editor changes nothing.
+	 *
+	 * @param uri   - The document URI.
+	 * @param label - The display name, or '' for the file name.
+	 */
+	setLabel(uri: string, label: string): void {
+		const next = label.trim() || labelFromUri(uri);
+		this._update((prev) => {
+			let changed = false;
+			const editors = { ...prev.editors };
+			for (const [id, ed] of Object.entries(editors)) {
+				if (ed?.documentUri === uri && ed.label !== next) {
+					editors[id] = { ...ed, label: next };
+					changed = true;
+				}
+			}
+			return changed ? { ...prev, editors } : prev;
+		});
 	}
 
 	/**

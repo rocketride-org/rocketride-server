@@ -47,6 +47,7 @@ import { registerBuiltinTools } from 'shared/tools/builtins';
 import { appdevFrames } from '../preview/session/appdevFrames';
 import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
 import type { ProjectEntry } from 'shared/tools/pipelines/sidebar/types';
+import { getSourceComponents } from 'shared/tools/pipelines/utils/parse';
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
 import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
@@ -192,7 +193,9 @@ const SidebarProvider: React.FC = () => {
 								path,
 								type: 'file',
 								projectId: pipeline?.project_id,
-								sources: (pipeline?.components ?? []).filter((c: any) => c.type === 'source').map((c: any) => ({ id: c.id, name: c.name ?? c.id, provider: c.provider })),
+								...(typeof pipeline?.name === 'string' && pipeline.name.trim() ? { name: pipeline.name.trim() } : {}),
+								// The sources are the components whose config says mode: "Source"
+								sources: Array.isArray(pipeline?.components) ? getSourceComponents(pipeline).map((c) => ({ id: c.id, name: c.name ?? c.id, provider: c.provider })) : [],
 							});
 						} catch {
 							out.push({ path, type: 'file' });
@@ -438,8 +441,9 @@ const SidebarProvider: React.FC = () => {
 		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string) => {
 			if (!client || !isConnected) return;
 			if (action === 'run' && filePath) {
-				// The pipeline and its name, kept for the restart offer a refused Play makes
-				const name =
+				// The pipeline and its name, kept for the restart offer a refused Play makes:
+				// its own `name` once read, the file name only while it has none
+				let name =
 					filePath
 						.split('/')
 						.pop()
@@ -449,9 +453,12 @@ const SidebarProvider: React.FC = () => {
 					// D1: a run executes what is SAVED to the workspace (staged
 					// included) — the view, not necessarily the server copy.
 					pipeline = JSON.parse(String(await projectVfs.read(filePath))) as Record<string, unknown>;
+					if (typeof pipeline.name === 'string' && pipeline.name.trim()) name = pipeline.name.trim();
 					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
 					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
-					await client.use({ pipeline: pipeline as unknown as PipelineConfig, source: sourceId, name, pipelineTraceLevel: traceLevel });
+					// The developer's own pipeline, run as VS Code runs it: the shared
+					// client stamps no appId, so the run carries the account's developer id
+					await (ConnectionManager.getInstance().getClient() ?? client).use({ pipeline: pipeline as unknown as PipelineConfig, source: sourceId, name, pipelineTraceLevel: traceLevel });
 				} catch (err) {
 					// A Play refused because the live control runs with other
 					// environment values offers the restart that applies them

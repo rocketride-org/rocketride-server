@@ -21,7 +21,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { foldTaskEvent, foldTaskStatus, foldDeployRunState, foldProjectDeployRuns } from './taskFold';
+import { foldTaskEvent, foldTaskStatus, foldDeployRunState, foldProjectDeployRuns, runMatchesEntry } from './taskFold';
 import type { TaskLifecycleEvent, TaskStatusEvent } from './taskFold';
 import { TASK_STATE } from '../types';
 import type { ActiveTaskState, UnknownTask } from './types';
@@ -321,4 +321,37 @@ test('foldProjectDeployRuns: begin/end flip one team source; other projects are 
 
 	const other: TaskLifecycleEvent = { action: 'begin', projectId: 'proj-9', source: 'src-1', runKind: 'deploy', teamId: 'team-1' };
 	assert.equal(foldProjectDeployRuns(other, {}, 'proj-1'), null);
+});
+
+// ==== Matching a run to a local pipeline by its full address ====================
+
+const ENTRY = { projectId: 'myPipe', sources: [{ id: 'dropper_1' }, { id: 'chat_1' }] };
+
+test('runMatchesEntry: the full address decides when the run carries one', () => {
+	assert.equal(runMatchesEntry(ENTRY, 'myPipe', 'dropper_1', 'acme.myPipe.dropper_1', 'acme'), true);
+	// Another developer's run (or an app's, under its publisher) of the same project and source is not this entry's
+	assert.equal(runMatchesEntry(ENTRY, 'myPipe', 'dropper_1', 'store.myPipe.dropper_1', 'acme'), false);
+	// A source the file does not have
+	assert.equal(runMatchesEntry(ENTRY, 'myPipe', 'webhook_1', 'acme.myPipe.webhook_1', 'acme'), false);
+});
+
+test('runMatchesEntry: projectId and source decide without an address or a developer id', () => {
+	assert.equal(runMatchesEntry(ENTRY, 'myPipe', 'chat_1'), true);
+	assert.equal(runMatchesEntry(ENTRY, 'myPipe', 'chat_1', 'acme.myPipe.chat_1', null), true);
+	assert.equal(runMatchesEntry({ projectId: 'myPipe' }, 'myPipe', 'chat_1'), false);
+});
+
+test('foldTaskEvent: the run address reaches the host test and labels an unknown row', () => {
+	const seen: Array<string | undefined> = [];
+	const known = (_p: string, _s: string, address?: string): boolean => {
+		seen.push(address);
+		return address === 'acme.myPipe.dropper_1';
+	};
+	const mine = foldTaskEvent({ action: 'begin', projectId: 'myPipe', source: 'dropper_1', address: 'acme.myPipe.dropper_1' }, new Map(), NO_UNKNOWN, known);
+	assert.equal(mine?.unknownTasks.length, 0);
+	const theirs = foldTaskEvent({ action: 'begin', projectId: 'myPipe', source: 'dropper_1', address: 'store.myPipe.dropper_1' }, new Map(), NO_UNKNOWN, known);
+	assert.equal(theirs?.unknownTasks.length, 1);
+	assert.equal(theirs?.unknownTasks[0].address, 'store.myPipe.dropper_1');
+	assert.equal(theirs?.unknownTasks[0].projectLabel, 'store.myPipe.dropper_1');
+	assert.deepEqual(seen, ['acme.myPipe.dropper_1', 'store.myPipe.dropper_1']);
 });

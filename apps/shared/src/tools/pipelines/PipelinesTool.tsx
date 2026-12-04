@@ -39,7 +39,7 @@ import { useToolHost } from '../core/ToolContext';
 import { PipelinesSidebarPanel } from './sidebar/PipelinesSidebarPanel';
 import { startPipelineDiscovery } from './sidebar/discovery';
 import type { IPipelineDiscovery } from './sidebar/discovery';
-import { foldTaskEvent, foldTaskStatus } from './sidebar/taskFold';
+import { foldTaskEvent, foldTaskStatus, runMatchesEntry } from './sidebar/taskFold';
 import type { TaskLifecycleEvent, TaskStatusEvent } from './sidebar/taskFold';
 import type { ActiveTaskState, ProjectEntry, UnknownTask } from './sidebar/types';
 import type { ServiceClassInfo } from './utils/parse';
@@ -101,15 +101,22 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 	useEffect(() => { activeTasksRef.current = activeTasks; }, [activeTasks]);
 	useEffect(() => { unknownTasksRef.current = unknownTasks; }, [unknownTasks]);
 	const entriesRef = useRef(entries);
+
+	/** The signed-in org's developer id: with a run's address, the full name a run is matched by. */
+	const developerIdOf = (): string | null => ConnectionManager.getInstance().getClient()?.getAccountInfo()?.organization?.developerId || null;
+
 	useEffect(() => {
 		entriesRef.current = entries;
-		// Re-evaluate unknown tasks — some may now match newly-parsed entries.
-		setUnknownTasks((prev) => prev.filter((ut) => !entries.some((e) => (!e.type || e.type === 'file') && e.projectId === ut.projectId && e.sources?.some((s: { id: string }) => s.id === ut.sourceId))));
+		// Re-evaluate unknown tasks — some may now match newly-parsed entries,
+		// by the full address when the run carries one
+		const developerId = developerIdOf();
+		setUnknownTasks((prev) => prev.filter((ut) => !entries.some((e) => (!e.type || e.type === 'file') && runMatchesEntry(e, ut.projectId, ut.sourceId, ut.address, developerId))));
 	}, [entries]);
 
-	/** Whether a projectId+sourceId matches any discovered local file. */
-	const isKnownTask = useCallback((projectId: string, sourceId: string): boolean => {
-		return entriesRef.current.some((e) => e.projectId === projectId && e.sources?.some((s) => s.id === sourceId));
+	/** Whether a run matches any discovered local file: by its full address when it carries one. */
+	const isKnownTask = useCallback((projectId: string, sourceId: string, address?: string): boolean => {
+		const developerId = developerIdOf();
+		return entriesRef.current.some((e) => runMatchesEntry(e, projectId, sourceId, address, developerId));
 	}, []);
 
 	/** Folds one apaevt_task event (the shared fold filters deploy runs). */

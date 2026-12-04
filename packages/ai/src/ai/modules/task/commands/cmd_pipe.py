@@ -124,6 +124,24 @@ def _validate_schedule(schedule: str) -> None:
     )
 
 
+def _pipeline_name(pipeline: Any) -> str:
+    """
+    A pipeline's display name: its own ``name``, trimmed, or '' when it has none.
+
+    The interfaces body carries it so every front end names the agent the
+    way the pipeline file does (as an app's manifest names the app), never
+    by its id.
+
+    Args:
+        pipeline: The pipeline spec (a live control's, or a pinned artifact).
+
+    Returns:
+        The name, or ''.
+    """
+    name = pipeline.get('name') if isinstance(pipeline, dict) else None
+    return name.strip() if isinstance(name, str) else ''
+
+
 # =============================================================================
 # PIPE DEPLOY COMMANDS MIXIN — rrext_deploy_pipe
 # =============================================================================
@@ -820,6 +838,9 @@ class DeployPipeCommands(_DeployBase):
             'sources': sources,
             'parameters': describe_parameters(resolution.artifact),
         }
+        name = _pipeline_name(resolution.artifact)
+        if name:
+            body['name'] = name
         if pin.rung == 'team':
             body['teamId'] = deployment.team
         self._require_same_session(epoch)
@@ -833,7 +854,7 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version: None, teamId?, interfaces, sources,
+            ``{address, rung, version: None, name?, teamId?, interfaces, sources,
             parameters}`` — a live run has no registry version to report.
         """
         from .. import services_catalog
@@ -857,6 +878,9 @@ class DeployPipeCommands(_DeployBase):
             'sources': sources,
             'parameters': describe_parameters(control.pipeline or {}),
         }
+        name = _pipeline_name(control.pipeline)
+        if name:
+            body['name'] = name
         if control.rung == 'team':
             body['teamId'] = control.owner_id
         return body

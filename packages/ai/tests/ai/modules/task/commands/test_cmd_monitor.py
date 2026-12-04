@@ -197,6 +197,13 @@ def _control(
         owner=f'={kind}/{team_id if kind == "team" else user_id}',
         caller_id=user_id,
         pinned_version=pinned_version,
+        # Where the run lives, as TaskControl.run_identity tells it (a pinned
+        # run carries its version and pinned: True)
+        run_identity=lambda: {
+            'address': ADDRESS,
+            'rung': 'spec' if run_kind == 'dev' else ('team' if kind == 'team' else 'me'),
+            **({'version': pinned_version, 'pinned': True} if pinned_version is not None else {}),
+        },
         # No end told yet: a running snapshot lists it (TaskControl.run_ended)
         run_ended=False,
         # Its own share of a shared engine's tokens (R107): none on these private runs

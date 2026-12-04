@@ -504,7 +504,15 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			// opened BESIDE the pipeline so the canvas stays in view (W2); an
 			// open panel is revealed where it is.
 			'host.pipeline.openTool': async (p) => {
-				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId), true);
+				// The tab names the pipeline by its own `name` (the address only when it has none)
+				let pipeName: string | undefined;
+				try {
+					const name = (JSON.parse(editorState.document.getText()) as { name?: unknown }).name;
+					if (typeof name === 'string') pipeName = name;
+				} catch {
+					// An unparsable document keeps the address title
+				}
+				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId, pipeName), true);
 			},
 			// The endpoint modal's Create API key: the webview holds no client,
 			// so the extension mints on its behalf with the shared minter (one

@@ -175,3 +175,9 @@ test('the title is the address when the node is its source, else address and nod
 	assert.equal(openToolTitle('acme.docBrain.chat_1', 'chat_1'), 'acme.docBrain.chat_1');
 	assert.equal(openToolTitle('acme.docBrain.dropper_1', 'postgres_1'), 'acme.docBrain.dropper_1 · postgres_1');
 });
+
+test("the title is the pipeline's display name when the host knows it, never the id", () => {
+	assert.equal(openToolTitle('acme.docBrain.chat_1', 'chat_1', 'Doc Brain'), 'Doc Brain');
+	assert.equal(openToolTitle('acme.docBrain.dropper_1', 'postgres_1', 'Doc Brain'), 'Doc Brain · postgres_1');
+	assert.equal(openToolTitle('acme.docBrain.chat_1', 'chat_1', '  '), 'acme.docBrain.chat_1');
+});

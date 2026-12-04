@@ -36,6 +36,18 @@ export interface TaskLifecycleEvent {
 	source?: string;
 	/** Display name of the task, when the server knows one. */
 	name?: string;
+	/**
+	 * The run's full address, `developerId.projectId.sourceId`: what a run is
+	 * matched to a local pipeline by (projectId and source alone are not
+	 * unique across developers). Absent on a server that predates it.
+	 */
+	address?: string;
+	/** The rung that serves the run: `spec` (your own Play run), `me`, `team`, `org` or `public`. */
+	rung?: string;
+	/** The registry version a published run serves (absent on a `spec` run). */
+	version?: number;
+	/** True when the run serves a version the caller pinned (`:N`). */
+	pinned?: boolean;
 	/** Run classification stamp: deploy runs never enter the dev lists. */
 	runKind?: string;
 	/** Owning team of a deploy run (the stamped body carries the OWNER). */
@@ -48,7 +60,36 @@ export interface TaskLifecycleEvent {
 	 */
 	reason?: string;
 	/** Bulk `running` snapshot rows (each row carries its own stamps). */
-	tasks?: Array<{ projectId: string; source: string; name?: string; runKind?: string; teamId?: string }>;
+	tasks?: Array<{ projectId: string; source: string; name?: string; address?: string; rung?: string; version?: number; pinned?: boolean; runKind?: string; teamId?: string }>;
+}
+
+/**
+ * The host's test of whether a run belongs to one of its local pipelines:
+ * by the run's full address when the server sends it (the address is
+ * unique; projectId+sourceId is not), else by projectId+sourceId.
+ */
+export type KnownTaskTest = (projectId: string, sourceId: string, address?: string) => boolean;
+
+/**
+ * Whether a run belongs to one local pipeline entry.
+ *
+ * With the run's full address and the signed-in org's developer id, the
+ * entry's own address for each of its sources
+ * (`developerId.projectId.sourceId`) must equal it: two developers can
+ * both have a `myPipe.dropper_1`, and an app's run of the same project
+ * lives under the app's publisher. Without either (a server that predates
+ * the address, an org with no developer id), projectId+sourceId decides.
+ *
+ * @param entry - The local pipeline entry (its project id and sources).
+ * @param projectId - The run's project id.
+ * @param sourceId - The run's source component id.
+ * @param address - The run's full address, when the server sent it.
+ * @param developerId - The signed-in org's developer id, when it has one.
+ * @returns True when the run is this entry's.
+ */
+export function runMatchesEntry(entry: { projectId?: string; sources?: ReadonlyArray<{ id: string }> }, projectId: string, sourceId: string, address?: string, developerId?: string | null): boolean {
+	if (address && developerId) return !!entry.projectId && !!entry.sources?.some((s) => `${developerId}.${entry.projectId}.${s.id}` === address);
+	return entry.projectId === projectId && !!entry.sources?.some((s) => s.id === sourceId);
 }
 
 /** The subset of an `apaevt_status_update` body the status fold consumes. */
@@ -59,6 +100,8 @@ export interface TaskStatusEvent {
 	source?: string;
 	/** Display name of the task. */
 	name?: string;
+	/** The run's full address, `developerId.projectId.sourceId` (see {@link TaskLifecycleEvent.address}). */
+	address?: string;
 	/** Run classification stamp: deploy runs never enter the dev lists. */
 	runKind?: string;
 	/** True once the run is over (completed, stopped, or a control a restart moved, which reads stopped). */
@@ -100,9 +143,9 @@ export function foldTaskEvent(
 	event: TaskLifecycleEvent,
 	activeTasks: Map<string, ActiveTaskState>,
 	unknownTasks: UnknownTask[],
-	isKnownTask: (projectId: string, sourceId: string) => boolean,
+	isKnownTask: KnownTaskTest,
 ): TaskFoldResult | null {
-	const { action, projectId, source: sourceId } = event;
+	const { action, projectId, source: sourceId, address } = event;
 
 	// Deploy runs are not dev tasks — see the module docstring.
 	if (event.runKind === 'deploy') return null;
@@ -120,11 +163,11 @@ export function foldTaskEvent(
 			// run the user is looking at (indicator-semantics decision: dots =
 			// liveness, chips = the LAST run's diagnostics).
 			nextActive.set(key, { running: true, errors: [], warnings: [] });
-			if (projectId && sourceId && !isKnownTask(projectId, sourceId)) {
+			if (projectId && sourceId && !isKnownTask(projectId, sourceId, address)) {
 				if (!unknownTasks.some((ut) => ut.projectId === projectId && ut.sourceId === sourceId)) {
 					nextUnknown = [
 						...unknownTasks,
-						{ projectId, sourceId, displayName: event.name || sourceId, projectLabel: projectId.substring(0, 8) },
+						{ projectId, sourceId, displayName: event.name || sourceId, projectLabel: address || projectId.substring(0, 8), ...(address ? { address } : {}) },
 					];
 				}
 			}
@@ -155,10 +198,10 @@ export function foldTaskEvent(
 			// The unknown rows are the running ones with no local file, each
 			// keeping the row it already had
 			nextUnknown = rows
-				.filter((t) => !isKnownTask(t.projectId, t.source))
+				.filter((t) => !isKnownTask(t.projectId, t.source, t.address))
 				.map((t) => {
 					const existing = unknownTasks.find((ut) => ut.projectId === t.projectId && ut.sourceId === t.source);
-					return existing ?? { projectId: t.projectId, sourceId: t.source, displayName: t.name || t.source, projectLabel: t.projectId.substring(0, 8) };
+					return existing ?? { projectId: t.projectId, sourceId: t.source, displayName: t.name || t.source, projectLabel: t.address || t.projectId.substring(0, 8), ...(t.address ? { address: t.address } : {}) };
 				});
 			break;
 		}
@@ -174,7 +217,7 @@ export function foldTaskEvent(
 			// pipeline leaves the running list here even when no editor
 			// monitors its status; its next request sends a begin.
 			const existing = nextActive.get(key);
-			if (existing && projectId && sourceId && isKnownTask(projectId, sourceId)) {
+			if (existing && projectId && sourceId && isKnownTask(projectId, sourceId, address)) {
 				nextActive.set(key, { running: false, errors: existing.errors, warnings: existing.warnings });
 			} else {
 				nextActive.delete(key);
@@ -227,10 +270,10 @@ export function foldTaskStatus(
 	body: TaskStatusEvent,
 	activeTasks: Map<string, ActiveTaskState>,
 	unknownTasks: UnknownTask[],
-	isKnownTask: (projectId: string, sourceId: string) => boolean,
+	isKnownTask: KnownTaskTest,
 ): TaskFoldResult | null {
 	// Step 1: a dev run with an identity, or nothing (deploy runs belong to their deployment)
-	const { project_id: projectId, source: sourceId } = body;
+	const { project_id: projectId, source: sourceId, address } = body;
 	if (!projectId || !sourceId || body.runKind === 'deploy') return null;
 	const key = `${projectId}.${sourceId}`;
 	const diagnostics = { errors: body.errors ?? [], warnings: body.warnings ?? [] };
@@ -243,7 +286,7 @@ export function foldTaskStatus(
 	// Step 3: a status that reads over ends the entry, and one that reads live
 	// starts a stopped one, by the lifecycle fold's own rules
 	const lifecycle = ended ? 'end' : live && !wasRunning ? 'begin' : null;
-	const folded = lifecycle ? foldTaskEvent({ action: lifecycle, projectId, source: sourceId, ...(body.name ? { name: body.name } : {}) }, activeTasks, unknownTasks, isKnownTask) : null;
+	const folded = lifecycle ? foldTaskEvent({ action: lifecycle, projectId, source: sourceId, ...(body.name ? { name: body.name } : {}), ...(address ? { address } : {}) }, activeTasks, unknownTasks, isKnownTask) : null;
 	const nextActive = new Map(folded?.activeTasks ?? activeTasks);
 	const nextUnknown = folded?.unknownTasks ?? unknownTasks;
 
@@ -252,7 +295,7 @@ export function foldTaskStatus(
 	// with its row, so it gets no entry back
 	const existing = nextActive.get(key);
 	if (existing) nextActive.set(key, { ...existing, ...diagnostics });
-	else if (!ended || isKnownTask(projectId, sourceId)) nextActive.set(key, { running: false, ...diagnostics });
+	else if (!ended || isKnownTask(projectId, sourceId, address)) nextActive.set(key, { running: false, ...diagnostics });
 	return { activeTasks: nextActive, unknownTasks: nextUnknown };
 }
 

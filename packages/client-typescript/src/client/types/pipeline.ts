@@ -300,6 +300,8 @@ export interface PipeInterfaces {
 	rung: 'spec' | 'me' | 'team' | 'org' | 'public';
 	/** The registry version that publication points at; null when your own `spec` control answered (it has none). */
 	version: number | null;
+	/** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+	name?: string;
 	/** The answering team on the `team` rung. */
 	teamId?: string;
 	/** The map. */

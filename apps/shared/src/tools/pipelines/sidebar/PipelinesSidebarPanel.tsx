@@ -108,6 +108,8 @@ export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ i
 		path: e.path,
 		type: e.type,
 		documentId: e.projectId,
+		// The pipeline's own `name`, as an app row shows its manifest name
+		...(e.name ? { label: e.name } : {}),
 		children: e.sources?.map((s) => ({ id: s.id, name: s.name, provider: s.provider })),
 	}));
 

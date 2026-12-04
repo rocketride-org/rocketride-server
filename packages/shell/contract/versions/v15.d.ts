@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-04T20:40:59.959Z
-// Source commit: 3f1a0447ae1ac828d66db71056bfaaa427f4c797
+// Generated:     2026-12-04T21:15:50.916Z
+// Source commit: ca77dcd9c8780c915be135f1322e86e86156b024
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2286,6 +2286,8 @@ export interface PipeInterfaces {
     rung: "spec" | "me" | "team" | "org" | "public";
     /** The registry version that publication points at; null when your own `spec` control answered (it has none). */
     version: number | null;
+    /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+    name?: string;
     /** The answering team on the `team` rung. */
     teamId?: string;
     /** The map. */
@@ -13958,6 +13960,13 @@ export interface ExplorerEntry {
     /** Optional unique identifier for the document. */
     documentId?: string;
     /**
+     * The row's display name, when the document names itself (a pipeline's
+     * `name`, as an app's manifest names the app). Absent: the file name,
+     * through {@link ExplorerConfig.displayName}. The path stays in the
+     * row's tooltip.
+     */
+    label?: string;
+    /**
      * Optional child items displayed under this entry when expanded.
      * For pipeline apps: source components.  For other apps: layers, tracks, etc.
      */
@@ -14212,7 +14221,7 @@ export type LayoutNode = LayoutLeaf | LayoutSplit;
 type Public<T> = {
     [K in keyof T]: T[K];
 };
-type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence";
+type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence" | "setLabel";
 type DocumentsLike = Omit<Public<Documents>, LateDocumentsVerbs> & Partial<Pick<Public<Documents>, LateDocumentsVerbs>>;
 /** Complete documents model state. */
 export interface DocumentsState {
@@ -14439,6 +14448,16 @@ export declare class Documents {
      * @returns Resolves when the save completed (or there was nothing to do).
      */
     saveActiveDocument(): Promise<void>;
+    /**
+     * Set the tab label of every editor showing `uri`, for a document that
+     * names itself (a pipeline's `name`, as an app's manifest names the
+     * app). The URI's file name is the label until this is called; an empty
+     * label goes back to it. A URI with no open editor changes nothing.
+     *
+     * @param uri   - The document URI.
+     * @param label - The display name, or '' for the file name.
+     */
+    setLabel(uri: string, label: string): void;
     /**
      * Force-remove a document and all its editors from state, regardless of
      * dirty status. Used when the backing file has been deleted from disk —

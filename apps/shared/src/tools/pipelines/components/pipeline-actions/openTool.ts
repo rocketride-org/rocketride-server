@@ -207,13 +207,17 @@ export function parseToolDocKey(docKey: string): { address: string; nodeId?: str
 }
 
 /**
- * The tab title for a tool document: the address alone when the node IS the
- * address's source (a chat or dropper source), else the address and the node.
+ * The tab title for a tool document: the pipeline's display name when the
+ * host knows it (its `name`, as an app's manifest names the app), else the
+ * address; alone when the node IS the address's source (a chat or dropper
+ * source), else with the node beside it.
  *
  * @param address - The running control's address.
  * @param nodeId - The bound node's component id.
+ * @param pipeName - The pipeline's display name, when the host has it.
  * @returns The title.
  */
-export function openToolTitle(address: string, nodeId: string): string {
-	return address.endsWith(`.${nodeId}`) ? address : `${address} · ${nodeId}`;
+export function openToolTitle(address: string, nodeId: string, pipeName?: string): string {
+	const name = pipeName?.trim() || address;
+	return address.endsWith(`.${nodeId}`) ? name : `${name} · ${nodeId}`;
 }

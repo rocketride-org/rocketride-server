@@ -45,6 +45,12 @@ export interface ProjectEntry {
 	type?: 'file' | 'dir';
 	/** Project UUID parsed from the .pipe JSON (files only). */
 	projectId?: string;
+	/**
+	 * The pipeline's display name, the `name` in the .pipe JSON (files only):
+	 * every surface shows it, as an app's manifest name is shown, and the
+	 * file name only when the pipeline has none.
+	 */
+	name?: string;
 	/** Source components parsed from the .pipe JSON (files only). */
 	sources?: ProjectSource[];
 	/**
@@ -78,5 +84,7 @@ export interface UnknownTask {
 	sourceId: string;
 	displayName: string;
 	projectLabel: string;
+	/** The run's full address (`developerId.projectId.sourceId`), when the server sent it: what it is matched by. */
+	address?: string;
 }
 
