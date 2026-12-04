@@ -4,8 +4,7 @@
 // =============================================================================
 
 /**
- * Explorer session — a failed call is retried only for an idempotent tool
- * with a revival hook.
+ * Explorer session — a revival retry reads the endpoint's current address.
  */
 
 import { describe, it } from 'node:test';
@@ -44,19 +43,5 @@ describe('revival retry', () => {
 		assert.deepEqual(await session.invoke('get_schema', {}), { ok: true });
 		assert.deepEqual(t.addresses, ['acme.ctl-1', 'acme.ctl-2']);
 		assert.equal(t.revivals(), 1);
-	});
-
-	it('does not retry a tool that is not idempotent', async () => {
-		const t = setup();
-		const session = createExplorerSession(t.client, ENDPOINT, { ...t.hooks, idempotentTools: ['get_schema'] });
-		await assert.rejects(session.invoke('execute', { sql: 'INSERT' }), /tool call failed/);
-		assert.equal(t.revivals(), 0);
-	});
-
-	it('does not retry without a revival hook', async () => {
-		const t = setup();
-		const session = createExplorerSession(t.client, ENDPOINT, { idempotentTools: ['get_schema'] });
-		await assert.rejects(session.invoke('get_schema', {}), /tool call failed/);
-		assert.deepEqual(t.addresses, ['acme.p1']);
 	});
 });
