@@ -5,5 +5,9 @@ milvus-lite; platform_system != "Windows"
 pandas
 protobuf
 ujson
-pymilvus
+# Pinned: the milvus credential type's allow list names the gRPC methods this
+# version's MilvusClient sends (services.credentials.json). A newer pymilvus may
+# send one it does not list, which the proxy would refuse; move the pin and the
+# list together, checked by test_store_milvus_egress against a real Milvus.
+pymilvus==3.0.4
 numpy
