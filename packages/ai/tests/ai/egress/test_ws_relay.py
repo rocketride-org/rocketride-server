@@ -509,7 +509,14 @@ def test_an_engine_that_vanishes_is_closed_upstream_with_a_code_that_may_be_sent
     url = stack['proxy'].replace('http://', 'ws://') + '/ws/realtime/v1/realtime?tag=vanish'
     ws = ws_connect(url, additional_headers=_hooks())
     ws.recv(timeout=10)
-    ws.socket.close()  # no close frame
+    # No close frame: the engine's TCP connection simply ends, as a killed process's does. A
+    # shutdown first, because on Linux close() alone sends no FIN while the client's own reader
+    # thread is still blocked in recv() on the socket (the descriptor stays referenced until that
+    # call returns), so the proxy would never see the engine go; Windows' closesocket aborts the
+    # blocked call, which is why the test passed there (R378). The kernel ends a dead process's
+    # sockets with a FIN or RST, so the relay sees a real vanished engine either way
+    ws.socket.shutdown(socket.SHUT_RDWR)
+    ws.socket.close()
     assert close['event'].wait(10)
     # uvicorn reports the drop as 1006 (sent on as 1001) or, when it noticed the
     # drop between two receives, as 1005 (sent on as 1000; uvicorn 0.55 does).
