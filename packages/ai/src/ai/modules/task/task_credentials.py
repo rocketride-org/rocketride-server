@@ -1791,6 +1791,105 @@ class NodeCredential:
     value: Dict[str, Any] = field(hash=False)
 
 
+#: A connection-field placeholder of a pinned endpoint key (``task_convert.STATE_KEY_FIELD``).
+_STATE_FIELD = re.compile(r'\{=([^{}|]+)\}')
+
+
+def _plain_field(type_name: str, name: str) -> bool:
+    """
+    Whether ``name`` is a field of the credential type, declared without ``"secret": true``.
+
+    Args:
+        type_name: The credential type.
+        name: The field's path or short name.
+
+    Returns:
+        True for a declared plain field; False for a secret one, an unknown one, or an unknown type.
+    """
+    resolved = load_credential_types().get(type_name)
+    if not isinstance(resolved, Mapping):
+        return False
+    found: List[Mapping[str, Any]] = []
+    pending = list(resolved.get('properties') or [])
+    while pending:
+        prop = pending.pop()
+        if not isinstance(prop, Mapping):
+            continue
+        if name in (prop.get('path'), prop.get('name')):
+            found.append(prop)
+        pending.extend(prop.get('properties') or [])
+        branches = prop.get('enum')
+        if isinstance(branches, Mapping):
+            for branch in branches.values():
+                if isinstance(branch, Mapping):
+                    pending.extend(branch.get('properties') or [])
+    return bool(found) and not any(prop.get('secret') is True for prop in found)
+
+
+def fill_state_key(pin: Any, account: AccountRef) -> Optional[str]:
+    """
+    The old endpoint key a converted store node runs with, from its pin and its run's connection (O14/A9).
+
+    The conversion pinned the node's OLD endpoint key (``task_convert``
+    ``_Component.state_key``), which named the node's delta state and the
+    authority of every object URL it produced. The pin holds while the run's
+    connection is for the store the key belongs to: its origin's host (and a
+    port other than 80 or 443) matches one of the pin's ``store`` patterns,
+    exactly or as a ``.suffix``. A connection for another store gets no key,
+    so the node keys by its connection and scans in full once, as a change of
+    the old url did.
+
+    A ``{=field}`` placeholder is filled from the connection's fields. THE
+    ONE EXCEPTION to "the engine never sees the connection": the S3 key held
+    the pipe's access key ID, so the key the engine gets holds the
+    connection's accessKeyId, a PLAIN field of the type, exactly what the
+    engine held and what every object URL showed before the conversion.
+    Nothing else of the connection goes with it, and a field the type
+    declares ``"secret": true`` is never filled: the pin then gives no key.
+
+    Args:
+        pin: The node's stored pin: ``{"key": template, "store": [patterns]}``.
+        account: The keyring row the node runs on (its non-secret fields only).
+
+    Returns:
+        The key, or None when the pin is malformed, the connection is for
+        another store, or a placeholder names a field that is secret, unknown
+        or empty.
+    """
+    if not isinstance(pin, Mapping):
+        return None
+    template, patterns = pin.get('key'), pin.get('store')
+    if not isinstance(template, str) or not template or not isinstance(patterns, list):
+        return None
+
+    # Step 1: the store the key belongs to
+    from .task_convert import store_pattern
+
+    store = store_pattern(account.origin)
+    if not store or not any(
+        isinstance(pattern, str)
+        and pattern
+        and (store == pattern or (pattern.startswith('.') and store.endswith(pattern)))
+        for pattern in patterns
+    ):
+        return None
+
+    # Step 2: the connection's plain fields the key holds; a secret one never
+    missing = False
+
+    def fill(match: 're.Match[str]') -> str:
+        nonlocal missing
+        name = match.group(1)
+        value = account.fields.get(name) if _plain_field(account.provider, name) else None
+        if not isinstance(value, str) or not value:
+            missing = True
+            return ''
+        return value
+
+    key = _STATE_FIELD.sub(fill, template)
+    return None if missing else key
+
+
 async def resolve_credentials(control: 'TaskControl', value_of: Optional[CredentialValue]) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).

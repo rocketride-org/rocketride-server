@@ -1395,3 +1395,100 @@ TEST_CASE(
 
     (*endpoint)->putPipe(*pipe);
 }
+
+namespace objstoreTest {
+//-------------------------------------------------------------------------
+// The OLD node's endpoint key, copied as written from base.cpp:173-181 @
+// ae8ec0dd78 (getConfigSubKey), over the inputs it read: its parameters
+// group's url and access key, and a target's store path
+//-------------------------------------------------------------------------
+Text oldEndpointKey(SERVICE_MODE serviceMode, TextView url,
+                    TextView accessKey, TextView storePath) {
+    Text key;
+    if (serviceMode == SERVICE_MODE::SOURCE) {
+        key = _ts(url, "/", accessKey);
+    } else {
+        key = _ts(url, "/", accessKey, "/", storePath);
+    }
+    return key;
+}
+
+//-------------------------------------------------------------------------
+// The shared O14/A9 cases (testdata/contracts/state_key_cases.json, synced
+// into the datasets folder): the Python half checks the conversion and the
+// server's fill give each case's stateKey
+//-------------------------------------------------------------------------
+json::Value stateKeyCases() {
+    auto contents = file::fetchString(application::execDir() / "datasets" /
+                                      "state_key_cases.json");
+    REQUIRE(contents);
+    auto table = json::parse(*contents);
+    REQUIRE_NO_ERROR(table);
+    return (*table)["cases"];
+}
+
+//-------------------------------------------------------------------------
+// The endpoint key a node of the service makes: a source over its buckets,
+// or a target writing to storePath
+//-------------------------------------------------------------------------
+Text endpointKeyOf(TextView service, TextView proxyUrl, bool target,
+                   const json::Value &stateKey) {
+    auto config = objstoreService(
+        target ? "target" : "source", proxyUrl,
+        target ? R"({"parameters": {"storePath": "archive/2024"},
+                    "buckets": ["archive"], "include": []})"
+               : "{}");
+    config["type"] = service;
+    if (!stateKey.isNull()) config["stateKey"] = stateKey;
+    auto job = jobFor(config);
+    auto endpoint =
+        target ? IServiceEndpoint::getTargetEndpoint(
+                     {.jobConfig = job,
+                      .taskConfig = job["config"],
+                      .serviceConfig = job["config"]["service"],
+                      .openMode = OPEN_MODE::TARGET})
+               : sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    Text key;
+    REQUIRE_NO_ERROR((*endpoint)->getConfigSubKey(key));
+    return key;
+}
+}  // namespace objstoreTest
+
+TEST_CASE(
+    "objstore: a converted node makes the old node's endpoint key, byte for "
+    "byte, as a source and as a target") {
+    // O14: the endpoint key names the key store the delta state lives in and
+    // the authority of every object URL, so a converted node keyed by the
+    // stateKey the server filled makes exactly the key the old node made from
+    // the same pipe; a node with none keys by its buckets, as before
+    using namespace objstoreTest;
+    test::StandInProxy proxy{s3Reply};
+    REQUIRE(proxy);
+    auto installed = installProxy(proxy.port());
+
+    size_t checked = 0;
+    for (const auto &one : stateKeyCases()) {
+        const auto service = one["service"].asString();
+        if (service != "objstore" && service != "aws") continue;
+        if (one["stateKey"].isNull() || one["oldDiffers"].asBool()) continue;
+        INFO(one["name"].asString());
+        const auto url = one["old"]["url"].asString();
+        const auto accessKey = one["old"]["accessKey"].asString();
+
+        REQUIRE(endpointKeyOf(service, proxy.url("/h/s3"), false,
+                              one["stateKey"]) ==
+                oldEndpointKey(SERVICE_MODE::SOURCE, url, accessKey, {}));
+        REQUIRE(endpointKeyOf(service, proxy.url("/h/s3"), true,
+                              one["stateKey"]) ==
+                oldEndpointKey(SERVICE_MODE::TARGET, url, accessKey,
+                               "archive/2024"));
+        ++checked;
+    }
+    REQUIRE(checked >= 6);
+
+    // A node never converted keys by its buckets, as before
+    REQUIRE(endpointKeyOf("objstore", proxy.url("/h/s3"), false, {}) ==
+            "s3/docs,photos");
+    REQUIRE(proxy.requests().empty());
+}
