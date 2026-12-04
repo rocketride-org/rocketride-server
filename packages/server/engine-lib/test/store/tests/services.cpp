@@ -1282,6 +1282,28 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION("a node's needs names what it needs of its database") {
+        // What the node needs of its database (pgvector), which its
+        // connection's Test checks: the engine checks the list's shape; the
+        // server whether the type can meet it (task_credentials._read_needs)
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(
+            R"js({ "type": "qdrant", "needs": ["pgvector"] })js"_json)));
+        for (
+            const auto *block : {
+                R"js({ "type": "qdrant", "needs": "pgvector" })js",
+                R"js({ "type": "qdrant", "needs": ["postgis"] })js",
+                R"js({ "type": "qdrant", "needs": ["pgvector", "pgvector"] })js",
+                R"js({ "type": "qdrant", "needs": [7] })js",
+            }) {
+            INFO(block);
+            auto refused =
+                resolveDefinition(credentialNode(json::parse(block).value()));
+            REQUIRE_ERROR(refused, Ec::InvalidParam,
+                          "has \"needs\" that are not a list of what the node "
+                          "needs of its database, each once: pgvector");
+        }
+    }
+
     SECTION("a node's matches pairs a connection field with a config path") {
         // azure's account label and its connection's account (R344 A2): the
         // server compares them; the engine takes the member and checks its

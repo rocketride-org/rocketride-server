@@ -2912,10 +2912,30 @@ static Text checkCredentialsBlock(const json::Value &block) {
         return {};
     }
     for (const auto &member : block.getMemberNames())
-        if (member != "type" && member != "scopes" && member != "matches")
+        if (member != "type" && member != "scopes" && member != "matches" &&
+            member != "needs")
             return _ts("has the unknown member \"", member, "\"");
     if (block.isMember("scopes") && !block["scopes"].isArray())
         return "has \"scopes\" that are not a list";
+    // What the node needs of its database ("pgvector"), which its connection's
+    // Test checks: a list of known needs, each once. Whether the type can
+    // meet one is the server's check (task_credentials._read_needs)
+    if (block.isMember("needs")) {
+        const auto &needs = block["needs"];
+        bool known = needs.isArray();
+        std::vector<std::string> seen;
+        for (const auto &need : needs) {
+            if (!need.isString() || need.asString() != "pgvector" ||
+                std::find(seen.begin(), seen.end(), need.asString()) !=
+                    seen.end())
+                known = false;
+            else
+                seen.push_back(need.asString());
+        }
+        if (!known)
+            return "has \"needs\" that are not a list of what the node needs "
+                   "of its database, each once: pgvector";
+    }
     return {};
 }
 

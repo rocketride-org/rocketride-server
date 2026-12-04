@@ -168,7 +168,9 @@ class CredentialsApi:
             'rrext_credentials', subcommand='allow', credentialId=credential_id, scopes=list(scopes)
         )
 
-    async def test(self, credential_id: str, scopes: Optional[Sequence[str]] = None) -> CredentialTestResult:
+    async def test(
+        self, credential_id: str, scopes: Optional[Sequence[str]] = None, node: Optional[str] = None
+    ) -> CredentialTestResult:
         """
         Run a credential's test: one cheap request to its provider, through the egress proxy, for each target (at most ten).
 
@@ -177,16 +179,17 @@ class CredentialsApi:
             scopes: The targets to test (a node's own); None, the
                 connection's own. A pattern among them runs the type's
                 listing test.
+            node: The component the Test runs for (``store_postgres``): a
+                database lacking what it needs (``needs``, pgvector) fails.
 
         Returns:
             Whether the provider accepted it, and why not, per target;
             ``available`` is False when its type has no test.
         """
-        if scopes is None:
-            return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id)
-        return await self._client.call(
-            'rrext_credentials', subcommand='test', credentialId=credential_id, scopes=list(scopes)
-        )
+        extra = {} if scopes is None else {'scopes': list(scopes)}
+        if node is not None:
+            extra['node'] = node
+        return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id, **extra)
 
     # =========================================================================
     # MANAGING

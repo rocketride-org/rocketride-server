@@ -328,6 +328,9 @@ class CredentialDecl:
         patterns: The type takes patterns (``scopePatterns``): a target the
             node's config names may be one (``logs-*``), checked as a
             pattern and not against ``rule``.
+        needs: What the node needs of its database (``needs``,
+            :data:`KNOWN_NEEDS`): a connection's Test run for the node fails
+            a database that lacks it.
     """
 
     type: str
@@ -337,6 +340,7 @@ class CredentialDecl:
     login: bool = field(default=False, compare=False)
     matches: Tuple[Tuple[str, str], ...] = ()
     patterns: bool = field(default=False, compare=False)
+    needs: Tuple[str, ...] = field(default=(), compare=False)
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -583,7 +587,50 @@ def credential_decl(
     matches = _read_matches(block.get('matches'), kind, table.get(kind), resolved)
     ctype = table.get(kind)
     patterns = ctype is not None and ctype.scope_patterns
-    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns)
+    needs = _read_needs(block.get('needs'), kind, ctype)
+    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs)
+
+
+#: What a node may declare it needs of its database, and the login protocol that can meet each.
+KNOWN_NEEDS = {'pgvector': 'postgres'}
+
+
+def _read_needs(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
+    """
+    A block's ``needs``: what the node needs of its database (``["pgvector"]``), which its connection's Test checks.
+
+    The engine checks the list's shape (services.cpp, checkCredentialsBlock);
+    whether the type can meet a need is the server's check, which sees the type.
+
+    Args:
+        raw: The block's ``needs`` as authored, or None.
+        kind: The credential type.
+        ctype: The type as the proxy serves it.
+
+    Returns:
+        The needs, in the block's order; none when absent.
+
+    Raises:
+        ValueError: Not a list of :data:`KNOWN_NEEDS`, each once; or a need
+            the type cannot meet (pgvector on a connection that is not postgres).
+    """
+    if raw is None:
+        return ()
+    if (
+        not isinstance(raw, list)
+        or not all(isinstance(need, str) and need in KNOWN_NEEDS for need in raw)
+        or len(set(raw)) != len(raw)
+    ):
+        raise ValueError(
+            f'"{CREDENTIALS_BLOCK}.needs" is a list of what the node needs of its database, each once: pgvector'
+        )
+    for need in raw:
+        protocol = KNOWN_NEEDS[need]
+        if getattr(ctype, 'protocol', None) != protocol:
+            raise ValueError(
+                f'"{CREDENTIALS_BLOCK}.needs" names {need}, which only a {protocol} connection has, not a {kind} one'
+            )
+    return tuple(raw)
 
 
 def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple[str, str], ...]:

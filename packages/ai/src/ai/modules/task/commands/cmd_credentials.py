@@ -161,7 +161,7 @@ from rocketlib import warning
 
 from .. import services_catalog
 from ..address import validate_segment
-from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
+from ..task_credentials import KNOWN_NEEDS, MAX_PIPELINE_KEY, SHORT_NAME, declared_names, is_dev_key
 from ..types import TaskError
 
 if TYPE_CHECKING:
@@ -1652,6 +1652,9 @@ class CredentialsCommands(DAPConn):
         named = args.get('scopes')
         if named is not None and (not isinstance(named, list) or not all(isinstance(s, str) and s for s in named)):
             raise _refuse('scopes', 'scopes is a list of the target names to test, each non-empty text')
+        node = args.get('node')
+        if node is not None and (not isinstance(node, str) or not SHORT_NAME.fullmatch(node)):
+            raise _refuse('node', 'node is the component a Test runs for, as its services file names it')
 
         # A type that declares no test has none: not a failure, which a person
         # would read as a bad credential
@@ -1686,6 +1689,16 @@ class CredentialsCommands(DAPConn):
             targets = [scope for scope in row.scopes if isinstance(scope, str) and scope not in names]
         listing = any(_PATTERN.search(target) for target in targets)
 
+        # Run for a node: what it needs of its database (its "needs"), which fails a
+        # database lacking it; the node must take this connection's type
+        needs: List[str] = []
+        if node is not None:
+            catalog = (await services_catalog.get_definitions()).get('services') or {}
+            block = (catalog.get(node) or {}).get('credentials') if isinstance(catalog.get(node), dict) else None
+            if not isinstance(block, dict) or block.get('type') != row.provider:
+                raise _refuse('node', f'node names no component that takes a {row.provider} connection')
+            needs = [need for need in block.get('needs') or [] if need in KNOWN_NEEDS]
+
         # The lookups awaited: the Test sends the stored key only while the session is still the caller's
         if not self._credentials_acts_for(caller):
             raise PermissionError(TEST_SESSION_CHANGED)
@@ -1705,6 +1718,7 @@ class CredentialsCommands(DAPConn):
                 [] if listing else targets,
                 listing=listing,
                 audit=lambda line: self.debug_message(f'[egress] {line}'),
+                **({'needs': needs} if needs else {}),
             )
         finally:
             _TESTING.discard(row_id)

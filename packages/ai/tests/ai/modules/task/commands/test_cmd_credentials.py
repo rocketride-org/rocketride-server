@@ -2279,8 +2279,9 @@ class _Tester:
     def _egress(self) -> '_Tester':
         return self
 
-    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None):
+    async def test_connection(self, provider, row_id, targets=(), *, listing=False, audit=None, needs=()):
         self.calls.append((provider, row_id, list(targets), listing))
+        self.needs = list(needs)
         audit('connection test: HEAD /alpha 200')
         if self.release is not None:
             await self.release.wait()
@@ -3780,3 +3781,35 @@ async def test_a_login_type_is_tested_though_it_declares_no_test(keyring, monkey
     plain = SimpleNamespace(test=None, test_list=None, protocol=None)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: SimpleNamespace(get=lambda name: plain))
     assert (await _call(conn, 'test', credentialId='own'))['available'] is False
+
+
+@pytest.mark.asyncio
+async def test_a_test_run_for_a_node_carries_what_it_needs_and_a_node_of_another_type_is_refused(keyring, monkeypatch):
+    # store_postgres needs pgvector: a Test run for it fails a database without it
+    async def services():
+        return {
+            'services': {
+                'store_like': {'credentials': {'type': 'qdrant', 'needs': ['pgvector']}},
+                'other_like': {'credentials': {'type': 'openai'}},
+            }
+        }
+
+    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', services)
+    probe = SimpleNamespace(method='HEAD')
+    monkeypatch.setattr(
+        cmd_credentials,
+        'credential_types',
+        lambda: SimpleNamespace(get=lambda name: SimpleNamespace(test=probe, test_list=probe)),
+    )
+    server = _Tester()
+    conn, _said = _tester_conn(server)
+
+    await _call(conn, 'test', credentialId='own', scopes=['alpha'], node='store_like')
+    assert server.needs == ['pgvector']
+    await _call(conn, 'test', credentialId='own', scopes=['alpha'])
+    assert server.needs == []
+
+    for node in ('other_like', 'missing', 'Not A Name'):
+        with pytest.raises(TaskError) as refused:
+            await _call(conn, 'test', credentialId='own', node=node)
+        assert refused.value.field == 'node'
