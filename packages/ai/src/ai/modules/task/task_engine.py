@@ -300,17 +300,17 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # default). New nodes should read ROCKETRIDE_* instead. EXA_API_KEY
         # and CRUSTDATA_API_KEY no longer pass: no node reads them, and the
         # Exa and Crustdata keys are Agent Connections connections' (R290).
+        # HYDRA_DB_API_KEY and HOTDATA_API_KEY, _WORKSPACE and _DATABASE_ID no
+        # longer pass either: no node reads them, and the HydraDB and Hotdata
+        # keys are connections' (R121). HYDRA_DB_BASE_URL still passes, so
+        # graph_hydradb can say at start where it pointed before.
         'OPENAI_API_KEY',
         'ELEVENLABS_API_KEY',
         'RIME_API_KEY',
         'NOTION_API_KEY',
         'MEM0_API_KEY',
         'COGNEE_API_KEY',
-        'HYDRA_DB_API_KEY',
         'HYDRA_DB_BASE_URL',
-        'HOTDATA_API_KEY',
-        'HOTDATA_WORKSPACE',
-        'HOTDATA_DATABASE_ID',
         'LASER_CONNECTION_STRING',
         'XTRACE_API_KEY',
         'XTRACE_ORG_ID',
