@@ -61,12 +61,12 @@ of concerns through specialized command handler classes.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Dict, Any, Union, Optional
+from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import CONST_ACCEPT_PROTOCOL_1, CONST_AUTH_MAX_ATTEMPTS_PER_CONN, CONST_WIRE_PROTOCOL
 from . import legacy_wire
-from .types import SessionChanged, TaskError, handler_refusals, note_refusal, session_standing
+from .types import SessionChanged, TaskError, handler_refusals, holding_standing, note_refusal, session_standing
 from .commands.cmd_task import TaskCommands
 from .commands.cmd_data import DataCommands
 from .commands.cmd_submit import SubmitCommands
@@ -332,6 +332,11 @@ class TaskConn(
         # True while a replacing auth ends the previous session: the dispatch
         # gate answers "session changing" instead of serving or disconnecting
         self._session_transition: bool = False
+        # While a replacing auth ends the previous session: the successor's
+        # session_standing, set before the end's first await. The old identity
+        # stays installed until the end is done, so a reply is judged by who
+        # holds the connection once it is (types.holding_standing, R324)
+        self._replaced_by: Optional[Tuple[Any, ...]] = None
 
         # Client IP — set by task_server.listen() immediately after construction,
         # used for per-IP unauthenticated connection tracking.
@@ -399,7 +404,10 @@ class TaskConn(
         ended the session, while the handler awaited: the epoch moved AND
         the standing differs), its result, or its failure, whose text may
         name the previous session's objects, is replaced by a
-        ``SessionChanged`` refusal (``REPLY_SESSION_CHANGED``).
+        ``SessionChanged`` refusal (``REPLY_SESSION_CHANGED``). While a
+        replacing auth is still ending the old session, the standing that
+        counts is its successor's (``types.holding_standing``): the old identity
+        is installed until then, but the new principal's auth is accepted.
 
         Not another principal, so the reply goes out:
 
@@ -456,11 +464,9 @@ class TaskConn(
             return handled, response
 
         # Step 4: an auth or a deauth replaced the session, and another
-        # principal (or no one) holds the connection: the reply goes to no one
-        if (
-            getattr(self, '_session_epoch', 0) != epoch
-            and session_standing(getattr(self, '_account_info', None)) != standing
-        ):
+        # principal (or no one) holds the connection, or will once a replacing
+        # auth's end of the old session is done: the reply goes to no one
+        if getattr(self, '_session_epoch', 0) != epoch and holding_standing(self) != standing:
             self.debug_message(f'The reply to {command!r} was withheld: the session changed')
             response = self.build_exception(message, SessionChanged(REPLY_SESSION_CHANGED))
         return handled, response
@@ -634,7 +640,10 @@ class TaskConn(
                         except Exception as e:
                             self.debug_message(f'Error closing data pipes after the session changed: {e}')
                 finally:
+                    # The successor is installed (or the switch failed): the
+                    # installed identity's standing counts again
                     self._session_transition = False
+                    self._replaced_by = None
             else:
                 self._account_info = result
             self._authenticated = True
@@ -822,9 +831,15 @@ class TaskConn(
         # on; on a replacing auth the old identity stays until the new one is
         # installed, so an in-window request is served rather than dropped.
         # Either way the epoch bump lets a store open still in flight see,
-        # when it resumes, that its session ended (StoreCommands._store_fs_open)
+        # when it resumes, that its session ended (StoreCommands._store_fs_open).
+        # On a replacing auth the successor is named now too: a handler of the
+        # old session that answers during an await below (the handles' close)
+        # is judged by who holds the connection once this ends, so its reply
+        # goes to no one when that is another principal (_call_method), and
+        # an open answered then closes its own pipe (DataCommands Step 5, R324)
         if replacing:
             self._session_transition = True
+            self._replaced_by = session_standing(successor)
         else:
             self._authenticated = False
             self._account_info = None

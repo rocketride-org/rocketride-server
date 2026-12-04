@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The egress service: the one object the server holds (egress proxy plan Â§2, Â§3).
+The egress service: the one object the server holds (egress proxy plan §2, §3).
 
 :class:`EgressService` assembles the proxy from its parts and gives the server
 the few calls it needs:
@@ -44,12 +44,12 @@ thread, loop and worker pool): an HTTP listener serving the HTTP relay with
 the WebSocket relay installed, behind the target guard that keeps it from ever
 being a forward proxy (:mod:`ai.egress.target`), and a CONNECT listener for
 open egress. Both ask one :class:`~ai.egress.identity.CachedIdentity` over a
-:class:`~ai.egress.task_identity.TaskIdentity`. Starting it holds httpx's and
-httpcore's loggers at WARNING and redacts what they log (:mod:`ai.egress.http_logs`,
-R287 follow-up), and starts the WebSocket relay only on an httpcore it was tested with (R287).
+:class:`~ai.egress.task_identity.TaskIdentity`. Starting it holds the relays'
+libraries' loggers (httpx, httpcore, hpack, grpc and the rest) at WARNING and
+redacts what they log (:mod:`ai.egress.http_logs`, R287 follow-up), and starts the WebSocket relay only on an httpcore it was tested with (R287).
 
 Only the spawn runtime is wired: docker and k8s add the address map and, under
-k8s, TLS with our CA (plan Â§2, Â§3) when they are, and the authority their
+k8s, TLS with our CA (plan §2, §3) when they are, and the authority their
 engines reach the HTTP listener at to its own (:func:`own_authorities`, R310).
 """
 
@@ -84,7 +84,7 @@ from .ws_relay import SocketCuts, install_websocket_relay
 #: a login-lane listener (postgres, mysql, mariadb) only when a served type speaks its protocol.
 LISTENERS = ('http', 'connect', 'grpc', *SERVED_PROTOCOLS)
 
-#: Seconds a grant or an engine's recognition is kept (plan Â§2: a decrypted key
+#: Seconds a grant or an engine's recognition is kept (plan §2: a decrypted key
 #: sits in memory for at most 60 s).
 IDENTITY_TTL = 60.0
 
@@ -361,9 +361,10 @@ class EgressService:
             _raise_open_files()
 
             try:
-                # httpx and httpcore log the upstream requests' URLs and
-                # headers, which hold the keys the relays write: both are held
-                # at WARNING, and what they log at any level is redacted (R287 follow-up)
+                # httpx, httpcore and hpack log the upstream requests' URLs and
+                # headers, which hold the keys the relays write: each library
+                # the relays use is held at WARNING, and what it logs at any
+                # level is redacted (R287 follow-up)
                 quiet_http_logs()
                 core.start()
 
@@ -903,7 +904,7 @@ class EgressService:
         self, control_id: str, node_id: str, provider: str, scopes: Iterable[str] = (), runtime: str = 'spawn'
     ) -> Dict[str, Any]:
         """
-        The resolved value of one node's credential: what its config carries under ``credential`` (plan Â§4).
+        The resolved value of one node's credential: what its config carries under ``credential`` (plan §4).
 
         Computed here, from the credential types and the address an engine of
         ``runtime`` reaches the proxy at, so the engine needs no table of its

@@ -1105,3 +1105,61 @@ async def test_a_validation_answered_after_another_principal_signed_in_is_answer
 
     reply = _sent(conn)[-1]
     assert reply.get('success') is True and reply['body'] == {'errors': []}
+
+
+@pytest.mark.asyncio
+async def test_a_handler_answering_while_a_replacing_auth_ends_the_old_session_answers_no_one(store_backend):
+    """Another person's auth is accepted, then the old session ends: the old identity stays installed across that
+    end's await (the store's handles closing). A handler of the old session that answers inside that await is
+    judged by who holds the connection once it is done, so its reply is the session refusal. Before this change
+    the standing it read (still owner-1's) matched, and its body went out on a connection already signed in as
+    someone else.
+    """
+    conn = _reauth_conn(_make_account_info(auth=FULL_KEY, user_id='owner-1'))
+
+    # The old session's end awaits here, with the old identity still installed
+    in_cleanup = asyncio.Event()
+    release = asyncio.Event()
+    close_handles = conn._server.store.close_all_handles
+
+    async def slow_close(connection_id):
+        in_cleanup.set()
+        await release.wait()
+        await close_handles(connection_id)
+
+    conn._server.store.close_all_handles = slow_close
+
+    # A handler of owner-1's session, already dispatched and awaiting
+    handler_entered = asyncio.Event()
+    handler_release = asyncio.Event()
+
+    async def versions(request):
+        handler_entered.set()
+        await handler_release.wait()
+        return {'type': 'response', 'command': 'rrext_get_pipeline', 'success': True, 'body': {'versions': [3]}}
+
+    conn.on_rrext_get_pipeline = versions
+    request = asyncio.create_task(_dispatch(conn, 'rrext_get_pipeline', {'token': 'ctl-1'}))
+    await handler_entered.wait()
+
+    auth = asyncio.create_task(_auth(conn, 'rr_other', seq=3))
+    await in_cleanup.wait()
+    # The window: user-1's auth accepted, owner-1 still installed
+    assert conn._account_info.userId == 'owner-1'
+
+    # The handler answers inside the window, yielding through the dispatch while the end still awaits
+    handler_release.set()
+    await request
+    assert not release.is_set()
+
+    replies = [message for message in _sent(conn) if message.get('command') == 'rrext_get_pipeline']
+    assert len(replies) == 1
+    reply = replies[0]
+    assert reply['success'] is False
+    assert 'its answer was withheld' in reply['message']
+    assert 'body' not in reply and 'versions' not in str(reply)
+
+    release.set()
+    await auth
+    assert conn._account_info.userId == 'user-1'
+    assert conn._session_transition is False

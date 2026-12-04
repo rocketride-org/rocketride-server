@@ -330,6 +330,29 @@ def session_standing(info: Any) -> Tuple[Any, ...]:
     )
 
 
+def holding_standing(conn: Any) -> Tuple[Any, ...]:
+    """
+    The ``session_standing`` of whoever holds the connection: a replacing auth's successor from its first await on (R324).
+
+    A replacing auth accepts the new principal, then ends the old session
+    (``TaskConn._end_session``, which awaits the store's handles) with the
+    old identity still installed, and installs the new one only after.
+    Before its first await it names the successor (``conn._replaced_by``),
+    so an answer made in that window is judged by who holds the connection
+    once the end is done, never by the identity on its way out.
+
+    Args:
+        conn: The connection (a ``TaskConn``).
+
+    Returns:
+        The successor's standing while a replacing auth ends the old session, else the installed identity's.
+    """
+    replaced_by = getattr(conn, '_replaced_by', None)
+    if replaced_by is not None:
+        return replaced_by
+    return session_standing(getattr(conn, '_account_info', None))
+
+
 def require_standing(conn: Any, standing: Tuple[Any, ...], message: str) -> None:
     """
     Refuse unless the connection's session is still the principal a handler snapshotted (R324).

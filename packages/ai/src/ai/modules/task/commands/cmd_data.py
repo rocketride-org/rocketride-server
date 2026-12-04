@@ -43,7 +43,7 @@ from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing
+from ..types import SessionChanged, holding_standing, require_session, session_standing
 from .engine_access import engine_for, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -282,8 +282,10 @@ class DataCommands(DAPConn):
             # read after the last await. Another principal holding the
             # connection now gets no body: what the frame did stands, and a
             # pipe an open opened is closed here, so it is never left open
-            # with no one holding its id
-            if session_standing(getattr(self, '_account_info', None)) != standing:
+            # with no one holding its id. A replacing auth still ending the old
+            # session counts as its successor (holding_standing): the old
+            # identity is installed until then, but the new one is accepted
+            if holding_standing(self) != standing:
                 if kept:
                     await self._close_unanswered(control, request, body, info)
                     raise SessionChanged(_OPEN_SESSION_CHANGED)
@@ -301,7 +303,7 @@ class DataCommands(DAPConn):
             # unless another principal holds the connection now: an engine's
             # error speaks of the pipe and the data of the one who sent it
             self.debug_message(f'Failed to process data request: {str(e)}')
-            if standing is not None and session_standing(getattr(self, '_account_info', None)) != standing:
+            if standing is not None and holding_standing(self) != standing:
                 raise SessionChanged(_ANSWER_SESSION_CHANGED) from None
             raise
 

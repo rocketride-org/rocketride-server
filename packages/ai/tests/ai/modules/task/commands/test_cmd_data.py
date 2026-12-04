@@ -35,6 +35,7 @@ asked once per allow window. The engine is a recorded ``_send_data``.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
@@ -1168,16 +1169,24 @@ async def test_a_deauth_closes_the_sessions_pipes(catalog, engines, engine_log, 
 async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_person_is_in(
     catalog, engines, engine_log, session_end, monkeypatch
 ):
-    """A frame already in flight when the replacing auth began answers while the session's end awaits (its
-    file-store close): its pipe is recorded after the first sweep, and the sweep after the new identity is
-    installed closes it too. Before that second sweep it stayed open, its id known only to the previous person.
+    """An open that runs while the session's end awaits (its file-store close), with the old identity still
+    installed, is recorded after the first sweep. The successor is named before that await (holding_standing),
+    so the open's own Step 5 closes its pipe and refuses it rather than answering its id; the sweep after the new
+    identity is installed would catch one that did not. Before either, it stayed open, its id known only to the
+    previous person.
     """
+    from ai.modules.task.commands.cmd_data import _OPEN_SESSION_CHANGED
+    from ai.modules.task.types import SessionChanged
+
     ts = _server()
     control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
     late = {}
 
     async def an_open_lands_meanwhile(connection_id):
-        late['slot'] = await _opened(ts, mine)
+        try:
+            late['slot'] = await _opened(ts, mine)
+        except SessionChanged as refused:
+            late['refused'] = str(refused)
 
     monkeypatch.setattr(
         Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=an_open_lands_meanwhile))
@@ -1186,8 +1195,86 @@ async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_p
     await _signs_in(mine, _caller('user-b', org='org-2', developer_id='other'))
 
     assert mine._account_info.userId == 'user-b'
-    assert late['slot'] not in control.open_pipes
-    assert my_slot not in control.open_pipes and other_slot in control.open_pipes
+    # The engine opened it (a third open), and its id was never answered
+    assert [entry['subcommand'] for entry in engine_log].count('open') == 3
+    assert late == {'refused': _OPEN_SESSION_CHANGED}
+    assert set(control.open_pipes) == {other_slot}
+    assert my_slot not in control.open_pipes
+    assert ts.trace_owners.opened_by(1) == []
+
+
+@pytest.mark.asyncio
+async def test_an_open_in_flight_when_another_person_signs_in_answers_no_pipe_id_inside_the_session_end(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """An open dispatched under the first person's session is still at the engine when another person's auth is
+    accepted; it comes back while that auth ends the old session (the file-store close's await), with the first
+    person still installed. Through the real dispatch, its answer is the open's refusal and its pipe is closed: the
+    pipe id never reaches the connection. Before this change its Step 5 and the dispatch both compared the old
+    identity, which still matched, so the pipe id was sent and only the second sweep closed the pipe afterwards.
+    """
+    from ai.modules.task.commands.cmd_data import _OPEN_SESSION_CHANGED
+
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+
+    # The engine holds the next open until the test lets it answer
+    recorded_send = TaskEngine._send_data
+    engine_entered = asyncio.Event()
+    engine_release = asyncio.Event()
+
+    async def held_send(self, request):
+        if request['arguments'].get('subcommand') == 'open':
+            engine_entered.set()
+            await engine_release.wait()
+        return await recorded_send(self, request)
+
+    monkeypatch.setattr(TaskEngine, '_send_data', held_send)
+
+    # The old session's end awaits here, the first person still installed
+    in_close = asyncio.Event()
+    close_release = asyncio.Event()
+
+    async def held_close(connection_id):
+        in_close.set()
+        await close_release.wait()
+
+    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(close_all_handles=held_close)))
+
+    opening = asyncio.create_task(
+        TaskConn.on_receive(
+            mine,
+            {
+                'type': 'request',
+                'command': 'rrext_process',
+                'seq': 5,
+                'arguments': {'subcommand': 'open', 'object': {'name': 'x'}, 'mimeType': 'text/plain'},
+            },
+        )
+    )
+    await engine_entered.wait()
+
+    signing_in = asyncio.create_task(_signs_in(mine, _caller('user-b', org='org-2', developer_id='other')))
+    await in_close.wait()
+    assert mine._account_info.userId == _caller().userId
+
+    # The engine answers inside the window; the open's reply is sent before the end is done
+    sent_before = len(mine._transport.send.await_args_list)
+    engine_release.set()
+    await opening
+    assert not close_release.is_set()
+    replies = [call.args[0] for call in mine._transport.send.await_args_list[sent_before:]]
+
+    close_release.set()
+    await signing_in
+
+    assert len(replies) == 1
+    reply = replies[0]
+    assert reply.get('success') is False
+    assert reply['message'] == _OPEN_SESSION_CHANGED
+    assert 'pipeId' not in str(reply)
+    assert mine._account_info.userId == 'user-b'
+    assert set(control.open_pipes) == {other_slot}
     assert ts.trace_owners.opened_by(1) == []
 
 
