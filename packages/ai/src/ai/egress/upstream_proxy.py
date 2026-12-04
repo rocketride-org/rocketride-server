@@ -67,7 +67,7 @@ import logging
 import os
 import ssl
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Sequence, Tuple
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlsplit
 
 import httpcore
@@ -182,6 +182,9 @@ def proxy_settings(environ: Optional[Mapping[str, str]] = None, for_scheme: str 
         return None
     _, no_proxy = _env(environ, 'no_proxy')
     entries = tuple(entry.strip().lower() for entry in no_proxy.split(',') if entry.strip())
+    bad = bad_no_proxy_entries(entries)
+    if bad:
+        _log.error('NO_PROXY entries %s are malformed: they send nothing direct', ', '.join(bad))
     by_name = (environ.get(PROXY_RESOLVES) or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
     # As requests reads one: a value with no scheme is an http proxy
@@ -216,15 +219,56 @@ def proxy_settings(environ: Optional[Mapping[str, str]] = None, for_scheme: str 
     return proxy
 
 
+def _entry_port(text: str) -> int:
+    """A NO_PROXY entry's port: 1 to 65535 in digits, no leading zero (``0443`` is no port requests would match)."""
+    if not text.isdigit() or text.startswith('0') or not 0 < int(text) < 65536:
+        raise ValueError(f'{text!r} is not a port')
+    return int(text)
+
+
 def _split_entry(entry: str) -> Tuple[str, Optional[int]]:
-    """A NO_PROXY entry's host and port: ``host:port``, ``[v6]:port``, or a bare host or address."""
+    """
+    A NO_PROXY entry's host and port: ``host:port``, ``[v6]:port``, ``[v6]``, or a bare host or address.
+
+    A bare IPv6 address is never split: ``2001:db8::1:443`` is that address, not
+    ``2001:db8::1`` on port 443 (bracket it for a port).
+
+    Raises:
+        ValueError: A malformed entry (``host:``, ``host:0443``, ``[v6]x``):
+            it matches nothing, so its destination goes through the proxy.
+    """
     if entry.startswith('['):
-        host, _, rest = entry[1:].partition(']')
-        return host, int(rest[1:]) if rest.startswith(':') and rest[1:].isdigit() else None
+        host, closed, rest = entry[1:].partition(']')
+        if not closed or (rest and not rest.startswith(':')):
+            raise ValueError(f'{entry!r} is not [address]:port')
+        return host, _entry_port(rest[1:]) if rest else None
     if entry.count(':') == 1:
         host, _, port = entry.partition(':')
-        return host, int(port) if port.isdigit() else None
+        return host, _entry_port(port)
     return entry, None
+
+
+def bad_no_proxy_entries(entries: Sequence[str]) -> List[str]:
+    """NO_PROXY's entries that match nothing for their form (a malformed port, a CIDR block that is none)."""
+    bad = []
+    for entry in entries:
+        try:
+            if entry == '*':
+                continue
+            if '/' in entry:
+                ipaddress.ip_network(entry, strict=False)
+            else:
+                _split_entry(entry)
+        except ValueError:
+            bad.append(entry)
+    return bad
+
+
+def _unmapped(address: Optional[Any]) -> Optional[Any]:
+    """An IPv4-mapped IPv6 address (``::ffff:10.0.0.5``) as the IPv4 address it carries; any other as it is."""
+    if address is not None and address.version == 6 and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
 
 
 def bypasses(proxy: UpstreamProxy, host: str, port: int, address: Optional[Any] = None) -> bool:
@@ -246,7 +290,8 @@ def bypasses(proxy: UpstreamProxy, host: str, port: int, address: Optional[Any] 
         True when the destination goes direct.
     """
     host = host.lower().rstrip('.')
-    checked = ipaddress.ip_address(str(address)) if address is not None else None
+    # an IPv4-mapped address is matched as the IPv4 address it is
+    checked = _unmapped(ipaddress.ip_address(str(address)) if address is not None else None)
     for entry in proxy.no_proxy:
         if entry == '*':
             return True
@@ -258,11 +303,15 @@ def bypasses(proxy: UpstreamProxy, host: str, port: int, address: Optional[Any] 
             if checked is not None and checked.version == network.version and checked in network:
                 return True
             continue
-        name, entry_port = _split_entry(entry)
+        try:
+            name, entry_port = _split_entry(entry)
+        except ValueError:
+            # a malformed entry matches nothing (logged at the start)
+            continue
         if entry_port is not None and entry_port != port:
             continue
         try:
-            literal = ipaddress.ip_address(name)
+            literal = _unmapped(ipaddress.ip_address(name))
         except ValueError:
             literal = None
         if literal is not None:

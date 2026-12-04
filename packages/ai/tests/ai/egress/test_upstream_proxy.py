@@ -150,10 +150,34 @@ def test_a_proxy_the_relays_cannot_use_is_an_error_line_and_its_destinations_are
         (PUBLIC, 'api.example.com', 443, PUBLIC, True),
         ('[2001:db8::5]:443', 'v6.example.com', 443, '2001:db8::5', True),
         ('API.EXAMPLE.COM', 'api.example.com', 443, PUBLIC, True),
+        # review item 8: a malformed port matches nothing, as requests' match would not
+        ('example.com:0443', 'example.com', 443, PUBLIC, False),
+        ('example.com:', 'example.com', 443, PUBLIC, False),
+        ('example.com:70000', 'example.com', 443, PUBLIC, False),
+        ('[2001:db8::5]x', 'v6.example.com', 443, '2001:db8::5', False),
+        # a bare IPv6 address is never split: 2001:db8::1:443 is that address, not 2001:db8::1 on 443
+        ('2001:db8::1:443', 'v6.example.com', 443, '2001:db8::1', False),
+        ('2001:db8::1:443', 'v6.example.com', 8443, '2001:db8::1:443', True),
+        # an IPv4-mapped address is matched as the IPv4 address it carries
+        ('10.0.0.0/8', 'mapped.example.com', 443, '::ffff:10.0.0.5', True),
+        ('10.0.0.5', 'mapped.example.com', 443, '::ffff:10.0.0.5', True),
+        ('::ffff:10.0.0.5', 'mapped.example.com', 443, '10.0.0.5', True),
     ],
 )
 def test_no_proxy_matches_by_name_suffix_port_address_and_block(entry, host, port, address, direct):
     assert bypasses(_proxy(no_proxy=(entry.lower(),)), host, port, ipaddress.ip_address(address)) is direct
+
+
+def test_a_malformed_no_proxy_entry_is_named_at_the_start(caplog):
+    with caplog.at_level(logging.ERROR, logger='ai.egress.upstream_proxy'):
+        proxy = proxy_settings(
+            {'HTTPS_PROXY': 'http://p:1', 'NO_PROXY': 'ok.example, bad.example:0443, x:, 10.0.0.0/99'}
+        )
+    assert proxy.no_proxy == ('ok.example', 'bad.example:0443', 'x:', '10.0.0.0/99')
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert record.getMessage() == (
+        'NO_PROXY entries bad.example:0443, x:, 10.0.0.0/99 are malformed: they send nothing direct'
+    )
 
 
 def test_a_private_or_loopback_destination_always_goes_direct():
