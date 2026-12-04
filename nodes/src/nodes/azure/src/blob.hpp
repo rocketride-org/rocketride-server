@@ -73,6 +73,11 @@ struct BlobConfig {
     /// resolved a credential (a save-time validation)
     Text credentialNode;
 
+    /// The old endpoint key a converted node keeps (O14/A9), as the server
+    /// passed it: the old account name, "/", its endpoint suffix. Empty when
+    /// the node was never converted, or its connection is for another account
+    Text stateKey;
+
     //---------------------------------------------------------------------
     /// @details
     ///		Whether a container is one of the account's system containers:
@@ -192,6 +197,16 @@ struct BlobConfig {
         const auto &credential = service[egress::CredentialKey];
         if (credential.isObject() && credential["node"].isString())
             blobConfig.credentialNode = credential["node"].asString();
+
+        // The old endpoint key, when the server passed one: a string, or nothing
+        const auto &pinned = service["stateKey"];
+        if (!pinned.isNull()) {
+            if (!pinned.isString())
+                return APERR(Ec::InvalidParam,
+                             "stateKey is not the endpoint key the server "
+                             "passes: remove it from the node's config");
+            blobConfig.stateKey = pinned.asString();
+        }
 
         // Step 2: the containers, each a name Azure takes (no path, pattern,
         // dot segment or escape: none is a container a connection allows)

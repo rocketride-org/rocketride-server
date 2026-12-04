@@ -51,6 +51,10 @@ _const auto Level = Lvl::ServiceObjectStore;
 _const auto CredentialType = "s3"_tv;
 _const auto BucketsField = "buckets"_tv;
 
+// The old endpoint key a converted node keeps (O14/A9): the server fills the
+// conversion's pin to it from the run's connection, or leaves the field out
+_const auto StateKeyField = "stateKey"_tv;
+
 //-------------------------------------------------------------------------
 ///  @details
 ///    The region every request is made for. The proxy signs each request
@@ -80,6 +84,10 @@ struct AWSConfig {
     /// S3 connection must grant. A target's is its store path's bucket
     std::vector<Text> buckets;
     bool deleted = false;
+    /// The old endpoint key a converted node keeps (O14/A9), as the server
+    /// filled it: the old url, "/", the access key ID. Empty when the node
+    /// was never converted, or its connection is for another store
+    Text stateKey;
 
     //---------------------------------------------------------------------
     /// @details
@@ -168,6 +176,16 @@ struct AWSConfig {
             serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
         if (res.hasCcode()) return res.ccode();
         awsConfig.deleted = res.value();
+
+        // The old endpoint key, when the server filled one: a string, or nothing
+        const auto &pinned = serviceConfig.serviceConfig[StateKeyField];
+        if (!pinned.isNull()) {
+            if (!pinned.isString())
+                return APERR(Ec::InvalidParam,
+                             "stateKey is not the endpoint key the server "
+                             "fills: remove it from the node's config");
+            awsConfig.stateKey = pinned.asString();
+        }
 
         if (!awsConfig.deleted && awsConfig.buckets.empty())
             return APERR(Ec::InvalidParam,

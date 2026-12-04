@@ -19,10 +19,15 @@ refused. These run the real converter over the nodes' real schemas and
 definitions (the engine's, read from this tree's services files).
 """
 
+import json
+from pathlib import Path
+
 import pytest
 import rocketlib
 
+from ai.egress.keyring import AccountRef
 from ai.modules.task.task_convert import convert_pipeline
+from ai.modules.task.task_credentials import fill_state_key
 
 #: The two services, both on the one library.
 _SERVICES = ('objstore', 'aws')
@@ -264,3 +269,103 @@ def test_a_pipe_with_no_include_paths_derives_no_buckets():
     assert not result.errors, result.errors
     assert 'buckets' not in kept
     assert not any('reads the buckets' in m for m in _messages(result.warnings))
+
+
+# -----------------------------------------------------------------------------
+# O14: a converted node keeps its old endpoint key, byte for byte
+# -----------------------------------------------------------------------------
+
+#: The shared cases (testdata/contracts/state_key_cases.json): the engine's nodetest reads the same table.
+_STATE_CASES = [
+    case
+    for case in json.loads(
+        (Path(__file__).resolve().parents[3] / 'testdata' / 'contracts' / 'state_key_cases.json').read_text(
+            encoding='utf-8'
+        )
+    )['cases']
+    if case['service'] in _SERVICES
+]
+
+
+def _connection(provider, origin, **fields):
+    """A keyring row as the server holds it: its origin and its plain fields."""
+    return AccountRef(
+        row_id='row-1', scope='user', provider=provider, name='Store', origin=origin, fields=fields, scopes=()
+    )
+
+
+def _pin_of(case):
+    """What the conversion of the case's old pipe pins."""
+    result, kept = _convert(case['service'], _saved(case['service'], case['parameters'], ['photos/*']))
+    assert not result.errors, result.errors
+    return kept.get('stateKey')
+
+
+@pytest.mark.parametrize('case', _STATE_CASES, ids=[case['name'] for case in _STATE_CASES])
+def test_a_converted_node_keeps_the_old_key_while_its_connection_is_for_the_old_store(case):
+    pin = _pin_of(case)
+    connection = case['connection']
+
+    key = fill_state_key(pin, _connection('s3', connection['origin'], accessKeyId=connection['accessKeyId']))
+
+    assert key == case['stateKey']
+    if case['stateKey'] is not None and not case.get('oldDiffers'):
+        # The old node's own key (base.cpp:173-181 @ ae8ec0dd78: _ts(url, "/", accessKey))
+        assert key == f'{case["old"]["url"]}/{case["old"]["accessKey"]}'
+
+
+def test_the_pin_names_no_key_value_and_no_secret_of_the_pipe():
+    # The pipe's access key is a secret (an engine-encrypted value or an env reference): the pin
+    # holds the url and a placeholder for the connection's plain accessKeyId, never the pipe's value
+    pin = _pin_of(_STATE_CASES[0])
+
+    assert pin == {'key': '/{=accessKeyId}', 'store': ['.amazonaws.com', '.amazonaws.com.cn']}
+
+
+def test_a_pipe_saved_current_gets_no_pin_and_a_converted_one_keeps_its_pin_through_another_conversion():
+    current = {'buckets': ['photos'], 'include': ['photos/*']}
+    result, kept = _convert('objstore', current)
+    assert 'stateKey' not in kept and not result.touched
+
+    first, pinned = _convert(
+        'objstore',
+        _saved('objstore', {'url': 'http://127.0.0.1:9000', 'accessKey': 'a', 'secretKey': 's'}, ['photos/*']),
+    )
+    assert not first.errors and pinned['stateKey']['key'] == 'http://127.0.0.1:9000/{=accessKeyId}'
+
+    # Saved as converted, the config is current: it converts to itself, its pin as it was
+    again, kept_again = _convert('objstore', pinned)
+    assert not again.errors and not again.touched
+    assert kept_again == pinned
+
+
+def test_a_type_that_marked_the_access_key_id_secret_gets_no_key(monkeypatch):
+    from ai.modules.task import task_credentials
+
+    types = dict(task_credentials.load_credential_types())
+    s3 = dict(types['s3'])
+    s3['properties'] = [
+        {**prop, 'secret': True} if prop.get('path') == 'accessKeyId' or prop.get('name') == 'accessKeyId' else prop
+        for prop in s3.get('properties') or []
+    ]
+    types['s3'] = s3
+    monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: types)
+    case = _STATE_CASES[0]
+
+    key = fill_state_key(
+        _pin_of(case), _connection('s3', case['connection']['origin'], accessKeyId='AKIAIOSFODNN7EXAMPLE')
+    )
+
+    assert key is None
+
+
+def test_a_pin_names_only_a_declared_plain_field():
+    case = _STATE_CASES[0]
+    connection = _connection('s3', case['connection']['origin'], accessKeyId='AKIAIOSFODNN7EXAMPLE')
+
+    # A field the type does not declare, or one it declares secret, fills nothing: no key at all
+    assert fill_state_key({'key': '/{=notAField}', 'store': ['.amazonaws.com']}, connection) is None
+    assert fill_state_key({'key': '/{=secretAccessKey}', 'store': ['.amazonaws.com']}, connection) is None
+    # And a malformed pin is no key
+    for pin in (None, 'x', {'key': '', 'store': []}, {'key': '/{=accessKeyId}'}):
+        assert fill_state_key(pin, connection) is None
