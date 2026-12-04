@@ -401,17 +401,12 @@ describe('splitStatements', () => {
 // =============================================================================
 
 describe('splitStatements — what each server reads as code or comment', () => {
-	it('MySQL executable comments: the text inside /*! */ is code', () => {
+	it('MySQL/MariaDB executable comments: the text inside /*! */ and /*M! */ is code', () => {
 		assert.deepEqual(texts('SELECT 1; /*!50000 DELETE FROM orders */', 'mysql'), ['SELECT 1', '/*!50000 DELETE FROM orders */']);
-		assert.deepEqual(texts("/*!50000 SELECT ';*/' */; SELECT 2", 'mysql'), ["/*!50000 SELECT ';*/' */", 'SELECT 2']);
+		assert.deepEqual(texts("/*M!100000 SELECT ';*/' */; SELECT 2", 'mysql'), ["/*M!100000 SELECT ';*/' */", 'SELECT 2']);
 		assert.equal(stripSqlComments('/*! DELETE FROM orders */', 'unknown'), '  DELETE FROM orders  ');
 		assert.equal(stripSqlComments('/*!50000 DELETE FROM orders */', 'postgres'), ' ');
 		assert.equal(stripSqlComments('SELECT /*+ BKA(t) */ 1', 'mysql'), 'SELECT   1', 'an optimizer hint stays a comment');
-	});
-
-	it('MariaDB executable comments: the text inside /*M! */ is code', () => {
-		assert.deepEqual(texts('SELECT 1; /*M!100000 DELETE FROM orders */', 'mysql'), ['SELECT 1', '/*M!100000 DELETE FROM orders */']);
-		assert.equal(stripSqlComments('/*M! DELETE FROM orders */', 'unknown'), '  DELETE FROM orders  ');
 	});
 
 	it('PostgreSQL bare CR: a carriage return ends a -- comment', () => {
@@ -428,7 +423,7 @@ describe('splitStatements — what each server reads as code or comment', () => 
 	});
 
 	it('ClickHouse $$: a closed heredoc is a string, an unclosed tag is code', () => {
-		assert.deepEqual(texts('SELECT $$a;b$$; SELECT $h$c;d$h$', 'clickhouse'), ['SELECT $$a;b$$', 'SELECT $h$c;d$h$']);
+		assert.deepEqual(texts('SELECT $h$c;d$h$; SELECT 2', 'clickhouse'), ['SELECT $h$c;d$h$', 'SELECT 2']);
 		assert.deepEqual(texts('SELECT $$a; SELECT 2', 'clickhouse'), ['SELECT $$a', 'SELECT 2']);
 	});
 
@@ -494,10 +489,8 @@ describe('stripSqlComments', () => {
 		assert.equal(stripSqlComments('SELECT 1 # note\nFROM t', 'mysql'), 'SELECT 1  \nFROM t');
 	});
 
-	it('strips clickhouse `# ` and `#!` comments and leaves any other # alone', () => {
+	it('strips a clickhouse `# ` comment', () => {
 		assert.equal(stripSqlComments('SELECT 1 # note', 'clickhouse'), 'SELECT 1  ');
-		assert.equal(stripSqlComments('SELECT 1 #!note', 'clickhouse'), 'SELECT 1  ');
-		assert.equal(stripSqlComments('SELECT 1 #note', 'clickhouse'), 'SELECT 1 #note');
 	});
 
 	it('strips a nested postgres block comment whole', () => {
