@@ -62,7 +62,7 @@ import type { IAgent, IAgentNode } from './api';
 import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionPanelProps } from './ConnectionPanel';
-import { ConnectionTestView } from './ConnectionTestView';
+import { ConnectionTestView, testRowWords } from './ConnectionTestView';
 import { LandingPage, LandingPageView, OTHER_SERVICES } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
@@ -649,4 +649,62 @@ test('the closed section’s badge counts the agents’ nodes needing attention;
 	assert.deepEqual(badge(), { total: 2, severity: new Set(['error']) });
 	assert.deepEqual(header(), { count: 2, severity: 'error' });
 	assert.deepEqual(counts(), ['Email pipeline 1', 'Sales report 1']);
+});
+
+// =============================================================================
+// TEST FOR THIS NODE
+// =============================================================================
+
+test('Test for this node tests the connection the node uses, for what it reaches, on demand', async () => {
+	const store = await loadedStore();
+	const sent: AnyProps[] = [];
+	const answer = {
+		ok: false,
+		message: 'failed: pgvector is not installed in sales',
+		results: [
+			{ scope: 'sales', tier: 'write' as const, ok: false, message: 'pgvector is not installed in sales', pgvector: false },
+			{ scope: 'sales', tier: 'read' as const, ok: true, message: 'the read-only user logged in and ran SELECT 1; pgvector is not installed', pgvector: false },
+		],
+	};
+	const actions = { ...store.actions, test: async (target: AnyProps) => (sent.push(target), answer) } as unknown as INodePanelProps['actions'];
+	const props = nodePanelProps(store, 'r5', () => undefined);
+	const chosen = { ...props.node, choices: { ...props.node.choices, user: 'c3' } };
+
+	// Nothing chosen: no connection to test, so no verb
+	assert.equal(find(shallow(NodePanel, { ...props, actions }).render(), button('Test for this node')), undefined);
+
+	// The node's own choice: the verb, on demand, for the node's own targets
+	const panel = shallow(NodePanel, { ...props, node: chosen, actions });
+	let tree = panel.render();
+	propsOf(find(tree, button('Test for this node')), 'Test for this node').onClick();
+	await settle();
+	tree = panel.render();
+	assert.deepEqual(sent, [{ connectionId: 'c3', scopes: chosen.scopes }]);
+	assert.deepEqual(propsOf(find(tree, (element) => element.type === ConnectionTestView), 'outcome').result, answer);
+	// The server has not recorded the node's component yet: what the node needs is not checked, and it says so
+	assert.ok(findAll(tree, (element) => (element.props as AnyProps).children === 'Run the agent once to check what this node needs.').length === 1);
+
+	// With the component recorded, the Test runs for the node and the note goes
+	const known = shallow(NodePanel, { ...props, node: { ...chosen, provider: 'store_postgres' }, actions });
+	tree = known.render();
+	propsOf(find(tree, button('Test for this node')), 'Test for this node').onClick();
+	await settle();
+	tree = known.render();
+	assert.deepEqual(sent[1], { connectionId: 'c3', scopes: chosen.scopes, node: 'store_postgres' });
+	assert.equal(findAll(tree, (element) => (element.props as AnyProps).children === 'Run the agent once to check what this node needs.').length, 0);
+});
+
+test('a test result lists each database and tier, the read-only user apart', () => {
+	const result = {
+		ok: true,
+		results: [
+			{ scope: 'sales', tier: 'write' as const, ok: true, message: "the connection's user logged in and ran SELECT 1; pgvector is installed", pgvector: true },
+			{ scope: 'sales', tier: 'read' as const, ok: false, message: 'The database refused the login (SQLSTATE 28P01)' },
+		],
+	};
+	const tree = shallow(ConnectionTestView, { typeLabel: 'PostgreSQL', result }).render();
+	const lines = findAll(tree, (element) => element.type === 'span').map((element) => (element.props as AnyProps).children);
+	assert.ok(lines.includes("sales: the connection's user logged in and ran SELECT 1; pgvector is installed"));
+	assert.ok(lines.includes('sales (read-only user): The database refused the login (SQLSTATE 28P01)'));
+	assert.equal(testRowWords({ ok: true, message: 'HTTP 200' }), 'HTTP 200');
 });

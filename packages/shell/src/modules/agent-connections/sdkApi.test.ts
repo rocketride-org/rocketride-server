@@ -259,3 +259,25 @@ test('a refusal is the server’s answer, passed on as an Error with its words',
 	// Anything thrown that is no Error still reads as words, never as an object
 	await assert.rejects(api.listAgents(), (caught: unknown) => caught instanceof Error && /no keyring/.test(caught.message));
 });
+
+
+test('a test for a node sends its targets and component, and keeps each target and tier', async () => {
+	const seen: unknown[] = [];
+	const rows = [
+		{ scope: 'sales', tier: 'write' as const, ok: true, message: 'logged in', pgvector: false },
+		{ scope: 'sales', tier: 'read' as const, ok: false, message: 'refused', code: 'login_refused' },
+	];
+	const { client } = fakeClient({
+		test: async (credentialId, scopes, node) => {
+			seen.push([credentialId, scopes, node]);
+			return { ok: false, available: true, message: 'failed: refused', results: rows };
+		},
+	});
+	const api = sdkAgentConnectionsApi(client);
+	const result = await api.testConnection({ connectionId: 'k1', scopes: ['write', 'sales'], node: 'store_postgres' });
+	assert.deepEqual(seen, [['k1', ['write', 'sales'], 'store_postgres']]);
+	assert.deepEqual(result.results, [
+		{ scope: 'sales', tier: 'write', ok: true, message: 'logged in', pgvector: false },
+		{ scope: 'sales', tier: 'read', ok: false, message: 'refused' },
+	]);
+});
