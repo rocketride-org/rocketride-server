@@ -791,6 +791,8 @@ CUSTOM_ORIGIN_REFUSED = [
     ('url', 'has a "customOrigin" that is not "$field"'),
     ('$', 'has a "customOrigin" that is not "$field"'),
     (7, 'has a "customOrigin" that is not "$field"'),
+    # present, even null, is checked: the engine refuses "customOrigin": null, never reads it as absent
+    (None, 'has a "customOrigin" that is not "$field"'),
     ('$nope', 'reads $nope, which is none of its fields'),
     ('$apikey', 'has a "customOrigin" that reads $apikey, a field with "secret": true - an origin is a plain field'),
     # a connection's fields are kept by path: one in a group would never be read
@@ -813,6 +815,12 @@ def test_a_custom_origin_form_both_parsers_take_is_read(custom):
 @pytest.mark.parametrize('custom, refusal', CUSTOM_ORIGIN_REFUSED)
 def test_a_custom_origin_form_both_parsers_refuse_is_refused_in_the_engines_words(custom, refusal):
     assert refusal in str(_refused(_custom_origin_type(custom)))
+
+
+def test_a_custom_origin_member_written_null_is_refused_as_the_engine_refuses_it():
+    # Read as absent, the type would parse here and be refused by the engine: the parsers would disagree
+    assert 'has a "customOrigin" that is not "$field"' in str(_refused({**bearer(), 'customOrigin': None}))
+    assert parse_type('acme', bearer()).custom_origin_field == ''
 
 
 #: The fields deciding where each shipped type's secret goes, or how safely (sending_fields): an

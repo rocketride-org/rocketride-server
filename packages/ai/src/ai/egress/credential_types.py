@@ -1354,9 +1354,10 @@ def _custom_origin(
             secret one or one that is not one field at its top level, or a
             frame type.
     """
-    raw = schema.get('customOrigin')
-    if raw is None:
+    # Absent is none; present, even null, is checked (the engine refuses "customOrigin": null too)
+    if 'customOrigin' not in schema:
         return ''
+    raw = schema['customOrigin']
     if not isinstance(raw, str) or not raw.startswith('$') or not raw[1:]:
         raise CredentialTypeError(f'{where} has a "customOrigin" that is not "$field"')
     if any(p.kind == 'frame' for p in placements):
