@@ -132,12 +132,14 @@ function makeRunPytestAction(options = {}) {
 			// --pytest-pattern goes last, so it wins over a -k given through --pytest
 			extraArgs.push(...pytestPatternArgs(options));
 
-			// The suite runs from dist/server, the engine's own environment
+			// The suite runs from dist/server, the engine's own environment. Here every
+			// prerequisite is built, so a test missing one fails instead of skipping
+			// (RR_TEST_STRICT, tests/ai/egress/prerequisite.py; R357)
 			await runPytest({
 				engine: ENGINE,
 				testsDir: TESTS_DIR,
 				extraArgs,
-				execOpts: { task, cwd: SERVER_DIR },
+				execOpts: { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } },
 			});
 		},
 	};

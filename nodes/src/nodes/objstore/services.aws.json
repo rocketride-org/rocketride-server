@@ -177,11 +177,11 @@
 			// in the node: it is the connection's endpoint now, ahead of what the region warning names
 			{
 				"key": "parameters.url",
-				"message": "this pipe sent its requests to {value}, not the region's public S3 endpoint: choose an S3 connection whose endpoint is {value} in Settings > Agent Connections"
+				"message": "this pipe sent its requests to {value}, not the region's public S3 endpoint: choose an S3 connection whose endpoint is {value} in Settings > Agent Connections (an S3 interface endpoint's bucket host, bucket.vpce-<id>.s3.<region>.vpce.amazonaws.com, is not taken as a connection's endpoint yet: until it is, choose the region's S3 endpoint)"
 			},
 			{
 				"key": "url",
-				"message": "this pipe sent its requests to {value}, not the region's public S3 endpoint: choose an S3 connection whose endpoint is {value} in Settings > Agent Connections"
+				"message": "this pipe sent its requests to {value}, not the region's public S3 endpoint: choose an S3 connection whose endpoint is {value} in Settings > Agent Connections (an S3 interface endpoint's bucket host, bucket.vpce-<id>.s3.<region>.vpce.amazonaws.com, is not taken as a connection's endpoint yet: until it is, choose the region's S3 endpoint)"
 			},
 			// O7: the old node never checked the TLS certificate of that url (the region's own endpoints
 			// carry public certificates, so only a custom url needs it named)
