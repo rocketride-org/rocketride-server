@@ -962,13 +962,22 @@ TEST_CASE("store::Services::credentialTypes") {
 
         const auto &qdrant = (*types)["qdrant"];
         CHECK(qdrant["origin"] == "$url");
-        REQUIRE(qdrant["properties"].size() == 3u);
+        REQUIRE(qdrant["properties"].size() == 4u);
         CHECK(qdrant["properties"][0]["path"] == "url");
         CHECK(qdrant["properties"][1]["path"] == "apikey");
+        // A keyless Qdrant: its key is not required, and its placement is optional
+        CHECK(qdrant["properties"][1]["secret"] == true);
+        CHECK_FALSE(qdrant["properties"][1].isMember("required"));
+        CHECK(qdrant["auth"][0]["optional"] == true);
         CHECK(qdrant["properties"][2]["path"] == "scopes");
         CHECK(qdrant["properties"][2]["item"]["path"] == "scopes[].collection");
-        REQUIRE(qdrant["allow"].size() == 1u);
+        // A private CA, trusted beside the usual roots
+        CHECK(qdrant["properties"][3]["path"] == "caCertificate");
+        CHECK(qdrant["tls"] == R"js({ "ca": "$caCertificate" })js"_json);
+        REQUIRE(qdrant["allow"].size() == 2u);
         CHECK(qdrant["allow"][0]["url"] == "^/collections/($scopes)(/|$)");
+        // The server's version, at exactly GET /
+        CHECK(qdrant["allow"][1] == R"js({ "url": "^/$", "method": "GET" })js"_json);
 
         // Its body targets pass through as authored
         CHECK(qdrant["bodyTargets"] == R"js([

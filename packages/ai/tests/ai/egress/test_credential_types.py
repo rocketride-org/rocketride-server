@@ -157,8 +157,8 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         ('header', 'authorization', 'Bearer $apikey', True)
     ]
     assert compatible.fields == ('url', 'apikey')
-    # ... and a Milvus may take none either
-    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == ['milvus', 'openai_compatible']
+    # ... and a Milvus or a Qdrant may take none either
+    assert sorted(t.name for t in types if any(p.optional for p in t.auth)) == ['milvus', 'openai_compatible', 'qdrant']
     # Milvus is served over gRPC: its key base64 in the authorization metadata,
     # the one service it lists, its allow list held to the calls store_milvus makes
     milvus = types.get('milvus')
@@ -300,9 +300,25 @@ def test_the_discord_gateway_takes_its_token_in_identify_and_resume_only():
 def test_qdrant_has_scopes_and_an_allow_list_naming_them():
     qdrant = fixture_types().get('qdrant')
     assert qdrant.scoped and qdrant.rules.enforced
-    assert qdrant.fields == ('url', 'apikey', 'scopes')
+    assert qdrant.fields == ('url', 'apikey', 'scopes', 'caCertificate')
     assert qdrant.rules.allow[0].url == '^/collections/($scopes)(/|$)'
     assert not fixture_types().get('openai').rules.enforced
+
+
+def test_qdrant_takes_a_keyless_server_and_a_private_ca():
+    qdrant = fixture_types().get('qdrant')
+    # The key is optional, and so is its placement: a keyless connection sends no api-key header
+    (placement,) = qdrant.auth
+    assert (placement.kind, placement.name, placement.value.text, placement.optional) == (
+        'header',
+        'api-key',
+        '$apikey',
+        True,
+    )
+    assert placement.left_out({'url': 'http://qdrant.internal:6333'}.get)
+    assert placement.left_out({'apikey': ''}.get) and not placement.left_out({'apikey': 'k'}.get)
+    # A CA its certificate is checked against, beside the usual roots; never the switch that turns the check off
+    assert (qdrant.tls.ca, qdrant.tls.verify) == ('caCertificate', '')
 
 
 def test_qdrant_checks_the_collections_a_query_or_a_new_collection_names_in_its_body():
