@@ -555,6 +555,36 @@ Error init() noexcept {
     if (auto ccode = checkStatus(::Py_InitializeFromConfig(&g_config)))
         return ccode;
 
+    // The exit begins when the script's main has returned (R352 item 9):
+    // Py_RunMain finalizes Python before the engine writes its exit frame,
+    // and that finalization's work (joining the script's non-daemon threads,
+    // its atexit handlers, the C runtime's flush in call_ll_exitfuncs) can
+    // write to fd 2 or wait on its lock. Py_FinalizeEx's first step calls
+    // threading._shutdown, looked up when it is called, before any of that,
+    // so the mark is set there: a wrapper set now marks the exit, then runs
+    // the original. Should the wrap fail, an atexit hook (later: after the
+    // threads are joined and the script's own handlers ran) is the fallback
+    const auto mark = [] { engine::monitor::sink::exitBegun(); };
+    try {
+        py::module_ threading = py::module_::import("threading");
+        py::object original = threading.attr("_shutdown");
+        threading.attr("_shutdown") =
+            py::cpp_function([mark, original]() -> py::object {
+                mark();
+                return original();
+            });
+    } catch (const py::error_already_set &e) {
+        LOG(Python, "Warning: the sink's exit mark falls back to atexit",
+            e.what());
+        try {
+            py::module_::import("atexit").attr("register")(
+                py::cpp_function(mark));
+        } catch (const py::error_already_set &e2) {
+            LOG(Python, "Warning: the sink's exit mark could not be set up",
+                e2.what());
+        }
+    }
+
     // Release the GIL
     g_threadState = ::PyEval_SaveThread();
 

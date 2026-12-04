@@ -1579,7 +1579,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // The pipe to give back: a handle getPipe() returned, while
                 // its binding lasts (given back once, its slot may already
                 // serve another caller, whose binding this would end), or a
-                // raw pipe
+                // raw pipe. Both refusals below are a RuntimeError, as a
+                // stale handle's are (BoundState::fail), so one except
+                // clause catches every use of a binding that has ended (R367)
+                static constexpr const char *putBackAlready =
+                    "putPipe: this pipe was already put back; its slot may "
+                    "be serving another call";
                 ServicePipe pipe;
                 uint64_t generation = 0;
                 if (py::isinstance<BoundInstance>(pipeObject)) {
@@ -1587,9 +1592,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         pipeObject.cast<const BoundInstance &>();
                     auto instance = bound.state->instance.lock();
                     if (!bound.state->live(instance.get()))
-                        throw APERR(Ec::InvalidCommand,
-                                    "putPipe: this pipe was already put back; "
-                                    "its slot may be serving another call");
+                        throw std::runtime_error(putBackAlready);
                     pipe = instance->pipe;
                     generation = bound.state->generation;
                 } else if (py::isinstance<IServiceFilterInstance>(pipeObject)) {
@@ -1614,9 +1617,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                     if (claimed == generation ||
                         !pipe->putGeneration.compare_exchange_strong(
                             claimed, generation))
-                        throw APERR(Ec::InvalidCommand,
-                                    "putPipe: this pipe was already put back; "
-                                    "its slot may be serving another call");
+                        throw std::runtime_error(putBackAlready);
                 }
 
                 // Return the pipe to the endpoint for reuse, letting others
