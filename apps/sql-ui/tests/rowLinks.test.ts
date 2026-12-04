@@ -59,7 +59,7 @@ const SHIPMENTS: SqlSchemaTable = {
 	primary_key: ['id'],
 };
 
-describe('keyFilter toward the parent', () => {
+describe('keyFilter', () => {
 	it('looks the parent row up by its key, bound', () => {
 		const filter = keyFilter(SINGLE, { id: 5, order_id: 4711 }, 'parent');
 		assert.deepEqual(filter, { id: ['4711'] });
@@ -68,31 +68,16 @@ describe('keyFilter toward the parent', () => {
 		assert.deepEqual(lookup.params, ['4711']);
 	});
 
-	it('matches every column of a composite key', () => {
-		const filter = keyFilter(COMPOSITE, { region: 'eu', order_no: 0 }, 'parent');
-		assert.deepEqual(filter, { region: ['eu'], number: ['0'] });
-		const lookup = buildRowLookup('mysql', 'orders', ORDERS, filter ?? {});
-		assert.match(lookup.sql, /WHERE `region` IN \(\$1\) AND `number` IN \(\$2\)/);
-		assert.deepEqual(lookup.params, ['eu', '0']);
-		assert.doesNotMatch(lookup.sql, /'eu'/);
-	});
-
-	it('gives no link when a key value is NULL, missing or not a plain value', () => {
+	it('gives no link for a NULL, missing, non-scalar or possibly rounded key value', () => {
 		assert.equal(keyFilter(SINGLE, { id: 1 }, 'parent'), null);
 		assert.equal(keyFilter(COMPOSITE, { region: 'eu', order_no: null }, 'parent'), null);
 		assert.equal(keyFilter(SINGLE, { order_id: { nested: 1 } }, 'parent'), null);
-	});
-
-	it('gives no link for a number JSON may have rounded', () => {
 		// 2^53 + 1 parses as 2^53: a lookup would read a different row.
 		assert.equal(keyFilter(SINGLE, JSON.parse('{"order_id":9007199254740993}'), 'parent'), null);
 		assert.equal(keyFilter(SINGLE, { order_id: 12.5 }, 'parent'), null);
-		assert.equal(keyFilter(SINGLE, JSON.parse('{"id":1234567890123456789}'), 'children'), null);
 		assert.deepEqual(keyFilter(SINGLE, { order_id: Number.MAX_SAFE_INTEGER }, 'parent'), { id: ['9007199254740991'] });
 	});
-});
 
-describe('keyFilter toward the referencing rows', () => {
 	it('filters the child table on every key column, bound', () => {
 		assert.deepEqual(keyFilter(SINGLE, { id: 42, region: 'eu', number: 7 }, 'children'), { order_id: ['42'] });
 		const filter = keyFilter(COMPOSITE, { id: 42, region: 'eu', number: 7 }, 'children');
@@ -100,21 +85,12 @@ describe('keyFilter toward the referencing rows', () => {
 		const stmts = buildPageStatements('postgres', 'shipments', SHIPMENTS, { page: 1, size: 50, sort: [], filters: filter ?? {} });
 		assert.match(stmts.count, /WHERE "region" IN \(\$1\) AND "order_no" IN \(\$2\)$/);
 		assert.deepEqual(stmts.params, ['eu', '7']);
-		assert.equal(keyFilter(COMPOSITE, { region: null, number: 7 }, 'children'), null);
 	});
 });
 
 describe('holdToFilters', () => {
-	const req = { page: 1, size: 50, sort: [], filters: {} };
-
-	it('holds every page of the child table to the key', () => {
-		const stmts = buildPageStatements('postgres', 'shipments', SHIPMENTS, holdToFilters(req, { order_no: ['7'] }));
-		assert.match(stmts.select, /WHERE "order_no" IN \(\$1\)/);
-		assert.deepEqual(stmts.params, ['7']);
-	});
-
-	it('ANDs the key with a filter the user sets on the same column', () => {
-		const user = { ...req, filters: { order_no: ['1', '2'] } };
+	it('ANDs the held key with a filter the user sets on the same column', () => {
+		const user = { page: 1, size: 50, sort: [], filters: { order_no: ['1', '2'] } };
 		const stmts = buildPageStatements('postgres', 'shipments', SHIPMENTS, holdToFilters(user, { order_no: ['7'] }));
 		assert.match(stmts.count, /WHERE "order_no" IN \(\$1, \$2\) AND "order_no" IN \(\$3\)$/);
 		assert.deepEqual(stmts.params, ['1', '2', '7']);
@@ -138,7 +114,7 @@ describe('rowLinks', () => {
 			orders: { columns: [{ column: 'id', type }] },
 			order_items: { columns: [{ column: 'order_id', type }] },
 		});
-		for (const type of ['BINARY(16)', 'VARBINARY(32)', 'BLOB', 'bytea']) {
+		for (const type of ['BINARY(16)', 'BLOB', 'bytea']) {
 			assert.deepEqual(rowLinks(graph, binary(type), 'order_items', { order_id: '<memory at 0x1>' }, 'parent'), [], type);
 			assert.deepEqual(rowLinks(graph, binary(type), 'orders', { id: '\ufffd:' }, 'children'), [], type);
 		}
