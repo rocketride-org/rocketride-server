@@ -78,8 +78,8 @@ class IGlobal(IGlobalBase):
     attached: bool = False
     ttl: str = '24h'
     # Names this configuration's scratch database in a caller's node state: a
-    # digest of the lifetime, so a caller's pipelines with the same lifetime
-    # share one database and different lifetimes never do
+    # digest of the connection and the lifetime, so a caller's pipelines on the
+    # same connection and lifetime share one database and different ones never do
     area: str = ''
 
     def beginGlobal(self) -> None:
@@ -116,9 +116,15 @@ class IGlobal(IGlobalBase):
         )
 
         # Step 4: the name a caller's scratch database of this configuration is
-        # kept under. The resolved connection names neither its keyring row nor
-        # its workspace, so the lifetime alone tells two configurations apart
-        self.area = hashlib.sha256(json.dumps(['hotdata', self.ttl]).encode('utf-8')).hexdigest()[:16]
+        # kept under: a digest of the connection, by its stable id (R377: the
+        # same across its edits and key rotations, another for another
+        # connection, no secret), and the lifetime, as the key and workspace
+        # kept it apart before. A server that names no connection gives '':
+        # then exactly the lifetime-only key, and a saved database Hotdata says
+        # is gone is replaced on use (IInstance._on_database)
+        connection = credential.connection
+        shape = ['hotdata', connection, self.ttl] if connection else ['hotdata', self.ttl]
+        self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
     def attached_database(self) -> Dict[str, Any]:
         """The existing database the configuration names; the same for every caller and never deleted."""

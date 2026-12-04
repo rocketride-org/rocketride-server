@@ -17,6 +17,7 @@ clients are stood in for by recorders that replay a queued list of outcomes.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import json
 import sys
@@ -1071,22 +1072,28 @@ def test_end_global_deletes_no_callers_database_and_drops_the_client():
 #: The control and node the begun IGlobals' connection names: its label, not a secret.
 _CONTROL = '0123456789abcdef0123456789abcdef'
 
+#: The begun IGlobals' connection, by the stable id the server names it with (R377): 32 hex digits, no secret.
+_CONNECTION = 'c0ffee00c0ffee00c0ffee00c0ffee00'
+_OTHER_CONNECTION = 'beef0000beef0000beef0000beef0000'
+
 
 class _Server:
     """``self.server`` for a node with a Hotdata connection: its credential, and the open-egress clients asked for."""
 
-    def __init__(self):
+    def __init__(self, connection=_CONNECTION):
         self.opened = []
         self.closed = []
+        self.connection = connection
 
     def credential(self):
-        """The connection at the proxy, as the gateway builds it: the proxy's URL, the label and the engine's token."""
+        """The connection at the proxy, as the gateway builds it: the proxy's URL, the label, the engine's token and the connection's id."""
         label = ai.egress.label.Label(_CONTROL, 'db_hotdata_1')
         return ai.egress.client.Credential(
             url='http://127.0.0.1:7480/h/hotdata',
             key=str(label),
             verify=ai.egress.client.shared_ssl_context(),
             token='engine-token-for-tests',
+            connection=self.connection,
         )
 
     def http(self, account=None, scopes=(), **kwargs):
@@ -1095,11 +1102,11 @@ class _Server:
         return SimpleNamespace(close=lambda: self.closed.append('uploads'))
 
 
-def _begun(**cfg):
-    """An IGlobal after beginGlobal over ``cfg``, on a Hotdata connection at a stand-in proxy."""
+def _begun(connection=_CONNECTION, **cfg):
+    """An IGlobal after beginGlobal over ``cfg``, on a Hotdata connection (by its id) at a stand-in proxy."""
     g = type('_Global', (iglobal_mod.IGlobal,), {'config': None, 'server': None})()
     g.config = SimpleNamespace(**{'database_id': '', 'ttl': '24h', **cfg})
-    g.server = _Server()
+    g.server = _Server(connection)
     g.beginGlobal()
     return g
 
@@ -1128,7 +1135,7 @@ def test_end_global_closes_both_clients():
 
 
 def test_different_lifetimes_keep_different_databases():
-    """A caller's database is named by its lifetime, so different lifetimes never share one."""
+    """A caller's database is named by its connection and lifetime, so different lifetimes never share one."""
     day, again, hour, attached = _begun(), _begun(), _begun(ttl='1h'), _begun(database_id='db-x')
     try:
         assert day.area == again.area and day.area != hour.area
@@ -1136,6 +1143,71 @@ def test_different_lifetimes_keep_different_databases():
     finally:
         for g in (day, again, hour, attached):
             g.endGlobal()
+
+
+def _on_connection(connection, state, created, queried, database):
+    """A begun IGlobal on ``connection`` sharing one caller's ``state``, whose Hotdata knows only ``database``.
+
+    Its connection's own clients are closed; a fake creates ``database`` and
+    answers a query on it, and answers any other id that it does not exist,
+    as another workspace's Hotdata would.
+    """
+    g = _begun(connection)
+    g.endGlobal()
+    g.node_state, g.call = state, dict(_CALL_DEFAULTS)
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(database) or {'id': database},
+        query=_querying({'db-a', 'db-b'} - {database}, queried),
+        http=None,
+        uploads=None,
+    )
+    return g
+
+
+def test_two_connections_give_one_caller_two_databases_and_using_them_in_turn_replaces_neither():
+    """R377: as the old key-and-workspace digest kept them, two connections never share a scratch database."""
+    state, created, queried = _FakeState(), [], []
+    first = _on_connection(_CONNECTION, state, created, queried, 'db-a')
+    second = _on_connection(_OTHER_CONNECTION, state, created, queried, 'db-b')
+    assert first.area != second.area
+
+    for g in (first, second, first, second):
+        _instance(g)._run_sql('SELECT 1', 10)
+
+    # Each made once and found again after the other ran; no not-found, so nothing replaced
+    assert created == ['db-a', 'db-b'] and queried == ['db-a', 'db-b', 'db-a', 'db-b']
+    assert state.get(_database_key(first)) == {'id': 'db-a'} and state.get(_database_key(second)) == {'id': 'db-b'}
+    assert not any('no longer exists' in message for message in _WARNING_CALLS)
+
+
+def test_a_connections_key_rotation_keeps_its_database():
+    """The id is the same across the connection's edits and key rotations: the caller's database is found again."""
+    state, created, queried = _FakeState(), [], []
+    before = _on_connection(_CONNECTION, state, created, queried, 'db-a')
+    _instance(before)._run_sql('SELECT 1', 10)
+    # The rotated key is the proxy's to write; the node sees the same connection id
+    after = _on_connection(_CONNECTION, state, created, queried, 'db-a')
+    _instance(after)._run_sql('SELECT 2', 10)
+
+    assert before.area == after.area
+    assert created == ['db-a'] and queried == ['db-a', 'db-a']
+
+
+def test_a_server_that_names_no_connection_keeps_the_lifetime_only_key():
+    """With no id the area is exactly the lifetime-only one, and a gone database is replaced on use as before."""
+    g = _begun('')
+    try:
+        expected = hashlib.sha256(json.dumps(['hotdata', '24h']).encode('utf-8')).hexdigest()[:16]
+        assert g.area == expected and g.area != _begun_area(_CONNECTION)
+    finally:
+        g.endGlobal()
+
+
+def _begun_area(connection):
+    """The area a begun IGlobal on ``connection`` keeps a caller's scratch database under."""
+    g = _begun(connection)
+    g.endGlobal()
+    return g.area
 
 
 def test_the_node_holds_no_key_and_no_workspace():
