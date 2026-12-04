@@ -608,7 +608,10 @@ def credential_decl(
     ctype = table.get(kind)
     patterns = ctype is not None and ctype.scope_patterns
     needs = _read_needs(block.get('needs'), kind, ctype)
-    carry = _read_carry(block, kind, ctype, resolved, schema)
+    # The node's provider, as the node store and the engine read it off its
+    # protocol ("db_hotdata://" is db_hotdata), for the carry's closed list
+    provider = str((service or {}).get('protocol') or '').split(':')[0].lower()
+    carry = _read_carry(block, provider, kind, ctype, resolved, schema)
     return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs, carry)
 
 
@@ -656,10 +659,25 @@ def _read_needs(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
 
 # ==== What a node keys its own state by (R379: "carry") ===========================
 
-#: The most items a carry's digest names, and the lengths its value may be cut to.
+#: The most items a carry's digest names, and the lengths its value may be cut
+#: to: at most 16 hex digits (64 bits), enough to key a node's state apart and
+#: short of a fingerprint a node could match a key against.
 CARRY_MAX_ITEMS = 8
 CARRY_MIN_LENGTH = 8
-CARRY_MAX_LENGTH = 64
+CARRY_MAX_LENGTH = 16
+
+#: The nodes that may declare a carry, by provider (their services file's
+#: protocol, "://" off): a closed list, since a carry hands a node a digest
+#: of its connection's key. The engine holds the same list (services.cpp,
+#: CarryProviders): a change to one is a change to both.
+CARRY_PROVIDERS = frozenset({'db_hotdata'})
+
+
+def _joined(names: Iterable[str]) -> str:
+    """Names for a message, sorted: "a", "a and b", "a, b and c" (the engine's joinNames)."""
+    listed = sorted(names)
+    return listed[0] if len(listed) < 2 else f'{", ".join(listed[:-1])} and {listed[-1]}'
+
 
 #: A digest item: ``$<field>``, a field of the connection's type by short name,
 #: or ``<key>``, a key of the node's resolved config (a short name, as the
@@ -676,6 +694,14 @@ CARRY_DIGEST = (
 )
 CARRY_DEFAULTS = 'has a "carry" whose "defaults" is not an object of its digest\'s items to text'
 CARRY_LENGTH = f'has a "carry" whose "length" is not a whole number from {CARRY_MIN_LENGTH} to {CARRY_MAX_LENGTH}'
+CARRY_PROVIDER = f'has a "carry", which only {_joined(CARRY_PROVIDERS)} may declare'
+
+#: Why a carry that reads only secret fields is refused: the server's check
+#: alone, since the engine does not see which of the type's fields are secret.
+CARRY_BARE_SECRET = (
+    'has a "carry" whose digest reads only secret fields: it reads a plain field or a key of the '
+    "node's config too, so it is never a fingerprint of a key alone"
+)
 
 
 @dataclass(frozen=True)
@@ -786,19 +812,26 @@ def _carry_field_problem(item: str, kind: str, ctype: Any, resolved: Any) -> Opt
 
 
 def _read_carry(
-    block: Mapping[str, Any], kind: str, ctype: Any, resolved: Any, schema: Optional[Mapping[str, Any]]
+    block: Mapping[str, Any],
+    provider: str,
+    kind: str,
+    ctype: Any,
+    resolved: Any,
+    schema: Optional[Mapping[str, Any]],
 ) -> Optional[CarryDecl]:
     """
     A block's ``carry`` (R379): ``{"digest": [items], "defaults": {item: text}, "length": n}``.
 
-    The engine checks the same shape in the same words (services.cpp,
-    checkCarry); which fields a ``$<field>`` may name is the server's check,
-    which sees the type's fields, and so is whether a ``<key>`` is a field
-    of the node, when its schema is given. A carry rides a referencing block,
+    The engine checks the same provider list and shape in the same words
+    (services.cpp, checkCarry); which fields a ``$<field>`` may name, and
+    that the digest reads more than secret fields, are the server's checks,
+    which see the type's fields, and so is whether a ``<key>`` is a field of
+    the node, when its schema is given. A carry rides a referencing block,
     as ``needs`` does: the engine refuses one in a block that declares a type.
 
     Args:
         block: The node's ``credentials`` block.
+        provider: The node's provider (its protocol, "://" off), in lower case.
         kind: The credential type.
         ctype: The type as the proxy serves it.
         resolved: The type as the engine resolved it.
@@ -808,16 +841,21 @@ def _read_carry(
         The carry; None when the block declares none.
 
     Raises:
-        ValueError: Not an object of ``digest``, ``length`` and optionally
-            ``defaults``; a digest that is not 1 to 8 items, each once, each
-            ``$<field>`` or ``<key>``; defaults that are not text for the
-            digest's items; a length that is not a whole number from 8 to
-            64; a field the carry may not read (:func:`_carry_field_problem`);
-            a key that is no field of the node, or a parameter.
+        ValueError: A node not in :data:`CARRY_PROVIDERS`; not an object of
+            ``digest``, ``length`` and optionally ``defaults``; a digest that
+            is not 1 to 8 items, each once, each ``$<field>`` or ``<key>``;
+            defaults that are not text for the digest's items; a length that
+            is not a whole number from 8 to 16; a field the carry may not
+            read (:func:`_carry_field_problem`); a digest of secret fields
+            alone; a key that is no field of the node, or a parameter.
     """
     if 'carry' not in block:
         return None
     raw = block['carry']
+
+    # Step 0: only a node the closed list names, whatever the carry's shape
+    if provider not in CARRY_PROVIDERS:
+        raise ValueError(f'"{CREDENTIALS_BLOCK}" {CARRY_PROVIDER}')
 
     # Step 1: the shape, in the engine's order and words
     if not isinstance(raw, Mapping) or not set(raw) <= {'digest', 'defaults', 'length'}:
@@ -845,6 +883,12 @@ def _read_carry(
             problem = _carry_field_problem(item, kind, ctype, resolved)
             if problem is not None:
                 raise ValueError(problem)
+
+    # Step 2b: at least one input that is no secret (a plain field or a key
+    # of the node's config), so a carry is never a fingerprint of a key alone
+    secret = _secret_names(resolved)
+    if all(item.startswith('$') and item[1:] in secret for item in digest):
+        raise ValueError(f'"{CREDENTIALS_BLOCK}" {CARRY_BARE_SECRET}')
 
     # Step 3: each key, a field of the node that is configuration: a key no
     # field holds would read nothing forever, and a parameter's value is the
@@ -1052,8 +1096,8 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
         (an unknown service is refused by the config check, not here).
 
     Raises:
-        ValueError: The service's block breaks a loader rule, or a node
-            this server does not ship declares a ``carry``.
+        ValueError: The service's block breaks a loader rule (a ``carry``
+            on a node :data:`CARRY_PROVIDERS` does not name included).
     """
     # Imported here: tests and a custom-services scope replace these, and the
     # node store is loaded only in a process that started it
@@ -1065,10 +1109,9 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
     if not service or CREDENTIALS_BLOCK not in service:
         return None
     # A carry (R379) is read like any other member here. Where a definition came from cannot be
-    # told at this point: the node store serves the server's own release nodes, and a team's
-    # deployed node is registered exactly as a shipped one, so a "shipped nodes only" rule needs a
-    # provenance mark on deployed nodes first (raised with Status); refusing by source here would
-    # refuse RocketRide's own archived nodes and pass a team's
+    # told at this point (the node store serves the server's own release nodes, and a team's
+    # deployed node is registered exactly as a shipped one), so which nodes may declare one is a
+    # closed list by provider, CARRY_PROVIDERS, checked by both parsers (Status, option c)
     return credential_decl(service, node_config.node_schema(provider))
 
 

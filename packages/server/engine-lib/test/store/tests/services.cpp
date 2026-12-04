@@ -1342,20 +1342,24 @@ TEST_CASE("store::Services::credentialTypes") {
         // What the node keys its own state by beside its connection (R379).
         // The server's CARRY_TAKEN and CARRY_REFUSED (modules/task
         // test_credentials.py) are the same lists, and its _read_carry
-        // refuses each in these words. The engine checks the shape only:
-        // whether the node is one the server ships, and which of the type's
-        // fields a "$field" may name, are the server's
-        const auto withCarry = [](const json::Value &carry) {
+        // refuses each in these words. The engine checks the node (its
+        // closed list, CarryProviders: db_hotdata) and the shape: which of
+        // the type's fields a "$field" may name, and that the digest reads
+        // more than secret fields, are the server's
+        const auto withCarry = [](const json::Value &carry,
+                                  const char *provider = "db_hotdata") {
             auto block = R"js({ "type": "qdrant" })js"_json;
             block["carry"] = carry;
-            return credentialNode(block);
+            auto node = credentialNode(block);
+            node["protocol"] = std::string(provider) + "://";
+            return node;
         };
         const std::vector<json::Value> taken{
-            R"js({ "digest": ["$apikey"], "length": 8 })js"_json,
-            R"js({ "digest": ["$url", "collection"], "length": 64 })js"_json,
+            R"js({ "digest": ["$apikey", "collection"], "length": 8 })js"_json,
+            R"js({ "digest": ["$url", "collection"], "length": 16 })js"_json,
             R"js({ "digest": ["$apikey", "$url", "collection"], "defaults": {}, "length": 16 })js"_json,
             R"js({ "digest": ["$url", "collection"], "defaults": { "$url": "", "collection": "docs" },
-                   "length": 32 })js"_json,
+                   "length": 12 })js"_json,
             R"js({ "digest": ["$apikey", "$url", "a", "b", "c", "d", "e", "f"], "length": 16 })js"_json,
         };
         for (const auto &carry : taken) {
@@ -1375,7 +1379,18 @@ TEST_CASE("store::Services::credentialTypes") {
             "digest's items to text";
         const std::string length =
             "has a \"carry\" whose \"length\" is not a whole number from 8 to "
-            "64";
+            "16";
+
+        // Another node: refused whatever its carry, naming the one that may
+        const auto other = resolveDefinition(withCarry(
+            R"js({ "digest": ["$url", "collection"], "length": 16 })js"_json,
+            "qdrant"));
+        REQUIRE_ERROR(other, Ec::InvalidParam,
+                      "has a \"carry\", which only db_hotdata may declare");
+        // The logical type's case is ignored, as every lookup of it ignores it
+        REQUIRE_NO_ERROR(resolveDefinition(withCarry(
+            R"js({ "digest": ["$url"], "length": 16 })js"_json, "DB_Hotdata")));
+
         const std::vector<std::pair<json::Value, std::string>> refused{
             {R"js("$url")js"_json, form},
             {R"js(["$url"])js"_json, form},
@@ -1398,7 +1413,8 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js({ "digest": ["$url"], "defaults": { "$url": 7 }, "length": 16 })js"_json, defaults},
             {R"js({ "digest": ["$url"] })js"_json, length},
             {R"js({ "digest": ["$url"], "length": 7 })js"_json, length},
-            {R"js({ "digest": ["$url"], "length": 65 })js"_json, length},
+            {R"js({ "digest": ["$url"], "length": 17 })js"_json, length},
+            {R"js({ "digest": ["$url"], "length": 64 })js"_json, length},
             {R"js({ "digest": ["$url"], "length": "16" })js"_json, length},
             {R"js({ "digest": ["$url"], "length": 16.0 })js"_json, length},
             {R"js({ "digest": ["$url"], "length": true })js"_json, length},
@@ -1412,10 +1428,18 @@ TEST_CASE("store::Services::credentialTypes") {
 
         // A referencing block's alone, as "needs" is: a block that declares
         // a type of its own has no such member
+        // (db_hotdata's own, too)
         auto own = ownType();
         own["carry"] = R"js({ "digest": ["$url"], "length": 16 })js"_json;
-        REQUIRE_ERROR(resolveDefinition(credentialNode(own)), Ec::InvalidParam,
+        auto ownNode = credentialNode(own);
+        ownNode["protocol"] = "db_hotdata://";
+        REQUIRE_ERROR(resolveDefinition(ownNode), Ec::InvalidParam,
                       "declares a type that has the unknown member \"carry\"");
+
+        // A digest of one secret field alone is the server's to refuse: the
+        // engine cannot tell a secret field from a plain one, so it takes it
+        REQUIRE_NO_ERROR(resolveDefinition(
+            withCarry(R"js({ "digest": ["$apikey"], "length": 16 })js"_json)));
     }
 
     SECTION("a node's matches pairs a connection field with a config path") {

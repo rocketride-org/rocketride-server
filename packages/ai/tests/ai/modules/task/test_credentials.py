@@ -62,10 +62,13 @@ from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
+    CARRY_BARE_SECRET,
     CARRY_DEFAULTS,
     CARRY_DIGEST,
     CARRY_FORM,
     CARRY_LENGTH,
+    CARRY_PROVIDER,
+    CARRY_PROVIDERS,
     PER_CALL_SCOPE,
     REASON_LISTS_NOTHING,
     REASON_NEEDS_ACCESS,
@@ -2511,46 +2514,52 @@ async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(mon
 
 # ==== What a node keys its own state by (R379: "carry") ==============================
 
-#: Carries both parsers take on a block referencing qdrant (url plain, apikey a
-#: one-line secret). The engine's "a node's carry is checked in the server's
-#: words" (engine-lib test/store/tests/services.cpp) reads the same list; read
-#: here with no node schema, so the keys a..f are shape alone.
+#: The one node that may declare a carry (CARRY_PROVIDERS), and its protocol.
+HOT = 'db_hotdata'
+
+#: Carries both parsers take on a db_hotdata node whose block references
+#: qdrant (url plain, apikey a one-line secret). The engine's "a node's carry
+#: is checked in the server's words" (engine-lib test/store/tests/services.cpp)
+#: reads the same list; read here with no node schema, so the keys are shape alone.
 CARRY_TAKEN = [
-    {'digest': ['$apikey'], 'length': 8},
-    {'digest': ['$url', 'collection'], 'length': 64},
+    {'digest': ['$apikey', 'collection'], 'length': 8},
+    {'digest': ['$url', 'collection'], 'length': 16},
     {'digest': ['$apikey', '$url', 'collection'], 'defaults': {}, 'length': 16},
-    {'digest': ['$url', 'collection'], 'defaults': {'$url': '', 'collection': 'docs'}, 'length': 32},
+    {'digest': ['$url', 'collection'], 'defaults': {'$url': '', 'collection': 'docs'}, 'length': 12},
     {'digest': ['$apikey', '$url', 'a', 'b', 'c', 'd', 'e', 'f'], 'length': 16},
 ]
 
-#: Carries both refuse, and the words each is refused in (the engine's list is the same).
+#: ``(provider, carry, refusal)``: carries both refuse, on that node, and the
+#: words each is refused in (the engine's list is the same).
 CARRY_REFUSED = [
-    ('$url', CARRY_FORM),
-    (['$url'], CARRY_FORM),
-    (None, CARRY_FORM),
-    ({'digest': ['$url'], 'length': 16, 'salt': 'x'}, CARRY_FORM),
-    ({'length': 16}, CARRY_DIGEST),
-    ({'digest': '$url', 'length': 16}, CARRY_DIGEST),
-    ({'digest': [], 'length': 16}, CARRY_DIGEST),
-    ({'digest': ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'], 'length': 16}, CARRY_DIGEST),
-    ({'digest': ['$url', '$url'], 'length': 16}, CARRY_DIGEST),
-    ({'digest': [7], 'length': 16}, CARRY_DIGEST),
-    ({'digest': ['$'], 'length': 16}, CARRY_DIGEST),
-    ({'digest': [''], 'length': 16}, CARRY_DIGEST),
-    ({'digest': ['$$url'], 'length': 16}, CARRY_DIGEST),
-    ({'digest': ['1url'], 'length': 16}, CARRY_DIGEST),
-    ({'digest': ['parameters.url'], 'length': 16}, CARRY_DIGEST),
-    ({'digest': ['$url'], 'defaults': None, 'length': 16}, CARRY_DEFAULTS),
-    ({'digest': ['$url'], 'defaults': ['x'], 'length': 16}, CARRY_DEFAULTS),
-    ({'digest': ['$url'], 'defaults': {'collection': 'x'}, 'length': 16}, CARRY_DEFAULTS),
-    ({'digest': ['$url'], 'defaults': {'$url': 7}, 'length': 16}, CARRY_DEFAULTS),
-    ({'digest': ['$url']}, CARRY_LENGTH),
-    ({'digest': ['$url'], 'length': 7}, CARRY_LENGTH),
-    ({'digest': ['$url'], 'length': 65}, CARRY_LENGTH),
-    ({'digest': ['$url'], 'length': '16'}, CARRY_LENGTH),
-    ({'digest': ['$url'], 'length': 16.0}, CARRY_LENGTH),
-    ({'digest': ['$url'], 'length': True}, CARRY_LENGTH),
-    ({'digest': ['$url'], 'length': None}, CARRY_LENGTH),
+    ('qdrant', {'digest': ['$url', 'collection'], 'length': 16}, CARRY_PROVIDER),
+    (HOT, '$url', CARRY_FORM),
+    (HOT, ['$url'], CARRY_FORM),
+    (HOT, None, CARRY_FORM),
+    (HOT, {'digest': ['$url'], 'length': 16, 'salt': 'x'}, CARRY_FORM),
+    (HOT, {'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': '$url', 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': [], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': ['$url', '$url'], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': [7], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': ['$'], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': [''], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': ['$$url'], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': ['1url'], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': ['parameters.url'], 'length': 16}, CARRY_DIGEST),
+    (HOT, {'digest': ['$url'], 'defaults': None, 'length': 16}, CARRY_DEFAULTS),
+    (HOT, {'digest': ['$url'], 'defaults': ['x'], 'length': 16}, CARRY_DEFAULTS),
+    (HOT, {'digest': ['$url'], 'defaults': {'collection': 'x'}, 'length': 16}, CARRY_DEFAULTS),
+    (HOT, {'digest': ['$url'], 'defaults': {'$url': 7}, 'length': 16}, CARRY_DEFAULTS),
+    (HOT, {'digest': ['$url']}, CARRY_LENGTH),
+    (HOT, {'digest': ['$url'], 'length': 7}, CARRY_LENGTH),
+    (HOT, {'digest': ['$url'], 'length': 17}, CARRY_LENGTH),
+    (HOT, {'digest': ['$url'], 'length': 64}, CARRY_LENGTH),
+    (HOT, {'digest': ['$url'], 'length': '16'}, CARRY_LENGTH),
+    (HOT, {'digest': ['$url'], 'length': 16.0}, CARRY_LENGTH),
+    (HOT, {'digest': ['$url'], 'length': True}, CARRY_LENGTH),
+    (HOT, {'digest': ['$url'], 'length': None}, CARRY_LENGTH),
 ]
 
 
@@ -2559,17 +2568,43 @@ def _sha(values: List[Any], length: int) -> str:
     return hashlib.sha256(json.dumps(values).encode('utf-8')).hexdigest()[:length]
 
 
+def _carrying(carry: Any, provider: str = HOT) -> Dict[str, Any]:
+    """SERVICE as the node ``provider`` (its protocol), its block carrying ``carry``."""
+    return _breaking(carry=carry, service={'protocol': f'{provider}://'})
+
+
+def test_the_carry_providers_are_db_hotdata_alone_and_the_refusal_names_them():
+    assert CARRY_PROVIDERS == frozenset({'db_hotdata'})
+    assert CARRY_PROVIDER == 'has a "carry", which only db_hotdata may declare'
+
+
 @pytest.mark.parametrize('carry', CARRY_TAKEN)
 def test_a_carry_both_parsers_take_is_read_in_its_order(carry):
-    decl = credential_decl(_breaking(carry=carry))
+    decl = credential_decl(_carrying(carry))
     assert decl.carry == CarryDecl(tuple(carry['digest']), tuple(carry.get('defaults', {}).items()), carry['length'])
 
 
-@pytest.mark.parametrize('carry, refusal', CARRY_REFUSED)
-def test_a_carry_both_parsers_refuse_is_refused_in_the_engines_words(carry, refusal):
+@pytest.mark.parametrize('provider, carry, refusal', CARRY_REFUSED)
+def test_a_carry_both_parsers_refuse_is_refused_in_the_engines_words(provider, carry, refusal):
     with pytest.raises(ValueError) as refused:
-        credential_decl(_breaking(carry=carry))
+        credential_decl(_carrying(carry, provider))
     assert str(refused.value) == f'"credentials" {refusal}'
+
+
+def test_a_carry_on_a_node_naming_no_protocol_is_refused_and_the_providers_case_is_ignored():
+    # No protocol is no provider the list names; the provider's case is the engine's, which ignores it
+    with pytest.raises(ValueError, match=re.escape(CARRY_PROVIDER)):
+        credential_decl(_breaking(carry={'digest': ['$url'], 'length': 16}))
+    assert credential_decl(_carrying({'digest': ['$url'], 'length': 16}, 'DB_Hotdata')).carry is not None
+
+
+def test_a_carry_reading_only_secret_fields_is_refused_so_it_is_never_a_fingerprint_of_a_key():
+    with pytest.raises(ValueError) as refused:
+        credential_decl(_carrying({'digest': ['$apikey'], 'length': 16}))
+    assert str(refused.value) == f'"credentials" {CARRY_BARE_SECRET}'
+    # Beside a plain field or a key of the node's config, the same secret is read
+    assert credential_decl(_carrying({'digest': ['$apikey', '$url'], 'length': 16})).carry is not None
+    assert credential_decl(_carrying({'digest': ['$apikey', 'collection'], 'length': 16})).carry is not None
 
 
 def test_a_block_declaring_no_carry_has_none():
@@ -2577,12 +2612,12 @@ def test_a_block_declaring_no_carry_has_none():
 
 
 def test_a_carrys_key_is_a_field_of_the_node_that_is_configuration():
-    taken = credential_decl(_breaking(carry={'digest': ['collection', 'access'], 'length': 16}), SCHEMA)
+    taken = credential_decl(_carrying({'digest': ['collection', 'access'], 'length': 16}), SCHEMA)
     assert taken.carry.digest == ('collection', 'access')
     with pytest.raises(ValueError, match='names "nosuch", which is no field of the node'):
-        credential_decl(_breaking(carry={'digest': ['nosuch'], 'length': 16}), SCHEMA)
+        credential_decl(_carrying({'digest': ['nosuch'], 'length': 16}), SCHEMA)
     with pytest.raises(ValueError, match='names "k", which is a parameter'):
-        credential_decl(_breaking(carry={'digest': ['k'], 'length': 16}), SCHEMA)
+        credential_decl(_carrying({'digest': ['k'], 'length': 16}), SCHEMA)
 
 
 #: A type a node declares for itself with a secret of each kind a carry may or may not read.
@@ -2601,8 +2636,11 @@ ACME = {
 
 
 def _acme_carrying(*digest: str) -> Dict[str, Any]:
-    """A service whose block references ACME with a carry of these items."""
-    return {'credentials': {'type': 'acme', 'carry': {'digest': list(digest), 'length': 16}}}
+    """A db_hotdata service whose block references ACME with a carry of these items."""
+    return {
+        'protocol': f'{HOT}://',
+        'credentials': {'type': 'acme', 'carry': {'digest': list(digest), 'length': 16}},
+    }
 
 
 def test_a_carry_reads_a_plain_field_and_a_one_line_trimmed_secret():
@@ -2610,10 +2648,13 @@ def test_a_carry_reads_a_plain_field_and_a_one_line_trimmed_secret():
     decl = credential_decl(_acme_carrying('$url', '$apikey', '$notes'), None, types, {'acme': ACME})
     assert decl.carry.digest == ('$url', '$apikey', '$notes')
     # The shared qdrant type's plain url and its plain secret apikey
-    assert credential_decl(_breaking(carry={'digest': ['$url', '$apikey'], 'length': 16})).carry.digest == (
+    assert credential_decl(_carrying({'digest': ['$url', '$apikey'], 'length': 16})).carry.digest == (
         '$url',
         '$apikey',
     )
+    # ACME's one-line secret alone is a fingerprint of its key: refused
+    with pytest.raises(ValueError, match=re.escape(CARRY_BARE_SECRET)):
+        credential_decl(_acme_carrying('$apikey'), None, types, {'acme': ACME})
 
 
 @pytest.mark.parametrize(
@@ -2643,7 +2684,10 @@ def test_a_carry_never_reads_a_login_types_password_nor_its_read_only_password()
     types = CredentialTypes([parse_type('postgres', login())])
 
     def carrying(*digest: str) -> Dict[str, Any]:
-        return {'credentials': {'type': 'postgres', 'carry': {'digest': list(digest), 'length': 16}}}
+        return {
+            'protocol': f'{HOT}://',
+            'credentials': {'type': 'postgres', 'carry': {'digest': list(digest), 'length': 16}},
+        }
 
     assert credential_decl(carrying('$host', '$user'), None, types, {'postgres': login()}).carry.digest == (
         '$host',
@@ -2675,8 +2719,8 @@ def test_a_carry_value_that_is_missing_or_empty_takes_its_default_else_empty_or_
 
 
 def test_a_config_value_that_is_not_text_keeps_its_json_type():
-    carry = CarryDecl(('ttl',), (), 32)
-    assert carry_value(carry, {}, {}, {'ttl': 24}) == _sha([24], 32)
+    carry = CarryDecl(('ttl',), (), 16)
+    assert carry_value(carry, {}, {}, {'ttl': 24}) == _sha([24], 16)
     assert carry_value(carry, {}, {}, {'ttl': 24}) != carry_value(carry, {}, {}, {'ttl': '24'})
 
 
@@ -2746,7 +2790,9 @@ async def test_a_carry_whose_secret_cannot_be_read_refuses_the_run_saying_nothin
 async def test_a_node_declaring_a_carry_runs_with_it_in_its_resolved_value(
     catalog, engines, stores, keyring, monkeypatch
 ):
-    # Its keys read the node's resolved config: access is the schema's default, never stored
+    # Its keys read the node's resolved config: access is the schema's default, never stored. The
+    # node is db_hotdata by its protocol, the one node that may declare a carry
+    monkeypatch.setitem(SERVICE, 'protocol', f'{HOT}://')
     monkeypatch.setitem(SERVICE['credentials'], 'carry', {'digest': ['$url', 'collection', 'access'], 'length': 16})
     control = await _start(_proxied(), _stored(_node(collection='stinky')))
 

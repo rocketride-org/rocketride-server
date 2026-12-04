@@ -3342,12 +3342,24 @@ static Text checkMatches(const json::Value &block) {
 //-------------------------------------------------------------------------
 /// @details
 ///		The most items a carry's digest names, and the lengths its value
-///		may be cut to (task_credentials CARRY_MAX_ITEMS, CARRY_MIN_LENGTH,
-///		CARRY_MAX_LENGTH)
+///		may be cut to: at most 16 hex digits (task_credentials
+///		CARRY_MAX_ITEMS, CARRY_MIN_LENGTH, CARRY_MAX_LENGTH)
 //-------------------------------------------------------------------------
 static constexpr size_t MaxCarryItems = 8;
 static constexpr int MinCarryLength = 8;
-static constexpr int MaxCarryLength = 64;
+static constexpr int MaxCarryLength = 16;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The nodes that may declare a carry, by logical type: a closed list,
+///		since a carry hands a node a digest of its connection's key. The
+///		server holds the same list (task_credentials CARRY_PROVIDERS): a
+///		change to one is a change to both
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 1> CarryProviders{"db_hotdata"};
+
+// Lists names for a message (defined with the credential types' checks below)
+static Text joinNames(std::vector<Text> names);
 
 //-------------------------------------------------------------------------
 /// @details
@@ -3368,17 +3380,31 @@ static bool isCarryItem(const std::string &text) noexcept {
 ///		A node block's "carry" (R379): {"digest": [items], "defaults":
 ///		{item: text}, "length": n}, what the node keys its own state by
 ///		beside its connection, which the server computes as one digest. The
-///		engine checks the shape, in the words and order of the server's
+///		engine checks that the node is one CarryProviders names, then the
+///		shape, in the words and order of the server's
 ///		task_credentials._read_carry (its CARRY_* refusals). The rest is the
-///		server's: that the node is one this server ships (a team's deployed
-///		node is registered from the nodes folder as a shipped one is, so
-///		the engine cannot tell them apart), and which of the type's fields
-///		a "$<field>" may name (the engine never sees the type here)
+///		server's, since the engine never sees the type here: which of the
+///		type's fields a "$<field>" may name, and that the digest reads a
+///		plain field or a key of the node's config beside any secret one
+///		(here only that it names at least one item)
 ///	@param[in] block
 ///		The node's "credentials" block
+///	@param[in] logicalType
+///		The node's logical type (its protocol, "://" off)
 //-------------------------------------------------------------------------
-static Text checkCarry(const json::Value &block) {
+static Text checkCarry(const json::Value &block, iTextView logicalType) {
     if (!block.isMember("carry")) return {};
+
+    // Only a node the closed list names, whatever the carry's shape
+    if (std::find_if(CarryProviders.begin(), CarryProviders.end(),
+                     [&](const char *provider) {
+                         return logicalType == iTextView{provider};
+                     }) == CarryProviders.end())
+        return _ts("has a \"carry\", which only ",
+                   joinNames(std::vector<Text>(CarryProviders.begin(),
+                                               CarryProviders.end())),
+                   " may declare");
+
     const auto &carry = block["carry"];
     if (!carry.isObject())
         return "has a \"carry\" that is not an object of \"digest\", "
@@ -3388,7 +3414,11 @@ static Text checkCarry(const json::Value &block) {
             return "has a \"carry\" that is not an object of \"digest\", "
                    "\"length\" and, optionally, \"defaults\"";
 
-    // The digest: 1 to 8 items, each once
+    // The digest: 1 to 8 items, each once. That it reads a plain field or a
+    // key of the node's config beside its secret ones (never a fingerprint
+    // of a key alone) is the server's check (CARRY_BARE_SECRET): the engine
+    // cannot tell a secret field from a plain one here, so it checks only
+    // that there is at least one item
     const auto &digest = carry["digest"];
     bool items = digest.isArray() && !digest.empty() &&
                  digest.size() <= MaxCarryItems;
@@ -3423,7 +3453,7 @@ static Text checkCarry(const json::Value &block) {
                    "its digest's items to text";
     }
 
-    // The length: a whole number from 8 to 64 (16.0 and true are not)
+    // The length: a whole number from 8 to 16 (16.0 and true are not)
     const auto &length = carry["length"];
     const bool integer = length.type() == json::ValueType::intValue ||
                          length.type() == json::ValueType::uintValue;
@@ -3443,8 +3473,12 @@ static Text checkCarry(const json::Value &block) {
 ///		own, read whole by checkTypeShape
 ///	@param[in] block
 ///		The block as authored
+///	@param[in] logicalType
+///		The node's logical type (its protocol, "://" off), for the carry's
+///		closed list
 //-------------------------------------------------------------------------
-static Text checkCredentialsBlock(const json::Value &block) {
+static Text checkCredentialsBlock(const json::Value &block,
+                                  iTextView logicalType) {
     if (!block.isObject()) return "is not one object";
     if (!block["type"].isString() || !isTypeName(block["type"].asString()))
         return "names no \"type\" of 1 to 64 lowercase letters, digits or _";
@@ -3463,8 +3497,8 @@ static Text checkCredentialsBlock(const json::Value &block) {
         return "has \"scopes\" that are not a list";
     // What the node keys its own state by beside its connection (R379): a
     // referencing block's alone, as "needs" is; a declaring block's is an
-    // unknown member to checkTypeShape. Its shape only (checkCarry)
-    if (auto wrong = checkCarry(block)) return wrong;
+    // unknown member to checkTypeShape. Its node and shape (checkCarry)
+    if (auto wrong = checkCarry(block, logicalType)) return wrong;
     // What the node needs of its database ("pgvector"), which its connection's
     // Test checks: a list of known needs, each once. Whether the type can
     // meet one is the server's check (task_credentials._read_needs)
@@ -5062,7 +5096,10 @@ Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
     // along as authored
     if (def.serviceDefinition.isMember("credentials")) {
         const auto &block = def.serviceDefinition["credentials"];
-        if (auto wrong = checkCredentialsBlock(block))
+        // The node's logical type, as its "type" field above takes it from
+        // its protocol (a fixture resolved without loading has no
+        // def.logicalType)
+        if (auto wrong = checkCredentialsBlock(block, url.protocol()))
             return APERR(Ec::InvalidParam, "The credentials block of",
                          describeService(def), wrong);
 
@@ -5327,10 +5364,17 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
 
     // A node's credential is one object that references a shared type or
     // declares one of its own
-    if (info.isMember("credentials"))
-        if (auto wrong = checkCredentialsBlock(info["credentials"]))
+    if (info.isMember("credentials")) {
+        // Its logical type: the protocol with "://" off, as parseDefinition
+        // reads it
+        const auto parsed = protocol.split(':');
+        const iTextView logicalType =
+            parsed.empty() ? iTextView{} : iTextView{parsed[0]};
+        if (auto wrong =
+                checkCredentialsBlock(info["credentials"], logicalType))
             return APERR(Ec::InvalidParam, "The credentials block of", protocol,
                          wrong);
+    }
 
     // How work reaches a source: one of three words (an undeclared kind is
     // read as "scan" by the server, never decided here)
