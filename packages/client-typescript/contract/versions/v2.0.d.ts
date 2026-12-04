@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: a54836e2b931167b02e56e7f1fccdfa8cb78274d
+// Source commit: bd7b54d7bbe4ec65f6aa092c64d7564924b49381
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -2683,6 +2683,33 @@ export interface LogPlayItem {
 }
 /** The `play()` callback. */
 export type LogPlayCallback = (item: LogPlayItem) => void;
+/**
+ * The state of a stream as of one position: what a view shows for that
+ * moment before any later event arrives.
+ */
+export interface LogSnapshot {
+    /** The position shown (epoch seconds; the wall clock for `'live'`). */
+    position: number;
+    /**
+     * The full task-status snapshot at the position. Null when the stream
+     * holds none there: it has never logged, or the position is before the
+     * first status of the first run.
+     */
+    status: Record<string, unknown> | null;
+}
+/**
+ * Items delivered to the `show()` callback: exactly ONE snapshot first (the
+ * state at the position shown), then every later event in order.
+ */
+export type LogShowItem = {
+    snapshot: LogSnapshot;
+    event?: undefined;
+} | {
+    event: LogEvent;
+    snapshot?: undefined;
+};
+/** The `show()` callback. */
+export type LogShowCallback = (item: LogShowItem) => void;
 /** Options for `client.log.segment()`. */
 export interface LogSegmentParams {
     /** Byte offset to continue from (0 = segment start). */
@@ -6496,6 +6523,71 @@ declare class DeployApi {
  *
  * Create via {@link LogApi.openEventStream}; dispose with
  * {@link closeEventStream}.
+ *
+ * OWNERSHIP: ONE generation, and the last transport call wins.
+ *
+ * The transport calls are `seek(pos)`, `show(pos)`, `play(pos)`, `play()`
+ * (positionless: a resume), `pause()` and `closeEventStream()`. Each takes
+ * the session's one generation the moment it is called (`take()`).
+ * Whatever an earlier call still has in flight compares its own generation
+ * after every await and stops when it is no longer the newest, so a server
+ * answer that arrives late never positions, snapshots, starts or re-pins
+ * anything. The `get*()` reads and `ingestLive()` take nothing.
+ *
+ * What each call does at once, before its first await:
+ *
+ * | call         | the position                | the delivery under way                         |
+ * |--------------|-----------------------------|------------------------------------------------|
+ * | `seek(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `show(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `play(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `play()`     | kept, watermark included    | restarted: ONE loop, the new callback and speed|
+ * | `pause()`    | frozen where it is, unpinned| stopped                                        |
+ * | close        | (the session is unusable)   | stopped                                        |
+ *
+ * and then, only if it is still the newest call: `seek` commits the
+ * position and delivers nothing (the next `play()`/`show()` does);
+ * `show` commits the position, sends its ONE snapshot and starts
+ * delivering, going live where the recording ends; `play(pos)` commits
+ * the position and starts delivering, pausing where a finished recording
+ * ends.
+ *
+ * What a call still in flight does when a later call lands on it. The
+ * later call is the column; every cell is pinned by a test in
+ * `tests/log-stream-show.test.ts`:
+ *
+ * | in flight                                | `seek` / `show` / `play(pos)` | `play()`                  | `pause()`              | close     |
+ * |------------------------------------------|-------------------------------|---------------------------|------------------------|-----------|
+ * | a positioning read (seek, show, play(pos))| commits nothing; a show or play(pos) then never starts | commits nothing: the position stays where the resume found it | commits nothing: the position stays frozen | commits nothing |
+ * | a show positioned (before or inside its snapshot handler) | delivers no event | delivers no event | delivers no event | delivers no event |
+ * | a show's retry (server unreachable)      | cancelled                     | cancelled                 | cancelled              | cancelled |
+ * | a delivery (the history loop, live arrivals, a read's retry) | stopped at once; arrivals are kept and belong to the call that starts the next delivery | restarted with the new callback | stopped | stopped |
+ *
+ * A `seek` and a `play(pos)` have no window of their own after the
+ * position: a seek ends when it commits, and a play(pos) starts delivering
+ * in the same step.
+ *
+ * A read that fails is not a replacement: a show's positioning is tried
+ * again with the generation it took, and a delivery read is made again
+ * from the delivered watermark, each every second until it succeeds or a
+ * later call takes the transport.
+ *
+ * LIVE ARRIVALS: an arrival is delivered directly ONLY when the delivery
+ * loop has nothing left to deliver.
+ *
+ * Every arrival goes into the live bucket first. The delivery loop walks
+ * the recording in order (what is cached, what the disk has grown by, the
+ * later segments) and reaches the bucket LAST. Only when that walk has run
+ * out does the loop hand over (`direct`), and from then on an arrival goes
+ * straight to the callback. Until then an arrival waits its turn in the
+ * bucket, whatever the loop is doing: not started (a `play()` whose loop
+ * has made no read yet), reading (a positioning read, the history walk),
+ * pacing (timed playback), or waiting to make a failed read again.
+ * Delivered at once it would move the watermark past events the disk
+ * holds and the loop has not delivered yet, and those would never be
+ * delivered. Every transport call ends the direct state together with the
+ * delivery it stops (`take()`), so the next loop starts with its own walk
+ * to finish.
  */
 export declare class LogEventStream {
     /** @param client - Owning client. @param stream - Identity tuple. */
@@ -6509,6 +6601,11 @@ export declare class LogEventStream {
     /**
      * Position the session. Subsequent `get*()` calls answer as of this
      * position; `play()` continues from it.
+     *
+     * A seek only positions: it stops the current delivery at once (events
+     * that arrive meanwhile are kept), and nothing is delivered until the
+     * next `play()` or `show()`. A later transport call supersedes a seek
+     * still reading: it then positions nothing (see OWNERSHIP).
      *
      * @param pos - Epoch seconds, or 'live' to pin to now.
      */
@@ -6565,12 +6662,53 @@ export declare class LogEventStream {
      * @param cb - Receives `{ event }` items.
      */
     play(pos: LogPosition | undefined, speed: number, cb: LogPlayCallback): Promise<void>;
-    /** Freeze the position (unpins live; a later play resumes from here). */
+    /**
+     * Show this time, and play forward: the whole protocol in one call.
+     *
+     * Positions the session at `pos`, delivers ONE snapshot of the state there
+     * (`{ snapshot }`), then every later event (`{ event }`) in order, paced by
+     * `speed`, rolling into live when it catches the wall clock. It works
+     * whether or not a log exists at the position:
+     *
+     * - a stream that has never logged, or a position before its first run,
+     *   gives a snapshot with a null status and then the first run's events
+     *   when one starts;
+     * - a position between two runs gives the state the earlier run ended
+     *   in, then the next run's events when the playback clock reaches them;
+     * - where `play()` pauses at the end of a completed recording, a shown
+     *   stream goes live there, and the next run is delivered as it starts;
+     * - a server that cannot be reached yet is tried again every second,
+     *   and the snapshot arrives once it answers. Nothing is delivered
+     *   before the snapshot, and live events that arrive meanwhile are kept
+     *   and delivered after it, in order;
+     * - a read that fails AFTER the snapshot (the connection dropped) is
+     *   made again every second from the last event delivered: delivery
+     *   resumes there, with no second snapshot.
+     *
+     * Any later transport call (`seek()`, `show()`, `play()`, `pause()`,
+     * `closeEventStream()`) replaces this one: nothing of it reaches its
+     * callback afterwards (see OWNERSHIP).
+     *
+     * @param pos - Epoch seconds, or 'live' for now.
+     * @param speed - 0 = as fast as possible; 0.25/1/10 = time-scaled.
+     * @param cb - Receives one `{ snapshot }`, then `{ event }` items.
+     * @returns When the position was reached and delivery started, or the first attempt failed and a retry is pending.
+     */
+    show(pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void>;
+    /**
+     * Freeze the position (unpins live; a later play resumes from here).
+     *
+     * Frozen means frozen: a show, play or seek still reaching a position
+     * when the pause lands is superseded, so its late answer never moves
+     * the position afterwards (nor starts delivery, nor re-pins to live);
+     * a show's pending retry and a delivery read's retry are dropped too.
+     */
     pause(): void;
     /**
-     * Feed one live event from the host's subscription. While pinned and
-     * playing, it is delivered to the callback immediately (arrival paces
-     * live delivery); otherwise it is retained for later catch-up.
+     * Feed one live event from the host's subscription. It is delivered to
+     * the callback immediately only when the delivery loop has nothing left
+     * to deliver (arrival then paces live delivery); otherwise it is retained
+     * and the loop delivers it in its turn (see LIVE ARRIVALS).
      *
      * @param msg - A stamped event message from the live feed.
      */
@@ -7544,6 +7682,16 @@ export declare class RocketRideClient extends DAPClient {
         question: Question;
         onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
     }): Promise<PIPELINE_RESULT>;
+    /**
+     * Hear every server event this client receives, beside the caller's own
+     * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
+     * stream's live events from here, so a host never has to route them in.
+     *
+     * @param listener - Called synchronously with each event message, in arrival order.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeEvents(listener: (message: DAPMessage) => void): () => void;
     /**
      * Handle incoming events from the RocketRide server.
      */

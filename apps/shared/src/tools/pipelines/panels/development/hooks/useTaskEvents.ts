@@ -10,12 +10,14 @@
  *
  * - The DATA PLANE is the host-injected DVR SESSION (`openEventStream` in the
  *   client SDK): segment residency, raw fetches, keyframe/delta decode, seq
- *   ordering, live/backfill splice — all invisible behind seek/play. The hook
- *   consumes ONE delivery path (the session's play callback) into a FOLD: an
- *   append-only, already-ordered event array plus a parallel status index.
- *   There is no fetch pager, no buffer re-sort, no reuse ladder, and no
- *   late-joiner backfill here — a seek is `session.seek(anchor)` + replay,
- *   and the session's segment cache makes a warm seek instant.
+ *   ordering, live/backfill splice, live-event delivery — all invisible
+ *   behind ONE call, `session.show(anchor, speed, cb)`: "show this time,
+ *   and play forward". The hook consumes that one delivery path (a snapshot
+ *   of the anchor, then the later events) into a FOLD: an append-only,
+ *   already-ordered event array plus a parallel status index. There is no
+ *   fetch pager, no buffer re-sort, no reuse ladder, no seed/stream
+ *   sequencing and no late-joiner backfill here — a seek is another
+ *   `show`, and the session's segment cache makes a warm one instant.
  * - The POSITION is an epoch-seconds cursor. "Live" is not a separate mode:
  *   it is the position PINNED to now, riding the wall clock. Unpinned, the
  *   position advances at speed x wall clock; paused, it is frozen. One
@@ -99,11 +101,25 @@ export interface TaskTimeline {
 }
 
 /**
+ * What a session's `show()` delivers: the state at the position shown
+ * (once, first), then each later event.
+ */
+export type TaskShowItem = { snapshot: { position: number; status: Record<string, unknown> | null }; event?: undefined } | { event: TaskEventMessage; snapshot?: undefined };
+
+/**
  * The DVR session surface the hook consumes — structurally satisfied by the
  * client SDK's `LogEventStream` (`client.log.openEventStream(stream)`). The
  * host owns creation and disposal; the hook only drives it.
  */
 export interface TaskEventSession {
+	/**
+	 * "Show this time, and play forward": ONE `{ snapshot }` of the state at
+	 * the position, then every later event as `{ event }`, in order, rolling
+	 * into live. THE call the hook drives the panes with: it works whether
+	 * or not a log exists at the position, so the hook holds no seed/stream
+	 * protocol of its own. A later show (or pause/close) replaces it.
+	 */
+	show(pos: number | 'live', speed: number, cb: (item: TaskShowItem) => void): Promise<void>;
 	/** Position the session (epoch seconds | 'live'). */
 	seek(pos: number | 'live'): Promise<void>;
 	/** Full status snapshot as of the session position (delta-resolved). */
@@ -466,10 +482,13 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	);
 
 	/**
-	 * Re-anchor the whole delivery: clear the fold, position the session at
-	 * the anchor, seed state-at-anchor, and play forward at speed 0 (the
-	 * runway throttle bounds how far it actually drains). ONE code path for
-	 * tab-open, seek-and-play, and go-live — only the anchor differs.
+	 * Re-anchor the whole delivery: clear the fold and ask the session to
+	 * SHOW the anchor and play forward at speed 0 (the runway throttle
+	 * bounds how far it actually drains). ONE code path for tab-open,
+	 * seek-and-play, and go-live — only the anchor differs. The session's
+	 * `show` is the whole protocol: its one snapshot seeds state-at-anchor
+	 * and every later event follows in order, whether or not a log exists
+	 * there, so this hook sequences nothing itself.
 	 */
 	const reseed = useCallback(
 		(anchor: number) => {
@@ -484,26 +503,37 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 			const target = sessionRef.current;
 			if (!target) return;
 			setBuffering(true);
+			// Delivering from here on: the ticker must not "resume" (a
+			// positionless play) while the show is still reaching its anchor,
+			// which would take the transport from it.
+			sessionRunningRef.current = true;
 			void (async () => {
 				try {
-					await target.seek(anchor);
-					if (generation !== generationRef.current) return;
-					seedStatusRef.current = await target.getStatus();
-					if (generation !== generationRef.current) return;
-					await target.play(undefined, 0, (item) => deliver(generation, item.event));
-					sessionRunningRef.current = true;
-					setRebuildTick((value) => value + 1);
+					await target.show(anchor, 0, (item) => {
+						if (generation !== generationRef.current) return;
+						if (item.snapshot) {
+							// State-at-anchor: what statusAt answers before the first delivered status
+							seedStatusRef.current = item.snapshot.status;
+							setRebuildTick((value) => value + 1);
+						} else {
+							deliver(generation, item.event);
+						}
+					});
+					if (generation === generationRef.current) setRebuildTick((value) => value + 1);
 				} catch {
-					// A failed seed (e.g. a never-logged stream) leaves the fold
-					// empty; clearing the anchor re-arms the seeding effect so
-					// the next timeline refresh retries.
-					if (generation === generationRef.current) foldAnchorRef.current = null;
+					// The show could not start (the session is gone): the fold
+					// stays empty; clearing the anchor re-arms the seeding
+					// effect so the next timeline refresh retries.
+					if (generation === generationRef.current) {
+						foldAnchorRef.current = null;
+						sessionRunningRef.current = false;
+					}
 				} finally {
 					if (generation === generationRef.current) setBuffering(false);
 				}
 			})();
 		},
-		[deliver],
+		[deliver, disarmHunt],
 	);
 
 	/** Resume a runway-paused session (position advanced; more disc needed). */
@@ -520,35 +550,19 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 		});
 	}, [runwayEnd, deliver]);
 
-	// Wall-clock of the last arrival-triggered resume (rate limit).
-	const lastNudgeRef = useRef(0);
-
 	/**
 	 * Host subscription feed: hand the event to the SESSION (its live tail /
 	 * watermark splice decides when it reaches the fold). Arrival does NOT
-	 * move the position — the transport ticker owns the clock. While pinned,
-	 * an arrival also nudges a session that idled out at the end of a
-	 * completed stream (its pump pauses there; a new run must wake it) —
-	 * rate-limited, and harmless when delivery is already running (the
-	 * session keeps exactly one delivery loop).
+	 * move the position — the transport ticker owns the clock. The SDK's
+	 * session hears its own stream's live events from the client, so this
+	 * feed only matters to a session that cannot (the live-only stand-in, a
+	 * bridged realm); what the session already holds is dropped there by seq.
+	 * No "wake" is needed: a shown stream goes live where its recording
+	 * ends, so a new run's events are delivered as they arrive.
 	 */
-	const ingestLive = useCallback(
-		(message: TaskEventMessage) => {
-			const target = sessionRef.current;
-			if (!target) return;
-			target.ingestLive(message);
-			const now = Date.now();
-			if (pinnedRef.current && now - lastNudgeRef.current > 2_000) {
-				lastNudgeRef.current = now;
-				const generation = generationRef.current;
-				sessionRunningRef.current = true;
-				void target.play(undefined, 0, (item) => deliver(generation, item.event)).catch(() => {
-					sessionRunningRef.current = false;
-				});
-			}
-		},
-		[deliver],
-	);
+	const ingestLive = useCallback((message: TaskEventMessage) => {
+		sessionRef.current?.ingestLive(message);
+	}, []);
 
 	// --- Initial seeding ------------------------------------------------------
 	// A session appearing (or the open track's begin becoming known while the
